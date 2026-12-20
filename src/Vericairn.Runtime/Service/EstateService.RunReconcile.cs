@@ -19,7 +19,8 @@ public sealed partial class EstateService
     [
         "An unconfined agent runs as the same user and can alter the tracking record in the run's state.json.",
         "The process-liveness check protects against a crashed or honest worker. A hostile agent is outside that protection.",
-        "A state file from before RUN-06 has no start time, so only the process ID is matched. A launch-time window helps check for ID reuse.",
+        "On macOS and Windows a launch-time window helps check for PID reuse when the state has no recorded start.",
+        "On Linux a legacy UTC start cannot establish clock continuity, and local exit or absence requires a matching recorded PID view. Equal kernel ticks without a verified process identity leave a live PID unresolved. The runtime requires proof that the boundary is gone.",
         "A process that escaped the worker's tracking was not observed.",
     ];
 
@@ -186,7 +187,7 @@ public sealed partial class EstateService
         && signers.Any(runAdmission.Origins(model).ListedByOpenUnconfinedRun) ? ReconciliationDeviceProblem() : null;
 
     private RunReconcileItem[] ReconcileItems(ExposureOrigins origins) => [.. origins.TerminalUnconfinedRuns()
-        .Where(run => RunProcesses.ObservedGone(WorkerOptions.OpenRunDirectory(session.Manifest.Estate, run.Id), run))
+        .Where(run => RunProcesses.ObservedBoundary(WorkerOptions.OpenRunDirectory(session.Manifest.Estate, run.Id), run) == ProcessJudgment.Gone)
         .OrderBy(run => run.Id, StringComparer.Ordinal)
         .Select(run =>
         {

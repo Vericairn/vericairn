@@ -282,7 +282,10 @@ public static class AgentRuns
     /// no more attempts per step than the budget; each charged unit's cap is no larger than what remains; fewer runs are in flight
     /// than the goal's concurrency; and the step has had fewer runs than its attempts.
     /// </summary>
-    public static IReadOnlyList<(string Code, string Message)> StartRefusals(EstateModel model, RecordEnvelope goal, string? assignment, JsonElement cap, RecordEnvelope? before = null)
+    public static IReadOnlyList<(string Code, string Message)> StartRefusals(EstateModel model, RecordEnvelope goal, string? assignment, JsonElement cap, RecordEnvelope? before = null) =>
+        StartRefusals(model, goal, assignment, cap, before, historicalDispatch: false);
+
+    internal static IReadOnlyList<(string Code, string Message)> StartRefusals(EstateModel model, RecordEnvelope goal, string? assignment, JsonElement cap, RecordEnvelope? before, bool historicalDispatch)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
@@ -352,7 +355,7 @@ public static class AgentRuns
 
         if (StandingAgents.IsStanding(goal))
         {
-            refusals.AddRange(StandingAgents.RunRefusals(model, goal, assignment, before));
+            refusals.AddRange(StandingAgents.RunRefusals(model, goal, assignment, before, historicalDispatch));
         }
 
         if (ConcurrencyRefusal(ledger) is string busy)

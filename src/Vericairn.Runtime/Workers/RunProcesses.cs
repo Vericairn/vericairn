@@ -8,99 +8,128 @@ using Vericairn.Records.Estate;
 
 namespace Vericairn.Runtime.Workers;
 
-/// <summary>
-/// Observes whether the process boundary the worker recorded has gone. A process that could be the recorded one or cannot
-/// be inspected leaves its boundary unconfirmed.
-/// </summary>
-internal static class RunProcesses
+internal enum ProcessJudgment { Unresolved, Alive, Gone }
+
+internal readonly record struct ProcessObservation(ProcessJudgment Judgment, bool Reused = false, bool GroupGone = false);
+
+/// <summary>Checks the worker's retained process identities against local process and containment evidence.</summary>
+internal static partial class RunProcesses
 {
-    // The launch is retained truncated to seconds, and Linux derives process start times from a boot time with
-    // whole-second resolution. A process that started later than this after the launch cannot be the recorded one.
     private static readonly TimeSpan StartTolerance = TimeSpan.FromSeconds(5);
 
-    internal static long? StartedUtcTicks(int processId)
+    internal static void ReadStarts(RunObservedState state, ContainedProcess? ownedChild = null)
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            ReadLinuxStarts(state, ownedChild?.Id);
+        }
+        else
+        {
+            state.SupervisorStartedUtcTicks = ReadUtcStart(state.Supervisor);
+            state.ProcessStartedUtcTicks = ReadUtcStart(state.ProcessId.GetValueOrDefault());
+        }
+    }
+
+    private static long? ReadUtcStart(int processId)
     {
         try
         {
             using Process process = Process.GetProcessById(processId);
             return process.StartTime.ToUniversalTime().Ticks;
         }
-        catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception
-            or NotSupportedException or UnauthorizedAccessException)
+        catch (Exception error) when (error is ArgumentException || Uninspectable(error))
         {
             return null;
         }
     }
 
-    // An operation can report an exit. The process identity comes from this machine's state file, which a
-    // same-user unconfined agent can alter. A recorded boundary exit lets us distinguish a later, unrelated Unix
-    // group which reused the leader's identifier. Without that observation the original group must be absent now.
-    internal static bool ObservedGone(RunDirectory directory, AgentRuns.Run run)
+    // The run snapshot is machine-local mutable evidence. Reconciliation also requires the retained launch to agree
+    // with the records and checks the containment boundary anew at preview, signing and storage.
+    internal static ProcessJudgment ObservedBoundary(RunDirectory directory, AgentRuns.Run run)
     {
         try
         {
             if (directory.Read() is not { ProcessId: > 0 } state || state.Run != run.Id
                 || !Timestamp(state.LaunchedAt, out DateTimeOffset launched)
                 || run.Revisions.Any(record => EstateModel.BodyString(record, "dispatchedAt") is string at && at != state.LaunchedAt))
-                return false;
+                return ProcessJudgment.Unresolved;
 
-            int pid = state.ProcessId.Value;
             bool boundaryExited = Timestamp(state.ExitedAt, out DateTimeOffset exited) && exited >= launched;
-            if (!Gone(pid, state.ProcessStartedUtcTicks, launched, out bool reused)) return false;
-            if (!OperatingSystem.IsWindows())
-            {
-                // The old group can outlive its leader. For a known reused PID, the worker's prior boundary exit
-                // distinguishes a group with the same number from the one this run occupied.
-                return ContainedProcess.UnixGroupGone(pid) || reused && boundaryExited;
-            }
-
-            // A Windows job closes with its supervising worker's last handle, terminating the remaining members.
-            // If the worker is still present, its root's exit alone does not establish that the job is empty.
-            return boundaryExited || Gone(state.Supervisor, state.SupervisorStartedUtcTicks, launched, out _);
+            ProcessJudgment boundary = Boundary(state, launched, boundaryExited);
+            if (boundary == ProcessJudgment.Gone && OperatingSystem.IsWindows() && !boundaryExited
+                && Supervisor(state, launched).Judgment != ProcessJudgment.Gone)
+                return ProcessJudgment.Unresolved;
+            return boundary;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
-            return false;
+            return ProcessJudgment.Unresolved;
         }
     }
 
     private static bool Timestamp(string? value, out DateTimeOffset time) =>
         DateTimeOffset.TryParseExact(value, "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out time);
 
-    /// <summary>
-    /// True when no process with this id can be the recorded one: none exists, it has exited, or it started after the launch,
-    /// so the id was reused. The supervising worker started before the launch and the harness at it.
-    /// </summary>
-    internal static bool Gone(int processId, DateTimeOffset launchedAt) => Gone(processId, null, launchedAt, out _);
+    internal static ProcessObservation Supervisor(RunObservedState state, DateTimeOffset launched) =>
+        Observe(state, state.Supervisor, state.SupervisorStartedUtcTicks, state.SupervisorStartedBootTicks, state.SupervisorLinuxPidInode, launched);
 
-    private static bool Gone(int processId, long? startedUtcTicks, DateTimeOffset launchedAt, out bool reused)
+    internal static ProcessObservation Harness(RunObservedState state, DateTimeOffset launched) =>
+        Observe(state, state.ProcessId.GetValueOrDefault(), state.ProcessStartedUtcTicks, state.ProcessStartedBootTicks, state.ProcessLinuxPidInode, launched);
+
+    private static ProcessObservation Observe(RunObservedState state, int pid, long? utc, long? ticks, ulong? inode, DateTimeOffset launched)
     {
-        reused = false;
-        if (processId <= 0 || startedUtcTicks is <= 0) return false;
+        if (!OperatingSystem.IsLinux()) return ObserveUtc(pid, utc, launched);
+        if (pid <= 0 || utc is <= 0 || utc > DateTime.MaxValue.Ticks || ticks is < 0) return new(ProcessJudgment.Unresolved);
+        return ObserveLinux(state, pid, ticks, inode);
+    }
+
+    // Lost observation and custody use the launch window on macOS and Windows. Reconciliation can use a retained start.
+    internal static bool NativeProcessGone(int pid, DateTimeOffset launched) =>
+        ObserveUtc(pid, null, launched).Judgment == ProcessJudgment.Gone;
+
+    private static ProcessObservation ObserveUtc(int pid, long? utc, DateTimeOffset launched)
+    {
+        if (pid <= 0 || utc is <= 0) return new(ProcessJudgment.Unresolved);
         try
         {
-            using Process process = Process.GetProcessById(processId);
-            if (process.HasExited) return true;
-            long actual = process.StartTime.ToUniversalTime().Ticks;
-            reused = startedUtcTicks is long recorded ? actual != recorded
-                : actual - launchedAt.UtcTicks > StartTolerance.Ticks;
-            return reused;
+            using Process process = Process.GetProcessById(pid);
+            if (process.HasExited) return new(ProcessJudgment.Gone);
+
+            long start = process.StartTime.ToUniversalTime().Ticks;
+            if (utc is long recorded)
+                return start == recorded ? new(ProcessJudgment.Alive) : new(ProcessJudgment.Gone, Reused: true);
+            return start - launched.UtcTicks > StartTolerance.Ticks
+                ? new(ProcessJudgment.Gone, Reused: true) : new(ProcessJudgment.Unresolved);
         }
         catch (ArgumentException)
         {
-            return true;
+            return new(ProcessJudgment.Gone);
         }
-        catch (Exception error) when (error is InvalidOperationException or Win32Exception or NotSupportedException or UnauthorizedAccessException)
+        catch (Exception error) when (Uninspectable(error))
         {
-            return false;
+            return new(ProcessJudgment.Unresolved);
         }
     }
 
-    /// <summary>
-    /// True when the harness's whole containment boundary is gone: on Linux and macOS no member of its process group remains,
-    /// including a reparented descendant; on Windows its Job Object closed with the worker's last handle, terminating every
-    /// member, so the harness's own absence is the boundary's.
-    /// </summary>
-    internal static bool BoundaryGone(int processId, DateTimeOffset launchedAt) =>
-        Gone(processId, launchedAt) && (OperatingSystem.IsWindows() || ContainedProcess.UnixGroupGone(processId));
+    private static bool Uninspectable(Exception error) =>
+        error is InvalidOperationException or Win32Exception or NotSupportedException or UnauthorizedAccessException;
+
+    // Windows callers also need a gone supervisor or a retained boundary exit. The job closes with the
+    // last supervising handle, terminating the remaining members. On Unix the group can outlive its leader.
+    internal static ProcessJudgment Boundary(RunObservedState state, DateTimeOffset launched, bool boundaryExited = false)
+    {
+        ProcessObservation harness = Harness(state, launched);
+        if (harness.Judgment != ProcessJudgment.Gone || OperatingSystem.IsWindows()) return harness.Judgment;
+        if (OperatingSystem.IsLinux())
+            return LinuxBoundary(harness, !harness.GroupGone && ContainedProcess.UnixGroupGone(state.ProcessId!.Value), boundaryExited);
+
+        return (ContainedProcess.UnixGroupGone(state.ProcessId!.Value) || harness.Reused && boundaryExited)
+            ? ProcessJudgment.Gone : ProcessJudgment.Unresolved;
+    }
+
+    internal static ProcessJudgment LinuxBoundary(ProcessObservation harness, bool groupGone, bool boundaryExited = false)
+    {
+        if (harness.Judgment != ProcessJudgment.Gone) return harness.Judgment;
+        return harness.GroupGone || groupGone || (harness.Reused && boundaryExited) ? ProcessJudgment.Gone : ProcessJudgment.Unresolved;
+    }
 }

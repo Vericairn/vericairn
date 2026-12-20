@@ -13,12 +13,38 @@ public static class SignatureChecks
     private const string RequiredMessage = "This record requires an admitted-device signature, including under an optional charter signature policy.";
 
     /// <summary>Reports, after all records are indexed, every signature that does not verify and every unsigned record that does not count.</summary>
-    public static void Run(EstateModel model, FindingList findings)
+    public static void Run(EstateModel model, FindingList findings) => Run(model, findings, null);
+
+    internal static void Run(EstateModel model, FindingList findings, Action<RecordEnvelope, Finding>? recordFinding)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(findings);
         EstateTrust trust = model.Trust;
         foreach (RecordEnvelope record in model.Records)
+        {
+            int first = findings.Count;
+            ValidateRecord(record);
+            if (recordFinding is not null)
+                for (int index = first; index < findings.Count; index++) recordFinding(record, findings[index]);
+        }
+
+        // An admission that does not count where nothing above says why: one that would unseat what it rests on, and one whose author may not
+        // admit as admissions read authority, which validation may not show when it reads roles and grants as they are now.
+        foreach (Finding finding in trust.AdmissionFindings())
+        {
+            if (finding.Code == "admission.author" && findings.Any(x => x.Code == finding.Code && x.Location == finding.Location)) continue;
+            findings.Add(finding);
+        }
+
+        foreach (RecordEnvelope revision in model.Records.Where(r => r.Type == "estate" && r.Supersedes is not null))
+        {
+            if (model.ById.TryGetValue(revision.Supersedes!, out RecordEnvelope? revised) && revised.Type == "estate" && !trust.CharterRevisionCounts(revised, revision))
+            {
+                findings.Error("signature.charter", revision.ExpectedPath, "While the charter it revises requires signatures, a charter revision counts only when the root operator signs it with an admitted device. This one changes nothing: the estate keeps the charter it revises.");
+            }
+        }
+
+        void ValidateRecord(RecordEnvelope record)
         {
             // A record relying on a grant revision that a closing closed counts only when that closing witnesses it (design/signed-history.md § 8).
             if (trust.GrantRefuser(record) is { } closing)
@@ -52,7 +78,7 @@ public static class SignatureChecks
                     findings.Error(code, record.ExpectedPath, message);
                 }
 
-                continue;
+                return;
             }
 
             foreach (Finding finding in trust.Verification(record, EstateTrust.Mode.Anchors))
@@ -61,22 +87,6 @@ public static class SignatureChecks
             }
 
             RecoveryUse(model, trust, record, findings);
-        }
-
-        // An admission that does not count where nothing above says why: one that would unseat what it rests on, and one whose author may not
-        // admit as admissions read authority, which validation may not show when it reads roles and grants as they are now.
-        foreach (Finding finding in trust.AdmissionFindings())
-        {
-            if (finding.Code == "admission.author" && findings.Any(x => x.Code == finding.Code && x.Location == finding.Location)) continue;
-            findings.Add(finding);
-        }
-
-        foreach (RecordEnvelope revision in model.Records.Where(r => r.Type == "estate" && r.Supersedes is not null))
-        {
-            if (model.ById.TryGetValue(revision.Supersedes!, out RecordEnvelope? revised) && revised.Type == "estate" && !trust.CharterRevisionCounts(revised, revision))
-            {
-                findings.Error("signature.charter", revision.ExpectedPath, "While the charter it revises requires signatures, a charter revision counts only when the root operator signs it with an admitted device. This one changes nothing: the estate keeps the charter it revises.");
-            }
         }
     }
 

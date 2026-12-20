@@ -19,6 +19,7 @@ using Vericairn.Records.Templates;
 using Vericairn.Records.Types;
 using Vericairn.Records.Updates;
 using Vericairn.Runtime.Objects;
+using Vericairn.Runtime.Policies;
 using Vericairn.Runtime.Portability;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Store;
@@ -61,9 +62,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 BriefLocked(model, files, order, checkBatches: false, maxBytes: maxBytes, profile: Communication(recipient, recipient is null ? null : assignment), promptUse: promptUse, progressGoal: goal, searches: searches, principal: agent, assigned: assignment),
             PreparePrompt, McpSessionWrites);
         session.VerifyRecordedCut = RecordedCutCounts;
+        session.VerifyProposedCut = ProposedCutCounts;
         session.VerifyStoppedChangeCancellation = CountsEffectCancellation;
         session.DescribeHeldOperatorRequest = HeldOperatorRequestDisposition;
         session.DescribePendingEffects = PendingEffectDispositions;
+        session.MatchExternalEvidence = (name, record, criteria, reads) => Providers.MatchExternalEvidence(name, record, criteria, reads);
         runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
         recordAccess.Sessions = PresenceSessions;
         releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecord,
@@ -206,15 +209,21 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             string adapterText = adapters.Length == 0 ? string.Empty : "\nRecorded efficiency measurements:\n" + string.Join('\n', adapters.Select(a => "  run " + a.run + " " + AdapterPresentation.Describe(a.measurement))) + "\n";
             string developmentBuildText = developmentBuilds.Length == 0 ? string.Empty : "\nAndroid presence devices enrolled with the development signing key\n"
                 + string.Join('\n', developmentBuilds.Select(device => $"  {device.id}  {device.name}")) + "\n";
-            StatusResponse status = MeasureStatus("status-text-and-response", () => new StatusResponse(
-                EstateStatus.Render(model, checks, FlowClock.GetUtcNow()) + RunExposureStatus.Render(exposures, reading, stops)
-                + adapterText + developmentBuildText + "\n" + PolicyPresentation.Render(sections.Policies, includeDiagnostics: false)
-                + "\n" + PolicyPresentation.Render(sections.Exceptions, includeDiagnostics: false)
-                + "\nWhat waits on the operator\n" + OperatorDutyText(sections),
-                Element(json), model.Findings.HasErrors || checks.HasErrors)
+            StatusResponse status = MeasureStatus("status-text-and-response", () =>
             {
-                RequestedProgress = CurrentRequestedProgress(model),
-                ExposureRefusals = !McpActive && runDispatch.ExposureRefusals() is { Count: > 0 } refusals ? refusals : null,
+                DateTimeOffset readAt = FlowClock.GetUtcNow();
+                IReadOnlyList<FlowPosition.Position> liveRuns = FlowStops.Runs(model, readAt);
+                return new StatusResponse(
+                    EstateStatus.Render(model, checks, readAt, liveRuns) + RunExposureStatus.Render(exposures, reading, stops)
+                    + adapterText + developmentBuildText + "\n" + PolicyPresentation.Render(sections.Policies, includeDiagnostics: false)
+                    + "\n" + PolicyPresentation.Render(sections.Exceptions, includeDiagnostics: false)
+                    + "\nWhat waits on the operator\n" + OperatorDutyText(sections),
+                    Element(json), model.Findings.HasErrors || checks.HasErrors)
+                {
+                    RequestedProgress = CurrentRequestedProgress(model),
+                    ExposureRefusals = !McpActive && runDispatch.ExposureRefusals() is { Count: > 0 } refusals ? refusals : null,
+                    LiveWaitingWork = Element(FlowStops.LiveWaitingWorkJson(liveRuns, readAt)),
+                };
             }, observe);
             // Status shows what the records say, so the records first observed are the pass it needs.
             return view.Complete(journal is null ? status : status with { EventsCursor = EventsCursorLocked(judged, null, new EventPass()) });
@@ -1840,8 +1849,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// Records a goal's next status: activate a proposed goal; pause an active one; resume a paused, budget-limited or blocked one;
     /// stop one that has not ended, a goal whose run was closed among them, which is otherwise neither activated, paused nor resumed.
     /// Activation and resumption are its sponsor's, a person within the authority to spend, or an
-    /// operator's for a goal an agent sponsors; pausing and stopping are the sponsor's or that operator's. Every refusal comes before
-    /// anything is written.
+    /// operator's for a goal an agent sponsors; pausing and stopping are the sponsor's or that operator's. Follow-on refusals
+    /// accompany the recorded transition.
     /// </summary>
     private WriteOutcome GoalTransition(string goal, GoalActionRequest request, string action)
     {
@@ -1853,6 +1862,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
 
         WriteOutcome outcome;
+        Problem? retirementProblem = null;
         List<string> flying = [];
         var notices = new List<string>();
         lock (gate)
@@ -1937,6 +1947,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 var retiring = new JsonObject { ["status"] = "retired", ["note"] = $"Retired with standing agent {current.Id}, which its sponsor stopped: no occurrence of it is carried again." };
                 using JsonDocument retired = JsonDocument.Parse(retiring.ToJsonString());
                 WriteOutcome retirement = WriteLocked(new RecordDraft("work-status", request.By, retired.RootElement, order.Reference), session.Load());
+                retirementProblem = retirement.Problem;
                 notices.Add(retirement.Ok ? $"Work order {EstateModel.BodyString(order, "key") ?? order.Id} is retired (work-status {retirement.Written!.Id})." : $"Work order {EstateModel.BodyString(order, "key") ?? order.Id} was not retired: {retirement.Problem!.Message}");
             }
 
@@ -1944,10 +1955,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             flying = [.. AgentRuns.All(model).Where(r => r.InFlight && r.Goal is not null && goals.Contains(r.Goal)).Select(r => r.Id)];
         }
 
+        var stopsWithFindings = new List<RunStopResponse>();
         foreach (string run in flying)
         {
             RunStopResponse stop = RunStop(run, new RunStopRequest(request.By, action == "stop" ? "its goal was stopped" : "its goal was paused with its runs stopped"));
             notices.Add(stop.Message);
+            if (stop.Problem is { Findings.Count: > 0 }) stopsWithFindings.Add(stop);
         }
 
         if (flying.Count == 0)
@@ -1955,7 +1968,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             notices.Add("No run of the goal was in flight.");
         }
 
-        return outcome with { Notices = [.. outcome.Notices ?? [], .. notices] };
+        return outcome with
+        {
+            Notices = [.. outcome.Notices ?? [], .. notices],
+            RunStops = stopsWithFindings.Count > 0 ? stopsWithFindings : null,
+            RetirementProblem = retirementProblem,
+        };
     }
 
     /// <summary>
@@ -2309,28 +2327,40 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             try
             {
                 TriggeredCheckpoint? upgradeCheckpoint = null;
+                FindingList validationFindings = new();
+                Problem? storageProblem = null;
+                (UpgradeResponse?, Problem?) RefuseUpgrade(Problem? problem)
+                {
+                    Problem? refusal = IncludeFindings(IncludeFindings(problem, storageProblem), upgradeCheckpoint?.Problem);
+                    return (null, refusal is null ? null : WithValidationFindings(refusal, validationFindings));
+                }
+
                 if (global::Vericairn.Records.History.SignedHistory.Adopted(model))
                 {
                     (PreparedCheckpoint? checkpoint, Problem? checkpointProblem) = context.Staged.Keys.Any(k => k.StartsWith(EstateLayout.RecordsDirectory + "/", StringComparison.Ordinal))
                         ? (null, new Problem("refused", "The migrations rewrite record files, so no history checkpoint was written with the upgrade; the next checkpoint witnesses them.", []))
                         : CheckpointLocked(LoadWith(proposed), "upgrade", request.By);
-                    string? skipped = CheckpointSkip(checkpointProblem);
                     upgradePrepared = checkpoint;
-                    if (checkpoint is not null && JudgeProposedLocked([.. proposed, checkpoint.Record], permitCheckedChangeInventory: true) is Problem refusedCheckpoint)
+                    if (checkpoint is null)
                     {
-                        skipped = "The history checkpoint was refused, so the upgrade was written without it: " + Describe(refusedCheckpoint);
-                        checkpoint = null;
+                        if (checkpointProblem is not null)
+                            upgradeCheckpoint = SkippedCheckpoint("upgrade", checkpointProblem.Message, checkpointProblem);
                     }
-
-                    if (checkpoint is not null) proposed = [.. proposed, checkpoint.Record];
-                    upgradeCheckpoint = checkpoint is null ? skipped is null ? null : new TriggeredCheckpoint("upgrade", null, skipped) : new TriggeredCheckpoint("upgrade", null, null);
+                    else if (JudgeProposedLocked([.. proposed, checkpoint.Record], permitCheckedChangeInventory: true) is Problem refusedCheckpoint)
+                    {
+                        upgradeCheckpoint = SkippedCheckpoint("upgrade",
+                            "The history checkpoint was refused, so the upgrade was written without it: " + refusedCheckpoint.Message, refusedCheckpoint);
+                    }
+                    else
+                    {
+                        proposed = [.. proposed, checkpoint.Record];
+                        upgradeCheckpoint = new TriggeredCheckpoint("upgrade", null, null);
+                    }
                 }
 
-                if (JudgeProposedLocked(proposed, permitCheckedChangeInventory: true) is Problem rejected) return (null, rejected);
-                if (movingToListRelease && CheckFutureUpgradePin(model, plan, proposed) is Problem invalidPin) return (null, invalidPin);
-                DocumentChangePlan generated = PrepareDocuments(model, proposed);
-                if (generated.Status != DocumentGenerationStatus.Success)
-                    return (null, new Problem("generated-refused", "Not written: " + string.Join(" ", generated.Problems), []));
+                if (JudgeProposedLocked(proposed, out validationFindings, permitCheckedChangeInventory: true) is Problem rejected) return RefuseUpgrade(rejected);
+                if (movingToListRelease && CheckFutureUpgradePin(model, plan, proposed) is Problem invalidPin) return RefuseUpgrade(invalidPin);
+                if (PrepareWriteDocuments(model, proposed, out _) is Problem documentRefusal) return RefuseUpgrade(documentRefusal);
 
                 var previousContents = new Dictionary<string, byte[]?>(StringComparer.Ordinal);
                 var createdDirectories = new HashSet<string>(StringComparer.Ordinal);
@@ -2354,21 +2384,24 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {
                     RestoreFiles(session.Root, previousContents, createdDirectories);
-                    return (null, new Problem("refused", $"The upgrade could not write its files and was undone: {exception.Message}", []));
+                    return RefuseUpgrade(new Problem("refused", $"The upgrade could not write its files and was undone: {exception.Message}", []));
                 }
 
                 UpgradeStage?.Invoke("staged");
                 IReadOnlyList<RepositoryObservation> exposureBaselines = RepositoryHeadsAtExposureAdoption(model, plan);
                 // The migration record comes before the manifest: a run that stops between them leaves a record that says what to finish,
                 // never a moved manifest with nothing recording the move.
-                (IReadOnlyList<RecordWritten> written, Problem? storageProblem) = StoreTogetherLocked(proposed, "Pin a published Vericairn release and record its migration.", null, null,
+                IReadOnlyList<RecordWritten> written;
+                (written, storageProblem) = StoreTogetherLocked(proposed, "Pin a published Vericairn release and record its migration.", null, null,
                     regenerated.IsEmpty ? null : [.. regenerated.Select(m => m.Change)], permitCheckedChangeInventory: true);
                 RecordWritten? stored = written.FirstOrDefault(r => r.Id == migration.Envelope.Id);
                 if (upgradeCheckpoint is { Skipped: null } && proposed[^1].Envelope.Type == "history-checkpoint")
                 {
                     RecordWritten? checkpointWritten = written.FirstOrDefault(r => r.Id == proposed[^1].Envelope.Id);
                     keepCheckpointObjects = checkpointWritten is not null;
-                    upgradeCheckpoint = upgradeCheckpoint with { Written = checkpointWritten, Skipped = checkpointWritten is null ? "The history checkpoint was not stored: " + Describe(storageProblem) : null };
+                    upgradeCheckpoint = checkpointWritten is null
+                        ? SkippedCheckpoint("upgrade", "The history checkpoint was not stored: " + (storageProblem?.Message ?? "no reason was given."), storageProblem)
+                        : upgradeCheckpoint with { Written = checkpointWritten };
                 }
 
                 var outcome = new WriteOutcome(stored, storageProblem);
@@ -2376,8 +2409,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 {
                     RestoreFiles(session.Root, previousContents, createdDirectories);
                     if (written.Count > 0)
-                        return (null, new Problem("reconcile-required", $"Verified dependency observation {written[0].Id} was stored, but its migration was not. Inspect the interrupted batch with estate reconcile before retrying the upgrade; the manifest has not moved.", []));
-                    return (null, outcome.Problem);
+                        return RefuseUpgrade(new Problem("reconcile-required", $"Verified dependency observation {written[0].Id} was stored, but its migration was not. Inspect the interrupted batch with estate reconcile before retrying the upgrade; the manifest has not moved.", []));
+                    return RefuseUpgrade(outcome.Problem);
                 }
 
                 // The migration names the restore point, so it is kept from here, whatever stops the run before the manifest moves.
@@ -2386,7 +2419,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     RepositoryBaselines.Remember(session.Manifest.Estate, baseline);
                 if (instructionRequestNeeded && !written.Any(record => proposed.Any(proposal => proposal.Envelope.Id == record.Id
                     && proposal.Envelope.Type == "operator-request")))
-                    return (null, new Problem("reconcile-required", "The migration was recorded but its instruction-file review request was not. Reconcile the interrupted batch and retry the upgrade.", []));
+                    return RefuseUpgrade(new Problem("reconcile-required", "The migration was recorded but its instruction-file review request was not. Reconcile the interrupted batch and retry the upgrade.", []));
                 UpgradeStage?.Invoke("recorded");
                 try
                 {
@@ -2394,11 +2427,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {
-                    return (null, new Problem("refused", $"Migration {outcome.Written.Id} is recorded, and the manifest could not be replaced: {exception.Message} Rerun the upgrade to finish it; the estate check reports upgrade.incomplete until then.", []));
+                    return RefuseUpgrade(new Problem("refused", $"Migration {outcome.Written.Id} is recorded, and the manifest could not be replaced: {exception.Message} Rerun the upgrade to finish it; the estate check reports upgrade.incomplete until then.", []));
                 }
 
-                if (RecordConversionRequests(request, plan.ToPin, migration.Envelope) is Problem conversionRefusal) return (null, conversionRefusal);
-                return (response with { Applied = true, Migration = outcome.Written, Checkpoint = upgradeCheckpoint, Return = ReturnOf(readability, plan, restore) }, outcome.Problem);
+                if (RecordConversionRequests(request, plan.ToPin, migration.Envelope) is Problem conversionRefusal) return RefuseUpgrade(conversionRefusal);
+                return (response with { Applied = true, Migration = outcome.Written, Checkpoint = upgradeCheckpoint, Return = ReturnOf(readability, plan, restore) },
+                    storageProblem is null ? null : WithValidationFindings(storageProblem, validationFindings));
             }
             finally
             {
@@ -3034,8 +3068,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return WriteOutcome.Fail(denied);
         }
 
-        // From 0.9.4 (FIX-159): nothing is signed or prepared for a device to sign while the estate leaves records unread.
-        if (ActingRefusal.BeforeSigning(current, "signing the " + draft.Type + " record") is Problem unread)
+        // Check blocking unread records before a device signs or receives a signing plan.
+        if (ActingRefusal.BeforeSigning(current, draft) is Problem unread)
         {
             return WriteOutcome.Fail(unread);
         }
@@ -3063,8 +3097,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return WriteOutcome.Fail(denied);
         }
 
-        // From 0.9.4 (FIX-159): before any presence prompt or signature, while the estate leaves records unread.
-        if (ActingRefusal.BeforeSigning(current, "signing the " + draft.Type + " record") is Problem unread)
+        // Check blocking unread records before a presence prompt or a signature.
+        if (ActingRefusal.BeforeSigning(current, draft) is Problem unread)
         {
             return WriteOutcome.Fail(unread);
         }
@@ -3195,14 +3229,13 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             && PerRunReconciliationSignerProblem(session.Load(), record.Envelope, record.Envelope.Signatures.Select(signature => signature.Device)) is Problem listed)
             return WriteOutcome.Fail(listed);
 
-        if (JudgeProposedLocked([record]) is Problem rejected)
+        if (JudgeProposedLocked([record], out FindingList validationFindings) is Problem rejected)
         {
             return WriteOutcome.Fail(rejected);
         }
 
-        DocumentChangePlan generated = PrepareDocuments(current, [record]);
-        if (generated.Status != DocumentGenerationStatus.Success)
-            return WriteOutcome.Fail(new Problem("generated-refused", "Not written: " + string.Join(" ", generated.Problems), []));
+        if (PrepareWriteDocuments(current, [record], out DocumentChangePlan generated) is Problem documentRefusal)
+            return WriteOutcome.Fail(WithValidationFindings(documentRefusal, validationFindings));
         BatchJournal? outputJournal = null;
         bool stored = false;
 
@@ -3225,14 +3258,15 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             if (stored)
                 return new WriteOutcome(new RecordWritten(record.RelativePath, record.Envelope.Id, record.Envelope.ComputedHash),
-                    new Problem("reconcile-required", $"Record {record.Envelope.Id} was stored. Companion publication stopped; its batch journal retains the pending outputs. Reopen the estate or run docs regenerate to recover before retrying the change.", []));
+                    WithValidationFindings(new("reconcile-required", $"Record {record.Envelope.Id} was stored. Companion publication stopped; its batch journal retains the pending outputs. Reopen the estate or run docs regenerate to recover before retrying the change.", []), validationFindings));
             outputJournal?.Close();
-            if (exception is ExposureWriteReceipts.WriteFailure receipt) return Refuse(receipt.Message);
-            if (exception is CutWriteRefusal cutRefusal) return Refuse(cutRefusal.Message);
-            return Refuse(outputJournal is null ? exception.Message : "The prepared record and companion batch could not be stored; no record was written.");
+            if (exception is ExposureWriteReceipts.WriteFailure or CutWriteRefusal) return Refused("refused", exception.Message);
+            return Refused("refused", outputJournal is null ? exception.Message : "The prepared record and companion batch could not be stored; no record was written.");
         }
 
         return WriteOutcome.Success(new RecordWritten(record.RelativePath, record.Envelope.Id, record.Envelope.ComputedHash));
+
+        WriteOutcome Refused(string code, string message) => WriteOutcome.Fail(WithValidationFindings(new(code, message, []), validationFindings));
     }
 
     /// <summary>Signs a record for its author, in the estate's format, without storing it; or says why it cannot be. Caller holds the gate.</summary>
@@ -3244,11 +3278,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         if (!batchReconciliation && IsBatchLivenessObservation(draft.Type, draft.Body))
             return Refused("Use run reconcile to observe process liveness and prepare a batch reconciliation.");
-        // From 0.9.4 (FIX-159): every signature made on this machine, and every record prepared unsigned, passes here; none is made while
-        // the estate leaves records unread.
-        if (ActingRefusal.BeforeSigning(current, "signing the " + draft.Type + " record") is Problem unread)
+        // Every record authorized on this machine passes the same unread-record check.
+        if (ActingRefusal.BeforeSigning(current, draft) is Problem unread)
         {
-            return Refused(unread.Message);
+            return (null, unread);
         }
 
         if (RefuseCheckedChangeRevision(current, draft, permitCheckedChangeInventory) is Problem conversion) return (null, conversion);
@@ -3441,13 +3474,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
     private static Problem? CheckRecordBody(EstateModel model, AuthoredRecord record, bool scanContent)
     {
-        var errors = new FindingList();
         FindingList findings = EstateLoader.CheckRecordBody(model, record.Envelope,
             scanContent ? record.RelativePath : null, scanContent ? record.Bytes : null);
-        foreach (Finding finding in findings.Where(f => f.Severity == Severity.Error))
-        {
-            errors.Add(finding);
-        }
 
         // These two rules warn on stored records and reject a new one. Both depend only on the proposed record.
         RecordEnvelope proposed = record.Envelope;
@@ -3457,9 +3485,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             "result" => ResultType.OutputSchemeFinding(proposed, record.RelativePath),
             _ => null,
         };
-        if (authoredWarning is not null) errors.Add(authoredWarning with { Severity = Severity.Error });
-        return errors.HasErrors
-            ? new Problem("rejected", $"Not written: the estate would be invalid with this record ({errors.Errors} {(errors.Errors == 1 ? "error" : "errors")}).", ToFindings(errors, "rejected").Findings)
+        if (authoredWarning is not null) findings.Add(authoredWarning with { Severity = Severity.Error });
+        return findings.HasErrors
+            ? new Problem("rejected", $"Not written: the estate would be invalid with this record ({findings.Errors} {(findings.Errors == 1 ? "error" : "errors")}).", ToFindings(findings, "rejected").Findings)
             : null;
     }
 
@@ -3530,35 +3558,45 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return ([], listed);
         }
 
-        if (JudgeProposedLocked(records, permitCheckedChangeForks, permitCheckedChangeInventory) is Problem rejected)
+        if (JudgeProposedLocked(records, out FindingList validationFindings, permitCheckedChangeForks, permitCheckedChangeInventory) is Problem rejected)
         {
             return ([], rejected);
         }
 
-        DocumentChangePlan generated = PrepareDocuments(current, records);
-        if (generated.Status != DocumentGenerationStatus.Success)
-            return ([], new Problem("generated-refused", "Not written: " + string.Join(" ", generated.Problems), []));
+        if (PrepareWriteDocuments(current, records, out DocumentChangePlan generated) is Problem documentRefusal)
+            return ([], WithValidationFindings(documentRefusal, validationFindings));
 
         if (additionalOutputs is not null)
         {
             if (generated.Changes.Concat(additionalOutputs).Select(o => o.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != generated.Changes.Length + additionalOutputs.Count)
-                return ([], new Problem("refused", "Prepared document outputs overlap.", []));
+                return ([], StorageProblem("refused", "Prepared document outputs overlap."));
             generated = generated with { Changes = [.. generated.Changes, .. additionalOutputs] };
         }
 
         // Recheck displayed evidence after signing, validation and generation, before even a batch journal is stored.
-        if (precondition?.Invoke(session.Load()) is Problem changed) return ([], changed);
-
-        if (records.Any(record => renderedCuts.TryGetValue(record.Envelope, out _)))
+        string recheck = "rechecking the write precondition";
+        string location = EstateLayout.RecordsDirectory;
+        try
         {
-            EstateModel renderingModel = current;
-            foreach (AuthoredRecord record in records)
+            if (precondition?.Invoke(session.Load()) is Problem changed) return ([], WithValidationFindings(changed, validationFindings));
+
+            recheck = "rechecking the signed cut";
+            if (records.Any(record => renderedCuts.TryGetValue(record.Envelope, out _)))
             {
-                if (renderedCuts.TryGetValue(record.Envelope, out RenderedCut? rendered)
-                    && CurrentCutProblem(renderingModel, CutRendering.DraftOf(record.Envelope), rendered) is { } stale)
-                    return ([], stale);
-                renderingModel = ProjectRevision(renderingModel, record.Envelope);
+                EstateModel renderingModel = current;
+                foreach (AuthoredRecord record in records)
+                {
+                    location = record.RelativePath;
+                    if (renderedCuts.TryGetValue(record.Envelope, out RenderedCut? rendered)
+                        && CurrentCutProblem(renderingModel, CutRendering.DraftOf(record.Envelope), rendered) is { } stale)
+                        return ([], WithValidationFindings(stale, validationFindings));
+                    renderingModel = ProjectRevision(renderingModel, record.Envelope);
+                }
             }
+        }
+        catch (Exception exception) when (IsValidationInterruption(exception))
+        {
+            return ([], WithValidationFindings(InterruptedValidation(exception, recheck, location), validationFindings));
         }
 
         BatchJournal journal;
@@ -3569,7 +3607,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            return ([], new Problem("refused", $"Not written: the journal of the batch could not be written on this machine ({FailureKind(exception)}).", []));
+            return ([], StorageProblem("refused", $"Not written: the journal of the batch could not be written on this machine ({FailureKind(exception)})."));
         }
 
         var written = new List<RecordWritten>();
@@ -3591,15 +3629,27 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 }
 
                 if (exception is ExposureWriteReceipts.WriteFailure or CutWriteRefusal)
-                    return (written, new Problem("refused", exception.Message, []));
+                    return (written, StorageProblem("refused", exception.Message));
 
                 // Described by its kind and type, never by its message, which may name a path on this machine and reaches skip reasons.
-                return (written, new Problem("refused", $"Not written: {record.Envelope.Type} record {record.Envelope.Id} could not be stored ({FailureKind(exception)}).", []));
+                return (written, StorageProblem("refused", $"Not written: {record.Envelope.Type} record {record.Envelope.Id} could not be stored ({FailureKind(exception)})."));
             }
 
             written.Add(new RecordWritten(record.RelativePath, record.Envelope.Id, record.Envelope.ComputedHash));
             if (written.Count < records.Count && record.Envelope.Type == "operation"
-                && EstateModel.BodyString(record.Envelope, "action") == "agent-run") current = session.Load();
+                && EstateModel.BodyString(record.Envelope, "action") == "agent-run")
+            {
+                try { current = session.Load(); }
+                catch (Exception exception) when (IsValidationInterruption(exception))
+                {
+                    Problem interrupted = InterruptedValidation(exception, "reading the stored run before its companion records", record.RelativePath);
+                    return (written, WithValidationFindings(interrupted with
+                    {
+                        Code = "reconcile-required",
+                        Message = "The run intent was stored, but the estate could not be read for its remaining records. Inspect the batch journal before retrying.",
+                    }, validationFindings));
+                }
+            }
         }
 
         try
@@ -3608,10 +3658,28 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            return (written, new Problem("reconcile-required", "The records were stored, but companion publication stopped. Their batch journal retains the pending outputs for recovery; do not repeat the record writes.", []));
+            return (written, StorageProblem("reconcile-required", "The records were stored, but companion publication stopped. Their batch journal retains the pending outputs for recovery; do not repeat the record writes."));
         }
         journal.Close();
         return (written, null);
+
+        Problem StorageProblem(string code, string message) => WithValidationFindings(new(code, message, []), validationFindings);
+    }
+
+    private Problem? PrepareWriteDocuments(EstateModel current, IReadOnlyList<AuthoredRecord> records, out DocumentChangePlan generated)
+    {
+        try
+        {
+            generated = PrepareDocuments(current, records);
+            return generated.Status == DocumentGenerationStatus.Success
+                ? null
+                : new("generated-refused", "Not written: " + string.Join(" ", generated.Problems), []);
+        }
+        catch (Exception exception) when (IsValidationInterruption(exception))
+        {
+            generated = new(DocumentGenerationStatus.Error, [], [], []);
+            return InterruptedValidation(exception, "preparing generated companions", EstateLayout.RecordsDirectory);
+        }
     }
 
     /// <summary>A storage failure by its kind and exception type, without its message, which may name a path on this machine.</summary>
@@ -3686,10 +3754,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             if (journal.HasOutputs)
             {
                 if (GeneratedOutputStore.Recover(session, journal, model)) continue;
-                string storedOutputs = string.Join(", ", journal.Records.Where(r => model.ById.ContainsKey(r.Id)).Select(r => r.Type + " " + r.Id));
-                findings.Error("batch.outputs-incomplete", "batch-journal:" + journal.Id,
-                    "A generated batch remains incomplete. Stored records: " + (storedOutputs.Length == 0 ? "none" : storedOutputs)
-                    + ". Its prepared outputs are retained for recovery; no record is rolled back and no unverified output is pruned.");
+                findings.Add(IncompleteOutputBatch(model, journal));
                 continue;
             }
             List<BatchJournal.Entry> stored = [.. journal.Records.Where(r => model.ById.ContainsKey(r.Id))];
@@ -3735,13 +3800,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 ? "The checkpoint anchoring the unsigned records that counted before the charter revision was not stored, so they count for nothing (history.unanchored): the root operator or a person holding administer anchors each, after reading it, in a checkpoint's anchored list (records new history-checkpoint). This task ends once no unsigned record is left unanchored."
                 : unfollowed is not null
                 ? Unfollowed(unfollowed)
-                : "Reconcile the missing records from the stored evidence; nothing stored is removed, and the task remains until the batch is complete.";
-            findings.Warning("batch.incomplete", stored[0].Path, $"A batch this machine began at {journal.StartedAt} stopped part-way: {journal.Purpose}. Stored: {Listed(stored)}. Not stored: {Listed(missing)}. {consequence}");
+                : IncompleteBatchConsequence;
+            findings.Add(IncompleteBatch(journal, stored, missing, consequence));
         }
 
         return findings;
-
-        static string Listed(List<BatchJournal.Entry> entries) => string.Join(", ", entries.Select(e => $"{e.Type} {e.Id}"));
 
         // How a closing stored without its act is settled: the act written again by its author, or, for a key, its device revoked instead.
         static string Unfollowed(global::Vericairn.Records.Estate.Closing closing)
@@ -3751,6 +3814,44 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 ? $"{again} Or revoke device {closing.Identity} instead, with vericairn devices revoke, as an operator or a person holding administer: the revocation retires the closed key with its device. This task ends once the rotation follows the closing, or the device's revocation or closing does."
                 : $"{again} This task ends once an act follows the closing.";
         }
+    }
+
+    private const string IncompleteBatchConsequence =
+        "Reconcile the missing records from the stored evidence; nothing stored is removed, and the task remains until the batch is complete.";
+
+    private static Finding IncompleteBatch(BatchJournal journal, IReadOnlyList<BatchJournal.Entry> stored, IReadOnlyList<BatchJournal.Entry> missing,
+        string consequence = IncompleteBatchConsequence)
+    {
+        string location = stored.Count == 0 ? "batch-journal:" + journal.Id : stored[0].Path;
+        return new Finding(Severity.Warning, "batch.incomplete", location,
+            $"A batch this machine began at {journal.StartedAt} stopped part-way: {journal.Purpose}. Stored: {Listed(stored)}. Not stored: {Listed(missing)}. {consequence}");
+
+        static string Listed(IReadOnlyList<BatchJournal.Entry> entries) =>
+            entries.Count == 0 ? "none" : string.Join(", ", entries.Select(entry => $"{entry.Type} {entry.Id}"));
+    }
+
+    private static Finding IncompleteOutputBatch(EstateModel model, BatchJournal journal)
+    {
+        string stored = string.Join(", ", journal.Records.Where(entry => model.ById.ContainsKey(entry.Id)).Select(entry => $"{entry.Type} {entry.Id}"));
+        return new Finding(Severity.Error, "batch.outputs-incomplete", "batch-journal:" + journal.Id,
+            "A generated batch remains incomplete. Stored records: " + (stored.Length == 0 ? "none" : stored)
+            + ". Its prepared outputs are retained for recovery; no record is rolled back and no unverified output is pruned.");
+    }
+
+    internal static Problem? AttentionWithdrawalBatchRefusal(EstateModel model, BatchJournal.ReadResult read)
+    {
+        FindingList findings = UnreadableBatches(read);
+        foreach (BatchJournal journal in read.Journals)
+        {
+            BatchJournal.Entry[] missing = journal.Records.Where(entry => !model.ById.ContainsKey(entry.Id)).ToArray();
+            if (!missing.Any(entry => entry.Type == "ask")) continue;
+            findings.Add(journal.HasOutputs ? IncompleteOutputBatch(model, journal)
+                : IncompleteBatch(journal, journal.Records.Where(entry => model.ById.ContainsKey(entry.Id)).ToArray(), missing));
+        }
+
+        return findings.Count == 0 ? null : new Problem("reconcile-required",
+            "Not written: outstanding batch journals require local reconciliation before withdrawing process attention asks.",
+            ToFindings(findings, "reconcile-required").Findings);
     }
 
     private static FindingList UnreadableBatches(BatchJournal.ReadResult read)
@@ -3764,30 +3865,50 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         return findings;
     }
 
+    internal static Problem? UnreadableBatchRefusal(BatchJournal.ReadResult read)
+    {
+        if (read.Unreadable.Count == 0) return null;
+        return new Problem("reconcile-required", "Not written: unreadable batch journals require local reconciliation before further record writes.",
+            ToFindings(UnreadableBatches(read), "reconcile-required").Findings);
+    }
+
     /// <summary>
     /// The common single and batch admission boundary. Unknown journal contents could name any records, so both paths wait. The
     /// proposed model and its content are judged under the caller's instance gate, which stays held until commit; this is not a
     /// transaction with other service instances or processes, nor a snapshot of externally edited files.
     /// </summary>
-    private Problem? JudgeProposedLocked(IReadOnlyList<AuthoredRecord> records, bool permitCheckedChangeForks = false, bool permitCheckedChangeInventory = false)
+    private Problem? JudgeProposedLocked(IReadOnlyList<AuthoredRecord> records, bool permitCheckedChangeForks = false, bool permitCheckedChangeInventory = false) =>
+        JudgeProposedLocked(records, out _, permitCheckedChangeForks, permitCheckedChangeInventory);
+
+    private Problem? JudgeProposedLocked(IReadOnlyList<AuthoredRecord> records, out FindingList findings, bool permitCheckedChangeForks = false,
+        bool permitCheckedChangeInventory = false)
     {
+        var relevant = new FindingList();
+        findings = relevant;
         // Every store judges its records here first: under device signing only the requesting device's signed record passes.
         if (DeviceSignedStoreRefusal(records) is Problem unsigned)
         {
             return unsigned;
         }
 
-        BatchJournal.ReadResult batches = BatchJournal.All(session);
-        FindingList unreadable = UnreadableBatches(batches);
-        if (unreadable.Count > 0)
-        {
-            return new Problem("reconcile-required", "Not written: unreadable batch journals require local reconciliation before further record writes.", ToFindings(unreadable, "reconcile-required").Findings);
-        }
-        if (batches.Journals.Any(j => j.HasOutputs && !GeneratedOutputStore.Recover(session, j, session.Load())))
-            return new Problem("reconcile-required", "Not written: a prior generated batch has unresolved outputs. Recover its original records and outputs before another write.", []);
-
+        Problem? interrupted = null;
         try
         {
+            BatchJournal.ReadResult batches = BatchJournal.All(session);
+            if (UnreadableBatchRefusal(batches) is { } unreadable) return unreadable;
+            foreach (BatchJournal journal in batches.Journals.Where(j => j.HasOutputs))
+            {
+                Validate("checking earlier generated batches", "batch-journal:" + journal.Id, () =>
+                {
+                    EstateModel loaded = session.Load();
+                    if (!GeneratedOutputStore.Recover(session, journal, loaded)) relevant.Add(IncompleteOutputBatch(loaded, journal));
+                });
+            }
+
+            if (relevant.Count > 0)
+                return WithValidationFindings(new Problem("reconcile-required",
+                    "Not written: a prior generated batch has unresolved outputs. Recover its original records and outputs before another write.", []), relevant);
+
             BeforeValidatingRecords?.Invoke(records);
             EstateModel? current = null;
             var recoveryRemovals = new List<RecordEnvelope>();
@@ -3826,44 +3947,115 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             }
 
             if (UnclosedActRefusal(proposed, records, () => LoadWith([])) is Problem unclosed) return unclosed;
-            FindingList relevant = Invalid(proposed, records, permitCheckedChangeForks);
-            AttemptWaits(proposed, records, relevant);
-            ConcurrentPathsStart(proposed, records, relevant);
-            foreach (AuthoredRecord record in records)
-            {
-                if (InstructionClosureProblem(proposed, record.Envelope) is not string problem) continue;
-                if (problem != InstructionReviewUpgrade.IncompleteMessage) return RefuseInstructionRequest(record, problem);
-                if (!relevant.HasErrors) relevant.Error("operator-request.instructions", record.RelativePath, problem);
-            }
+            Problem? instructionRefusal = null;
+            Problem? basisRefusal = null;
+            Validate("checking records and their content", EstateLayout.RecordsDirectory,
+                () => CollectInvalid(proposed, records, relevant, permitCheckedChangeForks));
+            AuthoredRecord[] parsed = [.. records.Where(record => proposed.ById.GetValueOrDefault(record.Envelope.Id)?.Reference == record.Envelope.Reference)];
+            Validate("checking assignment prerequisites", EstateLayout.RecordsDirectory,
+                () => AttemptWaits(proposed, parsed, relevant, Validate));
+            Validate("checking concurrent paths", EstateLayout.RecordsDirectory,
+                () => ConcurrentPathsStart(proposed, parsed, relevant, Validate));
 
-            if (!relevant.HasErrors)
+            foreach (AuthoredRecord record in parsed)
             {
-                foreach (AuthoredRecord record in records)
+                RecordEnvelope envelope = record.Envelope;
+                string? instructionProblem = null;
+                Validate("checking instruction closure", record.RelativePath,
+                    () => instructionProblem = InstructionClosureProblem(proposed, envelope));
+                if (instructionProblem is not null)
                 {
-                    if (CutBasisProblem(proposed, record.Envelope) is { } invalidCutBasis) return invalidCutBasis;
-                    if (record.Envelope.Supersedes is null && InstructionReviewUpgrade.IsRequest(record.Envelope)
-                        && InstructionReviewUpgrade.Content(record.Envelope).Contains(InstructionReviewUpgrade.EmptyText, StringComparer.Ordinal)
-                        && !InstructionInventoryMatches(proposed, record.Envelope))
-                        return RefuseInstructionRequest(record, $"{InstructionInventoryMismatch(record.Envelope)} Use the exact inventory from the registered clones, then retry the request.");
-                    if (RepositoryReviewRange.Of(record.Envelope) is { Base: null } baseline
+                    relevant.Error("operator-request.instructions", record.RelativePath, instructionProblem);
+                    if (instructionProblem != InstructionReviewUpgrade.IncompleteMessage)
+                        instructionRefusal ??= RefuseInstructionRequest(record, instructionProblem);
+                }
+                Validate("checking the cut basis", record.RelativePath, () =>
+                {
+                    if (CutBasisProblem(proposed, envelope, checkInstructions: false) is not { } cut) return;
+                    Keep(cut);
+                    basisRefusal ??= cut;
+                });
+
+                Validate("checking the initial instruction inventory", record.RelativePath, () =>
+                {
+                    if (envelope.Supersedes is not null || !InstructionReviewUpgrade.IsRequest(envelope)
+                        || envelope.Subject is not { } migration || proposed.ById.GetValueOrDefault(migration.Id)?.Reference != migration
+                        || !InstructionReviewUpgrade.Content(envelope).Contains(InstructionReviewUpgrade.EmptyText, StringComparer.Ordinal)
+                        || InstructionInventoryMatches(proposed, envelope)) return;
+
+                    Problem mismatch = RefuseInstructionRequest(record, $"{InstructionInventoryMismatch(envelope)} Use the exact inventory from the registered clones, then retry the request.");
+                    Keep(mismatch);
+                    basisRefusal ??= mismatch;
+                });
+
+                Validate("checking the repository review baseline", record.RelativePath, () =>
+                {
+                    if (RepositoryReviewRange.Of(envelope) is { Base: null, Root: string root } baseline
+                        && !envelope.Body.GetProperty("range").TryGetProperty("base", out _)
+                        && Patterns.GitObjectId.IsMatch(root) && Patterns.GitObjectId.IsMatch(baseline.Head)
+                        && envelope.Subject is { } subject && proposed.ById.GetValueOrDefault(subject.Id) is { Type: "resource" } repository
+                        && repository.Reference == subject && EstateModel.BodyString(repository, "kind") == "repository"
                         && !RepositoryBaselines.Matches(proposed.Manifest?.Estate, baseline))
                         relevant.Error("review.range-baseline", record.RelativePath,
                             "A baseline names the exact head captured at repository registration or release adoption. Supply a base to review any other range.");
-                }
+                });
             }
+
+            bool errorsBeforePolicy = relevant.HasErrors;
+            Problem? policy = JudgePolicySources(parsed, proposed, Validate);
+            if (policy is not null) Keep(policy);
+            AttachAdvisories(proposed, records, relevant);
+
+            Problem? named = instructionRefusal ?? basisRefusal ?? interrupted ?? (errorsBeforePolicy ? null : policy);
+            if (named is not null) return WithValidationFindings(named, relevant);
             return relevant.HasErrors
-                ? new Problem("rejected", $"Not written: the estate would be invalid with {(records.Count == 1 ? "this record" : "these records")} ({relevant.Errors} {(relevant.Errors == 1 ? "error" : "errors")}).", ToFindings(relevant, "rejected").Findings)
-                : JudgePolicySources(records, proposed);
+                ? WithValidationFindings(new Problem("rejected",
+                    $"Not written: the estate would be invalid with {(records.Count == 1 ? "this record" : "these records")} ({relevant.Errors} {(relevant.Errors == 1 ? "error" : "errors")}).", []), relevant)
+                : null;
         }
-        catch (EstatePathRefusedException refusal)
+        catch (Exception exception) when (IsValidationInterruption(exception))
         {
-            return new Problem("refused", "Not written: " + refusal.Message, []);
+            return WithValidationFindings(InterruptedValidation(exception, "checking the proposed estate", EstateLayout.RecordsDirectory), relevant);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or CanonicalJsonException)
+
+        void Validate(string stage, string location, Action check)
         {
-            return new Problem("refused", "Not written: the proposed estate could not be validated. Restore readable estate content before retrying.", []);
+            try
+            {
+                check();
+            }
+            catch (Exception exception) when (IsValidationInterruption(exception))
+            {
+                Problem refusal = InterruptedValidation(exception, stage, location);
+                Keep(refusal);
+                interrupted ??= refusal;
+            }
+        }
+
+        void Keep(Problem refusal)
+        {
+            foreach (FindingDto finding in refusal.Findings)
+                relevant.Add(new Finding(Enum.Parse<Severity>(finding.Severity, ignoreCase: true), finding.Code, finding.Location, finding.Message));
         }
     }
+
+    private static bool IsValidationInterruption(Exception exception) =>
+        exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or CanonicalJsonException
+            or JsonException or PolicyInputException;
+
+    private static Problem InterruptedValidation(Exception exception, string stage, string location)
+    {
+        var path = exception as EstatePathRefusedException;
+        string message = path is null
+            ? "Not written: the proposed estate could not be validated. Restore readable estate content before retrying."
+            : "Not written: " + path.Message;
+        return new Problem("refused", message, [new("error", "validation.interrupted", path?.Path ?? location,
+            $"Validation stopped while {stage}. {message}")]);
+    }
+
+    private static Problem WithValidationFindings(Problem problem, FindingList findings) => findings.Count == 0
+        ? problem
+        : problem with { Findings = [.. ToFindings(findings, problem.Code).Findings.Concat(problem.Findings).Distinct()] };
 
     private DocumentChangePlan PrepareDocuments(EstateModel current, IReadOnlyList<AuthoredRecord> records) =>
         !records.Any(r => r.Envelope.Type == "living-document") && !current.Current("living-document").Any(d => GeneratedDocumentContract.IsStrict(current, d))
@@ -3904,24 +4096,37 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         return false;
     }
 
-    private static FindingList Invalid(EstateModel model, IReadOnlyList<AuthoredRecord> records, bool permitCheckedChangeForks = false)
+    private static FindingList Invalid(EstateModel model, IReadOnlyList<AuthoredRecord> records)
     {
         var relevant = new FindingList();
+        CollectInvalid(model, records, relevant);
+        if (relevant.HasErrors) AttachAdvisories(model, records, relevant);
+        return relevant;
+    }
+
+    private static void CollectInvalid(EstateModel model, IReadOnlyList<AuthoredRecord> records, FindingList relevant, bool permitCheckedChangeForks = false)
+    {
         RecordEnvelope? conversionPredecessor = records.Count == 1
             ? CheckedChangeUpgrade.ConversionRepairPredecessor(model, records[0].Envelope) : null;
+        bool closingRequest = records.Count > 0 && records.All(record => Vericairn.Records.Estate.OperatorRequests.IsClosure(record.Envelope));
         foreach (Finding finding in model.Findings.Where(f => f.Severity == Severity.Error && !InvalidatedByRevocation(model, records, f)))
         {
+            if (closingRequest && model.ExcludedClosureFindings.Contains(finding)) continue;
             if ((permitCheckedChangeForks || conversionPredecessor is not null)
                 && CheckedChangeUpgrade.IsConversionForkFinding(model, finding, conversionPredecessor)) continue;
             relevant.Add(finding);
         }
 
-        foreach (Finding finding in records.SelectMany(r => EstateChecks.Content(r.RelativePath, r.Bytes)).Where(f => f.Severity == Severity.Error))
+        if (closingRequest)
+            foreach (Finding duplicate in EstateLoader.UnreadCloseDuplicates(model, records.Select(r => r.Envelope.Subject).OfType<RecordReference>()))
+                relevant.Add(duplicate);
+
+        foreach (Finding finding in records.SelectMany(r => EstateChecks.Content(r.RelativePath, r.Bytes)))
         {
             relevant.Add(finding);
         }
 
-        foreach (Finding finding in EstateChecks.Run(model).Where(f => f.Severity == Severity.Error && records.Any(r => f.Location.StartsWith(r.RelativePath, StringComparison.Ordinal))))
+        foreach (Finding finding in EstateChecks.Run(model).Where(f => records.Any(r => f.Location.StartsWith(r.RelativePath, StringComparison.Ordinal))))
         {
             relevant.Add(finding);
         }
@@ -4028,7 +4233,19 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
         // From 0.9.4 (CODE-73), a new assignment with a path pattern names its repository, and none is narrowed while its run is in flight.
         OverlapBoundary(model, records, relevant);
-        return relevant;
+    }
+
+    // A proposed record's advisory belongs with any refusal unless admission already reported it at a higher severity. Keep advisories
+    // from a successful validation too, since a later storage or publication step can still refuse the batch.
+    private static void AttachAdvisories(EstateModel model, IReadOnlyList<AuthoredRecord> records, FindingList relevant)
+    {
+        var reported = relevant.Select(f => (f.Code, f.Location)).ToHashSet();
+        foreach (Finding finding in model.Findings.Where(f => f.Severity != Severity.Error
+            && records.Any(r => f.Location == r.RelativePath || f.Location.StartsWith(r.RelativePath + "#", StringComparison.Ordinal))
+            && !reported.Contains((f.Code, f.Location))))
+        {
+            relevant.Add(finding);
+        }
     }
 
     /// <summary>Chooses the device that signs a record for its author on this machine, or explains why none can.</summary>

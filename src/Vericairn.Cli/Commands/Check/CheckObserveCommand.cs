@@ -12,7 +12,7 @@ internal sealed class CheckObserveCommand : Command
     {
         var operations = new VerificationOperations(context);
         var byOption = new Option<string>("--by") { Description = "Authoring principal id (ULID).", Required = true };
-        var resourceOption = new Option<string>("--resource") { Description = "Resource record id of the repository checked.", Required = true };
+        var resourceOption = new Option<string>("--resource") { Description = "Current resource record ID of the repository checked.", Required = true };
         var repositoryOption = new Option<string?>("--repository") { Description = "Where the run is (for GitHub, owner/name); the resource's recorded location when omitted." };
         var providerOption = new Option<string?>("--provider") { Description = "The provider that observes the run; the one serving the resource's recorded location when omitted." };
         var runOption = new Option<string>("--run") { Description = "Workflow run id.", Required = true };

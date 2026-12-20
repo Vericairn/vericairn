@@ -31,14 +31,14 @@ public class RunClosingTests
         Assert.False(run.Position().Complete);
 
         // The sponsor closes the run with a reason for the listing and one for the rest.
-        RunClosings.Plan plan = RunClosings.Prepare(run.Estate.Load(), run.Goal, run.Estate.OperatorId, "Nothing else remains of this release.",
+        RunClosings.Plan plan = RunClosings.Prepare(run.Estate.LoadWithVerifiedCuts(), run.Goal, run.Estate.OperatorId, "Nothing else remains of this release.",
             [("mcp-registry", "The registry listing is retired for this product.")], run.Estate.Clock);
         Assert.Empty(plan.Refusals);
         RunClosings.Unsettled named = Assert.Single(plan.Steps);
         Assert.Equal(("mcp-registry", null, "The registry listing is retired for this product."), (named.Key, named.Instance, named.Reason));
         RecordEnvelope closing = run.Add("goal-status", plan.Body(), subject: run.Goal.Reference);
         run.AssertValid();
-        EstateModel model = run.Estate.Load();
+        EstateModel model = run.Estate.LoadWithVerifiedCuts();
         Assert.Equal(("closed", closing.Id), (GoalRules.Status(model, run.Goal), GoalRules.Closing(model, run.Goal)?.Id));
 
         // The run reads closed: the listing unsettled with its reason, never done, the skipped post still off, and no stop or request due.
@@ -214,7 +214,7 @@ public class RunClosingTests
         complete.Accept(complete.Carrier);
         Assert.True(complete.Position().Complete);
         Assert.Equal($"Goal {complete.Goal.Id}'s run has no unsettled step: every step is done or off, so the run is complete and its goal is accepted, not closed.",
-            Assert.Single(RunClosings.Prepare(complete.Estate.Load(), complete.Goal, complete.Estate.OperatorId, "x", [], complete.Estate.Clock).Refusals));
+            Assert.Single(RunClosings.Prepare(complete.Estate.LoadWithVerifiedCuts(), complete.Goal, complete.Estate.OperatorId, "x", [], complete.Estate.Clock).Refusals));
     }
 
     private static void OptionalX(JsonObject extension)

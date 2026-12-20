@@ -188,14 +188,13 @@ public sealed class RunSupervisor
         {
             Run = run,
             Supervisor = Environment.ProcessId,
-            SupervisorStartedUtcTicks = RunProcesses.StartedUtcTicks(Environment.ProcessId),
             HeartbeatSeconds = options.Heartbeat.TotalSeconds,
             MinuteTicks = options.Minute.Ticks,
             ProcessId = process.Id,
-            ProcessStartedUtcTicks = RunProcesses.StartedUtcTicks(process.Id),
             LaunchedAt = RecordParser.FormatTimestamp(launchedAt),
             Heartbeat = RecordParser.FormatTimestamp(launchedAt),
         };
+        RunProcesses.ReadStarts(state, process);
         try
         {
             var supervisor = new RunSupervisor(process, launcher, directory, options, state, launchedAt, wallMinutes, tokenCap, limits, stallLimit ?? launcher.StallLimit, attention, workspace, permitted ?? [], watchSettings ?? launcher.WatchDefaults, historyRate, signalAttention, execution, environment);
@@ -371,12 +370,15 @@ public sealed class RunSupervisor
     }
 
     /// <summary>Records in the run's state on this machine that its settlement was recorded, or why it was not.</summary>
-    public void Settled(string? status, string? problem)
+    public void Settled(string? status, string? problem) => Settled(status, problem, null);
+
+    internal void Settled(string? status, string? problem, Problem? settlementProblem)
     {
         lock (gate)
         {
             state.Settled = status;
             state.Problem = problem;
+            state.SettlementProblem = settlementProblem is { Findings.Count: > 0 } ? settlementProblem : null;
             Save();
         }
     }
