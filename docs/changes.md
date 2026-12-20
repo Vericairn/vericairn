@@ -55,8 +55,8 @@ intact. Observations use the original pins.
 
 The list also validates optional `mergeQueue`, `queueChecks`, `settings` and
 `relaxations`. `queueChecks` requires `mergeQueue: required`. A relaxation needs a
-recorded decision and a reason. The runtime continues to apply its existing checks
-while support for those fields is built separately.
+recorded decision and a reason. From 0.9.7 (CODE-101), the Git provider reads the
+repository's `settings.workflows` to select its [workflow policy](#workflow-policy-097).
 
 ### Upgrading an existing declaration
 
@@ -239,6 +239,33 @@ Shallow clones are refused because they cannot establish the complete commit ran
 From 0.9.4 (FIX-154) a push to the declared target branch itself is refused before
 anything is recorded, with the code `change.target-push`, and nothing relaxes it:
 a target takes commits only through a checked merge.
+
+### Workflow policy (0.9.7)
+
+When the covered commit range changes a file under `.github/workflows/` or
+`.github/actions/`, or changes the selected allow list, the checked push and
+pre-push guard check the proposed head's committed tree before transport. A head
+with workflows needs a committed allow list. The default is
+`.github/workflows/actions.allow`. A repository entry can select another path, for
+example with `"settings": {"workflows": {"allowList": "ci/actions.allow"}}`. The
+path is relative to the repository root. To opt out, set `"workflows": "none"`
+in that entry's `settings` and add a `relaxations` entry naming the `workflows`
+setting, a reason and the operator's recorded decision.
+
+Each external action or reusable workflow uses a full commit pin listed exactly in
+the allow list. Container actions use listed SHA-256 digests. A container entry
+contains only its `docker://image@sha256:digest` reference. The check reads local
+composite actions and reusable workflows from the same tree. It requires top-level
+workflow `permissions` and refuses `write-all`, `pull_request_target` and
+`workflow_run`. A missing required allow list or unreadable policy evidence
+refuses the push. The checked send in `operator record` reports
+`change.workflow-policy`. The guard reports `guard.workflow`. Standalone
+`changes push` records a held intent for review.
+
+The Vericairn product's CI and the push check apply the same offline rules on the
+same committed tree. Pull-request CI judges the branch merged with its target.
+The push check covers only the proposed branch head. CI also
+verifies repository identities and commits with GitHub.
 
 ### Coverage (0.9.4)
 
@@ -697,8 +724,11 @@ declared target or, for an undeclared repository, the remote's default branch.
 It refuses tag and non-branch updates and non-fast-forward pushes. Deleting a
 branch other than the target is allowed. For a branch update it uses the checked
 push's recorded coverage, commit-message checks, secret scanner and disclosure
-hold. Missing inputs, failed reads and timeouts stop the push. The guard writes
-no operation record. From 0.9.7 (CODE-177), `changes push` records a held push and
+hold. It also applies the [workflow policy](#workflow-policy-097) when the
+covered range changes workflow files, action files or the selected allow list.
+A workflow refusal reports `guard.workflow`. Missing inputs, failed reads and
+timeouts stop the push. The guard writes no operation record. From 0.9.7 (CODE-177),
+`changes push` records a held push and
 sends no commits, so it no longer makes an exact, recorded checked push. In 0.9.7
 only `operator record` makes one, for the record it commits ([Push and open](#push-and-open)).
 

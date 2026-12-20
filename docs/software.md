@@ -1067,11 +1067,18 @@ Nuget.org receives exactly the package assets the operator publishes, verified a
 an acceptance record; a published prerelease also triggers it. The operator binds the two by publishing
 the exact accepted draft. Changing both assets and their checksum file would not be caught by that comparison.
 
-From 0.7.2, CI checks every workflow's external action and reusable-workflow reference against
-`.github/workflows/actions.allow`, requiring a full commit SHA. Tags, short hashes, expressions, local
-actions and container references are refused; from 0.8.2 a reusable workflow beside the others in
-`.github/workflows` is allowed, since the same check covers it. This checks the repository's declared list,
-not the organization's live Actions settings.
+CI has required full commit pins for external actions and reusable workflows since 0.7.2. From 0.9.7
+(CODE-101), the product's `workflow-policy` job applies the same offline policy as the checked push and
+pre-push guard on the same committed tree. That policy includes the product's restrictions on owners of
+repository pins. A covered push checks its proposed branch head. Pull-request CI judges the branch merged
+with its target, so the tree it checks can differ from the pushed head.
+
+The product's `.github/workflows/actions.allow` lists each external action or reusable workflow by exact
+commit. Container actions use listed `docker://image@sha256:digest` references. The policy checks local
+composite actions under `.github/actions/` and reusable workflows under `.github/workflows/` in the same
+committed tree. Every workflow declares top-level `permissions`. The check refuses `write-all`,
+`pull_request_target` and `workflow_run`. [Checked repository changes](changes.md#workflow-policy-097)
+describes repository-specific allow lists and push refusals.
 
 From 0.9.4 (CI-08), no package or listing is published without the operator's approval. `nuget.yml`'s and
 `mcp-registry.yml`'s publication jobs run in the GitHub environment `release`, which the operator creates in
@@ -1089,8 +1096,9 @@ with the release id asks again. A stolen token or a changed workflow cannot publ
 jobs, such as Homebrew and winget, run in the same environment: CI refuses a job that requests an identity
 token or reads a secret outside it.
 
-Each `actions.allow` entry also records its owner's and repository's GitHub ids (`owner=<id> repository=<id>`).
-Beside the offline pin check, CI asks GitHub for the repository under each action's name and fails when its
+Each repository entry in the product's `actions.allow` records its owner's and repository's GitHub IDs
+(`owner=<id> repository=<id>`). Container references use digest-only entries. Beside the offline pin check,
+CI asks GitHub for the repository under each action's name and fails when its
 ids differ from the recorded ones, when GitHub serves it only under another name, as after a rename or
 transfer, or when the pinned commit is not in it, so a repository deleted and re-created under the same
 name by another account is not trusted by name. CI also lints every workflow with actionlint 1.7.12 and

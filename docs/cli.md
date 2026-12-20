@@ -605,6 +605,21 @@ waiting action, and 2 invalid arguments or a client failure. `operator record` f
 action the same way before it starts the next one. See [Operator
 actions](operator-actions.md#finishing-an-action-after-its-merge-092).
 
+## Checked pushes and workflow policy (0.9.7)
+
+`operator record` makes the checked push for the exact record it commits.
+`changes push` records a held intent and renders the outgoing material it can
+verify for review. For a covered push, the sending route checks workflow policy
+before dispatch and reports a refusal as `change.workflow-policy`. The pre-push
+guard reports `guard.workflow` for a plain Git push it refuses on those rules.
+
+The check reads the proposed head's committed workflows, local actions and
+selected allow list. Configure the list under `settings.workflows` in the
+repository entry. See [Workflow policy](changes.md#workflow-policy-097) for the
+default path, exact commit pins, digest-only entries and recorded opt-outs.
+Pull-request CI judges the branch merged with its target. The push check covers
+only the proposed branch head.
+
 ## Runs of a flow (0.9.2)
 
 `vericairn templates list` includes flows, templates of kind `flow`. `goal propose --flow <id>@<version>` proposes a run of

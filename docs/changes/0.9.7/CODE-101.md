@@ -4,17 +4,24 @@
 
 ### In "28. Operator records and checked changes", after the paragraph beginning "From 0.9.4 a push covers every commit its target does not hold"
 
-> From 0.9.7, when a push changes a file under `.github/workflows/` or
-> `.github/actions/`, or changes the workflow allow list, the checked push and
-> pre-push guard check the exact proposed head before the push. External actions
-> and reusable workflows need full commit pins listed in the allow list.
-> Container actions need listed SHA-256 digests. The check also follows local
-> composite actions and reusable workflows, requires top-level workflow
-> permissions, and refuses `write-all`, `pull_request_target`, and
+> From 0.9.7, `operator record` makes the checked push for the record it
+> commits. `changes push` records a held intent and renders the outgoing
+> material it can verify. When the covered range changes a file under
+> `.github/workflows/` or `.github/actions/`, or changes the selected allow
+> list, the checked push and pre-push guard check the exact committed head
+> before transport. External actions and reusable workflows need listed full
+> commit pins. Container actions use digest-only entries. The check reads local
+> composite actions and reusable workflows from that tree, requires top-level
+> workflow permissions, and refuses `write-all`, `pull_request_target` and
 > `workflow_run`.
 >
-> A head with workflows needs `.github/workflows/actions.allow` or the
-> allow-list path set in the repository's `workflows` setting. The exception
-> `workflows: none` needs a recorded reason and decision. The checked push
+> A head with workflows needs `.github/workflows/actions.allow` or the path
+> selected by the repository's `settings.workflows.allowList`. Setting
+> `workflows: none` requires a recorded reason and decision. The checked send
 > reports a policy refusal as `change.workflow-policy`. The guard reports
 > `guard.workflow`.
+>
+> The Vericairn product's CI and the push check apply the same offline rules
+> on the same committed tree. Pull-request CI judges the
+> branch merged with its target. The push check covers only the proposed branch
+> head. See [Workflow policy](changes.md#workflow-policy-097).
