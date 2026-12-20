@@ -171,7 +171,9 @@ internal static partial class DocumentationCommits
                 int limit = Math.Max(afterLink, start - LinkReach);
                 while (start > limit && UrlCharacter(text[start - 1])) start--;
                 bool angleEnclosed = start > 0 && text[start - 1] == '<' && ClosesAutolink(text.AsSpan(match.Index + match.Length));
-                link = BareLinkPrefix(text.AsSpan(start, match.Index - start), angleEnclosed);
+                ReadOnlySpan<char> before = text.AsSpan(start, match.Index - start);
+                if (!angleEnclosed) before = before[(before.LastIndexOfAny("*~[]") + 1)..];
+                link = BareLinkPrefix(before, angleEnclosed);
             }
             found.Add(new Occurrence(file, line, match.Value.ToLowerInvariant(), link, match.Index));
         }
@@ -258,7 +260,8 @@ internal static partial class DocumentationCommits
     /// group path before GitLab's <c>/-/</c>, without <c>.git</c> and before any query or fragment. GitHub's raw-content host names the
     /// github.com repository of its owner and name. Null for a link that names no repository: one on another host (a forge's API host
     /// included, so that its links are judged), one whose path holds fewer than two segments before the id, and one whose path holds a
-    /// dot segment or a percent-encoded character.
+    /// dot segment or a percent-encoded character, or one whose owner or name uses characters outside ASCII letters, digits,
+    /// periods, underscores and hyphens.
     /// </summary>
     internal static string? LinkRepository(string link, string? originHost = null)
     {
@@ -269,18 +272,23 @@ internal static partial class DocumentationCommits
         int slash = address.IndexOf('/', StringComparison.Ordinal);
         if (slash <= 0) return null;
         string host = Host(address[..slash]);
-        string[] segments = address[(slash + 1)..].Split('/', StringSplitOptions.RemoveEmptyEntries);
+        string[] segments = address[(slash + 1)..].Split('/');
         if (host == "raw.githubusercontent.com") host = "github.com";
         if (host.Length == 0 || (!ForgeHosts.Contains(host) && host != originHost)) return null;
         // A dot segment or a percent-encoded character can make a path resolve elsewhere than it reads; such a link names no
         // repository, and its id is judged.
         if (segments.Any(s => s is "." or ".." || s.Contains('%', StringComparison.Ordinal))) return null;
-        int dash = Array.IndexOf(segments, "-");
+        // GitLab routes can name nested groups. Keep that convention for self-hosted origins as well.
+        int dash = host == "gitlab.com" || !ForgeHosts.Contains(host) ? Array.IndexOf(segments, "-") : -1;
         string[] repository = dash >= 2 ? segments[..dash] : segments.Length >= 2 ? segments[..2] : [];
-        if (repository.Length == 0) return null;
+        // With no path segment or query/fragment after the repository name, the ID is part of the name itself.
+        if (repository.Length == 0 || (end < 0 && repository.Length == segments.Length)) return null;
         if (repository[^1].EndsWith(".git", StringComparison.OrdinalIgnoreCase)) repository[^1] = repository[^1][..^4];
-        return repository[^1].Length == 0 ? null : (host + "/" + string.Join('/', repository)).ToLowerInvariant();
+        return repository.All(IsForgeName) ? (host + "/" + string.Join('/', repository)).ToLowerInvariant() : null;
     }
+
+    private static bool IsForgeName(string segment) => segment.Length > 0 && segment is not ("." or "..")
+        && segment.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
 
     /// <summary>
     /// Whether an occurrence is judged: every id but one inside a link that names, on a known forge host or the origin's own host, a
@@ -405,7 +413,7 @@ internal static partial class DocumentationCommits
         return host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;
     }
 
-    // The characters a URL holds, unreserved, reserved and percent-encoded; whitespace, quotes, angle brackets and backticks end one.
+    // The characters an angle-bracket autolink can hold. Bare runs also stop at emphasis, strikethrough and bracket markup.
     private static bool UrlCharacter(char c) => char.IsAsciiLetterOrDigit(c) || c is '-' or '.' or '_' or '~' or ':' or '/' or '?' or '#' or '[' or ']'
         or '@' or '!' or '$' or '&' or '(' or ')' or '*' or '+' or ',' or ';' or '=' or '%';
 

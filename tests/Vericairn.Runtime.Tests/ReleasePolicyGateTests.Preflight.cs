@@ -217,6 +217,41 @@ public sealed partial class ReleasePolicyGateTests
         Assert.Equal(0, f.Provider.Calls);
     }
 
+    public static TheoryData<string> UnreachableDocumentationLinkInputs =>
+        [.. DocumentationLinkCases.ReviewCases(Fixture.Commit).Select(input => input.Name)];
+
+    [Theory]
+    [MemberData(nameof(UnreachableDocumentationLinkInputs))]
+    public void SubmissionJudgesAnUnreachableCommitOutsideAValidRepositoryLink(string input)
+    {
+        using var f = new Fixture();
+        string id = string.Concat("aB", new string('d', 38));
+        string normalized = id.ToLowerInvariant();
+        var (_, text, line) = DocumentationLinkCases.ReviewCases(id).Single(example => example.Name == input);
+        const string directory = "docs/releases/1.0.0", readmePath = directory + "/README.md";
+        byte[] readme = Encoding.UTF8.GetBytes(text + $"\n\n[Foreign commit](https://github.com/other/repo/commit/{id})\n");
+        ReleaseGateSource.Prepare(f.Api, "Example/widget", Fixture.Commit, trees: path => path == directory ? [new(readmePath, readme)] : [],
+            publications: (_, commits) => new("https://github.com/Example/widget.git",
+                commits.ToDictionary(commit => commit, commit => commit == normalized ? CommitPublication.Unpublished : CommitPublication.Published,
+                    StringComparer.Ordinal)));
+        f.Api.BeforeSigningRecord = () => Assert.Fail("A refused submission must not sign.");
+
+        ReleaseResponse check = f.Api.ReleaseCheck(f.Request);
+
+        Assert.False(check.Ok, check.Message);
+        ReleaseObjection objection = Assert.Single(check.Check!.Objections);
+        Assert.Equal("release.documentation-commit", objection.Code);
+        Assert.Equal(readmePath, objection.Location);
+        Assert.StartsWith($"Line {line} names commit {normalized}, which no remote-tracking branch or tag", objection.Message, StringComparison.Ordinal);
+
+        ReleaseResponse submitted = f.Api.ReleaseSubmit(f.Request);
+
+        Assert.False(submitted.Ok);
+        Assert.Equal(check.Problem!.Findings, submitted.Problem!.Findings);
+        Assert.Equal(0, f.Provider.Calls);
+        Assert.Empty(f.Api.Session.Read().OfType("operation"));
+    }
+
     [Fact]
     public void MissingSigningDeviceAndAuthorityAreReportedWithoutPresenceOrAnIntent()
     {

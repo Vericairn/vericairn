@@ -160,7 +160,12 @@ public sealed class DocumentationCommitTests
         [
             $"https://github.com/example/other/commit/{Fabricated}", $"https://www.github.com/example/other/tree/{Fabricated}",
             $"https://raw.githubusercontent.com/example/other/{Fabricated}/README.md",
+            $"https://github.com/example/other_repo/commit/{Fabricated}",
             $"<https://github.com/example/other/tree/branch)/{Fabricated}>",
+            $"<https://github.com/example/other/tree/a~b/[draft]/{Fabricated}>",
+            $"[x](<https://github.com/example/other/blob/main/demo!/file/-/{Fabricated}>)",
+            $"See [the list\n2. continued](<https://github.com/example/other/commit built from {Fabricated}>)",
+            $"> See [the list\ncontinued](<https://github.com/example/other/commit built from {Fabricated}>)",
             $"[a fork](https://github.com/someone/widget.git/commit/{Fabricated})", $"https://gitlab.com/example/group/widget/-/commit/{Fabricated}",
         ];
         foreach (string link in ours) Assert.True(DocumentationCommits.Judged(Assert.Single(DocumentationCommits.Find("guide.md", link)), Origin), link);
@@ -273,6 +278,65 @@ public sealed class DocumentationCommitTests
             Assert.Contains(findings, f => f.GetProperty("Location").GetString() == "README.md" && f.GetProperty("Message").GetString()!.StartsWith($"Line 3 names commit {history.PreRebase}, which no remote-tracking branch or tag", StringComparison.Ordinal));
             Assert.Contains(findings, f => f.GetProperty("Location").GetString() == "marked.md" && f.GetProperty("Message").GetString()!.StartsWith($"Line 3 names commit {history.Local}, which no remote-tracking branch or tag", StringComparison.Ordinal));
             Assert.Contains(findings, f => f.GetProperty("Location").GetString() == "unmarked.md" && f.GetProperty("Message").GetString()!.Contains("could not be decoded", StringComparison.Ordinal));
+        }
+        finally { CliHarness.Delete(root); }
+    }
+
+    public static TheoryData<string, bool> ForeignLinkCases()
+    {
+        var cases = new TheoryData<string, bool>();
+        foreach (var (name, _, _) in DocumentationLinkCases.ReviewCases(new string('d', 40)))
+        {
+            cases.Add(name, false);
+            cases.Add(name, true);
+        }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(ForeignLinkCases))]
+    public void DocsCheckJudgesIdsOutsideValidForeignLinks(string name, bool older)
+    {
+        string root = CliHarness.TempDirectory("docs-check-foreign-link");
+        try
+        {
+            History history = History.Create(Path.Combine(root, "repository"));
+            Git(history.Root, "config", "remote.origin.url", "https://github.com/Vericairn/vericairn.git");
+            string version = older ? "0.7.9" : ReferenceSet.ReleaseVersion;
+            string releases = Path.Combine(history.Root, "docs", "releases"), set = Path.Combine(releases, version);
+            Directory.CreateDirectory(set);
+            File.WriteAllText(Path.Combine(set, "manifest.json"), JsonSerializer.Serialize(new
+            {
+                format = "vericairn.docs/1", version, commit = history.Pushed, documents = WithGuide,
+                referenceInventory = ReferenceInventoryFiles.Name,
+            }));
+            foreach (string file in ReferenceInventory.ReferencePaths.Values)
+                File.WriteAllText(Path.Combine(set, file), "# Reference\n");
+            ReferenceInventoryFiles.Generate(set, history.Pushed, [], [], []);
+
+            string commit = history.PreRebase;
+            var (_, text, line) = DocumentationLinkCases.ReviewCases(MixedCase(commit)).Single(example => example.Name == name);
+            File.WriteAllText(Path.Combine(set, "README.md"), $"# Vericairn {version}\n\n{text}\n\n" +
+                $"[Other\nrepository](https://github.com/other/repo/commit/{commit})\n");
+            File.WriteAllText(Path.Combine(set, "guide.md"), $"# Control\n\nThis guide names `{commit}`.\n");
+            File.WriteAllText(Path.Combine(releases, "frozen-sha256.json"), Index.Replace("0.0.9", version, StringComparison.Ordinal));
+            Dictionary<string, byte[]> before = Snapshot(releases);
+
+            CliHarness.Outcome outcome = CliHarness.Run("--json", "docs", "check", set);
+
+            Assert.True(outcome.Code == (older ? 0 : 1), outcome.Out + outcome.Err);
+            JsonElement[] findings = [.. outcome.Json.GetProperty("findings").EnumerateArray()];
+            JsonElement control = Assert.Single(findings, f => f.GetProperty("Location").GetString() == "guide.md");
+            Assert.StartsWith($"Line 3 names commit {commit}, which no remote-tracking branch or tag", control.GetProperty("Message").GetString(), StringComparison.Ordinal);
+            JsonElement readme = Assert.Single(findings, f => f.GetProperty("Location").GetString() == "README.md");
+            Assert.StartsWith($"Line {line + 2} names commit {commit}, which no remote-tracking branch or tag", readme.GetProperty("Message").GetString(), StringComparison.Ordinal);
+            Assert.Equal(2, findings.Length);
+            Assert.All(findings, f =>
+            {
+                Assert.Equal("docs.commit", f.GetProperty("Code").GetString());
+                Assert.Equal(older ? "warning" : "error", f.GetProperty("severity").GetString());
+            });
+            AssertSame(before, Snapshot(releases));
         }
         finally { CliHarness.Delete(root); }
     }

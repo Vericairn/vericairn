@@ -785,6 +785,72 @@ public class DocsSetPreparationTests
         }
     }
 
+    public static TheoryData<string, bool, bool> ForeignLinkCases()
+    {
+        var cases = new TheoryData<string, bool, bool>();
+        foreach (var (name, _, _) in DocumentationLinkCases.ReviewCases(new string('d', 40)))
+        {
+            cases.Add(name, true, false);
+            cases.Add(name, false, false);
+            cases.Add(name, true, true);
+            cases.Add(name, false, true);
+        }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(ForeignLinkCases))]
+    public void FrozenPrepareAndCompareJudgeIdsOutsideValidForeignLinks(string name, bool prepare, bool older)
+    {
+        string root = CliHarness.TempDirectory("docs-frozen-foreign-link");
+        ISourceAdapter? previous = Commands.SourceAdapter;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, ".git"));
+            (string set, string declaration) = GenerateSet(root);
+            string version = ReferenceSet.ReleaseVersion;
+            if (older)
+            {
+                version = "0.7.9";
+                string earlierSet = Path.Combine(Path.GetDirectoryName(set)!, version);
+                Directory.Move(set, earlierSet);
+                set = earlierSet;
+                string[] documents = ["README.md", "guides/guide.md"];
+                File.WriteAllText(Path.Combine(set, "manifest.json"), JsonSerializer.Serialize(new
+                {
+                    format = "vericairn.docs/1", version, commit = new string('c', 40), documents,
+                }));
+            }
+
+            string commit = new('d', 40);
+            Commands.SourceAdapter = new ReleaseGateSource(commit, publications: (_, ids) => new CommitPublications(
+                "https://github.com/Vericairn/vericairn.git", ids.ToDictionary(id => id,
+                    id => id == commit ? CommitPublication.Unpublished : CommitPublication.Published, StringComparer.Ordinal)));
+            var (_, text, line) = DocumentationLinkCases.ReviewCases(MixedCase(commit)).Single(example => example.Name == name);
+            File.WriteAllText(Path.Combine(set, "README.md"), $"# Vericairn {version}\n\n{text}\n\n" +
+                $"[Other\nrepository](https://github.com/other/repo/commit/{commit})\n");
+            WriteGuide(set, $"# Control\n\nThis guide names `{commit}`.\n");
+            WriteFrozenIndex(set);
+            Dictionary<string, byte[]> before = Snapshot(root);
+
+            (int code, string output) = PrepareOrCompare(set, declaration, prepare);
+
+            string severity = older ? "WARNING" : "ERROR";
+            string[] commitFindings = output.Split('\n').Where(row => row.Contains(" docs.commit ", StringComparison.Ordinal)).ToArray();
+            Assert.Contains(commitFindings, finding => finding.StartsWith($"{severity} docs.commit guides/guide.md: Line 3 names commit {commit}", StringComparison.Ordinal));
+            Assert.Contains(commitFindings, finding => finding.StartsWith($"{severity} docs.commit README.md: Line {line + 2} names commit {commit}", StringComparison.Ordinal));
+            Assert.Equal(2, commitFindings.Length);
+            Assert.Equal(prepare && older ? 0 : 1, code);
+            if (!prepare && older) Assert.Contains("ERROR docs.version manifest.json:", output, StringComparison.Ordinal);
+            AssertSame(before, Snapshot(root));
+        }
+        finally
+        {
+            Commands.SourceAdapter = previous;
+            CliHarness.Delete(root);
+        }
+    }
+
     [Theory]
     [InlineData(true, "UTF-16LE")]
     [InlineData(false, "UTF-16LE")]

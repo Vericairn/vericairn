@@ -3,6 +3,7 @@
 
 using System.Net;
 using System.Text.RegularExpressions;
+using Vericairn.Records.Estate;
 
 namespace Vericairn.Packs.Software;
 
@@ -15,15 +16,26 @@ internal static partial class DocumentationCommits
     // Keep source offsets. Only the destination can attribute an ID, and its closing link delimiter ends any bare URL run.
     private static IEnumerable<MarkdownLink> MarkdownLinks(string text)
     {
+        if (!text.Contains("](", StringComparison.Ordinal)) yield break;
+        bool[] barriers = MarkdownCode.InlineBlockBarriers(text, out bool[] literal);
         var brackets = new Stack<bool>();
+        int blockEnd = 0;
         for (int i = 0; i < text.Length; i++)
         {
-            if (EscapesPunctuation(text, i)) i++;
-            else if (text[i] == '`') i = CodeSpanEnd(text, i);
+            if (i == blockEnd)
+            {
+                brackets.Clear();
+                int barrier = Array.IndexOf(barriers, true, i);
+                blockEnd = barrier < 0 ? text.Length : barrier + 1;
+            }
+
+            if (literal[i]) continue;
+            if (EscapesPunctuation(text.AsSpan(0, blockEnd), i)) i++;
+            else if (text[i] == '`') i = CodeSpanEnd(text, i, blockEnd);
             else if (text[i] == '[') brackets.Push(i > 0 && text[i - 1] == '!');
             else if (text[i] == ']' && brackets.TryPop(out bool image))
             {
-                if (i + 1 < text.Length && text[i + 1] == '(' && ReadInlineLink(text, i + 2) is MarkdownLink link)
+                if (i + 1 < blockEnd && text[i + 1] == '(' && ReadInlineLink(text.AsSpan(0, blockEnd), i + 2) is MarkdownLink link)
                 {
                     yield return link;
                     i = link.End - 1;
@@ -33,25 +45,25 @@ internal static partial class DocumentationCommits
         }
     }
 
-    private static int CodeSpanEnd(string text, int start)
+    private static int CodeSpanEnd(string text, int start, int blockEnd)
     {
-        int openEnd = BacktickRunEnd(text, start);
-        for (int close = text.IndexOf('`', openEnd); close >= 0;)
+        int openEnd = BacktickRunEnd(text.AsSpan(0, blockEnd), start);
+        for (int close = text.IndexOf('`', openEnd, blockEnd - openEnd); close >= 0;)
         {
-            int end = BacktickRunEnd(text, close);
+            int end = BacktickRunEnd(text.AsSpan(0, blockEnd), close);
             if (end - close == openEnd - start) return end - 1;
-            close = text.IndexOf('`', end);
+            close = text.IndexOf('`', end, blockEnd - end);
         }
         return openEnd - 1;
     }
 
-    private static int BacktickRunEnd(string text, int start)
+    private static int BacktickRunEnd(ReadOnlySpan<char> text, int start)
     {
         while (start < text.Length && text[start] == '`') start++;
         return start;
     }
 
-    private static MarkdownLink? ReadInlineLink(string text, int index)
+    private static MarkdownLink? ReadInlineLink(ReadOnlySpan<char> text, int index)
     {
         int start = SkipLinkSpace(text, index);
         if (start == text.Length) return null;
@@ -70,7 +82,7 @@ internal static partial class DocumentationCommits
         return close < text.Length && text[close] == ')' ? new(angled ? start + 1 : start, end, close + 1) : null;
     }
 
-    private static int DestinationEnd(string text, int start)
+    private static int DestinationEnd(ReadOnlySpan<char> text, int start)
     {
         if (text[start] == '<')
         {
@@ -95,7 +107,7 @@ internal static partial class DocumentationCommits
         return -1;
     }
 
-    private static int TitleEnd(string text, int start)
+    private static int TitleEnd(ReadOnlySpan<char> text, int start)
     {
         char opening = text[start];
         if (opening is not ('\'' or '"' or '(')) return -1;
@@ -118,7 +130,7 @@ internal static partial class DocumentationCommits
         return -1;
     }
 
-    private static int SkipLinkSpace(string text, int index)
+    private static int SkipLinkSpace(ReadOnlySpan<char> text, int index)
     {
         while (index < text.Length && text[index] is ' ' or '\t') index++;
         if (index < text.Length && text[index] is '\r' or '\n')
@@ -129,7 +141,7 @@ internal static partial class DocumentationCommits
         return index;
     }
 
-    private static bool EscapesPunctuation(string text, int index) => text[index] == '\\' && index + 1 < text.Length
+    private static bool EscapesPunctuation(ReadOnlySpan<char> text, int index) => text[index] == '\\' && index + 1 < text.Length
         && char.IsAscii(text[index + 1]) && !char.IsAsciiLetterOrDigit(text[index + 1]) && text[index + 1] is >= '!' and <= '~';
 
     private static string? MarkdownLinkPrefix(string before)
