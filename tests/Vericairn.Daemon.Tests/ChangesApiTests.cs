@@ -97,6 +97,8 @@ public sealed class ChangesApiTests
              "changes":{"repositories":[{"key":"code","role":"code","provider":"memory-pull-requests","repository":"{{repository}}","target":"main","requiredChecks":[]}]} }
             """).Id;
         using EstateService service = EstateService.Open(estate.Root);
+        service.Providers = new();
+        SoftwareEffectReviews.Register(service.Providers);
         var scope = new RequestScope(service, new LocalNetworkLedger(estate.Root));
         using var client = new VericairnClient(new HttpClient(new PolicyAdoptionApiTests.RouteHandler(service, scope)) { BaseAddress = new Uri("http://fixture.invalid") });
         var request = new ChangesScanRequest(product, estate.OperatorId, "tools");
