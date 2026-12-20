@@ -337,12 +337,14 @@ operator's own manual step, which `ManualPublicationCommand` names and no implem
 implementation serves a provider id that is recorded on every operation, declares its settings with their
 defaults, the setting that names the destination, and the resource locations it serves. The GitHub provider
 serves `github-releases` and declares `repository` (required, the destination), `workflow` (default
-`release.yml`), `ref` (dispatch requires the exact reviewed protected tag), `checksums` (default `SHA256SUMS`),
-and the hosted proof profile and its exact HTTPS authorities. The runtime makes each HTTP request directly.
-For authenticated GitHub API requests, it reads the operator's existing GitHub CLI login and holds the token
-in memory for that request. Vericairn never stores or records it. Redirects are checked one hop at a time
-against the recorded hosts. Their evidence contains only the source authority, destination authority and
-HTTP status. The internal
+`release.yml`), `ref`, `checksums` (default `SHA256SUMS`), and the hosted proof profile and its exact HTTPS
+authorities. From 0.9.7, dispatch requires the full reviewed protected tag as `ref`, with no default. The
+runtime sends each HTTP request directly. For authenticated GitHub API requests, it reads the operator's
+existing GitHub CLI login before sending the request. API
+metadata and pagination stay on `api.github.com`. The runtime checks each HTTPS hop in a job log or
+release asset download against the recorded hosts for that kind of download. Redirect evidence contains
+only the source authority, destination authority, and HTTP status. Redirected release assets must match
+a trusted digest of their exact bytes. The internal
 `FakeReleaseProvider` in `tests/TestSupport/FakeReleaseProvider.cs` declares the shared conformance settings and simulates
 GitHub in memory for the conformance suite and the journeys. The Runtime, CLI and Workbench test projects
 compile that shared test support; the fake is absent from the runtime assembly and packages. The replaying
@@ -427,14 +429,14 @@ The release as intent, then observed effect:
    the revision that says what happened: `dispatched` with the run id, `uncertain` when no run was
    identified, or `known-failure` when the provider refused before any effect. The identity is claimed
    atomically before dispatch, while unrelated runtime operations keep answering. An existing
-   `not-started` intent has an unknown effect: a second submit is refused and `release observe` records
-   its uncertainty before observing the provider. Observe and reconcile it before any retry, including
-   after a restart or a failure to store the dispatch receipt. A dispatched or uncertain operation also
-   refuses another submit, as does observed success (a corrective release is a new version). After a
-   failure or cancellation, a retry needs `--reconciliation` stating how the earlier outcome was settled;
-   that retry is recorded as uncertain before calling the provider. An active dispatch cannot be canceled
-   or reconciled until the call returns. While a living document of the product is due at level
-   `refuse`, or is unavailable while it declares `refuse`, the submission is refused before the intent,
+   `not-started` intent without a receipt has an unknown effect. Observe and reconcile the original
+   identity after a restart or a failure to store the dispatch receipt. A dispatched or uncertain
+   operation keeps that identity fenced, as does observed success.
+   Only verified non-dispatch makes the original identity eligible for another claim.
+   For an ordinary retry, `--reconciliation` describes how the earlier outcome was settled. For a
+   checked exposure stop, use the current rendered approval and explicit `release observe --resume`.
+   An active dispatch must return before cancellation or reconciliation. While a living document of the
+   product is due at level `refuse`, or is unavailable while it declares `refuse`, the submission is refused before the intent,
    naming every such document ([record-format-v2.md](record-format-v2.md#living-documents-due)). This first gate
    derives repository `covers` triggers and compares reviewed document bytes at a commit of each
    document's own repository. Documents in the release repository use the prepared exact commit;
@@ -459,8 +461,9 @@ The release as intent, then observed effect:
    finds the operation (by provider and destination, by product and version, or by a destination one
    current operation alone matches) and observes the run and the draft through the provider that
    operation records, never another. While the run is in progress or the draft is incomplete by the
-   product's profile, no candidate is recorded and what is missing is printed. A receiptless intent is
-   first revised to uncertain, even when observation then waits for a run or draft. When the run succeeded and the
+   product's profile, no candidate is recorded and what is missing is printed.
+   The runtime judges hosted evidence before recording uncertainty for an ordinary intent without a receipt.
+   A provider route refusal leaves the original intent in place. When the run succeeded and the
    draft is complete, the runtime checks living documents again before recording success or a candidate:
    the release repository at the observed build commit, and other repositories at their own HEAD commits
    or newer reviewed commits under the same ancestry rule.
@@ -472,19 +475,21 @@ The release as intent, then observed effect:
    build), read through the provider and held to the hash the checksum file names. A draft whose set
    states none, as the sets of 0.5.2 and earlier do, gets the formats of the Vericairn that observes it,
    and the candidate's evidence and the command's answer say so, for a superseding revision to correct.
-   When the run failed, the operation becomes `known-failure`. From 0.9.4 (FIX-140), so does a run that
-   succeeded with a draft whose checksum file names a file the draft does not attach: the observation names
-   each missing file, records no candidate, and `release submit --check` names them in its `release.identity`
-   objection until a retry gives a reconciliation. While the run is in progress, or no run is identified, such
-   a draft waits and the missing files are printed. The provider reports every name its checksum file lists
-   (`ReleaseObservation.ChecksumNames`); one written before 0.9.4 reports none, and membership is then not
-   judged. `--cancel <reason>` settles an intent that
-   was never dispatched, an uncertain outcome reconciled as having had no effect, or a known failure.
+   A completed failure with the exact dispatch receipt can be recorded as `known-failure`. The dispatched
+   identity stays fenced. When provider evidence establishes a successful run and a draft that omits a
+   file its checksum manifest names, `known-failure` identifies the missing file and holds candidate
+   recording. While the run or draft evidence is incomplete, observation waits. The provider reports every
+   name its checksum file lists (`ReleaseObservation.ChecksumNames`); one written before 0.9.4 reports none, and membership is then not
+   judged. For an ordinary intent, `--cancel <reason>` records its disposition when the runtime has verified
+   non-dispatch.
 3. The operator accepts the exact candidate (`vericairn records new acceptance --by <operator id> --subject release:<id>:<hash> --body <file>`,
    whose body states `statement`, `basis` and `self`) and publishes by hand with the command the CLI printed
    (for GitHub, `gh release edit vX -R <owner/name> --draft=false --latest`). Nothing in Vericairn publishes.
 4. `vericairn release observe` again records the observed publication as the `published` revision of the
-   candidate; without the operator's acceptance the runtime rejects it with `release.unaccepted`.
+   candidate. An absent operator acceptance gives `release.unaccepted`. When publication observation
+   follows redirects in a format-3 estate, it signs
+   a separate release observation pinned to the exact publication with the sanitized hops. A signing
+   key that requires presence prompts separately for the observation.
 5. `vericairn estate upgrade --to X --by <principal>` pins the estate to the published release (for Vericairn itself; the
    bootstrap fetches `vericairn-<version>-<platform>` by the hash the published record names).
 

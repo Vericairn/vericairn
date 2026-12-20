@@ -6,11 +6,19 @@
 
 > | `release observe` of a finished build (`candidate`) | 2 when recording the successful operation revision and its candidate. An exact receipt for a failed run records only the failed outcome. An ordinary intent without a receipt that is still `not-started` records uncertainty after the provider read and before recording a checked outcome. A verified non-dispatch stop stays held with no new record. Reconciliation of a possible handoff on a stop can add an uncertainty revision after the exact run and draft are verified. | 1 where the runtime signs two or more records under a session. A single signature keeps its own check. |
 
+### In "Presence prompts, announced and counted (0.9.3)", replace the row beginning "| `release observe` of the publication (`publish`) |"
+
+> | `release observe` of the publication (`publish`) | 1 for the published revision. If observation followed redirects in a format-3 estate, 1 additional signature records the sanitized hops in a release observation pinned to that exact publication. | The publication has its own check. When the companion observation is required, its signature uses a separately announced check. |
+
 ### In the software release procedure, before submitting the build
 
 > Under PROC-25, the operator approves the exact commit and creates a GitHub tag dedicated to dispatch. Read it back with its active repository tag ruleset. The ruleset must explicitly include the full tag ref, forbid updates and deletion, and have no exclusions or bypass actors. Use a reviewed release flow revision that assigns live submission and observation to the current operator and pins the full `refs/tags/<name>` and reviewed commit. The dispatch tag can differ from the version tag the workflow uses for its draft.
 >
 > Immediately before submitting the workflow call, the runtime reads the selected tag, its protection and its commit from GitHub. Use credentials whose ruleset readback includes the bypass list. A missing or unreadable tag, unverified protection, or a commit mismatch holds dispatch and reports what to repair in both human and JSON output. The runtime uses the full tag ref for the workflow call. The operator creates and manages the tag and its protection.
+
+### In "Release procedure", replace the paragraph beginning "A release of a software product is recorded"
+
+> A release of a software product is recorded as intent before effect through a release provider. From 0.9.7, the GitHub Releases provider (`github-releases`) dispatches and observes through the GitHub REST API. The runtime reads your existing GitHub CLI login for each authenticated API request before sending that request. Cross-host HTTPS redirects are limited to job log and release asset downloads and the hosts signed for their respective routes. Observation records the source authority, destination authority, and HTTP status of each followed hop. The operator publishes by hand. `vericairn release providers` lists the settings, requirements, defaults, and destination for each provider and adapter. GitHub release dispatch requires an explicit protected `refs/tags/<name>`.
 
 ### In "Release procedure", replace the paragraph beginning "A release goes through the provider its request names"
 
@@ -135,9 +143,9 @@
 >
 > </details>
 >
-> For each authenticated API request the GitHub provider reads the operator's existing login through the GitHub CLI and holds it in memory for that request. It never stores or records the token. The provider sends HTTP requests directly with automatic redirects disabled. It checks HTTPS and the signed authority on each request, continuation, and redirect before following it. External downloads receive no GitHub authorization header. Evidence keeps each followed hop's source authority, destination authority, and HTTP status. Signed download address paths, query strings, and fragments stay out of evidence and output. Asset bytes remain subject to their signed hashes. [GitHub CLI login token lookup](https://cli.github.com/manual/gh_auth_token)
+> For each authenticated API request the GitHub provider reads the operator's existing login through the GitHub CLI before sending the request. Metadata and pagination stay on `api.github.com`. The transport checks HTTPS and the signed authority on each request and redirect. Cross-host continuation applies only to job log and release asset downloads, with the host set for each. Those external downloads receive no GitHub authorization header. Evidence keeps each followed hop's source authority, destination authority, and HTTP status. Signed download address paths, query strings, and fragments stay out of evidence and output. A redirected asset, including the checksum manifest, must match a trusted digest of its exact bytes. [GitHub CLI login token lookup](https://cli.github.com/manual/gh_auth_token)
 >
-> Refusals name the affected host for undeclared authorities, non-HTTPS requests, and redirect loops. A possible workflow handoff keeps the original identity fenced for observation. An ordinary failed run can be recorded from its exact receipt. A verified ordinary pre-handoff refusal can lead to a fresh rendered approval. Publication observation requires the accepted candidate's exact provider, destination, build, and artifacts.
+> Refusals name the affected host for undeclared or out-of-route authorities, non-HTTPS requests, and redirect loops. A possible workflow handoff keeps the original identity fenced for observation. The runtime judges hosted evidence before recording an ordinary intent's missing-receipt uncertainty. An ordinary failed run can be recorded from its exact receipt and stays fenced. A verified ordinary pre-handoff refusal can lead to a fresh rendered approval. Publication observation requires the accepted candidate's exact provider, destination, build, and artifacts. Followed redirects are recorded separately in a signed format-3 release observation pinned to the exact publication.
 
 ## docs/api-v1.md
 

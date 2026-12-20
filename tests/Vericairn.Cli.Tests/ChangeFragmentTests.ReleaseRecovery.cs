@@ -101,6 +101,48 @@ public sealed partial class ChangeFragmentTests
         Assert.Contains("Reconcile the original release", guide, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void GitHubReleaseRequestAuthenticationAndRedirectsBelongTo097()
+    {
+        string root = RepositoryRoot();
+        const string guide = "docs/operator-guide.md";
+        string previous = File.ReadAllText(Path.Combine(root, "docs", "releases", "0.9.6", "operator-guide.md"));
+        Assert.DoesNotContain("each authenticated API request", ReleaseProviderParagraph(previous), StringComparison.Ordinal);
+
+        if (ReleaseRecoveryFragment(root, guide) is { } section)
+        {
+            string held = File.ReadAllText(Path.Combine(root, guide));
+            Assert.DoesNotContain("each authenticated API request", ReleaseProviderParagraph(held), StringComparison.Ordinal);
+            string placement = Assert.Single(section.Split("\n### ").Skip(1), heading =>
+                heading.StartsWith("In \"Release procedure\", replace the paragraph beginning \"A release of a software product is recorded", StringComparison.Ordinal));
+            AssertProviderChange(Unquote(placement));
+        }
+        else
+        {
+            AssertProviderChange(ReleaseProviderParagraph(File.ReadAllText(Path.Combine(root, "docs", "releases", "0.9.7", "operator-guide.md"))));
+        }
+
+        static string ReleaseProviderParagraph(string guide) => Assert.Single(guide.ReplaceLineEndings("\n").Split("\n\n"),
+            paragraph => paragraph.StartsWith("A release of a software product is recorded", StringComparison.Ordinal));
+
+        static void AssertProviderChange(string paragraph)
+        {
+            Assert.Contains("From 0.9.7", paragraph, StringComparison.Ordinal);
+            Assert.Contains("each authenticated API request", paragraph, StringComparison.Ordinal);
+            Assert.Contains("job log and release asset downloads", paragraph, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("The runtime judges hosted evidence before recording uncertainty", "first revised to uncertain")]
+    [InlineData("Only verified non-dispatch makes the original identity eligible for another claim", "a retry needs `--reconciliation`")]
+    public void SoftwareGuideMatchesReleaseRecoveryOrderAndRetryFence(string expected, string obsolete)
+    {
+        string guide = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "software.md")).ReplaceLineEndings(" ");
+        Assert.Contains(expected, guide, StringComparison.Ordinal);
+        Assert.DoesNotContain(obsolete, guide, StringComparison.Ordinal);
+    }
+
     private static string? ReleaseRecoveryFragment(string root, string guide)
     {
         string path = Path.Combine(root, "docs", "changes", "0.9.7", "CODE-179.md");
