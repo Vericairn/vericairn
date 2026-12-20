@@ -4,7 +4,7 @@
 
 ### In "Presence prompts, announced and counted (0.9.3)", replace the row beginning "| `release observe` of a finished build (`candidate`) |"
 
-> | `release observe` of a finished build (`candidate`) | 2 when recording the successful operation revision and its candidate. An exact receipt for a failed run records only the failed outcome. An ordinary intent without a receipt that is still `not-started` records uncertainty first. A verified non-dispatch stop stays held with no new record. Reconciliation of a possible handoff on a stop can add an uncertainty revision after the exact run and draft are verified. | 1 where the runtime signs two or more records under a session. A single signature keeps its own check. |
+> | `release observe` of a finished build (`candidate`) | 2 when recording the successful operation revision and its candidate. An exact receipt for a failed run records only the failed outcome. An ordinary intent without a receipt that is still `not-started` records uncertainty after the provider read and before recording a checked outcome. A verified non-dispatch stop stays held with no new record. Reconciliation of a possible handoff on a stop can add an uncertainty revision after the exact run and draft are verified. | 1 where the runtime signs two or more records under a session. A single signature keeps its own check. |
 
 ### In the software release procedure, before submitting the build
 
@@ -49,7 +49,95 @@
 
 ### In "Other limitations and artifacts", replace the first three sentences of the paragraph beginning "The GitHub Releases provider runs"
 
-> The GitHub Releases provider uses the runtime user's `gh` login on `github.com`. It uses the run receipt returned by the dispatch command when available. Its declared first-party `proof-profile` is `vericairn-release-v1`. For `release.yml`, the provider verifies the pinned run, `package.yml`, the versioned run artifact and the `Checksums and notes` step of the successful `package / package` job. It compares those checksums to the exact draft's checksum file and GitHub's uploaded asset digests. This proof is required for a candidate even with a direct run receipt. Missing or ambiguous evidence leaves the candidate pending. An unsupported profile is named in the refusal.
+> The GitHub Releases provider uses the runtime user's `gh` login on `github.com`. It uses the exact run receipt returned by the REST workflow dispatch when available. Its declared first-party `proof-profile` is `vericairn-release-v1`. For `release.yml`, the provider verifies the pinned run, `package.yml`, the versioned run artifact and the `Checksums and notes` step of the successful `package / package` job. It compares those checksums to the exact draft's checksum file and GitHub's uploaded asset digests. This proof is required for a candidate even with a direct run receipt. Missing or ambiguous evidence leaves the candidate pending. An unsupported profile is named in the refusal.
+
+### In "Other limitations and artifacts", after the GitHub Releases provider paragraph
+
+> The first-party Software Domain Pack release profile signs the REST authority `api.github.com`, the workflow job log authority `results-receiver.actions.githubusercontent.com`, the exact log storage authorities listed below, and the release asset download authority `release-assets.githubusercontent.com`. [GitHub REST workflow job logs](https://docs.github.com/en/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run) · [GitHub REST release assets](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) · [GitHub workflow summary and log hosts](https://github.blog/changelog/2023-01-31-github-actions-job-summary-updates/) · [GitHub-hosted runner communication requirements](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#communication-requirements-for-github-hosted-runners)
+>
+> The signed declaration enumerates the finite storage ranges 0–19, 30–49 and 100–199. Each number expands to the corresponding exact hostname. [GitHub Meta API](https://api.github.com/meta) · [GitHub Actions artifact storage](https://docs.github.com/en/copilot/reference/copilot-allowlist-reference#github-actions-artifact-storage) · [GitHub Actions blob-storage update](https://blog.github.com/changelog/2026-10-22-meta-api-endpoints-updated-for-actions-blob-storage/)
+>
+> <details>
+> <summary>Exact workflow log storage authorities</summary>
+>
+> ```text
+> productionresultssa0.blob.core.windows.net productionresultssa1.blob.core.windows.net
+> productionresultssa2.blob.core.windows.net productionresultssa3.blob.core.windows.net
+> productionresultssa4.blob.core.windows.net productionresultssa5.blob.core.windows.net
+> productionresultssa6.blob.core.windows.net productionresultssa7.blob.core.windows.net
+> productionresultssa8.blob.core.windows.net productionresultssa9.blob.core.windows.net
+> productionresultssa10.blob.core.windows.net productionresultssa11.blob.core.windows.net
+> productionresultssa12.blob.core.windows.net productionresultssa13.blob.core.windows.net
+> productionresultssa14.blob.core.windows.net productionresultssa15.blob.core.windows.net
+> productionresultssa16.blob.core.windows.net productionresultssa17.blob.core.windows.net
+> productionresultssa18.blob.core.windows.net productionresultssa19.blob.core.windows.net
+> productionresultssa30.blob.core.windows.net productionresultssa31.blob.core.windows.net
+> productionresultssa32.blob.core.windows.net productionresultssa33.blob.core.windows.net
+> productionresultssa34.blob.core.windows.net productionresultssa35.blob.core.windows.net
+> productionresultssa36.blob.core.windows.net productionresultssa37.blob.core.windows.net
+> productionresultssa38.blob.core.windows.net productionresultssa39.blob.core.windows.net
+> productionresultssa40.blob.core.windows.net productionresultssa41.blob.core.windows.net
+> productionresultssa42.blob.core.windows.net productionresultssa43.blob.core.windows.net
+> productionresultssa44.blob.core.windows.net productionresultssa45.blob.core.windows.net
+> productionresultssa46.blob.core.windows.net productionresultssa47.blob.core.windows.net
+> productionresultssa48.blob.core.windows.net productionresultssa49.blob.core.windows.net
+> productionresultssa100.blob.core.windows.net productionresultssa101.blob.core.windows.net
+> productionresultssa102.blob.core.windows.net productionresultssa103.blob.core.windows.net
+> productionresultssa104.blob.core.windows.net productionresultssa105.blob.core.windows.net
+> productionresultssa106.blob.core.windows.net productionresultssa107.blob.core.windows.net
+> productionresultssa108.blob.core.windows.net productionresultssa109.blob.core.windows.net
+> productionresultssa110.blob.core.windows.net productionresultssa111.blob.core.windows.net
+> productionresultssa112.blob.core.windows.net productionresultssa113.blob.core.windows.net
+> productionresultssa114.blob.core.windows.net productionresultssa115.blob.core.windows.net
+> productionresultssa116.blob.core.windows.net productionresultssa117.blob.core.windows.net
+> productionresultssa118.blob.core.windows.net productionresultssa119.blob.core.windows.net
+> productionresultssa120.blob.core.windows.net productionresultssa121.blob.core.windows.net
+> productionresultssa122.blob.core.windows.net productionresultssa123.blob.core.windows.net
+> productionresultssa124.blob.core.windows.net productionresultssa125.blob.core.windows.net
+> productionresultssa126.blob.core.windows.net productionresultssa127.blob.core.windows.net
+> productionresultssa128.blob.core.windows.net productionresultssa129.blob.core.windows.net
+> productionresultssa130.blob.core.windows.net productionresultssa131.blob.core.windows.net
+> productionresultssa132.blob.core.windows.net productionresultssa133.blob.core.windows.net
+> productionresultssa134.blob.core.windows.net productionresultssa135.blob.core.windows.net
+> productionresultssa136.blob.core.windows.net productionresultssa137.blob.core.windows.net
+> productionresultssa138.blob.core.windows.net productionresultssa139.blob.core.windows.net
+> productionresultssa140.blob.core.windows.net productionresultssa141.blob.core.windows.net
+> productionresultssa142.blob.core.windows.net productionresultssa143.blob.core.windows.net
+> productionresultssa144.blob.core.windows.net productionresultssa145.blob.core.windows.net
+> productionresultssa146.blob.core.windows.net productionresultssa147.blob.core.windows.net
+> productionresultssa148.blob.core.windows.net productionresultssa149.blob.core.windows.net
+> productionresultssa150.blob.core.windows.net productionresultssa151.blob.core.windows.net
+> productionresultssa152.blob.core.windows.net productionresultssa153.blob.core.windows.net
+> productionresultssa154.blob.core.windows.net productionresultssa155.blob.core.windows.net
+> productionresultssa156.blob.core.windows.net productionresultssa157.blob.core.windows.net
+> productionresultssa158.blob.core.windows.net productionresultssa159.blob.core.windows.net
+> productionresultssa160.blob.core.windows.net productionresultssa161.blob.core.windows.net
+> productionresultssa162.blob.core.windows.net productionresultssa163.blob.core.windows.net
+> productionresultssa164.blob.core.windows.net productionresultssa165.blob.core.windows.net
+> productionresultssa166.blob.core.windows.net productionresultssa167.blob.core.windows.net
+> productionresultssa168.blob.core.windows.net productionresultssa169.blob.core.windows.net
+> productionresultssa170.blob.core.windows.net productionresultssa171.blob.core.windows.net
+> productionresultssa172.blob.core.windows.net productionresultssa173.blob.core.windows.net
+> productionresultssa174.blob.core.windows.net productionresultssa175.blob.core.windows.net
+> productionresultssa176.blob.core.windows.net productionresultssa177.blob.core.windows.net
+> productionresultssa178.blob.core.windows.net productionresultssa179.blob.core.windows.net
+> productionresultssa180.blob.core.windows.net productionresultssa181.blob.core.windows.net
+> productionresultssa182.blob.core.windows.net productionresultssa183.blob.core.windows.net
+> productionresultssa184.blob.core.windows.net productionresultssa185.blob.core.windows.net
+> productionresultssa186.blob.core.windows.net productionresultssa187.blob.core.windows.net
+> productionresultssa188.blob.core.windows.net productionresultssa189.blob.core.windows.net
+> productionresultssa190.blob.core.windows.net productionresultssa191.blob.core.windows.net
+> productionresultssa192.blob.core.windows.net productionresultssa193.blob.core.windows.net
+> productionresultssa194.blob.core.windows.net productionresultssa195.blob.core.windows.net
+> productionresultssa196.blob.core.windows.net productionresultssa197.blob.core.windows.net
+> productionresultssa198.blob.core.windows.net productionresultssa199.blob.core.windows.net
+> ```
+>
+> </details>
+>
+> For each authenticated API request the GitHub provider reads the operator's existing login through the GitHub CLI and holds it in memory for that request. It never stores or records the token. The provider sends HTTP requests directly with automatic redirects disabled. It checks HTTPS and the signed authority on each request, continuation, and redirect before following it. External downloads receive no GitHub authorization header. Evidence keeps each followed hop's source authority, destination authority, and HTTP status. Signed download address paths, query strings, and fragments stay out of evidence and output. Asset bytes remain subject to their signed hashes. [GitHub CLI login token lookup](https://cli.github.com/manual/gh_auth_token)
+>
+> Refusals name the affected host for undeclared authorities, non-HTTPS requests, and redirect loops. A possible workflow handoff keeps the original identity fenced for observation. An ordinary failed run can be recorded from its exact receipt. A verified ordinary pre-handoff refusal can lead to a fresh rendered approval. Publication observation requires the accepted candidate's exact provider, destination, build, and artifacts.
 
 ## docs/api-v1.md
 

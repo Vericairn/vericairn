@@ -236,7 +236,7 @@ public static class ReleaseFlow
             return WithRedirects(Observed(previous, "known-failure", $"Run {run.RunId} succeeded, but draft release {release.Tag} does not attach {Unattached(unattached, checksums)}. No candidate was recorded: a release attaches every file its checksum file names.", release.Url, run.RunId));
         }
 
-        if (release is not null && unattached.Count == 0 && profile.Missing(release, version, checksums).Count == 0 && (run is null || (run.Status == "completed" && run.Conclusion == "success")))
+        if (release is not null && CanObserveCandidate(run, release, version, profile, checksums))
         {
             string complete = profile.DeclaresArtifacts ? "every declared artifact named in its checksum file" : $"every asset named in {checksums}";
             return WithRedirects(Observed(previous, "observed-success", $"Draft release {release.Tag} observed with {release.Assets.Count} assets and {complete}{(run is null ? string.Empty : $"; run {run.RunId} succeeded")}.", release.Url, run?.RunId));
@@ -250,6 +250,10 @@ public static class ReleaseFlow
             return result;
         }
     }
+
+    internal static bool CanObserveCandidate(RunObservation? run, ReleaseObservation release, string version, ReleaseProfile profile, string checksums) =>
+        (run is null or { Status: "completed", Conclusion: "success" })
+        && ReleaseProfile.Unattached(release, checksums).Count == 0 && profile.Missing(release, version, checksums).Count == 0;
 
     /// <summary>
     /// The candidate release record body from the observed draft, with the record formats the release states, or this build's when

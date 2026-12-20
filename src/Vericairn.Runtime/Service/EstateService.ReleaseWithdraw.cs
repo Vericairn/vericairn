@@ -32,7 +32,10 @@ public sealed partial class EstateService
             string version = EstateModel.BodyString(candidate, "version")!;
             string identity = ReleaseFlow.Identity(request.Provider, repository, version) + ":delete-draft";
             var target = new JsonObject();
-            foreach (var (name, value) in request.Settings ?? new Dictionary<string, string>(StringComparer.Ordinal)) target[name] = value;
+            IReadOnlyDictionary<string, string>? settings = !string.IsNullOrWhiteSpace(request.Provider) && Providers.Release(request.Provider) is { } provider
+                ? ReleaseProfile.None.Settings(provider.Descriptor, request.Provider, request.Settings)
+                : request.Settings;
+            foreach (var (name, value) in settings ?? new Dictionary<string, string>(StringComparer.Ordinal)) target[name] = value;
             foreach (var (name, value) in new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["repository"] = repository, ["version"] = version, ["product"] = candidate.Subject!.Id,

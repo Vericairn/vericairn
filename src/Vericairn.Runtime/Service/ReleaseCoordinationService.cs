@@ -651,6 +651,7 @@ internal sealed partial class ReleaseCoordinationService(
 
             JsonObject body;
             Problem? providerRefusal = null;
+            string? uncertainDetail = null;
             try
             {
                 handoffLock = session.WriteLock is null ? null : session.HoldWriteLock();
@@ -784,7 +785,8 @@ internal sealed partial class ReleaseCoordinationService(
                 catch (Exception exception) when (exception is ProviderUncertainException or ProviderRefusedException)
                 {
                     // After handoff, even an apparent provider refusal leaves the effect unresolved.
-                    body = ReleaseFlow.AfterUncertainty(previousBody, exception.Message);
+                    uncertainDetail = exception.Message;
+                    body = ReleaseFlow.AfterUncertainty(previousBody, uncertainDetail);
                 }
             }
             finally
@@ -813,7 +815,8 @@ internal sealed partial class ReleaseCoordinationService(
             string message = newStatus switch
             {
                 "dispatched" => "The intent was recorded before the dispatch. Observe the run and the draft; publication stays the operator's manual step.",
-                "uncertain" => "The dispatch may or may not have started a run. Observe and reconcile under this identity before any retry.",
+                "uncertain" => "The dispatch may or may not have started a run. Observe and reconcile under this identity before any retry."
+                    + (uncertainDetail is null ? string.Empty : " " + uncertainDetail),
                 _ => "Nothing was dispatched. Fix the cause, then retry with a reconciliation.",
             };
             return new ReleaseResponse(identity, newStatus, providerRefusal?.Message ?? message, newStatus == "dispatched",
@@ -951,26 +954,9 @@ internal sealed partial class ReleaseCoordinationService(
                 }
                 return canceled.Ok ? new ReleaseResponse(identity, "canceled", $"{identity}: canceled; {request.Cancel}", true, canceled.Written) : ReleaseProblem(identity, status, canceled.Problem!);
             }
-
-            if (status == "not-started" && releaseStop is null)
-            {
-                // An intent without a receipt is not proof that no effect happened. Persist that uncertainty before observing it. Its
-                // prompts are announced with those of the build observed finished: the revision and the candidate.
-                if (withPresence)
-                    Presence.Expect([ReleaseOperation(request.Version, "uncertain"), ReleaseOperation(request.Version, "observed-success"), Candidate(request.Version)], "the intent is observed");
-                body = Element(ReleaseFlow.AfterUncertainty(body, "The intent has no dispatch receipt; the external effect is unknown and must be observed and reconciled."));
-                WriteOutcome uncertain = WriteRecord(new NewRecordRequest("operation", request.By, body, $"product:{product}", current.Id));
-                if (!uncertain.Ok)
-                {
-                    return ReleaseProblem(identity, "uncertain", uncertain.Problem!);
-                }
-
-                current = CurrentOperation(identity)!;
-                status = "uncertain";
-                recovered = uncertain.Written;
-            }
         }
 
+        bool missingReceipt = status == "not-started" && releaseStop is null;
         string? runId = body.GetProperty("target").TryGetProperty("run", out JsonElement runElement) ? runElement.GetString() : null;
         IReleaseProvider? provider = Providers.Release(providerId);
         if (provider is null)
@@ -999,13 +985,15 @@ internal sealed partial class ReleaseCoordinationService(
             && !MatchesCandidateIdentity(recorded, current, provider, destination, request.Version, pinnedCommit))
             return ReleaseProblem(identity, status, "release.publication-identity",
                 "The candidate is not tied to this exact provider, destination, version and build observation.") with { Recovery = recovery };
-        bool waitingForCandidate = status is "dispatched" or "uncertain" || status == "observed-success" && recorded is null;
+        bool waitingForCandidate = missingReceipt || status is "dispatched" or "uncertain" || status == "observed-success" && recorded is null;
         bool needExactProof = (releaseStop is not null && (status != "observed-success" || recorded is null))
             || waitingForCandidate && (runId is null || provider.RequiresDraftProof);
+        bool waitingForExactProof = false;
+        (ReleaseRecordFormat Formats, string Evidence, bool Stated, IReadOnlyList<ProviderRedirect> Redirects)? candidateFormats = null;
         try
         {
             if (needExactProof && releaseStop is null && status == "dispatched" && runId is not null && pinnedCommit is not null
-                && provider.ObserveRun(destination, runId) is { Status: "completed", Conclusion: { Length: > 0 } conclusion } failed
+                && provider.ObserveRun(destination, runId, settings) is { Status: "completed", Conclusion: { Length: > 0 } conclusion } failed
                 && conclusion != "success" && failed.RunId == runId && failed.HeadSha == pinnedCommit)
             {
                 // The exact recorded receipt can establish failure without a draft. It does not establish non-dispatch.
@@ -1017,25 +1005,54 @@ internal sealed partial class ReleaseCoordinationService(
                 DispatchRequest original = DispatchFor(destination, settings, request.Version, pinnedCommit);
                 ReleaseDispatchObservation? proof = pinnedCommit is null ? null : provider.ObserveDispatch(original);
                 if (proof is null && pinnedCommit is not null && runId is not null && status == "dispatched" && !provider.RequiresDraftProof
-                    && provider.ObserveRun(destination, runId) is { } receiptRun
+                    && provider.ObserveRun(destination, runId, settings) is { } receiptRun
                     && provider.ObserveRelease(destination, tag, settings) is { } receiptDraft)
                     proof = new(receiptRun, receiptDraft);
                 if (proof is null || !ExactRecoveredDraft(original, proof) || runId is not null && runId != proof.Run.RunId)
-                    return new(identity, "held", "The original provider has not proved the exact run and draft. Dispatch remains held.", true,
-                        Operation: OperationPin(releaseStop ?? current), Pending: "provider reconciliation", Run: runId) { Recovery = recovery };
-                run = proof.Run;
-                release = proof.Draft;
+                {
+                    waitingForExactProof = true;
+                    run = null;
+                    release = null;
+                }
+                else
+                {
+                    run = proof.Run;
+                    release = proof.Draft;
+                }
             }
             else
             {
-                run = runId is null ? null : provider.ObserveRun(destination, runId);
+                run = runId is null ? null : provider.ObserveRun(destination, runId, settings);
                 release = provider.ObserveRelease(destination, tag, settings);
             }
+
+            // The documentation archive is also a hosted read. Judge its route before recording an outcome.
+            if (recorded is null && release is not null && ReleaseFlow.CanObserveCandidate(run, release, request.Version, profile, checksums))
+                candidateFormats = CandidateFormats(provider, destination, tag, request.Version, release, profile, checksums, settings);
         }
         catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException)
         {
             return ReleaseProblem(identity, status, "provider", exception.Message) with { Recovery = recovery };
         }
+
+        if (missingReceipt)
+        {
+            // A refused hosted route writes no observation. Once the provider answers, retain the missing-receipt uncertainty.
+            if (withPresence)
+                Presence.Expect([ReleaseOperation(request.Version, "uncertain"), ReleaseOperation(request.Version, "observed-success"), Candidate(request.Version)], "the intent is observed");
+            body = Element(ReleaseFlow.AfterUncertainty(body, "The intent has no dispatch receipt; the external effect is unknown and must be observed and reconciled."));
+            WriteOutcome uncertain = WriteRecord(new NewRecordRequest("operation", request.By, body, $"product:{product}", current.Id, Expected: current.ComputedHash));
+            if (!uncertain.Ok)
+                return ReleaseProblem(identity, "uncertain", uncertain.Problem!);
+
+            current = session.Load().ById[uncertain.Written!.Id];
+            status = "uncertain";
+            recovered = uncertain.Written;
+        }
+
+        if (waitingForExactProof)
+            return new(identity, "held", "The original provider has not proved the exact run and draft. Dispatch remains held.", true,
+                Operation: OperationPin(releaseStop ?? current), Pending: "provider reconciliation", Run: runId) { Recovery = recovery };
 
         if (needExactProof)
         {
@@ -1161,10 +1178,11 @@ internal sealed partial class ReleaseCoordinationService(
                     evidence.Insert(0, $"Release build run {run.RunId} on commit {run.HeadSha} succeeded: {run.Url}");
                 }
 
-                (ReleaseRecordFormat formats, string formatEvidence, bool stated) = CandidateFormats(provider, destination, tag, request.Version, release, profile, checksums);
+                var (formats, formatEvidence, stated, formatRedirects) = candidateFormats!.Value;
                 evidence.Add(formatEvidence);
                 JsonObject candidateBody = ReleaseFlow.CandidateBody(request.Version, destination, commit, release, evidence, request.Qualified ?? [], request.Signing, request.Limitations ?? [], profile, checksums, formats);
                 CopyReleaseMetadata(target, candidateBody);
+                ReleaseFlow.AddRedirectEvidence(candidateBody, formatRedirects);
                 if (revision.Written is { } observation)
                     candidateBody["evidence"]!.AsArray().Insert(0, new JsonObject
                     {
@@ -1196,12 +1214,15 @@ internal sealed partial class ReleaseCoordinationService(
     /// read through the provider and held to the hash its checksum file names; otherwise this runtime's own, and the evidence says
     /// which, and why.
     /// </summary>
-    private static (ReleaseRecordFormat Formats, string Evidence, bool Stated) CandidateFormats(IReleaseProvider provider, string destination, string tag, string version, ReleaseObservation release, ReleaseProfile profile, string checksums)
+    private static (ReleaseRecordFormat Formats, string Evidence, bool Stated, IReadOnlyList<ProviderRedirect> Redirects) CandidateFormats(
+        IReleaseProvider provider, string destination, string tag, string version, ReleaseObservation release, ReleaseProfile profile,
+        string checksums, IReadOnlyDictionary<string, string> settings)
     {
         ReleaseAsset? documentation = release.Assets
             .Where(a => a.Name != checksums && profile.Classify(a.Name, version).Role == "documentation")
             .OrderBy(a => a.Name, StringComparer.Ordinal).FirstOrDefault();
         string why;
+        IReadOnlyList<ProviderRedirect> redirects = [];
         if (documentation is null)
         {
             why = "it carries no documentation set";
@@ -1216,9 +1237,9 @@ internal sealed partial class ReleaseCoordinationService(
             string? failure = null;
             try
             {
-                archive = provider.ReadAsset(destination, tag, documentation.Name);
+                archive = provider.ReadAsset(destination, tag, documentation.Name, settings, out redirects);
             }
-            catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException)
+            catch (Exception exception) when (exception is ProviderRefusedException { DestinationDenied: false } or ProviderUncertainException)
             {
                 archive = null;
                 failure = exception.Message.Length > 200 ? exception.Message[..200] + "..." : exception.Message;
@@ -1234,7 +1255,7 @@ internal sealed partial class ReleaseCoordinationService(
             }
             else if (ReleaseFlow.DocumentedRecordFormat(archive, version, out string missing) is ReleaseRecordFormat stated)
             {
-                return (stated, $"Record formats as the release states them in the manifest of its documentation set {documentation.Name} ({documentation.Hash}): {stated.Describe()}.", true);
+                return (stated, $"Record formats as the release states them in the manifest of its documentation set {documentation.Name} ({documentation.Hash}): {stated.Describe()}.", true, redirects);
             }
             else
             {
@@ -1243,7 +1264,7 @@ internal sealed partial class ReleaseCoordinationService(
         }
 
         ReleaseRecordFormat own = ReleaseRecordFormat.ThisBuild;
-        return (own, $"The draft states no record formats, since {why}; recorded are those of the Vericairn {EstateService.Version.Split('+')[0]} that observed it, {own.Describe()}, and a superseding revision corrects them if the release's differ.", false);
+        return (own, $"The draft states no record formats, since {why}; recorded are those of the Vericairn {EstateService.Version.Split('+')[0]} that observed it, {own.Describe()}, and a superseding revision corrects them if the release's differ.", false, redirects);
     }
 
     private ReleaseResponse ObservePublication(ReleaseObserveRequest request, string identity, string product, RecordEnvelope? recorded,
@@ -1288,7 +1309,8 @@ internal sealed partial class ReleaseCoordinationService(
             return ReleaseProblem(identity, status, published.Problem!);
         }
 
-        return new ReleaseResponse(identity, "published", $"release {request.Version} observed published at {release.PublishedAt}: {release.Url}", true, Release: published.Written, ReleaseId: recorded.Id, PublishedAt: release.PublishedAt, Url: release.Url);
+        string redirectEvidence = string.Concat(release.Redirects.Select(hop => $" Provider followed HTTP {hop.Status} from {hop.From} to {hop.To}."));
+        return new ReleaseResponse(identity, "published", $"release {request.Version} observed published at {release.PublishedAt}: {release.Url}{redirectEvidence}", true, Release: published.Written, ReleaseId: recorded.Id, PublishedAt: release.PublishedAt, Url: release.Url);
     }
 
     private bool MatchesCandidateIdentity(RecordEnvelope candidate, RecordEnvelope current, IReleaseProvider provider,
