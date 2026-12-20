@@ -36,6 +36,8 @@ public sealed class LocalDaemonPublicSurfaceTests
     [InlineData("Vericairn.Sdk", "Vericairn.Sdk.VericairnClient", "launch")]
     [InlineData("Vericairn.Sdk", "Vericairn.Sdk.VericairnClient", ".ctor")]
     [InlineData("Vericairn.Daemon", "Vericairn.Daemon.DaemonOptions", "Launch")]
+    [InlineData("Vericairn.Daemon", "Vericairn.Daemon.DaemonHost", "BindLaunchSocket")]
+    [InlineData("Vericairn.Daemon", "Vericairn.Daemon.DaemonHost", "KeptSocketEndPoint")]
     public void LaunchMembersAreNotPublic(string package, string type, string member)
     {
         Type? owner = Package(package).GetType(type);
@@ -134,9 +136,10 @@ public sealed class LocalDaemonPublicSurfaceTests
         _ => throw new ArgumentOutOfRangeException(nameof(package), package, "The launch adds nothing to this package."),
     };
 
-    // Another assembly sees a public, protected or protected internal member; a property through either accessor.
+    // Another assembly sees a public, protected or protected internal member or nested type; a property through either accessor.
     private static bool VisibleOutside(MemberInfo member) => member switch
     {
+        Type nested => nested.IsNestedPublic || nested.IsNestedFamily || nested.IsNestedFamORAssem,
         MethodBase method => method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly,
         FieldInfo field => field.IsPublic || field.IsFamily || field.IsFamilyOrAssembly,
         PropertyInfo property => property.GetAccessors(nonPublic: true).Any(VisibleOutside),
