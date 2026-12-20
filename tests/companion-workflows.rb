@@ -74,4 +74,38 @@ class CompanionWorkflowTests < Minitest::Test
       assert_empty output
     end
   end
+
+  def test_the_default_list_reports_the_same_pins_across_accepted_formats
+    Dir.mktmpdir('companion-workflows-') do |root|
+      source = File.expand_path('../.github', __dir__)
+      scripts = File.join(root, '.github/scripts')
+      FileUtils.mkdir_p(scripts)
+      FileUtils.cp(File.join(source, 'scripts/check-workflow-actions.rb'), scripts)
+      FileUtils.cp_r(File.join(source, 'workflows'), File.join(root, '.github'))
+
+      list = File.join(root, '.github/workflows/actions.allow')
+      bytes = File.binread(list).force_encoding(Encoding::UTF_8)
+      lines = bytes.split(/\r\n|\r|\n/)
+      padded = lines.map { |line| "\u00A0#{line.partition('#').first}\u2003" }
+      adapter = File.expand_path('../tools/Vericairn.DocsTool/workflow-inputs.rb', __dir__)
+      command = ['ruby', adapter, root, 'a' * 40]
+
+      output, error, status = Open3.capture3(*command, binmode: true)
+      assert status.success?, error
+      expected = JSON.parse(output).fetch('allowed')
+      refute_empty expected
+
+      {
+        'UTF-8 byte order mark' => "\uFEFF#{bytes}",
+        'CRLF lines' => lines.join("\r\n") + "\r\n",
+        'CR lines' => lines.join("\r") + "\r",
+        'Unicode whitespace at the edges' => padded.join("\n") + "\n"
+      }.each do |format, contents|
+        File.binwrite(list, contents)
+        output, error, status = Open3.capture3(*command, binmode: true)
+        assert status.success?, "#{format}: #{error}"
+        assert_equal expected, JSON.parse(output).fetch('allowed'), format
+      end
+    end
+  end
 end

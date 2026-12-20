@@ -17,13 +17,11 @@ load File.join(root, parser)
 
 uses = []
 directory = File.join(root, '.github/workflows')
-errors = WorkflowActions.check(directory) do |file, line, action|
+allowed, errors = WorkflowActions.check(directory) do |file, line, action|
   uses << { path: ".github/workflows/#{file}", line: line, action: action }
 end
 abort errors.join("\n") unless errors.empty?
 allow_path = '.github/workflows/actions.allow'
-# The report lists each pin. GitHub entries also record owner and repository ids in the allow list.
-allowed = File.readlines(File.join(root, allow_path)).map { |line| line.split('#', 2).first.to_s.strip.split(/\s+/).first }.compact
 paths = [parser, allow_path] + Dir.glob(File.join(directory, '*.{yml,yaml}')).map { |p| ".github/workflows/#{File.basename(p)}" }
 sources = paths.sort.map do |path|
   full = File.join(root, path)

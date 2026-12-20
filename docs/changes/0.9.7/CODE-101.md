@@ -25,6 +25,8 @@
 > on the same committed tree, including the requirement for recorded GitHub
 > owner and repository IDs that agree across entries for the same owner or
 > repository. Both checks read the allow list as UTF-8 and interpret its initial
-> byte order mark and whitespace at entry edges the same way. CI also verifies
-> the identities and commits with GitHub. Pull-request CI judges the branch merged with its target. The push check
+> byte order mark and whitespace at entry edges the same way. The workflow
+> companion lists the validated pins across those formats and LF, CRLF, or CR
+> line endings. CI also verifies the identities and commits with GitHub.
+> Pull-request CI judges the branch merged with its target. The push check
 > covers only the proposed branch head. See [Workflow policy](changes.md#workflow-policy-097).

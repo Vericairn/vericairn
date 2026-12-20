@@ -33,6 +33,9 @@ workflow's read token, and fails when its ids differ, when GitHub serves it only
 another name (a rename or transfer), or when the pinned commit is not in it, so a
 repository deleted and re-created under the same name by another account fails.
 
+The workflow companion reports the validated pins for LF, CRLF, and CR line endings,
+including lists with an initial byte order mark or Unicode whitespace at entry edges.
+
 CI runs the checked-push policy over the committed workflow and action files,
 including release-only workflows. Its pinned YAML parser checks quoted keys, flow
 mappings, and folded values. Comments and script bodies are data. Run the same

@@ -67,7 +67,7 @@ module WorkflowActions
   def self.check(directory, &observe)
     errors = []
     list = File.join(directory, 'actions.allow')
-    return ['Missing actions.allow beside the workflows.'] unless File.file?(list)
+    return [Set.new, ['Missing actions.allow beside the workflows.']] unless File.file?(list)
 
     allowed, = entries(list, errors)
     files = Dir.glob(File.join(directory, '*.{yml,yaml}')).sort
@@ -82,7 +82,7 @@ module WorkflowActions
         errors << "#{file}: invalid YAML: #{e.message}"
       end
     end
-    errors
+    [allowed, errors]
   end
 
   def self.resolve(node, anchors)
@@ -187,7 +187,7 @@ if $PROGRAM_NAME == __FILE__
     abort errors.join("\n") unless errors.empty?
     puts 'Every allowed GitHub action names the repository and owner served under its recorded ids, and its pinned commit.'
   else
-    errors = WorkflowActions.check(directory)
+    _, errors = WorkflowActions.check(directory)
     abort errors.join("\n") unless errors.empty?
     puts 'Every workflow reference names an allowed pin or a local workflow or action.'
   end

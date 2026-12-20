@@ -1026,8 +1026,10 @@ Hashing a hand-edited output or keeping its headings does not make it current.
 Both the candidate and retained build pins must be available locally; a shallow clone missing either is unavailable.
 
 For a packaged build, `generate --artifacts dist` additionally retains the SBOM, lock files, frozen index,
-documentation declarations, exact workflow originals and a capture from FIX-13's actual parser. The companion
-manifest names the source of the retained documentation manifest. For a version in the build commit's frozen
+documentation declarations, exact workflow originals and a capture from FIX-13's actual parser. The workflow
+report lists the validated pins for UTF-8 allow lists with or without an initial byte order mark, using LF,
+CRLF, or CR line endings and allowing Unicode whitespace at entry edges. The companion manifest names the
+source of the retained documentation manifest. For a version in the build commit's frozen
 index, the tool requires the exact Git manifest and checks its digest against the index. For a version without
 a frozen set, it retains the manifest from the build's documentation ZIP, which packages the provisional set
 when release preparation has yet to assemble the version's set. It writes the
