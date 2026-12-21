@@ -8,9 +8,11 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Vericairn.Packs.Software;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
+using Vericairn.Records.Types;
 
 namespace Vericairn.DocsTool;
 
@@ -23,6 +25,8 @@ internal static partial class ReferenceSet
     private const string SetManifest = "inputs/documentation-manifest.json";
     private const string WorkflowRoot = "inputs/workflows/";
     private const string WorkflowInput = WorkflowRoot + "workflow-inputs.json";
+    private const string WorkflowAllowList = WorkflowRoot + ".github/workflows/actions.allow";
+    private const string WorkflowRendition = "workflow-actions.md";
     private static string SbomPath => "inputs/artifacts/vericairn-" + ReleaseVersion + "-sbom.cdx.json";
     private static string FrozenManifestPath => "docs/releases/" + ReleaseVersion + "/manifest.json";
     private static string DocumentationArchive => "vericairn-" + ReleaseVersion + "-docs.zip";
@@ -69,7 +73,7 @@ internal static partial class ReferenceSet
         foreach (string path in GitPaths(commit).Where(p => (p.StartsWith("src/", StringComparison.Ordinal) || p.StartsWith("tools/", StringComparison.Ordinal)) && p.EndsWith("packages.lock.json", StringComparison.Ordinal)))
             retained["inputs/locks/" + path] = GitBytes(commit, path);
         foreach (string path in WorkflowPaths(commit)) retained[WorkflowRoot + path] = GitBytes(commit, path);
-        retained[WorkflowInput] = CaptureWorkflow(retained, commit);
+        retained[WorkflowInput] = CaptureWorkflow(retained, commit).Capture;
         return retained;
     }
 
@@ -112,7 +116,8 @@ internal static partial class ReferenceSet
 
     private static void CheckPackagedDocumentationManifest(byte[] manifest)
     {
-        using JsonDocument document = JsonDocument.Parse(manifest, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        using JsonDocument document = JsonDocument.Parse(DocumentationCommits.Decode(manifest),
+            new JsonDocumentOptions { AllowDuplicateProperties = false });
         if (Str(document.RootElement, "format") != ManifestFormat || Str(document.RootElement, "version") != ReleaseVersion)
             throw new InvalidOperationException("The packaged documentation manifest does not document this version.");
     }
@@ -127,7 +132,8 @@ internal static partial class ReferenceSet
         yield return ("documentation-contents", SetManifest, [SetManifest, ProductDocuments]);
     }
 
-    private static string[] CompareArtifactCompanions(string directory, JsonElement declaration, JsonArray outputs, string commit, string? artifacts)
+    private static string[] CompareArtifactCompanions(string directory, JsonElement declaration, JsonArray outputs, string commit, string? artifacts,
+        out Func<string, byte[], DocumentationCommits.Occurrence, bool> workflowAction)
     {
         var retained = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (JsonElement item in declaration.GetProperty("artifactInputs").EnumerateArray())
@@ -156,7 +162,8 @@ internal static partial class ReferenceSet
         else if (!retained[SetManifest].AsSpan().SequenceEqual(frozenManifest))
             throw new InvalidOperationException("A retained source differs from the exact build commit: " + FrozenManifestPath + ".");
         // Establish the exact originals before invoking the build's pinned parser.
-        if (!retained[WorkflowInput].AsSpan().SequenceEqual(CaptureWorkflow(retained, commit)))
+        (byte[] capture, byte[] locations) = CaptureWorkflow(retained, commit);
+        if (!retained[WorkflowInput].AsSpan().SequenceEqual(capture))
             throw new InvalidOperationException("The workflow capture differs from the actual retained parser and sources.");
         if (artifacts is not null)
         {
@@ -166,13 +173,16 @@ internal static partial class ReferenceSet
             if (!ReadBytes(artifacts, CompanionArchive).AsSpan().SequenceEqual(PackageBytes(directory)))
                 throw new InvalidOperationException("The retained companion archive differs from its exact input and output inventory.");
         }
+        byte[] workflowBytes = [];
         foreach ((string name, string source, string[] paths) in ArtifactReaders(retained.Keys))
         {
             DocumentRendition rendition = Render(name, source, paths.ToDictionary(p => p, p => retained[p], StringComparer.Ordinal), commit);
             if (!ReadBytes(directory, name + ".md").AsSpan().SequenceEqual(rendition.Bytes.AsSpan()))
                 throw new InvalidOperationException("The retained artifact companion bytes differ: " + name + ".");
+            if (name + ".md" == WorkflowRendition) workflowBytes = rendition.Bytes.ToArray();
             outputs.Add(Output(name, source, rendition, paths, commit));
         }
+        workflowAction = VerifiedWorkflowActions(retained, workflowBytes, locations);
         return retained.Keys.ToArray();
 
         void Exact(string retainedPath, string original)
@@ -182,11 +192,111 @@ internal static partial class ReferenceSet
         }
     }
 
+    // The verified parser and rendition name external GitHub Actions. A proof binds the parser's observation to an
+    // occurrence in the same bytes and the same relative path that comparison verified.
+    internal static Func<string, byte[], DocumentationCommits.Occurrence, bool> VerifiedWorkflowActions(
+        IReadOnlyDictionary<string, byte[]> retained, byte[] rendition, byte[]? sourceLocations = null)
+    {
+        byte[] captureBytes = retained[WorkflowInput];
+        string captureText = DocumentationCommits.Decode(captureBytes);
+        using JsonDocument capture = JsonDocument.Parse(captureText);
+        var allowed = Strings(capture.RootElement, "allowed").Where(ExternalPin).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var rendered = allowed.Select(DocumentMarkdown.Text).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var bindings = new Dictionary<string, (byte[] Bytes, HashSet<DocumentationCommits.Occurrence> Occurrences)>(StringComparer.Ordinal);
+
+        HashSet<long> captureOffsets = WorkflowCaptureOffsets(Encoding.UTF8.GetBytes(captureText), allowed);
+        Keep(WorkflowInput, captureBytes, o => captureOffsets.Contains(o.Offset));
+        if (retained.TryGetValue(WorkflowAllowList, out byte[]? entries))
+        {
+            string text = DocumentationCommits.Decode(entries);
+            Keep(WorkflowAllowList, entries, o => InAllowList(text, o, allowed));
+        }
+        string output = DocumentationCommits.Decode(rendition);
+        Keep(WorkflowRendition, rendition, o => InRendition(output, o, rendered));
+
+        if (sourceLocations is not null)
+        {
+            using JsonDocument locations = JsonDocument.Parse(sourceLocations);
+            var uses = locations.RootElement.EnumerateArray().GroupBy(item => WorkflowRoot + Str(item, "path"), StringComparer.Ordinal);
+            foreach (IGrouping<string, JsonElement> source in uses)
+            {
+                if (!retained.TryGetValue(source.Key, out byte[]? bytes)) continue;
+                var observed = source
+                    .Where(item => Str(item, "action") is string action && allowed.Contains(action))
+                    .Select(item => (item.GetProperty("offset").GetInt64(), DocumentationCommits.NormalizeId(Str(item, "action")![^40..])))
+                    .ToHashSet();
+                Keep(source.Key, bytes, o => observed.Contains((o.Offset, o.Commit)));
+            }
+        }
+
+        return (path, bytes, occurrence) => bindings.TryGetValue(path, out var binding) &&
+            binding.Occurrences.Contains(occurrence) && bytes.AsSpan().SequenceEqual(binding.Bytes);
+
+        void Keep(string path, byte[] bytes, Func<DocumentationCommits.Occurrence, bool> observed)
+        {
+            var occurrences = DocumentationCommits.Scan([(path, bytes)]).References.Where(observed).ToHashSet();
+            if (occurrences.Count != 0) bindings.Add(path, (bytes.ToArray(), occurrences));
+        }
+
+        static bool ExternalPin(string action)
+        {
+            int at = action.LastIndexOf('@');
+            if (at <= 0 || DocumentationCommits.NormalizeId(action[(at + 1)..]) is null) return false;
+            string repository = action[..at];
+            return !repository.Equals("Vericairn/vericairn", StringComparison.OrdinalIgnoreCase)
+                && !repository.StartsWith("Vericairn/vericairn/", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    private static HashSet<long> WorkflowCaptureOffsets(byte[] bytes, HashSet<string> allowed)
+    {
+        var offsets = new HashSet<long>();
+        var reader = new Utf8JsonReader(bytes);
+        string? member = null;
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.PropertyName && reader.CurrentDepth == 1)
+                member = reader.GetString();
+            else if (member == "allowed" && reader.CurrentDepth == 2)
+                AddAction(ref reader);
+            else if (member == "uses" && reader.CurrentDepth == 3 && reader.TokenType == JsonTokenType.PropertyName &&
+                reader.ValueTextEquals("action"u8) && reader.Read())
+                AddAction(ref reader);
+        }
+        return offsets;
+
+        // Offsets in a JSON file name the position inside its decoded token, as in DocumentationCommits.Scan.
+        void AddAction(ref Utf8JsonReader token)
+        {
+            if (token.TokenType == JsonTokenType.String && token.GetString() is string action && allowed.Contains(action))
+                offsets.Add(token.TokenStartIndex + 1 + action.Length - 40);
+        }
+    }
+
+    private static bool InAllowList(string text, DocumentationCommits.Occurrence occurrence, HashSet<string> allowed)
+    {
+        int start = text.AsSpan(0, (int)occurrence.Offset).LastIndexOfAny('\r', '\n') + 1;
+        int end = (int)occurrence.Offset + 40;
+        return (end == text.Length || char.IsWhiteSpace(text[end]) || text[end] == '#') &&
+            allowed.Contains(text[start..end].TrimStart());
+    }
+
+    private static bool InRendition(string text, DocumentationCommits.Occurrence occurrence, HashSet<string> rendered)
+    {
+        ReadOnlySpan<char> before = text.AsSpan(0, (int)occurrence.Offset);
+        int row = before.LastIndexOf('\n') + 1;
+        int cell = before.LastIndexOf('|');
+        int end = (int)occurrence.Offset + 40;
+        return cell >= row && text.AsSpan(row).StartsWith("| ", StringComparison.Ordinal) &&
+            text.AsSpan(end).StartsWith(" |\n", StringComparison.Ordinal) &&
+            rendered.Contains(text[(cell + 1)..end].TrimStart());
+    }
+
     private static IEnumerable<string> WorkflowPaths(string commit) => GitPaths(commit).Where(p =>
         p is ".github/scripts/check-workflow-actions.rb" or ".github/workflows/actions.allow" ||
         p.StartsWith(".github/workflows/", StringComparison.Ordinal) && p.Count(c => c == '/') == 2 && (p.EndsWith(".yml", StringComparison.Ordinal) || p.EndsWith(".yaml", StringComparison.Ordinal)));
 
-    private static byte[] CaptureWorkflow(Dictionary<string, byte[]> retained, string commit)
+    private static (byte[] Capture, byte[] Locations) CaptureWorkflow(Dictionary<string, byte[]> retained, string commit)
     {
         string scratch = Path.Combine(Path.GetTempPath(), "vericairn-workflow-inputs-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(scratch);
@@ -203,7 +313,14 @@ internal static partial class ReferenceSet
                 UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardErrorEncoding = Encoding.UTF8,
             };
-            start.ArgumentList.Add(adapter); start.ArgumentList.Add(scratch); start.ArgumentList.Add(commit);
+            const string Locations = "action-locations.json";
+            string locations = Path.Combine(scratch, Locations);
+            start.ArgumentList.Add("-EUTF-8");
+            start.ArgumentList.Add(adapter); start.ArgumentList.Add(scratch); start.ArgumentList.Add(commit); start.ArgumentList.Add(locations);
+            start.Environment.Clear();
+            foreach (string name in new[] { "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "SystemRoot", "WINDIR" })
+                if (Environment.GetEnvironmentVariable(name) is string value) start.Environment[name] = value;
+            start.Environment["VERICAIRN_WORKFLOW_READ"] = "1";
             using Process process = Process.Start(start) ?? throw new InvalidOperationException("The workflow source adapter is unavailable.");
             using var output = new MemoryStream();
             Task copy = CopyBounded(process.StandardOutput.BaseStream, output, 1048576);
@@ -213,7 +330,8 @@ internal static partial class ReferenceSet
             string diagnostic = error.GetAwaiter().GetResult();
             if (process.ExitCode != 0 || output.Length > 1048576)
                 throw new InvalidOperationException("The actual workflow parser refused the retained inputs." + (diagnostic.Length == 0 ? "" : "\n" + diagnostic));
-            return output.ToArray();
+            if (new FileInfo(locations).Length > 1048576) throw new InvalidOperationException("The workflow source locations exceed their bound.");
+            return (output.ToArray(), File.ReadAllBytes(locations));
         }
         finally { Directory.Delete(scratch, recursive: true); }
     }
@@ -294,12 +412,12 @@ internal static partial class ReferenceSet
 
     private static byte[] PackageBytes(string directory)
     {
-        using JsonDocument manifest = JsonDocument.Parse(ReadBytes(directory, "manifest.json"));
+        using JsonDocument manifest = DocumentationCommits.ReadManifest(ReadBytes(directory, "manifest.json"));
         JsonElement companions = manifest.RootElement.GetProperty("companions");
         var expected = new HashSet<string>(StringComparer.Ordinal) { "manifest.json" };
         foreach (string field in new[] { "inputs", "referenceInputs", "artifactInputs", "outputs" })
             foreach (JsonElement item in companions.GetProperty(field).EnumerateArray()) expected.Add(Str(item, "path") ?? "");
-        string[] actual = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Select(p => Path.GetRelativePath(directory, p).Replace('\\', '/')).ToArray();
+        string[] actual = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Select(p => DocumentationCommits.RelativePath(directory, p)).ToArray();
         if (expected.Count > 10000 || !expected.SetEquals(actual)) throw new InvalidOperationException("The serialized companion directory contains missing or unowned files.");
         using var bytes = new MemoryStream();
         using (var zip = new ZipArchive(bytes, ZipArchiveMode.Create, leaveOpen: true, entryNameEncoding: Encoding.UTF8))

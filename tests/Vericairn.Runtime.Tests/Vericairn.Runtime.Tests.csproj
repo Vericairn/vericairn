@@ -20,6 +20,7 @@
     <Using Include="Vericairn.TestSupport" />
     <Compile Include="../TestSupport/BookEffectReview.cs" Link="TestSupport/BookEffectReview.cs" />
     <BookFixtureSource Include="../TestSupport/BookEffectReview.cs;../TestSupport/BookFixtureEntry.cs" />
+    <Compile Include="../TestSupport/DocumentationLinkCases.cs" Link="TestSupport/DocumentationLinkCases.cs" />
     <Compile Include="../TestSupport/ReleaseGateSource.cs" Link="TestSupport/ReleaseGateSource.cs" />
     <Compile Include="../TestSupport/FakeReleaseProvider.cs" Link="TestSupport/FakeReleaseProvider.cs" />
     <Compile Include="../TestSupport/SecurityReportFixtures.cs" Link="TestSupport/SecurityReportFixtures.cs" />

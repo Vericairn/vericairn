@@ -2,11 +2,12 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Vericairn.Protocol;
 using Vericairn.Runtime.Providers;
 
-namespace Vericairn.Runtime.Release;
+namespace Vericairn.Packs.Software;
 
 /// <summary>
 /// From 0.9.7 (FIX-208): the forty-digit commit ids a release's documentation set names in any of its files, hand-kept ones such as
@@ -24,47 +25,203 @@ internal static partial class DocumentationCommits
     // A link's text before the id is read back at most this far, to its whitespace; an id further into an unbroken run is not in a link.
     private const int LinkReach = 2048;
 
-    /// <summary>One id in one file of a set.</summary>
-    /// <param name="File">The file's path within the set, with '/' separators.</param>
-    /// <param name="Line">The line the id is on, from 1.</param>
-    /// <param name="Commit">The id.</param>
-    /// <param name="Link">When the id is inside a link, the link's text from after its scheme's "://" up to the id, such as
-    /// <c>github.com/owner/name/tree/</c>, read back over the characters a URL holds; otherwise null.</param>
-    internal sealed record Occurrence(string File, int Line, string Commit, string? Link);
+    // UTF-32 must be tested before UTF-16, whose little-endian mark is a prefix of it.
+    private static readonly Encoding[] MarkedEncodings =
+    [
+        new UTF32Encoding(bigEndian: false, byteOrderMark: true, throwOnInvalidCharacters: true),
+        new UTF32Encoding(bigEndian: true, byteOrderMark: true, throwOnInvalidCharacters: true),
+        new UnicodeEncoding(bigEndian: false, byteOrderMark: true, throwOnInvalidBytes: true),
+        new UnicodeEncoding(bigEndian: true, byteOrderMark: true, throwOnInvalidBytes: true),
+        new UTF8Encoding(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: true),
+    ];
+    private static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
-    /// <summary>Whether a directory name is a set's version, such as 0.9.6 or 1.0.0-rc.1, as the sets beside each other are named.</summary>
-    internal static bool IsSetVersion(string version) => SetVersion().IsMatch(version);
+    // Offset identifies the occurrence in the decoded text, or inside its string token in a JSON file.
+    internal sealed record Occurrence(string File, int Line, string Commit, string? Link, long Offset = 0);
 
-    /// <summary>Every id in the given files, in the files' order and then by position; a file that is not UTF-8 is read with replacements.</summary>
-    internal static IReadOnlyList<Occurrence> Find(IEnumerable<(string Path, byte[] Bytes)> files)
+    internal sealed record ReferenceScan(IReadOnlyList<Occurrence> References, IReadOnlyList<Occurrence> BuildPins,
+        IReadOnlyList<string> UnreadableFiles)
     {
-        ArgumentNullException.ThrowIfNull(files);
-        var found = new List<Occurrence>();
-        foreach ((string path, byte[] bytes) in files) found.AddRange(Find(path, Encoding.UTF8.GetString(bytes)));
-        return found;
+        internal string[] Ids => [.. References.Concat(BuildPins).Select(o => o.Commit).Distinct(StringComparer.Ordinal)];
     }
 
-    /// <summary>Every id in one file's text: forty lower-case hexadecimal digits with no letter or digit on either side.</summary>
+    internal static bool IsSetVersion(string version) => SetVersion().IsMatch(version);
+
+    internal static string? NormalizeId(string? id) =>
+        id is { Length: 40 } && id.All(char.IsAsciiHexDigit) ? id.ToLowerInvariant() : null;
+
+    internal static string Decode(ReadOnlySpan<byte> bytes)
+    {
+        foreach (Encoding encoding in MarkedEncodings)
+            if (bytes.StartsWith(encoding.Preamble)) return encoding.GetString(bytes[encoding.Preamble.Length..]);
+        return Utf8.GetString(bytes);
+    }
+
+    /// <summary>
+    /// The text whose references are judged, decoded as <see cref="Decode"/> decodes it. Text in a supported encoding holds no NUL
+    /// character: UTF-16 or UTF-32 written without a byte-order mark reads as valid UTF-8 with a NUL between its letters, which
+    /// would hide every ID in it, so such a file is refused as undecodable rather than judged clean.
+    /// </summary>
+    internal static string DecodeText(ReadOnlySpan<byte> bytes)
+    {
+        string text = Decode(bytes);
+        return text.Contains('\0', StringComparison.Ordinal)
+            ? throw new DecoderFallbackException("The file holds a NUL character, so it is not text in a supported encoding.")
+            : text;
+    }
+
+    internal static JsonDocument ReadManifest(byte[] bytes) => JsonDocument.Parse(Decode(bytes));
+
+    internal static string? BuildPin(JsonElement manifest) => manifest.ValueKind == JsonValueKind.Object
+        && manifest.TryGetProperty("commit", out JsonElement commit) && commit.ValueKind == JsonValueKind.String
+        ? NormalizeId(commit.GetString()) : null;
+
+    internal static string RelativePath(string directory, string path) =>
+        Path.GetRelativePath(directory, path).Replace(Path.DirectorySeparatorChar, '/');
+
+    internal static ReferenceScan Scan(IEnumerable<(string Path, byte[] Bytes)> files,
+        Func<string, byte[], Occurrence, bool>? verifiedReference = null)
+    {
+        var references = new List<Occurrence>();
+        var buildPins = new List<Occurrence>();
+        var unreadable = new List<string>();
+        foreach ((string path, byte[] bytes) in files)
+        {
+            var fileReferences = new List<Occurrence>();
+            var filePins = new List<Occurrence>();
+            try
+            {
+                string decoded = DecodeText(bytes);
+                if (path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                    ScanJson(path, decoded, fileReferences, filePins);
+                else
+                    fileReferences.AddRange(Find(path, decoded));
+            }
+            catch (Exception error) when (error is DecoderFallbackException or JsonException or InvalidOperationException)
+            {
+                unreadable.Add(path);
+                continue;
+            }
+
+            references.AddRange(verifiedReference is null ? fileReferences : fileReferences.Where(o => !verifiedReference(path, bytes, o)));
+            buildPins.AddRange(filePins);
+        }
+
+        return new ReferenceScan(references, buildPins, unreadable);
+    }
+
+    private static void ScanJson(string path, string decoded, List<Occurrence> references, List<Occurrence> buildPins)
+    {
+        byte[] utf8 = Utf8.GetBytes(decoded);
+        var reader = new Utf8JsonReader(utf8);
+        int line = 1, counted = 0;
+        bool buildPin = false;
+        while (reader.Read())
+        {
+            if (reader.TokenType is not (JsonTokenType.String or JsonTokenType.PropertyName))
+            {
+                buildPin = false;
+                continue;
+            }
+
+            int start = (int)reader.TokenStartIndex;
+            line += CountNewlines(utf8.AsSpan(counted, start - counted));
+            counted = start;
+            string token = reader.GetString()!;
+            if (buildPin && NormalizeId(token) is string pin)
+                buildPins.Add(new Occurrence(path, line, pin, null, start + 1));
+            else
+                references.AddRange(Find(path, token).Select(o => o with { Line = line, Offset = start + 1 + o.Offset }));
+
+            buildPin = path == "manifest.json" && reader.CurrentDepth == 1
+                && reader.TokenType == JsonTokenType.PropertyName && token == "commit";
+        }
+    }
+
+    /// <summary>Every full ID in one file's decoded text, including the byte-independent offset and source line.</summary>
     internal static IReadOnlyList<Occurrence> Find(string file, string text)
     {
-        ArgumentNullException.ThrowIfNull(file);
-        ArgumentNullException.ThrowIfNull(text);
         var found = new List<Occurrence>();
-        int line = 1, counted = 0;
-        foreach (Match match in CommitId().Matches(text))
+        MatchCollection matches = CommitId().Matches(text);
+        if (matches.Count == 0) return found;
+        using IEnumerator<MarkdownLink> links = MarkdownLinks(text).GetEnumerator();
+        bool hasLink = links.MoveNext();
+        int line = 1, counted = 0, afterLink = 0;
+        foreach (Match match in matches)
         {
             for (int i = counted; i < match.Index; i++)
-                if (text[i] == '\n') line++;
+                if (text[i] == '\n' || (text[i] == '\r' && (i + 1 == text.Length || text[i + 1] != '\n'))) line++;
             counted = match.Index;
-            int start = match.Index, limit = Math.Max(0, match.Index - LinkReach);
-            while (start > limit && UrlCharacter(text[start - 1])) start--;
-            string before = text[start..match.Index];
-            int scheme = before.LastIndexOf("://", StringComparison.Ordinal);
-            found.Add(new Occurrence(file, line, match.Value, scheme < 0 ? null : before[(scheme + 3)..]));
+            while (hasLink && match.Index >= links.Current.End)
+            {
+                afterLink = links.Current.End;
+                hasLink = links.MoveNext();
+            }
+
+            int start = match.Index;
+            string? link;
+            if (hasLink && start >= links.Current.DestinationStart)
+            {
+                link = start + match.Length <= links.Current.DestinationEnd
+                    ? MarkdownLinkPrefix(text[links.Current.DestinationStart..start])
+                    : null;
+            }
+            else
+            {
+                int limit = Math.Max(afterLink, start - LinkReach);
+                while (start > limit && UrlCharacter(text[start - 1])) start--;
+                bool angleEnclosed = start > 0 && text[start - 1] == '<' && ClosesAutolink(text.AsSpan(match.Index + match.Length));
+                ReadOnlySpan<char> before = text.AsSpan(start, match.Index - start);
+                if (!angleEnclosed) before = before[(before.LastIndexOfAny("*~[]") + 1)..];
+                link = BareLinkPrefix(before, angleEnclosed);
+            }
+            found.Add(new Occurrence(file, line, match.Value.ToLowerInvariant(), link, match.Index));
         }
 
         return found;
     }
+
+    private static int CountNewlines(ReadOnlySpan<byte> text)
+    {
+        int lines = 0;
+        for (int i = 0; i < text.Length; i++)
+            if (text[i] == '\n' || (text[i] == '\r' && (i + 1 == text.Length || text[i + 1] != '\n'))) lines++;
+        return lines;
+    }
+
+    private static string? BareLinkPrefix(ReadOnlySpan<char> before, bool angleEnclosed)
+    {
+        int scheme = before.LastIndexOf("://", StringComparison.Ordinal);
+        if (scheme < 0) return null;
+        ReadOnlySpan<char> address = before[(scheme + 3)..];
+        // Angle delimiters give autolinks an explicit boundary. In a bare URL run, an unmatched closing
+        // parenthesis ends attribution even when surrounding markup obscures the Markdown link label.
+        if (!angleEnclosed)
+        {
+            int depth = 0;
+            foreach (char c in address)
+            {
+                if (c == '(') depth++;
+                else if (c == ')' && depth-- == 0) return null;
+            }
+        }
+        return address.ToString();
+    }
+
+    private static bool ClosesAutolink(ReadOnlySpan<char> after)
+    {
+        foreach (char c in after)
+        {
+            if (c == '>') return true;
+            if (c <= ' ' || c is '\u007f' or '<') return false;
+        }
+        return false;
+    }
+
+    internal static List<FindingDto> Unjudgeable(ReferenceScan scan, string code, string prefix, string severity, string? suffix = null) =>
+        [.. scan.UnreadableFiles.Select(file => new FindingDto(severity, code, prefix + file,
+            "The file could not be decoded as text in a supported encoding (UTF-8, or UTF-16 or UTF-32 with a byte-order mark, holding no NUL character) or, for a .json file, parsed as JSON. Its commit references cannot be judged."
+            + (suffix is null ? string.Empty : " " + suffix)))];
 
     /// <summary>
     /// The repository an origin URL names, as host and path in lower case without a user, port or ".git", such as
@@ -103,7 +260,8 @@ internal static partial class DocumentationCommits
     /// group path before GitLab's <c>/-/</c>, without <c>.git</c> and before any query or fragment. GitHub's raw-content host names the
     /// github.com repository of its owner and name. Null for a link that names no repository: one on another host (a forge's API host
     /// included, so that its links are judged), one whose path holds fewer than two segments before the id, and one whose path holds a
-    /// dot segment or a percent-encoded character.
+    /// dot segment or a percent-encoded character, or one whose owner or name uses characters outside ASCII letters, digits,
+    /// periods, underscores and hyphens.
     /// </summary>
     internal static string? LinkRepository(string link, string? originHost = null)
     {
@@ -114,18 +272,23 @@ internal static partial class DocumentationCommits
         int slash = address.IndexOf('/', StringComparison.Ordinal);
         if (slash <= 0) return null;
         string host = Host(address[..slash]);
-        string[] segments = address[(slash + 1)..].Split('/', StringSplitOptions.RemoveEmptyEntries);
+        string[] segments = address[(slash + 1)..].Split('/');
         if (host == "raw.githubusercontent.com") host = "github.com";
         if (host.Length == 0 || (!ForgeHosts.Contains(host) && host != originHost)) return null;
         // A dot segment or a percent-encoded character can make a path resolve elsewhere than it reads; such a link names no
         // repository, and its id is judged.
         if (segments.Any(s => s is "." or ".." || s.Contains('%', StringComparison.Ordinal))) return null;
-        int dash = Array.IndexOf(segments, "-");
+        // GitLab routes can name nested groups. Keep that convention for self-hosted origins as well.
+        int dash = host == "gitlab.com" || !ForgeHosts.Contains(host) ? Array.IndexOf(segments, "-") : -1;
         string[] repository = dash >= 2 ? segments[..dash] : segments.Length >= 2 ? segments[..2] : [];
-        if (repository.Length == 0) return null;
+        // With no path segment or query/fragment after the repository name, the ID is part of the name itself.
+        if (repository.Length == 0 || (end < 0 && repository.Length == segments.Length)) return null;
         if (repository[^1].EndsWith(".git", StringComparison.OrdinalIgnoreCase)) repository[^1] = repository[^1][..^4];
-        return repository[^1].Length == 0 ? null : (host + "/" + string.Join('/', repository)).ToLowerInvariant();
+        return repository.All(IsForgeName) ? (host + "/" + string.Join('/', repository)).ToLowerInvariant() : null;
     }
+
+    private static bool IsForgeName(string segment) => segment.Length > 0 && segment is not ("." or "..")
+        && segment.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
 
     /// <summary>
     /// Whether an occurrence is judged: every id but one inside a link that names, on a known forge host or the origin's own host, a
@@ -145,6 +308,14 @@ internal static partial class DocumentationCommits
         return named == repository || link.StartsWith(repository + "/", StringComparison.Ordinal);
     }
 
+    internal static CommitPublication Publication(CommitPublications publications, string id)
+    {
+        if (publications.Commits.TryGetValue(id, out CommitPublication held)) return held;
+        foreach ((string known, CommitPublication publication) in publications.Commits)
+            if (known.Equals(id, StringComparison.OrdinalIgnoreCase)) return publication;
+        return CommitPublication.Unknown;
+    }
+
     /// <summary>
     /// The ids of judged occurrences that the set's repository does not hold as commits, absent from it or beyond a shallow clone's
     /// boundary: the only ones another repository may publish. A commit the set's repository holds is its own, and only its own
@@ -155,7 +326,7 @@ internal static partial class DocumentationCommits
         ArgumentNullException.ThrowIfNull(occurrences);
         ArgumentNullException.ThrowIfNull(publications);
         return [.. occurrences.Where(o => Judged(o, publications.Origin)).Select(o => o.Commit).Distinct(StringComparer.Ordinal)
-            .Where(c => !publications.Commits.TryGetValue(c, out CommitPublication held) || held is CommitPublication.Absent or CommitPublication.Unknown)];
+            .Where(c => Publication(publications, c) is CommitPublication.Absent or CommitPublication.Unknown)];
     }
 
     /// <summary>
@@ -170,6 +341,16 @@ internal static partial class DocumentationCommits
         return Repository(other.Origin) is string theirs && Repository(publications.Origin) is string ours && theirs != ours;
     }
 
+    internal static List<FindingDto> Judge(ReferenceScan scan, CommitPublications publications, string code, string repository, string prefix,
+        string unknownSeverity, IReadOnlyList<CommitPublications>? others = null, string severity = "error", string? suffix = null,
+        string othersName = "the other repositories named with --also", string hint = "another repository's commit passes when a link names that repository, or when its clone is named with --also")
+    {
+        List<FindingDto> findings = Judge(scan.References, publications, code, repository, prefix, unknownSeverity, others, severity, suffix, othersName, hint);
+        findings.AddRange(Judge(scan.BuildPins, publications, code, "the primary repository", prefix, unknownSeverity, severity: severity,
+            suffix: suffix, hint: "the manifest must name a published build commit of the primary repository"));
+        return findings;
+    }
+
     /// <summary>
     /// The findings for the ids a set names, judged against the repository and the <paramref name="others"/> the caller names, such as
     /// the estate's. An id the set's repository holds is judged by that repository alone: none for one its remote-tracking branches or
@@ -180,7 +361,7 @@ internal static partial class DocumentationCommits
     /// counts. Each finding names the file, as <paramref name="prefix"/> and the file's path, and its lines, and ends with
     /// <paramref name="suffix"/> when one is given.
     /// </summary>
-    internal static List<FindingDto> Judge(IReadOnlyList<Occurrence> occurrences, CommitPublications publications, string code, string repository, string prefix,
+    private static List<FindingDto> Judge(IReadOnlyList<Occurrence> occurrences, CommitPublications publications, string code, string repository, string prefix,
         string unknownSeverity, IReadOnlyList<CommitPublications>? others = null, string severity = "error", string? suffix = null,
         string othersName = "the other repositories named with --also", string hint = "another repository's commit passes when a link names that repository, or when its clone is named with --also")
     {
@@ -189,13 +370,17 @@ internal static partial class DocumentationCommits
         CommitPublications[] speaking = [.. (others ?? []).Where(o => Speaks(o, publications))];
         string tail = suffix is null ? string.Empty : " " + suffix;
         string elsewhere = speaking.Length == 0 ? string.Empty : " or of " + othersName;
+        string attributionHint = Repository(publications.Origin) is null
+            ? " The clone's origin has no hosted repository identity, so the check cannot distinguish links to other repositories' commits " +
+                "from links to this repository's commits. Set the clone's origin to the repository's hosted URL so the check can attribute those links."
+            : string.Empty;
         var findings = new List<FindingDto>();
         foreach (IGrouping<(string File, string Commit), Occurrence> named in occurrences.Where(o => Judged(o, publications.Origin))
             .GroupBy(o => (o.File, o.Commit)).OrderBy(g => g.Key.File, StringComparer.Ordinal).ThenBy(g => g.Min(o => o.Line)))
         {
             (string lines, string verb) = Lines([.. named.Select(o => o.Line).Distinct().Order()]);
             string location = prefix + named.Key.File, id = named.Key.Commit;
-            CommitPublication own = publications.Commits.TryGetValue(id, out CommitPublication held) ? held : CommitPublication.Unknown;
+            CommitPublication own = Publication(publications, id);
             if (own == CommitPublication.Published) continue;
             if (own == CommitPublication.Unpublished)
             {
@@ -203,14 +388,14 @@ internal static partial class DocumentationCommits
                 continue;
             }
 
-            CommitPublication[] theirs = [.. speaking.Select(o => o.Commits.TryGetValue(id, out CommitPublication their) ? their : CommitPublication.Unknown)];
+            CommitPublication[] theirs = [.. speaking.Select(o => Publication(o, id))];
             if (theirs.Contains(CommitPublication.Published)) continue;
             if (theirs.Contains(CommitPublication.Unpublished))
                 findings.Add(new(severity, code, location, $"{lines} {verb} commit {id}, a commit that one of {othersName} holds and no remote-tracking branch or tag of it reaches, such as a local commit or one a rebase left behind. Name a commit of its pushed history instead.{tail}"));
             else if (own == CommitPublication.Unknown)
                 findings.Add(new(unknownSeverity, code, location, $"{lines} {verb} a forty-digit id that {repository}, a shallow clone, lacks, so whether a branch or tag reaches it cannot be judged here; fetch the full history and check again.{tail}"));
             else
-                findings.Add(new(severity, code, location, $"{lines} {verb} a forty-digit id that is no commit of {repository}{elsewhere}, so no branch or tag reaches it; the id is not repeated here, since it may not be a commit at all. Name a commit of the pushed history instead, or remove the id; {hint}.{tail}"));
+                findings.Add(new(severity, code, location, $"{lines} {verb} a forty-digit id that is no commit of {repository}{elsewhere}, so no branch or tag reaches it; the id is not repeated here, since it may not be a commit at all. Name a commit of the pushed history instead, or remove the id; {hint}.{attributionHint}{tail}"));
         }
 
         return findings;
@@ -232,7 +417,7 @@ internal static partial class DocumentationCommits
         return host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;
     }
 
-    // The characters a URL holds, unreserved, reserved and percent-encoded; whitespace, quotes, angle brackets and backticks end one.
+    // The characters an angle-bracket autolink can hold. Bare runs also stop at emphasis, strikethrough and bracket markup.
     private static bool UrlCharacter(char c) => char.IsAsciiLetterOrDigit(c) || c is '-' or '.' or '_' or '~' or ':' or '/' or '?' or '#' or '[' or ']'
         or '@' or '!' or '$' or '&' or '(' or ')' or '*' or '+' or ',' or ';' or '=' or '%';
 
@@ -243,7 +428,7 @@ internal static partial class DocumentationCommits
         return at >= 0 && (slash < 0 || at < slash) ? address[(at + 1)..] : address;
     }
 
-    [GeneratedRegex("(?<![0-9A-Za-z])[0-9a-f]{40}(?![0-9A-Za-z])", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("(?<![0-9A-Za-z])[0-9A-Fa-f]{40}(?![0-9A-Za-z])", RegexOptions.CultureInvariant)]
     private static partial Regex CommitId();
 
     [GeneratedRegex(@"^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$", RegexOptions.CultureInvariant)]

@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using Vericairn.Cli;
 using Vericairn.DocsTool;
+using Vericairn.Packs.Software;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Runtime.Providers;
 
@@ -647,6 +652,592 @@ public class DocsSetPreparationTests
         finally { CliHarness.Delete(root, scratch); }
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void FrozenPrepareAndCompareJudgeHandKeptCommitsBeforeDescribingTheSet(bool prepare, bool older)
+    {
+        // Keep the fixture beneath the build root so the tool reads its own history, with test answers for the commits below.
+        string root = Path.Combine(AppContext.BaseDirectory, "frozen-history-" + Guid.NewGuid().ToString("N"));
+        Func<string, CommitPublication?>? previous = ReferenceSet.PublicationForTests;
+        try
+        {
+            string version = older ? "0.7.9" : ReferenceSet.ReleaseVersion;
+            string releases = Path.Combine(root, "docs", "releases"), set = Path.Combine(releases, version);
+            Directory.CreateDirectory(Path.Combine(set, "guides"));
+            string published = new('c', 40), unpublished = new('d', 40);
+            ReferenceSet.PublicationForTests = id => id == unpublished ? CommitPublication.Unpublished : CommitPublication.Published;
+
+            string[] declared = ["README.md", "guides/guide.md"];
+            string declaration = CliHarness.WriteJson(releases, "documents.json", JsonSerializer.Serialize(declared));
+            File.WriteAllText(Path.Combine(set, "manifest.json"), JsonSerializer.Serialize(new { format = "vericairn.docs/1", version, commit = published, documents = declared }));
+            File.WriteAllText(Path.Combine(set, "README.md"), $"# Vericairn {version}\n\nThis file still names `{unpublished}`.\n");
+            File.WriteAllText(Path.Combine(set, "guides", "guide.md"), $"# Guide\n\nThis file also names `{unpublished}`.\n");
+            WriteFrozenIndex(set);
+            string releaseIndex = CliHarness.WriteJson(releases, "README.md", "# Release documentation sets\n\n## Documentation sets\n");
+            string description = $"The [{version} set]({version}/README.md) is prepared.\n";
+            string paragraph = CliHarness.WriteJson(root, "paragraph.md", description);
+            Dictionary<string, byte[]> before = Snapshot(root);
+            Dictionary<string, byte[]> frozen = Snapshot(set);
+
+            (int code, string output) = prepare
+                ? Tool(() => ReferenceSet.Prepare(set, declaration, json: false, paragraph: paragraph))
+                : Tool(() => ReferenceSet.CompareWithBuild(set, json: false));
+
+            string severity = older ? "WARNING" : "ERROR";
+            Assert.Contains($"{severity} docs.commit README.md: Line 3 names commit {unpublished}", output, StringComparison.Ordinal);
+            Assert.Contains($"{severity} docs.commit guides/guide.md: Line 3 names commit {unpublished}", output, StringComparison.Ordinal);
+            Assert.DoesNotContain("docs.build-commit manifest.json", output, StringComparison.Ordinal);
+            if (prepare && older)
+            {
+                Assert.Equal(0, code);
+                Assert.Contains(description, File.ReadAllText(releaseIndex), StringComparison.Ordinal);
+                AssertSame(frozen, Snapshot(set));
+            }
+            else
+            {
+                Assert.Equal(1, code);
+                if (older) Assert.Contains("ERROR docs.version manifest.json:", output, StringComparison.Ordinal);
+                AssertSame(before, Snapshot(root));
+            }
+        }
+        finally
+        {
+            ReferenceSet.PublicationForTests = previous;
+            CliHarness.Delete(root);
+        }
+    }
+
+    [Fact]
+    public void StandaloneCompareJudgesAHeldGuideWithOrWithoutAChecksumIndex()
+    {
+        string root = Path.Combine(AppContext.BaseDirectory, "compare-guide-" + Guid.NewGuid().ToString("N"));
+        Func<string, CommitPublication?>? previous = ReferenceSet.PublicationForTests;
+        try
+        {
+            (string set, _) = GenerateSet(root);
+            string commit = new('d', 40);
+            ReferenceSet.PublicationForTests = id => id == commit ? CommitPublication.Unpublished : CommitPublication.Published;
+            (int code, string output) = Tool(() => ReferenceSet.CompareWithBuild(set, json: false));
+            Assert.True(code == 0, output);
+
+            WriteGuide(set, $"# Guide\n\nThis copy still names {MixedCase(commit)}.\n");
+            string index = WriteFrozenIndex(set);
+            AssertRefusal();
+            File.Delete(index);
+            AssertRefusal();
+
+            void AssertRefusal()
+            {
+                Dictionary<string, byte[]> before = Snapshot(root);
+                (int result, string findings) = Tool(() => ReferenceSet.CompareWithBuild(set, json: false));
+                Assert.Contains($"ERROR docs.commit guides/guide.md: Line 3 names commit {commit}", findings, StringComparison.Ordinal);
+                Assert.Equal(1, result);
+                AssertSame(before, Snapshot(root));
+            }
+        }
+        finally
+        {
+            ReferenceSet.PublicationForTests = previous;
+            CliHarness.Delete(root);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, true, "[![Elsewhere](icon.png)]")]
+    [InlineData(false, true, "[Elsewhere `]`]")]
+    [InlineData(true, true, """[<span title="]">Elsewhere</span>]""")]
+    [InlineData(false, true, """[<span title="]">Elsewhere</span>]""")]
+    public void AFrozenSetJudgesTheBareIdAfterAClosedForeignMarkdownLink(bool prepare, bool spaced, string label = "[Elsewhere]")
+    {
+        string root = CliHarness.TempDirectory("docs-closed-foreign-link");
+        ISourceAdapter? previous = Commands.SourceAdapter;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, ".git"));
+            (string set, string declaration) = GenerateSet(root);
+            string commit = new('d', 40), mixed = MixedCase(commit);
+            Commands.SourceAdapter = new ReleaseGateSource(commit, publications: (_, ids) => new CommitPublications(
+                "https://github.com/example/primary.git", ids.ToDictionary(id => id,
+                    id => id == commit ? CommitPublication.Unpublished : CommitPublication.Published, StringComparer.Ordinal)));
+            string gap = spaced ? " " : "";
+            WriteGuide(set, $"# Guide\n\n{label}({gap}https://github.com/example/foreign/tree/(old)){mixed}\n[Its commit]({gap}https://github.com/example/foreign/tree/(old)/{mixed})\n");
+            WriteFrozenIndex(set);
+            Dictionary<string, byte[]> before = Snapshot(set);
+
+            (int code, string output) = PrepareOrCompare(set, declaration, prepare);
+
+            Assert.Contains($"ERROR docs.commit guides/guide.md: Line 3 names commit {commit}", output, StringComparison.Ordinal);
+            Assert.DoesNotContain("Lines 3 and 4", output, StringComparison.Ordinal);
+            Assert.Equal(1, code);
+            AssertSame(before, Snapshot(set));
+        }
+        finally
+        {
+            Commands.SourceAdapter = previous;
+            CliHarness.Delete(root);
+        }
+    }
+
+    public static TheoryData<string, bool, bool> ForeignLinkCases()
+    {
+        var cases = new TheoryData<string, bool, bool>();
+        foreach (var (name, _, _) in DocumentationLinkCases.ReviewCases(new string('d', 40)))
+        {
+            cases.Add(name, true, false);
+            cases.Add(name, false, false);
+            cases.Add(name, true, true);
+            cases.Add(name, false, true);
+        }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(ForeignLinkCases))]
+    public void FrozenPrepareAndCompareJudgeIdsOutsideValidForeignLinks(string name, bool prepare, bool older)
+    {
+        string root = CliHarness.TempDirectory("docs-frozen-foreign-link");
+        ISourceAdapter? previous = Commands.SourceAdapter;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, ".git"));
+            (string set, string declaration) = GenerateSet(root);
+            string version = ReferenceSet.ReleaseVersion;
+            if (older)
+            {
+                version = "0.7.9";
+                string earlierSet = Path.Combine(Path.GetDirectoryName(set)!, version);
+                Directory.Move(set, earlierSet);
+                set = earlierSet;
+                string[] documents = ["README.md", "guides/guide.md"];
+                File.WriteAllText(Path.Combine(set, "manifest.json"), JsonSerializer.Serialize(new
+                {
+                    format = "vericairn.docs/1", version, commit = new string('c', 40), documents,
+                }));
+            }
+
+            string commit = new('d', 40);
+            Commands.SourceAdapter = new ReleaseGateSource(commit, publications: (_, ids) => new CommitPublications(
+                "https://github.com/Vericairn/vericairn.git", ids.ToDictionary(id => id,
+                    id => id == commit ? CommitPublication.Unpublished : CommitPublication.Published, StringComparer.Ordinal)));
+            var (_, text, line) = DocumentationLinkCases.ReviewCases(MixedCase(commit)).Single(example => example.Name == name);
+            File.WriteAllText(Path.Combine(set, "README.md"), $"# Vericairn {version}\n\n{text}\n\n" +
+                $"[Other\nrepository](https://github.com/other/repo/commit/{commit})\n");
+            WriteGuide(set, $"# Control\n\nThis guide names `{commit}`.\n");
+            WriteFrozenIndex(set);
+            Dictionary<string, byte[]> before = Snapshot(root);
+
+            (int code, string output) = PrepareOrCompare(set, declaration, prepare);
+
+            string severity = older ? "WARNING" : "ERROR";
+            string[] commitFindings = output.Split('\n').Where(row => row.Contains(" docs.commit ", StringComparison.Ordinal)).ToArray();
+            Assert.Contains(commitFindings, finding => finding.StartsWith($"{severity} docs.commit guides/guide.md: Line 3 names commit {commit}", StringComparison.Ordinal));
+            Assert.Contains(commitFindings, finding => finding.StartsWith($"{severity} docs.commit README.md: Line {line + 2} names commit {commit}", StringComparison.Ordinal));
+            Assert.Equal(2, commitFindings.Length);
+            Assert.Equal(prepare && older ? 0 : 1, code);
+            if (!prepare && older) Assert.Contains("ERROR docs.version manifest.json:", output, StringComparison.Ordinal);
+            AssertSame(before, Snapshot(root));
+        }
+        finally
+        {
+            Commands.SourceAdapter = previous;
+            CliHarness.Delete(root);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "UTF-16LE")]
+    [InlineData(false, "UTF-16LE")]
+    [InlineData(true, "UTF-16BE")]
+    [InlineData(false, "UTF-16BE")]
+    [InlineData(true, "UTF-32LE")]
+    [InlineData(false, "UTF-32LE")]
+    [InlineData(true, "UTF-32BE")]
+    [InlineData(false, "UTF-32BE")]
+    public void AFrozenSetJudgesTheIdInABomEncodedGuide(bool prepare, string encodingName)
+    {
+        string root = CliHarness.TempDirectory("docs-encoded-frozen-guide");
+        Func<string, CommitPublication?>? previous = ReferenceSet.PublicationForTests;
+        try
+        {
+            (string set, string declaration) = GenerateSet(root);
+            string commit = new('d', 40);
+            ReferenceSet.PublicationForTests = id => id == commit ? CommitPublication.Unpublished : CommitPublication.Published;
+            Encoding encoding = encodingName switch
+            {
+                "UTF-16LE" => Encoding.Unicode,
+                "UTF-16BE" => Encoding.BigEndianUnicode,
+                "UTF-32LE" => Encoding.UTF32,
+                "UTF-32BE" => new UTF32Encoding(bigEndian: true, byteOrderMark: true),
+                _ => throw new ArgumentOutOfRangeException(nameof(encodingName)),
+            };
+            File.WriteAllText(Path.Combine(set, "guides", "guide.md"), $"# Guide\n\nThis copy still names {MixedCase(commit)}.\n", encoding);
+            WriteFrozenIndex(set);
+            Dictionary<string, byte[]> before = Snapshot(root);
+
+            (int code, string output) = PrepareOrCompare(set, declaration, prepare);
+
+            Assert.Contains($"ERROR docs.commit guides/guide.md: Line 3 names commit {commit}", output, StringComparison.Ordinal);
+            Assert.Equal(1, code);
+            AssertSame(before, Snapshot(root));
+        }
+        finally
+        {
+            ReferenceSet.PublicationForTests = previous;
+            CliHarness.Delete(root);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, true)]
+    public void AFrozenSetReportsAnUndecodableGuideAtItsAgeBasedSeverity(bool prepare, bool older, bool unmarked = false)
+    {
+        string root = Path.Combine(AppContext.BaseDirectory, "frozen-undecodable-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            (string set, string declaration) = GenerateSet(root);
+            if (older)
+            {
+                const string Version = "0.7.9";
+                string earlierSet = Path.Combine(Path.GetDirectoryName(set)!, Version);
+                Directory.Move(set, earlierSet);
+                set = earlierSet;
+                File.WriteAllText(Path.Combine(set, "README.md"), $"# Vericairn {Version}\n");
+                string[] documents = ["README.md", "guides/guide.md"];
+                File.WriteAllText(Path.Combine(set, "manifest.json"), JsonSerializer.Serialize(new
+                {
+                    format = "vericairn.docs/1", version = Version, commit = new string('c', 40), documents,
+                }));
+            }
+            // A UTF-16LE BOM and a truncated code unit; or UTF-16LE without a BOM, which reads as UTF-8 with a NUL between letters.
+            File.WriteAllBytes(Path.Combine(set, "guides", "guide.md"), unmarked
+                ? Encoding.Unicode.GetBytes($"# Guide\n\nThis copy still names {MixedCase(new string('d', 40))}.\n")
+                : [0xFF, 0xFE, 0x23]);
+            WriteFrozenIndex(set);
+            Dictionary<string, byte[]> before = Snapshot(root);
+
+            (int code, string output) = PrepareOrCompare(set, declaration, prepare);
+
+            string severity = older ? "WARNING" : "ERROR";
+            string finding = Assert.Single(output.Split('\n'), line => line.StartsWith($"{severity} docs.commit guides/guide.md:", StringComparison.Ordinal));
+            Assert.Contains("decod", finding, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(prepare && older ? 0 : 1, code);
+            if (!prepare && older) Assert.Contains("ERROR docs.version manifest.json:", output, StringComparison.Ordinal);
+            AssertSame(before, Snapshot(root));
+        }
+        finally { CliHarness.Delete(root); }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void AFrozenSetKeepsItsExactBuildWithADecodedMixedCaseManifestPin(bool prepare, bool utf16)
+    {
+        string root = CliHarness.TempDirectory("docs-frozen-manifest-pin");
+        try
+        {
+            (string set, string declaration) = GenerateSet(root);
+            string path = Path.Combine(set, "manifest.json");
+            string original = File.ReadAllText(path);
+            using JsonDocument manifest = JsonDocument.Parse(original);
+            string pin = manifest.RootElement.GetProperty("commit").GetString()!;
+            string cased = MixedCase(pin);
+            string property = $"\n  \"commit\": \"{pin}\"";
+            Assert.Contains(property, original, StringComparison.Ordinal);
+            string revised = original.Replace(property, $"\n  \"commit\": \"\\u{(int)cased[0]:x4}{cased[1..]}\"", StringComparison.Ordinal);
+            File.WriteAllText(path, revised, utf16 ? Encoding.BigEndianUnicode : new UTF8Encoding(false));
+            WriteFrozenIndex(set);
+            Dictionary<string, byte[]> before = Snapshot(root);
+
+            (int code, string output) = PrepareOrCompare(set, declaration, prepare);
+
+            Assert.True(code == 0, output);
+            AssertSame(before, Snapshot(root));
+        }
+        finally { CliHarness.Delete(root); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void VerifiedWorkflowEvidenceRecognizesExternalPinsInEitherLetterCase(bool mixed)
+    {
+        const string Capture = "inputs/workflows/workflow-inputs.json";
+        const string Report = "workflow-actions.md";
+        string pin = new('a', 40);
+        string action = "actions/fixture@" + (mixed ? MixedCase(pin) : pin.ToUpperInvariant());
+        byte[] capture = JsonSerializer.SerializeToUtf8Bytes(new { allowed = new[] { action }, uses = Array.Empty<object>() });
+        string text = $"| {DocumentMarkdown.Text(action)} |\nAn unattributed repetition of {pin}.\n";
+        byte[] rendition = Encoding.UTF8.GetBytes(text);
+        var evidence = ReferenceSet.VerifiedWorkflowActions(new Dictionary<string, byte[]>(StringComparer.Ordinal) { [Capture] = capture }, rendition);
+
+        var capturePin = Assert.Single(DocumentationCommits.Scan([(Capture, capture)]).References);
+        Assert.True(evidence(Capture, capture, capturePin));
+
+        Assert.Collection(DocumentationCommits.Find(Report, text),
+            attributed =>
+            {
+                Assert.True(evidence(Report, rendition, attributed));
+                Assert.False(evidence(Report, rendition, attributed with { Offset = attributed.Offset + 1 }));
+                Assert.False(evidence(Report, [.. rendition, (byte)' '], attributed));
+            },
+            unattributed => Assert.False(evidence(Report, rendition, unattributed)));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void ALiteralBackslashNameDoesNotGetTheVerifiedWorkflowException(bool prepare, bool frozen)
+    {
+        if (OperatingSystem.IsWindows()) Assert.Skip("Backslashes are literal filename characters on POSIX filesystems.");
+        string root = CliHarness.TempDirectory("docs-workflow-filename");
+        Func<string, CommitPublication?>? previous = ReferenceSet.PublicationForTests;
+        try
+        {
+            (string documentation, string declaration) = GenerateSet(root);
+            string version = ReferenceSet.ReleaseVersion;
+            string set = Path.Combine(root, "companion-sets", version);
+            string artifacts = Path.Combine(root, "payload");
+            Directory.CreateDirectory(artifacts);
+            File.WriteAllText(Path.Combine(artifacts, $"vericairn-{version}-sbom.cdx.json"),
+                """{"bomFormat":"CycloneDX","specVersion":"1.6","components":[],"dependencies":[]}""");
+            using (ZipArchive package = ZipFile.Open(Path.Combine(artifacts, $"vericairn-{version}-docs.zip"), ZipArchiveMode.Create))
+                package.CreateEntryFromFile(Path.Combine(documentation, "manifest.json"), $"{version}/manifest.json");
+            (int code, string output) = Tool(() => ReferenceSet.Generate(set, declaration, json: false, artifacts: artifacts));
+            Assert.True(code == 0, output);
+
+            const string Alias = @"inputs\workflows\workflow-inputs.json";
+            string capture = Path.Combine(set, "inputs", "workflows", "workflow-inputs.json");
+            using JsonDocument workflow = JsonDocument.Parse(File.ReadAllBytes(capture));
+            string action = workflow.RootElement.GetProperty("allowed")[0].GetString()!;
+            string pin = action[(action.LastIndexOf('@') + 1)..].ToLowerInvariant();
+            ReferenceSet.PublicationForTests = id => id == pin ? CommitPublication.Absent : CommitPublication.Published;
+            if (frozen) WriteFrozenIndex(set);
+            (code, output) = PrepareOrCompare(set, declaration, prepare);
+            Assert.True(code == 0, output);
+
+            // Even the exact verified bytes lose that attribution when held under a different filename.
+            File.Copy(capture, Path.Combine(set, Alias));
+            if (frozen) WriteFrozenIndex(set);
+            Dictionary<string, byte[]> before = Snapshot(root);
+            (code, output) = PrepareOrCompare(set, declaration, prepare);
+
+            Assert.Contains($"ERROR docs.commit {Alias}: Line", output, StringComparison.Ordinal);
+            Assert.DoesNotContain(pin, output, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(1, code);
+            AssertSame(before, Snapshot(root));
+        }
+        finally
+        {
+            ReferenceSet.PublicationForTests = previous;
+            CliHarness.Delete(root);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFrozenCopyOfThisVersionIsJudgedOutsideACheckout(bool prepare)
+    {
+        string root = CliHarness.TempDirectory("docs-current-frozen-export");
+        Func<string, CommitPublication?>? previous = ReferenceSet.PublicationForTests;
+        try
+        {
+            (string set, string declaration) = GenerateSet(root);
+            string commit = new('d', 40);
+            ReferenceSet.PublicationForTests = id => id == commit ? CommitPublication.Unpublished : CommitPublication.Published;
+            WriteGuide(set, $"# Guide\n\nThis copy still names {MixedCase(commit)}.\n");
+            WriteFrozenIndex(set);
+            Dictionary<string, byte[]> before = Snapshot(root);
+
+            (int code, string output) = PrepareOrCompare(set, declaration, prepare);
+
+            Assert.Contains($"ERROR docs.commit guides/guide.md: Line 3 names commit {commit}", output, StringComparison.Ordinal);
+            Assert.Equal(1, code);
+            AssertSame(before, Snapshot(root));
+        }
+        finally
+        {
+            ReferenceSet.PublicationForTests = previous;
+            CliHarness.Delete(root);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void AnEarlierFrozenSetsBuildPinWarnsEvenWhenASecondaryRepositoryPublishesIt(bool prepare, bool escapedPin)
+    {
+        string root = CliHarness.TempDirectory("docs-earlier-frozen-pin");
+        try
+        {
+            const string Version = "0.7.9";
+            string primary = Path.Combine(root, "primary"), secondary = Path.Combine(root, "secondary");
+            InitializeRepository(primary, "primary");
+            InitializeRepository(secondary, "secondary");
+            string pin = Git(secondary, "rev-parse", "HEAD");
+
+            string releases = Path.Combine(primary, "docs", "releases"), set = Path.Combine(releases, Version);
+            Directory.CreateDirectory(set);
+            string[] declared = ["README.md", "guides/guide.md"];
+            string declaration = CliHarness.WriteJson(releases, "documents.json", JsonSerializer.Serialize(declared));
+            string manifest = JsonSerializer.Serialize(new { format = "vericairn.docs/1", version = Version, commit = pin, documents = declared });
+            if (escapedPin)
+                manifest = manifest.Replace(pin, $"\\u{(int)pin[0]:x4}{pin[1..]}", StringComparison.Ordinal);
+            File.WriteAllText(Path.Combine(set, "manifest.json"), manifest);
+            File.WriteAllText(Path.Combine(set, "README.md"), $"# Vericairn {Version}\n");
+            WriteGuide(set, $"# Guide\n\nThe other repository published {pin}.\n");
+            WriteFrozenIndex(set);
+            Dictionary<string, byte[]> before = Snapshot(set);
+
+            (int code, string output) = PrepareOrCompare(set, declaration, prepare);
+            Assert.Contains("WARNING docs.commit guides/guide.md:", output, StringComparison.Ordinal);
+            Assert.Equal(prepare ? 0 : 1, code);
+
+            (code, output) = PrepareOrCompare(set, declaration, prepare, [secondary]);
+            Assert.Equal(prepare ? 0 : 1, code);
+            string warning = Assert.Single(output.Split('\n'), line => line.StartsWith("WARNING docs.commit ", StringComparison.Ordinal));
+            Assert.StartsWith("WARNING docs.commit manifest.json:", warning, StringComparison.Ordinal);
+            Assert.DoesNotContain(pin, warning, StringComparison.Ordinal);
+            AssertSame(before, Snapshot(set));
+        }
+        finally { CliHarness.Delete(root); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PreparationChecksReadmeBuildIdsRegardlessOfLetterCase(bool mixed)
+    {
+        string root = CliHarness.TempDirectory("docs-build-letter-case");
+        try
+        {
+            const string Version = "0.7.9";
+            string docs = Path.Combine(root, "docs"), releases = Path.Combine(docs, "releases"), set = Path.Combine(releases, Version);
+            Directory.CreateDirectory(set);
+            string kept = new string('c', 20) + new string('d', 20);
+            string other = new string('a', 20) + new string('b', 20);
+            string[] declared = ["README.md", "install.md"];
+            File.WriteAllText(Path.Combine(docs, "install.md"), $"# Install {Version}\n");
+            string declaration = CliHarness.WriteJson(releases, "documents.json", JsonSerializer.Serialize(declared));
+            File.WriteAllText(Path.Combine(releases, "frozen-sha256.json"), Index);
+            File.WriteAllText(Path.Combine(set, "manifest.json"), JsonSerializer.Serialize(new { format = "vericairn.docs/1", version = Version, commit = kept, documents = declared }));
+            string readme = Path.Combine(set, "README.md");
+            File.WriteAllText(readme, Overview(other));
+            Dictionary<string, byte[]> before = Snapshot(releases);
+
+            (int code, string output) = Tool(() => ReferenceSet.Assemble(set, declaration, json: false, keepReferences: true));
+            Assert.Equal(2, code);
+            Assert.Contains($"at line 3, a build other than {kept}", output, StringComparison.Ordinal);
+            AssertSame(before, Snapshot(releases));
+
+            string matching = Overview(kept);
+            File.WriteAllText(readme, matching);
+            (code, output) = Tool(() => ReferenceSet.Assemble(set, declaration, json: false, keepReferences: true));
+            Assert.True(code == 0, output);
+            Assert.Equal(matching, File.ReadAllText(readme));
+        }
+        finally { CliHarness.Delete(root); }
+
+        string Overview(string commit)
+        {
+            string cased = mixed ? commit[..20].ToUpperInvariant() + commit[20..] : commit.ToUpperInvariant();
+            return $"# Vericairn 0.7.9\n\nThe Release build of `{cased}` generated the references.\n";
+        }
+    }
+
+    private static (string Set, string Declaration) GenerateSet(string root)
+    {
+        string version = ReferenceSet.ReleaseVersion;
+        string releases = Path.Combine(root, "docs", "releases"), set = Path.Combine(releases, version);
+        Directory.CreateDirectory(releases);
+        string declaration = CliHarness.WriteJson(releases, "documents.json", """["README.md","guides/guide.md"]""");
+        (int code, string output) = Tool(() => ReferenceSet.Generate(set, declaration, json: false));
+        Assert.True(code == 0, output);
+        File.WriteAllText(Path.Combine(set, "README.md"), $"# Vericairn {version}\n");
+        WriteGuide(set, "# Guide\n");
+        return (set, declaration);
+    }
+
+    private static void WriteGuide(string set, string text)
+    {
+        string guides = Path.Combine(set, "guides");
+        Directory.CreateDirectory(guides);
+        File.WriteAllText(Path.Combine(guides, "guide.md"), text);
+    }
+
+    private static string WriteFrozenIndex(string set)
+    {
+        string index = Path.Combine(Path.GetDirectoryName(set)!, "frozen-sha256.json");
+        var hashes = Snapshot(set).ToDictionary(file => file.Key, file => ContentHash.Sha256(file.Value), StringComparer.Ordinal);
+        File.WriteAllText(index, JsonSerializer.Serialize(new
+        {
+            format = "vericairn.frozen-docs/1",
+            sets = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal) { [Path.GetFileName(set)] = hashes },
+        }));
+        return index;
+    }
+
+    private static (int Code, string Text) PrepareOrCompare(string set, string declaration, bool prepare, IReadOnlyList<string>? also = null) =>
+        prepare
+            ? Tool(() => ReferenceSet.Prepare(set, declaration, json: false, also: also))
+            : Tool(() => ReferenceSet.CompareWithBuild(set, json: false, also: also));
+
+    private static string MixedCase(string id) => id[..20].ToUpperInvariant() + id[20..];
+
+    private static void InitializeRepository(string root, string label)
+    {
+        Directory.CreateDirectory(root);
+        Git(root, "init", "--quiet", "--initial-branch=main");
+        Git(root, "config", "remote.origin.url", $"https://github.com/example/{label}.git");
+        Git(root, "commit", "--quiet", "--allow-empty", "-m", $"Initial {label} commit");
+        Git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+    }
+
+    private static string Git(string root, params string[] arguments)
+    {
+        var start = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = root, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        start.Environment.Clear();
+        foreach (string name in new[] { "PATH", "SystemRoot", "WINDIR" })
+            if (Environment.GetEnvironmentVariable(name) is string value) start.Environment[name] = value;
+        foreach (string name in new[] { "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP" })
+            start.Environment[name] = root;
+        start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
+        start.Environment["VERICAIRN_TEST_FIXTURE"] = "docs-pins";
+        string[] settings = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
+        foreach (string argument in settings.Concat(arguments)) start.ArgumentList.Add(argument);
+
+        using Process process = Process.Start(start)!;
+        Task<string> output = process.StandardOutput.ReadToEndAsync(), error = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit((int)TestTiming.HangTimeout.TotalMilliseconds))
+        {
+            process.Kill(entireProcessTree: true);
+            Assert.Fail("Git did not finish preparing the documentation history fixture.");
+        }
+        Assert.True(process.ExitCode == 0, error.GetAwaiter().GetResult());
+        return output.GetAwaiter().GetResult().Trim();
+    }
+
     private static string Repository()
     {
         string? root = AppContext.BaseDirectory;
@@ -663,7 +1254,7 @@ public class DocsSetPreparationTests
 
     private static Dictionary<string, byte[]> Snapshot(string directory) =>
         Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
-            .ToDictionary(p => Path.GetRelativePath(directory, p).Replace('\\', '/'), File.ReadAllBytes, StringComparer.Ordinal);
+            .ToDictionary(p => Path.GetRelativePath(directory, p).Replace(Path.DirectorySeparatorChar, '/'), File.ReadAllBytes, StringComparer.Ordinal);
 
     private static void AssertSame(Dictionary<string, byte[]> expected, Dictionary<string, byte[]> actual)
     {

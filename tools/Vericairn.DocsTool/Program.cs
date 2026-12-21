@@ -22,12 +22,15 @@ generate.Options.Add(artifactsOption);
 generate.SetAction(parseResult => ReferenceSet.Generate(parseResult.GetValue(outOption)!, parseResult.GetValue(documentsOption)!, parseResult.GetValue(jsonOption), parseResult.GetValue(provenanceOption), parseResult.GetValue(registerOption), parseResult.GetValue(artifactsOption)));
 root.Subcommands.Add(generate);
 
-var compare = new Command("compare", "Refuse a set whose manifest differs from this build: every command, operation and record type, both ways.");
+var compare = new Command("compare", "Compare the set with this build and check commit references in a version-matched or frozen set.");
 var directoryArgument = new Argument<string>("directory") { Description = "The documentation set to compare." };
 var compareArtifactsOption = new Option<string?>("--artifacts") { Description = "Also compare the retained payload observations with these exact local artifact bytes." };
+var alsoOption = new Option<string[]>("--also") { Description = "Another repository's clone, such as the estate's, whose remote-tracking branches and tags may reach a commit the set names in plain text; repeat for each." };
 compare.Arguments.Add(directoryArgument);
 compare.Options.Add(compareArtifactsOption);
-compare.SetAction(parseResult => ReferenceSet.CompareWithBuild(parseResult.GetValue(directoryArgument)!, parseResult.GetValue(jsonOption), parseResult.GetValue(compareArtifactsOption)));
+compare.Options.Add(alsoOption);
+compare.SetAction(parseResult => ReferenceSet.CompareWithBuild(parseResult.GetValue(directoryArgument)!, parseResult.GetValue(jsonOption), parseResult.GetValue(compareArtifactsOption),
+    parseResult.GetValue(alsoOption)));
 root.Subcommands.Add(compare);
 
 var assemble = new Command("assemble", "Assemble a set from the declared documents: the references and manifest from this build, every maintained guide copied byte for byte, api.md from api-v1.md, and the overview kept or taken once from a file.");
@@ -65,7 +68,6 @@ root.Subcommands.Add(insert);
 var freeze = new Command("freeze", "Freeze a complete set: add every file's SHA-256 to frozen-sha256.json beside it; refuse an incomplete set, an unexpected file and a frozen set that changed.");
 var freezeDirectory = new Argument<string>("directory") { Description = "The documentation set." };
 var freezeDocuments = new Option<string?>("--documents") { Description = "The product's declaration the set is checked against; documents.json beside the sets when omitted." };
-var alsoOption = new Option<string[]>("--also") { Description = "Another repository's clone, such as the estate's, whose remote-tracking branches and tags may reach a commit the set names in plain text; repeat for each." };
 freeze.Arguments.Add(freezeDirectory);
 freeze.Options.Add(freezeDocuments);
 freeze.Options.Add(alsoOption);

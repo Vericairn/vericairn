@@ -10,7 +10,7 @@ using Vericairn.Runtime.Workers;
 namespace Vericairn.Adapters.Git;
 
 /// <summary>The git adapter over the git command on the PATH, with read-only observations and isolated worker workspaces.</summary>
-public sealed partial class GitCommandAdapter : ISourceAdapter, ISourceRepositoryIdentity
+public sealed partial class GitCommandAdapter : ISourceAdapter, ISourceRepositoryIdentity, IPreservedSourceTree
 {
     private readonly Func<ProcessStartInfo, ProcessResult> run;
 
