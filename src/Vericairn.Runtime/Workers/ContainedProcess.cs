@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 using Vericairn.Records.Processes;
+using Vericairn.Runtime.Events;
 
 namespace Vericairn.Runtime.Workers;
 
@@ -308,12 +309,13 @@ internal sealed class ContainedProcess
     private static bool ProcfsShowsAllPids(string options) =>
         !options.Split(',').Any(option => option.StartsWith("hidepid=", StringComparison.Ordinal) && option is not ("hidepid=0" or "hidepid=off"));
 
-    private static bool HasSingleLinuxPidView(string procfs)
+    internal static bool HasSingleLinuxPidView(string procfs, bool requireBootId = false)
     {
         try
         {
             string self = Path.Combine(procfs, "self");
-            if (!HasUnobscuredProcfsMount(File.ReadLines(Path.Combine(procfs, "thread-self", "mountinfo"))))
+            string? bootIdPath = requireBootId ? "/proc/" + SleepCountingClock.LinuxBootIdEntry : null;
+            if (!HasUnobscuredProcfsMount(File.ReadLines(Path.Combine(procfs, "thread-self", "mountinfo")), bootIdPath))
             {
                 return false;
             }
@@ -341,7 +343,7 @@ internal sealed class ContainedProcess
         }
     }
 
-    private static bool HasUnobscuredProcfsMount(IEnumerable<string> mountInfo)
+    internal static bool HasUnobscuredProcfsMount(IEnumerable<string> mountInfo, string? bootIdPath = null)
     {
         bool found = false;
         foreach (string line in mountInfo)
@@ -369,8 +371,11 @@ internal sealed class ContainedProcess
             }
             else if (mountPoint.StartsWith("/proc/", StringComparison.Ordinal))
             {
-                // A covering mount can hide the namespace evidence or an individual process. Static
-                // procfs paths such as /proc/sys are unrelated to the inventory.
+                // Recovery also needs the boot ID from this procfs. Ordinary supervision needs only the process inventory.
+                if (bootIdPath is not null && (mountPoint == bootIdPath || bootIdPath.StartsWith(mountPoint + "/", StringComparison.Ordinal)))
+                    return false;
+
+                // A covering mount can hide the namespace evidence or an individual process.
                 string entry = mountPoint.Split('/')[2];
                 if (entry is "self" or "thread-self" || int.TryParse(entry, out _))
                 {

@@ -264,7 +264,7 @@ internal sealed partial class RunDispatchService
             reason = $"It was last observed at {RecordParser.FormatTimestamp(last)}, within its stall limit of {stall.ToString(CultureInfo.InvariantCulture)} seconds.";
             return null;
         }
-        if (OperatingSystem.IsLinux())
+        if (RunProcesses.UsesLinuxProcessEvidence)
         {
             ProcessJudgment supervisor = RunProcesses.Supervisor(observed, launched).Judgment;
             if (supervisor != ProcessJudgment.Gone)

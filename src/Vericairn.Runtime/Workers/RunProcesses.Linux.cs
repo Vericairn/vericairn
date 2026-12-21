@@ -2,31 +2,50 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Globalization;
+using System.Text.Json.Serialization;
 using Vericairn.Runtime.Events;
 
 namespace Vericairn.Runtime.Workers;
 
-internal readonly record struct LinuxProcessView(string? PidNamespace, long? BootOffsetNanoseconds);
+internal readonly record struct LinuxProcessView(string? PidNamespace, long? BootOffsetNanoseconds,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SinglePidView = false);
 internal readonly record struct LinuxProcessStat(long? StartTicks, bool Exited, bool WholeGroupExited = false);
 internal readonly record struct LinuxProcessReading(Guid? BootId, LinuxProcessView View,
     LinuxProcessStat? Stat, bool MissingConfirmed = false,
     ulong? PidInode = null, bool ExitConfirmed = false);
 
+internal sealed record LinuxProcessEvidence(string Procfs, Func<int, bool> ProcessGone, Func<int, bool> GroupGone);
+
 internal static partial class RunProcesses
 {
+    // Flow fixture evidence only through the recovery call using it.
+    internal static AsyncLocal<LinuxProcessEvidence?> LinuxEvidence { get; } = new();
+    internal static bool UsesLinuxProcessEvidence => OperatingSystem.IsLinux() || LinuxEvidence.Value is not null;
+
+    private static string Procfs => LinuxEvidence.Value?.Procfs ?? "/proc";
+    private static ulong? ReadLinuxInode(int pid) => LinuxEvidence.Value is null ? LinuxProcessDescriptor.ReadInode(pid) : null;
+    private static bool LinuxProcessGone(int pid) => LinuxEvidence.Value?.ProcessGone(pid) ?? ContainedProcess.UnixProcessGone(pid);
+    private static bool LinuxGroupGone(int pid) => LinuxEvidence.Value?.GroupGone(pid) ?? ContainedProcess.UnixGroupGone(pid);
+
+    // Read the boot ID from the procfs whose visibility was checked for this single view.
+    private static Guid? ReadLinuxBootId(LinuxProcessView view) =>
+        view.SinglePidView || LinuxEvidence.Value is not null
+            ? SleepCountingClock.ReadLinuxBootId(Procfs)
+            : SleepCountingClock.CurrentBootId;
+
     private static void ReadLinuxStarts(RunObservedState state, int? ownedChildId)
     {
         LinuxProcessView view = ReadLinuxView();
         state.LinuxView = view;
-        state.LinuxBootId = SleepCountingClock.CurrentBootId;
+        state.LinuxBootId = ReadLinuxBootId(view);
         (state.SupervisorStartedBootTicks, state.SupervisorLinuxPidInode) = Capture(state.Supervisor, ownsChild: false);
         (state.ProcessStartedBootTicks, state.ProcessLinuxPidInode) =
             Capture(state.ProcessId.GetValueOrDefault(), ownsChild: state.ProcessId == ownedChildId);
 
         (long?, ulong?) Capture(int pid, bool ownsChild)
         {
-            if (pid <= 0 || view.PidNamespace is null) return (null, null);
-            if (ownsChild) return CaptureOwnedLinuxStart(pid, ReadStat, LinuxProcessDescriptor.ReadInode);
+            if (pid <= 0 || (view.PidNamespace is null && !view.SinglePidView)) return (null, null);
+            if (ownsChild) return CaptureOwnedLinuxStart(pid, ReadStat, ReadLinuxInode);
 
             var (stat, inode) = ReadLinuxProcess(pid);
             return (CapturedLinuxStart(stat), inode);
@@ -36,21 +55,24 @@ internal static partial class RunProcesses
     internal static long? CapturedLinuxStart(LinuxProcessStat? stat) => stat?.StartTicks;
 
     private static LinuxProcessStat? ReadStat(int pid) =>
-        ReadLinuxStat(FormattableString.Invariant($"/proc/{pid}/stat"));
+        ReadLinuxStat(Path.Combine(Procfs, pid.ToString(CultureInfo.InvariantCulture), "stat"));
 
     internal static ProcessObservation ObserveLinux(RunObservedState state, int pid, long? ticks, ulong? inode,
         Func<int, LinuxProcessStat?>? readStat = null)
     {
         LinuxProcessView view = ReadLinuxView();
-        if (!ComparablePidView(state.LinuxView, view)) return new(ProcessJudgment.Unresolved);
+        Guid? singleViewBoot = view.SinglePidView ? ReadLinuxBootId(view) : null;
+        if (!ComparablePidView(state.LinuxView, view, state.LinuxBootId, singleViewBoot)) return new(ProcessJudgment.Unresolved);
 
         var (stat, currentInode) = ReadLinuxProcess(pid, readStat ?? ReadStat,
-            inode.HasValue ? LinuxProcessDescriptor.ReadInode : null);
-        bool absent = stat is { StartTicks: null, Exited: true } && ContainedProcess.UnixProcessGone(pid);
+            inode.HasValue ? ReadLinuxInode : null);
+        bool absent = stat is { StartTicks: null, Exited: true } && LinuxProcessGone(pid);
         // Field 3 describes the leader. A process descriptor confirms exit only after all threads end.
         bool exitConfirmed = stat is { StartTicks: not null, Exited: true } leader
-            && LinuxProcessDescriptor.HasExited(pid, procfsGroupExited: leader.WholeGroupExited);
-        if (stat?.StartTicks is null && !absent && inode is > 0)
+            && (LinuxEvidence.Value is null
+                ? LinuxProcessDescriptor.HasExited(pid, procfsGroupExited: leader.WholeGroupExited)
+                : leader.WholeGroupExited);
+        if (stat?.StartTicks is null && !absent && !view.SinglePidView && inode is > 0 && LinuxEvidence.Value is null)
         {
             // With no usable stat, only a ready descriptor bearing the retained identity can prove exit.
             var (exitInode, ready) = LinuxProcessDescriptor.ReadEvidence(pid, readInode: true, checkExit: true);
@@ -60,8 +82,9 @@ internal static partial class RunProcesses
                 exitConfirmed = ready;
             }
         }
+        Guid? boot = view.SinglePidView ? singleViewBoot : ReadLinuxBootId(view);
         return JudgeLinux(ticks, state.LinuxBootId, state.LinuxView,
-            new(SleepCountingClock.CurrentBootId, view, stat, absent, currentInode, exitConfirmed), inode);
+            new(boot, view, stat, absent, currentInode, exitConfirmed), inode);
     }
 
     internal static (long? StartTicks, ulong? PidInode) CaptureOwnedLinuxStart(int pid,
@@ -76,7 +99,7 @@ internal static partial class RunProcesses
     }
 
     private static (LinuxProcessStat? Stat, ulong? PidInode) ReadLinuxProcess(int pid) =>
-        ReadLinuxProcess(pid, ReadStat, LinuxProcessDescriptor.ReadInode);
+        ReadLinuxProcess(pid, ReadStat, ReadLinuxInode);
 
     internal static (LinuxProcessStat? Stat, ulong? PidInode) ReadLinuxProcess(int pid,
         Func<int, LinuxProcessStat?> readStat, Func<int, ulong?>? readInode)
@@ -95,7 +118,11 @@ internal static partial class RunProcesses
     internal static ProcessObservation JudgeLinux(long? ticks, Guid? boot, LinuxProcessView? view,
         LinuxProcessReading actual, ulong? inode = null)
     {
-        if (!ComparablePidView(view, actual.View)) return new(ProcessJudgment.Unresolved);
+        if (!ComparablePidView(view, actual.View, boot, actual.BootId)) return new(ProcessJudgment.Unresolved);
+        // In the single view, require a usable stat or confirmed absence even when descriptor evidence is available.
+        if (actual.View.SinglePidView && actual.Stat is not { StartTicks: not null }
+            && !(actual.Stat is { StartTicks: null, Exited: true } && actual.MissingConfirmed))
+            return new(ProcessJudgment.Unresolved);
         bool haveBootIds = boot is Guid recordedBoot && recordedBoot != Guid.Empty
             && actual.BootId is Guid currentBoot && currentBoot != Guid.Empty;
         bool comparableInodes = haveBootIds && boot == actual.BootId && inode is > 0 && actual.PidInode is > 0;
@@ -125,8 +152,15 @@ internal static partial class RunProcesses
         return new(exit);
     }
 
-    private static bool ComparablePidView(LinuxProcessView? recorded, LinuxProcessView actual) =>
-        actual.PidNamespace is string pid && recorded?.PidNamespace == pid;
+    private static bool ComparablePidView(LinuxProcessView? recorded, LinuxProcessView actual, Guid? recordedBoot, Guid? actualBoot)
+    {
+        if (actual.SinglePidView || recorded?.SinglePidView == true)
+            return actual is { SinglePidView: true, PidNamespace: null }
+                && recorded is { SinglePidView: true, PidNamespace: null }
+                && recordedBoot is Guid boot && boot != Guid.Empty && boot == actualBoot;
+
+        return actual.PidNamespace is string pid && recorded?.PidNamespace == pid;
+    }
 
     internal static string? ReadLinuxPidNamespace(string procfs = "/proc")
     {
@@ -147,29 +181,31 @@ internal static partial class RunProcesses
 
     private static LinuxProcessView ReadLinuxView()
     {
-        string? pid = ReadLinuxPidNamespace();
-        if (pid is null) return default;
+        string procfs = Procfs;
+        string? pid = ReadLinuxPidNamespace(procfs);
+        if (pid is null && !ContainedProcess.HasSingleLinuxPidView(procfs, requireBootId: true)) return default;
+        var view = new LinuxProcessView(pid, null, SinglePidView: pid is null);
         try
         {
             // timens_offsets is for children. It describes this reader only while the active namespace and
             // the namespace selected for future children match. Offsets are frozen once a process joins.
-            string? time = new FileInfo("/proc/self/ns/time").LinkTarget;
-            string? children = new FileInfo("/proc/self/ns/time_for_children").LinkTarget;
+            string? time = new FileInfo(Path.Combine(procfs, "self", "ns", "time")).LinkTarget;
+            string? children = new FileInfo(Path.Combine(procfs, "self", "ns", "time_for_children")).LinkTarget;
             if (time is null && children is null)
             {
                 // A kernel built without time namespaces has a single zero-offset time view.
-                bool supportsTimeViews = Directory.EnumerateFileSystemEntries("/proc/self/ns")
+                bool supportsTimeViews = Directory.EnumerateFileSystemEntries(Path.Combine(procfs, "self", "ns"))
                     .Any(path => Path.GetFileName(path) is "time" or "time_for_children");
-                return new(pid, supportsTimeViews ? null : 0);
+                return view with { BootOffsetNanoseconds = supportsTimeViews ? null : 0 };
             }
-            if (time is null || time != children) return new(pid, null);
+            if (time is null || time != children) return view;
 
-            string? offset = File.ReadLines("/proc/self/timens_offsets").FirstOrDefault(line => line.StartsWith("boottime", StringComparison.Ordinal));
-            return new(pid, offset is null ? null : ReadBootOffset(offset));
+            string? offset = File.ReadLines(Path.Combine(procfs, "self", "timens_offsets")).FirstOrDefault(line => line.StartsWith("boottime", StringComparison.Ordinal));
+            return view with { BootOffsetNanoseconds = offset is null ? null : ReadBootOffset(offset) };
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            return new(pid, null);
+            return view;
         }
     }
 

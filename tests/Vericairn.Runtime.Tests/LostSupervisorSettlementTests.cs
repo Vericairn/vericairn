@@ -26,6 +26,156 @@ public sealed class LostSupervisorSettlementTests
     private const string Draft = "uncommitted work kept for inspection\n";
 
     [Fact]
+    public void LinuxSingleViewStartupSettlesAfterTheSupervisorAndWholeGroupWereReaped()
+    {
+        using var run = new RunEstate(Budget);
+        Lost lost = Abandon(run, "single-view-startup");
+        using var proc = new SingleViewProcfs(Path.Combine(run.Scratch, "proc"));
+        proc.Capture(lost.State);
+        WriteObservation(lost, TimeSpan.FromMinutes(3), tokens: 1200);
+        proc.Reap(SingleViewProcfs.Member);
+        proc.Reap(SingleViewProcfs.Harness);
+        proc.Reap(SingleViewProcfs.Supervisor);
+
+        run.Restart(lost.Options);
+
+        RunRow settled = run.Row(lost.Run);
+        Assert.Equal("known-failure", settled.Status);
+        RunObservedState snapshot = lost.Directory.Read()!;
+        Assert.Equal("known-failure", snapshot.Settled);
+        Assert.True(snapshot.LinuxView is { SinglePidView: true, PidNamespace: null });
+        Assert.Equal(proc.BootId, snapshot.LinuxBootId);
+        Assert.Equal(123, snapshot.ProcessStartedBootTicks);
+        Assert.Equal(123, snapshot.SupervisorStartedBootTicks);
+        Assert.Equal(3, Revisions(run, lost.Run));
+        Assert.Equal(0, Assert.Single(run.Service.Runs().Goals).InFlight);
+        Assert.Equal(1200, settled.Charged.GetProperty("tokens").GetInt64());
+    }
+
+    [Theory]
+    [InlineData("different boot")]
+    [InlineData("boot unavailable")]
+    [InlineData("no launch evidence")]
+    [InlineData("no recovery evidence")]
+    [InlineData("filtered procfs")]
+    [InlineData("covered procfs")]
+    [InlineData("/proc/sys")]
+    [InlineData("/proc/sys/kernel")]
+    [InlineData("/proc/sys/kernel/random")]
+    [InlineData("/proc/sys/kernel/random/boot_id")]
+    [InlineData("live harness")]
+    [InlineData("live group member")]
+    [InlineData("missing stat for a live PID")]
+    [InlineData("unreadable stat")]
+    [InlineData("old snapshot")]
+    public void LinuxSingleViewKeepsTheBoundaryUnresolvedWithoutCompleteEvidence(string obstacle)
+    {
+        var scratch = Path.Combine(Path.GetTempPath(), "single-pid-" + Guid.NewGuid().ToString("N"));
+        using var proc = new SingleViewProcfs(scratch);
+        try
+        {
+            var state = new RunObservedState();
+            if (obstacle == "no launch evidence") File.Delete(proc.NamespaceEntry);
+            proc.Capture(state);
+            if (obstacle == "no launch evidence") File.WriteAllText(proc.NamespaceEntry, "");
+            proc.Reap(SingleViewProcfs.Supervisor);
+            if (obstacle != "live group member") proc.Reap(SingleViewProcfs.Member);
+            if (obstacle is not ("live harness" or "missing stat for a live PID" or "unreadable stat"))
+                proc.Reap(SingleViewProcfs.Harness);
+
+            switch (obstacle)
+            {
+                case "different boot":
+                    File.WriteAllText(proc.BootIdFile, Guid.NewGuid().ToString("D"));
+                    break;
+                case "boot unavailable":
+                    File.Delete(proc.BootIdFile);
+                    break;
+                case "no recovery evidence":
+                    File.Delete(proc.NamespaceEntry);
+                    break;
+                case "filtered procfs":
+                    File.AppendAllText(proc.MountInfo, ",hidepid=2");
+                    break;
+                case "covered procfs":
+                    File.AppendAllText(proc.MountInfo, $"\n12 10 0:2 / /proc/{SingleViewProcfs.Harness} rw - tmpfs tmpfs rw");
+                    break;
+                case "/proc/sys" or "/proc/sys/kernel" or "/proc/sys/kernel/random" or "/proc/sys/kernel/random/boot_id":
+                    File.AppendAllText(proc.MountInfo, $"\n12 10 0:2 / {obstacle} rw - tmpfs tmpfs rw");
+                    break;
+                case "missing stat for a live PID":
+                    File.Delete(proc.StatPath(SingleViewProcfs.Harness));
+                    break;
+                case "unreadable stat":
+                    File.Delete(proc.StatPath(SingleViewProcfs.Harness));
+                    Directory.CreateDirectory(proc.StatPath(SingleViewProcfs.Harness));
+                    break;
+                case "old snapshot":
+                    // Revision 9 wrote the default view with no PID namespace on this kernel.
+                    var old = JsonSerializer.SerializeToNode(state, ProtocolJson.Options)!.AsObject();
+                    old["linuxView"] = JsonNode.Parse("""{"pidNamespace":null,"bootOffsetNanoseconds":null}""");
+                    state = old.Deserialize<RunObservedState>(ProtocolJson.Options)!;
+                    break;
+            }
+
+            Assert.Equal(ProcessJudgment.Unresolved, RunProcesses.Boundary(state, DateTimeOffset.UtcNow));
+        }
+        finally
+        {
+            Directory.Delete(scratch, recursive: true);
+        }
+    }
+
+    private sealed class SingleViewProcfs : IDisposable
+    {
+        internal const int Supervisor = 41001;
+        internal const int Harness = 41002;
+        internal const int Member = 41003;
+        private readonly string root;
+        internal Guid BootId { get; } = Guid.NewGuid();
+        private readonly LinuxProcessEvidence? previous = RunProcesses.LinuxEvidence.Value;
+
+        internal SingleViewProcfs(string root)
+        {
+            this.root = root;
+            Directory.CreateDirectory(Path.GetDirectoryName(NamespaceEntry)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(MountInfo)!);
+            File.WriteAllText(NamespaceEntry, "");
+            Directory.CreateDirectory(Path.GetDirectoryName(BootIdFile)!);
+            File.WriteAllText(BootIdFile, BootId.ToString("D"));
+            File.WriteAllText(MountInfo, "10 1 0:1 / /proc rw - proc proc rw");
+            File.WriteAllText(Path.Combine(root, "self", "status"), FormattableString.Invariant($"Pid:\t{Environment.ProcessId}\n"));
+            foreach (int pid in new[] { Supervisor, Harness, Member })
+            {
+                Directory.CreateDirectory(ProcessDirectory(pid));
+                int group = pid == Supervisor ? Supervisor : Harness;
+                File.WriteAllText(StatPath(pid),
+                    FormattableString.Invariant($"{pid} (fixture) S 1 {group} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 123"));
+            }
+            Evidence = new(root, pid => !Directory.Exists(ProcessDirectory(pid)),
+                group => group == Harness && !Directory.Exists(ProcessDirectory(Harness)) && !Directory.Exists(ProcessDirectory(Member)));
+        }
+
+        internal LinuxProcessEvidence Evidence { get; }
+        internal string BootIdFile => Path.Combine(root, "sys", "kernel", "random", "boot_id");
+        internal string NamespaceEntry => Path.Combine(root, "self", "ns", "mnt");
+        internal string MountInfo => Path.Combine(root, "thread-self", "mountinfo");
+        private string ProcessDirectory(int pid) => Path.Combine(root, pid.ToString(CultureInfo.InvariantCulture));
+        internal string StatPath(int pid) => Path.Combine(ProcessDirectory(pid), "stat");
+        internal void Reap(int pid) => Directory.Delete(ProcessDirectory(pid), recursive: true);
+
+        internal void Capture(RunObservedState state)
+        {
+            RunProcesses.LinuxEvidence.Value = Evidence;
+            state.Supervisor = Supervisor;
+            state.ProcessId = Harness;
+            RunProcesses.ReadStarts(state);
+        }
+
+        public void Dispose() => RunProcesses.LinuxEvidence.Value = previous;
+    }
+
+    [Fact]
     public async Task LinuxUnprovenLegacyClockDoesNotRecoverWhileTheSupervisorIsLive()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "The legacy projection reads the live supervisor's Linux procfs start.");
