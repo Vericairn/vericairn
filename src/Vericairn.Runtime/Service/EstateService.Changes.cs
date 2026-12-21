@@ -989,7 +989,9 @@ public sealed partial class EstateService
     }
 
     /// <summary>Observes an original change or acts on its stopped intent under its recorded pins.</summary>
-    public ChangeResponse ChangesObserve(ChangesObserveRequest request)
+    public ChangeResponse ChangesObserve(ChangesObserveRequest request) => ObserveChangeOperation(request);
+
+    private ChangeResponse ObserveChangeOperation(ChangesObserveRequest request, Action<IReadOnlyList<ChangeCheck>>? judgeOpeningChecks = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.Resume) return ResumeStoppedChange(request);
@@ -1117,6 +1119,7 @@ public sealed partial class EstateService
                             ? CheckedChangeFacade.ResolveCheckPolicy(Providers, configuration.Declaration, configuration.Provider)
                                 ?.FilterHeadChecks(configuration.Declaration, claim.Head, value.Checks, queued: false) ?? value.Checks
                             : value.Checks;
+                        if (action == "change-open") judgeOpeningChecks?.Invoke(checks);
                         StorePullObservation(observed, value with { Checks = checks });
                     }
                     return value;

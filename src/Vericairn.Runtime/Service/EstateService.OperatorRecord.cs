@@ -390,6 +390,8 @@ public sealed partial class EstateService
             else
             {
                 stage = "checks";
+                bool queued = ChangeText(configuration.Declaration.Entry, "mergeQueue") == "required";
+                ICheckedChangeCheckPolicy? checkPolicy = CheckedChangeFacade.ResolveCheckPolicy(Providers, configuration.Declaration, configuration.Provider);
                 var watch = Stopwatch.StartNew();
                 bool again = false;
                 while (true)
@@ -397,9 +399,12 @@ public sealed partial class EstateService
                     Guard();
                     if (again) ExpectPresence(request.By, ObservationPresence("pull request " + pullRequest, "pull-request"), "the pull request's checks are still running, so it is observed again");
                     again = true;
-                    change = ChangesObserve(new(opening.Id, request.By));
-                    if (!change.Ok || change.Observation is null) return Stopped(change);
-                    string verdict = PullChecks(change.Observation, configuration, checkpoint.Branch, pullRequest, head, out string reason);
+                    // Judge the live inventory while its source evidence is available. The signed poll keeps its opening checks.
+                    IReadOnlyList<ChangeCheck>? checks = null;
+                    change = ObserveChangeOperation(new(opening.Id, request.By), observed =>
+                        checks = checkPolicy?.FilterHeadChecks(configuration.Declaration, head, observed, queued) ?? observed);
+                    if (!change.Ok || change.Observation is null || checks is null) return Stopped(change);
+                    string verdict = PullChecks(change.Observation, configuration, checkpoint.Branch, pullRequest, head, checks, out string reason);
                     if (verdict == "passed") break;
                     if (verdict != "pending") return Answer("stopped", reason, false, "Inspect the recorded checks, resolve their failures and " + resume, change);
                     if (!Pause(watch)) return Answer("waiting", reason, false, "Wait for the checks, then " + resume, change);
@@ -1015,7 +1020,8 @@ public sealed partial class EstateService
             && TargetVerdict(merge, observation, configuration.Declaration) == "passed";
     }
 
-    private string PullChecks(RecordWritten observation, ChangeConfiguration configuration, string branch, string pullRequest, string head, out string reason)
+    private string PullChecks(RecordWritten observation, ChangeConfiguration configuration, string branch, string pullRequest, string head,
+        IReadOnlyList<ChangeCheck> checks, out string reason)
     {
         lock (gate)
         {
@@ -1028,10 +1034,6 @@ public sealed partial class EstateService
                 reason = "The recorded pull-request observation is incomplete, closed or differs from the pinned branch, target or head.";
                 return "uncertain";
             }
-            ChangeCheck[] observedChecks = JsonSerializer.Deserialize<ChangeCheck[]>(record.Body.GetProperty("checks"), ProtocolJson.Options)!;
-            bool queued = ChangeText(configuration.Declaration.Entry, "mergeQueue") == "required";
-            IReadOnlyList<ChangeCheck> checks = CheckedChangeFacade.ResolveCheckPolicy(Providers, configuration.Declaration, configuration.Provider)
-                ?.FilterHeadChecks(configuration.Declaration, head, observedChecks, queued) ?? observedChecks;
             IReadOnlyList<string> refusals = ChangeGate.Refusals(head, configuration.Required, checks, true);
             reason = string.Join(" ", refusals);
             if (refusals.Count == 0) return "passed";
