@@ -303,12 +303,103 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
             Assert.DoesNotContain("No verified startup response", shell.Status, StringComparison.Ordinal);
             Assert.DoesNotContain("could not connect to a daemon from its start request", shell.Status, StringComparison.Ordinal);
             Assert.NotEqual("Test Estate", shell.EstateName);
+            AssertRemembered(estate.Root, shell, preferences);
         }
         finally
         {
             daemon.AnswerStatus();
             Directory.Delete(preferences, recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData("automatic start")]
+    [InlineData("Start Runtime")]
+    public async Task AFirstStatusThatFailsReportsTheStatusErrorAsBefore(string start)
+    {
+        using var estate = new TestEstate();
+        string preferences = Seed.Temp("first-launch-status-failure");
+        DaemonInstance launch = RecordLaunch(estate.Root);
+        var manager = new StartingRuntime(Starts(start, new RuntimeOutcome(true, "CLI observed the child ready") { Launch = launch }));
+        using var daemon = new LaunchedEstate(estate, launch) { StatusFails = true };
+        using var connection = daemon.Connection(manager);
+        var clock = new ClientClock();
+        using var shell = new ShellViewModel(_ => connection, manager, new Preferences(preferences)) { Clock = clock };
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        try
+        {
+            Task starting = await BeginStartAsync(shell, estate.Root, start, cancellation);
+            await daemon.StatusRead.WaitAsync(TestTiming.HangTimeout, cancellation);
+            clock.Elapse(TimeSpan.FromSeconds(16));
+            daemon.AnswerStatus();
+            await starting.WaitAsync(TestTiming.HangTimeout, cancellation);
+
+            // As before 0.9.7: the instance that answered health stays connected, and the status read's own failure is shown.
+            Assert.True(shell.RuntimeMode == "daemon", $"Runtime mode {shell.RuntimeMode}. Status: {shell.Status}");
+            Assert.Equal("refused", shell.LastFailure?.Code);
+            Assert.Contains("500 (Internal Server Error)", shell.Status, StringComparison.Ordinal);
+            Assert.DoesNotContain("No verified startup response", shell.Status, StringComparison.Ordinal);
+            Assert.DoesNotContain("could not connect to a daemon from its start request", shell.Status, StringComparison.Ordinal);
+            Assert.NotEqual("Test Estate", shell.EstateName);
+            Assert.Equal(["/v1/health", "/v1/status"], daemon.Requests);
+            AssertRemembered(estate.Root, shell, preferences);
+        }
+        finally
+        {
+            daemon.AnswerStatus();
+            Directory.Delete(preferences, recursive: true);
+        }
+    }
+
+    // A daemon that already serves the estate is reached through ordinary discovery, as before 0.9.7: when the estate opens, or when
+    // the start command finds the daemon and launches nothing. No launch is recorded for it.
+    [Theory]
+    [InlineData("when the estate opens", "HTTP 500")]
+    [InlineData("when the estate opens", "ordinary deadline")]
+    [InlineData("when the start finds it", "HTTP 500")]
+    [InlineData("when the start finds it", "ordinary deadline")]
+    public async Task AnEstateWhoseDaemonAlreadyServesIsRememberedWhenItsFirstStatusFails(string found, string failure)
+    {
+        using var estate = new TestEstate();
+        string preferences = Seed.Temp("first-launch-serving-status");
+        var serving = new DaemonInstance(Environment.ProcessId, Guid.NewGuid());
+        var manager = new StartingRuntime(new RuntimeOutcome(true, "An existing daemon answered") { LaunchedNothing = true });
+        using var daemon = new LaunchedEstate(estate, serving) { StatusFails = failure == "HTTP 500" };
+        // The client's own clock, which its ordinary Status deadline is judged by.
+        var client = new ClientClock();
+        using var connection = found == "when the estate opens" ? daemon.Serving(client) : daemon.Connection(manager, client);
+        using var shell = new ShellViewModel(_ => connection, manager, new Preferences(preferences));
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        try
+        {
+            Task open = fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, cancellationToken: cancellation));
+            await daemon.StatusRead.WaitAsync(TestTiming.HangTimeout, cancellation);
+            if (failure == "HTTP 500") daemon.AnswerStatus();
+            else client.Elapse(ClientOperation.Deadline("Status"));
+            await open.WaitAsync(TestTiming.HangTimeout, cancellation);
+
+            Assert.Equal(found == "when the start finds it", manager.Started);
+            Assert.True(shell.RuntimeMode == "daemon", $"Runtime mode {shell.RuntimeMode}. Status: {shell.Status}");
+            Assert.Equal(failure == "HTTP 500" ? "refused" : "timed-out", shell.LastFailure?.Code);
+            Assert.StartsWith($"Opening {estate.Root} stopped: ", shell.Status, StringComparison.Ordinal);
+            Assert.Contains(failure == "HTTP 500" ? "500 (Internal Server Error)" : "The request timed out.", shell.Status, StringComparison.Ordinal);
+            Assert.NotEqual("Test Estate", shell.EstateName);
+            Assert.Equal(["/v1/health", "/v1/status"], daemon.Requests);
+            AssertRemembered(estate.Root, shell, preferences);
+        }
+        finally
+        {
+            daemon.AnswerStatus();
+            Directory.Delete(preferences, recursive: true);
+        }
+    }
+
+    // As before 0.9.7, an estate is remembered before its first status is read, so an open stopped by that read still lists it: in
+    // the shell's recent estates and in the saved preferences.
+    private static void AssertRemembered(string root, ShellViewModel shell, string preferences)
+    {
+        Assert.Contains(root, shell.Recent);
+        Assert.Contains(root, new Preferences(preferences).Recent());
     }
 
     [Theory]
@@ -722,7 +813,8 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
     /// <summary>
     /// The launched daemon at its published endpoint, as the production connection reaches it after a recorded launch: health names
     /// the launched process, the first status waits until the test answers it, and the other reads of the first view are answered by
-    /// the estate's own service. Every request path is recorded.
+    /// the estate's own service. Every request path is recorded. It also stands for a daemon that already serves the estate, which
+    /// ordinary discovery reaches with no recorded launch.
     /// </summary>
     private sealed class LaunchedEstate(TestEstate estate, DaemonInstance launch) : IDisposable
     {
@@ -739,10 +831,19 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
 
         internal void AnswerStatus() => statusAnswered.TrySetResult();
 
+        // Set to answer the status read with HTTP 500, once the test answers it, in place of the estate's status.
+        internal bool StatusFails { get; init; }
+
         // The production connection, discovering this daemon's publication once a start was made; the client's deadlines are judged
         // by the given clock.
         internal DaemonConnection Connection(StartingRuntime manager, TimeProvider? clientClock = null) =>
-            new(estate.Root, _ => manager.Started ? Published : null, _ =>
+            Connect(() => manager.Started, clientClock);
+
+        // The production connection to a daemon that serves before the estate opens: its publication is there from the first.
+        internal DaemonConnection Serving(TimeProvider? clientClock = null) => Connect(() => true, clientClock);
+
+        private DaemonConnection Connect(Func<bool> published, TimeProvider? clientClock) =>
+            new(estate.Root, _ => published() ? Published : null, _ =>
                 new VericairnClient(new HttpClient(new FixtureHttp(RespondAsync)) { BaseAddress = new("http://fixture.invalid") })
                 {
                     OperationClock = clientClock ?? TimeProvider.System,
@@ -752,6 +853,12 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
         {
             string path = request.RequestUri!.AbsolutePath;
             Requests.Enqueue(path);
+            if (path == "/v1/status" && StatusFails)
+            {
+                await StatusHeldAsync(cancellationToken);
+                return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+            }
+
             object? body = path switch
             {
                 "/v1/health" => new HealthResponse(ApiVersion.Current, "0.9.7", estate.Estate.Id, estate.Root, "repository-synced",
@@ -767,9 +874,15 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
 
         private async Task<StatusResponse> StatusAsync(CancellationToken cancellationToken)
         {
+            await StatusHeldAsync(cancellationToken);
+            return await Api.StatusAsync(cancellationToken);
+        }
+
+        // Signals that a status read reached the daemon, and holds it until the test answers.
+        private async Task StatusHeldAsync(CancellationToken cancellationToken)
+        {
             statusRead.TrySetResult();
             await statusAnswered.Task.WaitAsync(cancellationToken);
-            return await Api.StatusAsync(cancellationToken);
         }
 
         private IEstateApi Api => service;

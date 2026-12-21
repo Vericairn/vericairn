@@ -430,23 +430,29 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         Raise(nameof(CanManageRuntime));
         await connection.RefreshAsync(cancellationToken).ConfigureAwait(true);
         Log($"opened {root}: {connection.Mode}");
+        // As before 0.9.7, the estate is remembered before its first status is read: once a daemon answers, or once the start command
+        // has returned. An open whose first status read fails or reaches its deadline still lists the estate among the recent ones.
         if (connection.Api is null)
         {
             Status = "No daemon answers for this estate; starting the runtime.";
-            await StartRuntimeCoreAsync(cancellationToken).ConfigureAwait(true);
+            await StartRuntimeCoreAsync(() => RememberEstate(root), cancellationToken).ConfigureAwait(true);
         }
         else
         {
+            RememberEstate(root);
             await RefreshCoreAsync(rediscover: false, cancellationToken: cancellationToken).ConfigureAwait(true);
         }
 
+        EstateOpened();
+    }
+
+    private void RememberEstate(string root)
+    {
         preferences.Remember(root);
         if (!Recent.Contains(root))
         {
             Recent.Insert(0, root);
         }
-
-        EstateOpened();
     }
 
     /// <summary>
@@ -710,10 +716,17 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         envelope.TryGetProperty("supersedes", out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     /// <summary>Starts the daemon through the runtime manager and reconnects.</summary>
-    private async Task StartRuntimeCoreAsync(CancellationToken cancellationToken = default)
+    private Task StartRuntimeCoreAsync(CancellationToken cancellationToken = default) => StartRuntimeCoreAsync(null, cancellationToken);
+
+    /// <summary>
+    /// Starts the daemon through the runtime manager and reconnects. An open passes <paramref name="started"/>, which runs once the start
+    /// command has returned, or at once where no start is made, and before any status is read.
+    /// </summary>
+    private async Task StartRuntimeCoreAsync(Action? started, CancellationToken cancellationToken)
     {
         if (connection is null || !CanManageRuntime)
         {
+            started?.Invoke();
             return;
         }
 
@@ -730,6 +743,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
 
         RuntimeOutcome outcome = await runtime.StartAsync(connection.Root, cancellationToken).ConfigureAwait(true);
         Log($"runtime start: {(outcome.Ok ? "answered" : "did not answer")}: {outcome.Output}");
+        started?.Invoke();
         if (outcome is { Ok: true, Launch: null, LaunchedNothing: true })
         {
             // The start found a daemon already serving and launched nothing, so no receipt exists for its request. Workbench connects
