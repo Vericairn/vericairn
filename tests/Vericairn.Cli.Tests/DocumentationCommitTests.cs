@@ -209,7 +209,7 @@ public sealed class DocumentationCommitTests
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            CliHarness.Delete(root);
         }
     }
 
@@ -228,7 +228,7 @@ public sealed class DocumentationCommitTests
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            CliHarness.Delete(root);
         }
     }
 
