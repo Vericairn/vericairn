@@ -18,6 +18,9 @@ public static class CheckedPushStatus
 
     /// <summary>The exact check name of the job that verifies queue members.</summary>
     public const string QueueCheck = "vericairn-checked-push";
+
+    /// <summary>The workflow that produces the queue's status verification job.</summary>
+    public const string QueueWorkflow = ".github/workflows/vericairn-checked-push.yml";
 }
 
 /// <summary>The observed active rules relevant to checked-push status.</summary>
@@ -76,13 +79,14 @@ internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy
     private static IReadOnlyList<ChangeCheck> WithoutHostStatus(ProductChangeDeclaration declaration, string head,
         IReadOnlyList<ChangeCheck> checks, bool queued)
     {
-        // Only an undeclared queue job is covered by the status waiver.
+        // Only the status verifier from its known workflow is covered by the job waiver.
         bool waiveQueueJob = queued && !declaration.RequiredChecks.Contains(CheckedPushStatus.QueueCheck, StringComparer.Ordinal)
             && !(declaration.Entry.TryGetProperty("queueChecks", out JsonElement names)
                 && names.EnumerateArray().Any(name => name.ValueEquals(CheckedPushStatus.QueueCheck)));
         return [.. checks.Where(check => check.IsCommitStatus
             ? check.Name != CheckedPushStatus.Context
-            : !(waiveQueueJob && check.Name == CheckedPushStatus.QueueCheck && check.Head == head))];
+            : !(waiveQueueJob && check.Name == CheckedPushStatus.QueueCheck && check.Head == head
+                && check.SourceIdentity == CheckedPushStatus.QueueWorkflow))];
     }
 
     public void RequireDeclaration(ProductChangeDeclaration declaration)

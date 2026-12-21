@@ -18,6 +18,7 @@ public sealed class CheckedMergeHostStatusTests
     private const string Branch = "work/change";
     private const string Target = "main";
     private const string PullRequest = "1";
+    private const string OrdinaryWorkflow = ".github/workflows/ordinary.yml";
 
     [Theory]
     [InlineData(false, false)]
@@ -95,7 +96,7 @@ public sealed class CheckedMergeHostStatusTests
         fixture.Provider.Memory.QueueRequired = true;
         if (!relaxed) fixture.Provider.CheckedPushRules = new(true, [CheckedPushStatus.QueueCheck], true);
         PreparePull(fixture, product, hostStatusPresent: !relaxed,
-            additionalCheck: new(CheckedPushStatus.QueueCheck, Head, "completed", "skipped"));
+            additionalChecks: [StatusJob(Head, "skipped")]);
 
         ChangeResponse enqueued = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
 
@@ -121,7 +122,7 @@ public sealed class CheckedMergeHostStatusTests
         string operation = Assert.IsType<RecordWritten>(enqueued.Operation).Id;
         fixture.Provider.Memory.SettleQueue(Destination, PullRequest, "merged");
         fixture.Provider.Memory.SetQueuedTarget(Destination, new(Target, Merged,
-            [.. Checks(Merged), new(CheckedPushStatus.QueueCheck, Merged, "completed", "failure")]));
+            [.. Checks(Merged), StatusJob(Merged, "failure")]));
 
         ChangeResponse landed = fixture.Service.ChangesObserve(new(operation, fixture.Estate.OperatorId));
 
@@ -142,6 +143,92 @@ public sealed class CheckedMergeHostStatusTests
             Assert.Equal(Assert.IsType<RecordWritten>(landed.Operation).Id, ask.Subject?.Id);
             Assert.Equal(ask.Id, Assert.IsType<RecordWritten>(landed.Ask).Id);
         }
+    }
+
+    [Theory]
+    [InlineData(true, OrdinaryWorkflow, "success", 2)]
+    [InlineData(false, OrdinaryWorkflow, "success", 2)]
+    [InlineData(true, OrdinaryWorkflow, "failure", 1)]
+    [InlineData(false, OrdinaryWorkflow, "failure", 1)]
+    [InlineData(true, null, "success", 1)]
+    [InlineData(false, null, "success", 1)]
+    public void QueueAdmissionRetainsOrdinarySameNameReportsAndRefusesFailuresEvenByDefault(
+        bool relaxed, string? workflow, string conclusion, int reportCount)
+    {
+        using var fixture = new Fixture();
+        using var signing = new CommitMessageTests.Signing(fixture.Estate);
+        string product = Declare(fixture, signing.Signer, fixture.Product, relaxed, queued: true, out string? decision);
+        fixture.Provider.Memory.QueueRequired = true;
+        if (!relaxed) fixture.Provider.CheckedPushRules = new(true, [CheckedPushStatus.QueueCheck], true);
+        ChangeCheck report = new(CheckedPushStatus.QueueCheck, Head, "completed", conclusion) { SourceIdentity = workflow };
+        PreparePull(fixture, product, hostStatusPresent: !relaxed, additionalChecks: [.. Enumerable.Repeat(report, reportCount)]);
+
+        ChangeResponse merge = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
+
+        if (conclusion == "failure")
+        {
+            Assert.False(merge.Ok);
+            Assert.Equal("known-failure", merge.Status);
+            Assert.Contains($"Check '{CheckedPushStatus.QueueCheck}' has not completed successfully.", merge.Message, StringComparison.Ordinal);
+            Assert.Null(fixture.Provider.EnqueuedHead);
+        }
+        else
+        {
+            Assert.Equal("queued", merge.CheckStatus);
+            Assert.Equal(Head, fixture.Provider.EnqueuedHead);
+        }
+        AssertRecordedReports(fixture, merge.Operation, Head, conclusion, reportCount);
+        AssertApproval(fixture, merge.Operation, decision);
+    }
+
+    [Theory]
+    [InlineData(true, OrdinaryWorkflow, "success", 2)]
+    [InlineData(false, OrdinaryWorkflow, "success", 2)]
+    [InlineData(true, OrdinaryWorkflow, "failure", 1)]
+    [InlineData(false, OrdinaryWorkflow, "failure", 1)]
+    [InlineData(true, null, "success", 1)]
+    [InlineData(false, null, "success", 1)]
+    public void QueueLandingRetainsOrdinarySameNameReportsAndRaisesAnAskForFailuresEvenByDefault(
+        bool relaxed, string? workflow, string conclusion, int reportCount)
+    {
+        using var fixture = new Fixture();
+        using var signing = new CommitMessageTests.Signing(fixture.Estate);
+        string product = Declare(fixture, signing.Signer, fixture.Product, relaxed, queued: true, out string? decision);
+        fixture.Provider.Memory.QueueRequired = true;
+        if (!relaxed) fixture.Provider.CheckedPushRules = new(true, [CheckedPushStatus.QueueCheck], true);
+        PreparePull(fixture, product, hostStatusPresent: !relaxed);
+        ChangeResponse enqueued = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
+        Assert.Equal("queued", enqueued.CheckStatus);
+        string operation = Assert.IsType<RecordWritten>(enqueued.Operation).Id;
+        fixture.Provider.Memory.SettleQueue(Destination, PullRequest, "merged");
+        ChangeCheck report = new(CheckedPushStatus.QueueCheck, Merged, "completed", conclusion) { SourceIdentity = workflow };
+        List<ChangeCheck> checks = [.. Checks(Merged), .. Enumerable.Repeat(report, reportCount)];
+        if (!relaxed) checks.Add(StatusJob(Merged, "success"));
+        fixture.Provider.Memory.SetQueuedTarget(Destination, new(Target, Merged, checks));
+
+        ChangeResponse landed = fixture.Service.ChangesObserve(new(operation, fixture.Estate.OperatorId));
+
+        Assert.Equal("observed-success", landed.Status);
+        Assert.Equal(Merged, fixture.Provider.ObservedQueuedTarget);
+        if (conclusion == "failure")
+        {
+            Assert.False(landed.Ok);
+            Assert.Equal("failed", landed.CheckStatus);
+            RecordEnvelope ask = Assert.Single(fixture.Service.Session.Load().OfType("ask"));
+            Assert.Equal(Assert.IsType<RecordWritten>(landed.Operation).Id, ask.Subject?.Id);
+            Assert.Equal(ask.Id, Assert.IsType<RecordWritten>(landed.Ask).Id);
+        }
+        else
+        {
+            Assert.True(landed.Ok, landed.Message);
+            Assert.Equal("passed", landed.CheckStatus);
+            Assert.Null(landed.Ask);
+            Assert.Empty(fixture.Service.Session.Load().OfType("ask"));
+        }
+        // The default inventory also contains the passed, qualified status verifier required by its declaration.
+        int expectedCount = !relaxed && conclusion == "success" ? reportCount + 1 : reportCount;
+        AssertRecordedReports(fixture, landed.Observation, Merged, conclusion, expectedCount);
+        AssertApproval(fixture, landed.Observation, decision);
     }
 
     [Fact]
@@ -296,15 +383,32 @@ public sealed class CheckedMergeHostStatusTests
     }
 
     private static void PreparePull(Fixture fixture, string product, bool hostStatusPresent, bool otherChecksPass = true,
-        ChangeCheck? additionalCheck = null)
+        IReadOnlyList<ChangeCheck>? additionalChecks = null)
     {
         ChangeResponse pushed = fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product });
         Assert.True(pushed.Ok, pushed.Message);
         IReadOnlyList<ChangeCheck> checks = Checks(Head);
         if (!otherChecksPass) checks = [.. checks.Skip(1)];
         if (hostStatusPresent) checks = [.. checks, new(CheckedPushStatus.Context, Head, "completed", "success") { IsCommitStatus = true }];
-        if (additionalCheck is not null) checks = [.. checks, additionalCheck];
+        if (additionalChecks is not null) checks = [.. checks, .. additionalChecks];
         fixture.Provider.Memory.Set(Destination, new(PullRequest, Branch, Target, Head, "open", null, checks));
+    }
+
+    private static ChangeCheck StatusJob(string head, string conclusion) =>
+        new(CheckedPushStatus.QueueCheck, head, "completed", conclusion) { SourceIdentity = CheckedPushStatus.QueueWorkflow };
+
+    private static void AssertRecordedReports(Fixture fixture, RecordWritten? written, string head, string conclusion, int expectedCount)
+    {
+        RecordEnvelope operation = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(written).Id];
+        JsonElement[] reports = [.. operation.Body.GetProperty("checks").EnumerateArray().Where(report =>
+            report.GetProperty("name").ValueEquals(CheckedPushStatus.QueueCheck) && report.GetProperty("conclusion").ValueEquals(conclusion))];
+        Assert.Equal(expectedCount, reports.Length);
+        Assert.All(reports, report =>
+        {
+            Assert.Equal(head, report.GetProperty("head").GetString());
+            Assert.Equal("completed", report.GetProperty("status").GetString());
+            Assert.False(report.TryGetProperty("sourceIdentity", out _));
+        });
     }
 
     private static IReadOnlyList<ChangeCheck> FailedOrdinaryCheck(string head) =>
