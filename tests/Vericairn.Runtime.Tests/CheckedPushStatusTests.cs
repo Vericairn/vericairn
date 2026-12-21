@@ -68,12 +68,11 @@ public sealed class CheckedPushStatusTests
     public void ThePinnedHostStatusSettingGovernsAPushAndItsObservationAndPresencePlans(bool relaxed)
     {
         using var fixture = new Fixture();
-        using var signing = new CommitMessageTests.Signing(fixture.Estate);
+        var helpers = PlanPresence(fixture, out IRecordSigner signer);
         string? decision = null;
         string product = relaxed
-            ? DeclareHostStatusRelaxation(fixture, fixture.Product, signing.Signer, out decision)
-            : Declare(fixture);
-        var helpers = PlanPresence(fixture);
+            ? DeclareHostStatusRelaxation(fixture, fixture.Product, signer, out decision)
+            : Declare(fixture, signer: signer);
 
         ChangeResponse pushed = fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product });
 
@@ -104,17 +103,16 @@ public sealed class CheckedPushStatusTests
     public void AnUnconfirmedPushKeepsItsOriginalStatusPlanWhenANewDeclarationRelaxesStatus()
     {
         using var fixture = new Fixture();
-        using var signing = new CommitMessageTests.Signing(fixture.Estate);
-        string decision = RecordHostStatusDecision(fixture, signing.Signer);
-        string originalProduct = Declare(fixture);
-        var helpers = PlanPresence(fixture);
+        var helpers = PlanPresence(fixture, out IRecordSigner signer);
+        string decision = RecordHostStatusDecision(fixture, signer);
+        string originalProduct = Declare(fixture, signer: signer);
         fixture.Adapter.Uncertain = true;
         fixture.Adapter.RemoteHead = Basis;
         ChangeResponse uncertain = fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = originalProduct });
         Assert.Equal("uncertain", uncertain.Status);
         RecordWritten original = Assert.IsType<RecordWritten>(uncertain.Operation);
         Assert.Empty(fixture.Provider.CheckedPushRequests);
-        string revisedProduct = DeclareHostStatusRelaxation(fixture, originalProduct, signing.Signer, decision);
+        string revisedProduct = DeclareHostStatusRelaxation(fixture, originalProduct, signer, decision);
         helpers.Clear();
         fixture.Adapter.Uncertain = false;
         fixture.Adapter.RemoteHead = Head;
@@ -495,7 +493,7 @@ public sealed class CheckedPushStatusTests
         Assert.True(pushed.Ok, pushed.Message);
         Assert.Equal(new[] { (Destination, Head) }, fixture.Provider.CheckedPushRequests);
         Assert.DoesNotContain(reason, Evidence(fixture.Current("change-push")), StringComparison.Ordinal);
-        var helpers = PlanPresence(fixture);
+        var helpers = PlanPresence(fixture, out _);
         Assert.True(fixture.Service.ChangesObserve(new(pushed.Operation!.Id, fixture.Estate.OperatorId)).Ok);
         Assert.Equal(new[] { (Destination, Head), (Destination, Head) }, fixture.Provider.CheckedPushRequests);
         AssertPushStatusPlanned(Assert.Single(helpers), "changes observe", expected: true, operation: pushed.Operation.Id);
@@ -622,13 +620,14 @@ public sealed class CheckedPushStatusTests
     private static ChangeCheck Status(string head, bool commitStatus = true) =>
         new(CheckedPushStatus.Context, head, "completed", "success") { IsCommitStatus = commitStatus };
 
-    private static string Declare(Fixture fixture, bool includeStatus = true, bool queued = false, bool declareQueueJob = true)
+    private static string Declare(Fixture fixture, bool includeStatus = true, bool queued = false, bool declareQueueJob = true,
+        IRecordSigner? signer = null)
     {
         JsonObject entry = fixture.Entry("code");
         if (includeStatus) entry["requiredChecks"]!.AsArray().Add(CheckedPushStatus.Context);
         if (queued) entry["mergeQueue"] = "required";
         if (queued && declareQueueJob) entry["queueChecks"] = new JsonArray(CheckedPushStatus.QueueCheck);
-        return fixture.Declare(fixture.Product, entry);
+        return fixture.Declare(fixture.Product, signer, entry);
     }
 
     internal static string DeclareHostStatusRelaxation(Fixture fixture, string predecessor, IRecordSigner signer,
@@ -662,12 +661,15 @@ public sealed class CheckedPushStatusTests
         return fixture.Declare(predecessor, signer, entry);
     }
 
-    private static List<PresenceHelperStandIn> PlanPresence(Fixture fixture)
+    private static List<PresenceHelperStandIn> PlanPresence(Fixture fixture, out IRecordSigner signer)
     {
         WriteOutcome created = fixture.Service.DeviceCreate(new(fixture.Estate.OperatorId, "Operator device", "file"));
         Assert.True(created.Ok, created.Problem?.Message);
         string device = created.Written!.Id;
-        Assert.True(fixture.Service.DeviceAdmit(new(device, fixture.Estate.OperatorId, "Admit the operator's own device.")).Ok);
+        WriteOutcome admitted = fixture.Service.DeviceAdmit(new(device, fixture.Estate.OperatorId, "Admit the operator's own device."));
+        Assert.True(admitted.Ok, admitted.Problem?.Message);
+        signer = new StoreSigner(new FileKeyStore(VericairnHome.Path()), device);
+        fixture.Estate.SetClock(DateTimeOffset.UtcNow);
         fixture.Service.KeyStores = [new RecordingCustody(VericairnHome.Path())];
         fixture.Service.PresenceRequired = id => id == device;
         var helpers = new List<PresenceHelperStandIn>();
@@ -683,8 +685,7 @@ public sealed class CheckedPushStatusTests
         Assert.Contains(plan.Entries, entry => entry.Observation == "push-head" && entry.ObservesReference == operation);
         if (expected)
         {
-            PresenceListEntry entry = Assert.Single(plan.Entries, item => item.Observation == "push-status");
-            Assert.Equal(operation, entry.ObservesReference);
+            Assert.Single(plan.Entries, entry => entry.Observation == "push-status" && entry.ObservesReference == operation);
         }
         else Assert.DoesNotContain(plan.Entries, entry => entry.Observation == "push-status");
     }

@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
@@ -424,6 +425,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         {
             entry["key"] = "estate";
             entry["role"] = "estate";
+            entry["requiredChecks"]!.AsArray().Add(CheckedPushStatus.Context);
             product["changes"] = new JsonObject { ["repositories"] = new JsonArray(entry) };
         }
         else product["changes"] = entry;
@@ -455,7 +457,7 @@ public sealed class OperatorRecordGitTests : IDisposable
             PushObservationUnavailable = scenario == "unconfirmed push",
         };
         service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
-        service.Providers.Register(remote.Memory);
+        service.Providers.Register(alternatives ? (IPullRequestProvider)remote : remote.Memory);
         var request = new OperatorRecordRequest("acceptance", estate.OperatorId,
             JsonSerializer.SerializeToElement(new { statement = "I accept this milestone.", basis = Array.Empty<string>(), self = true }),
             $"work-order:{milestone.Id}:{milestone.ComputedHash}", WaitSeconds: 0);
@@ -901,6 +903,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         {
             entry["key"] = "estate";
             entry["role"] = "estate";
+            entry["requiredChecks"]!.AsArray().Add(CheckedPushStatus.Context);
             entry["settings"] = new JsonObject
             {
                 ["messages"] = new JsonObject { ["trailer"] = trailer },
@@ -1206,7 +1209,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         return result.StandardOutput;
     }
 
-    private sealed class RecordedRemote(Func<string> targetTip) : IPushAdapter, ISecretScanner, IPullRequestProvider
+    private sealed class RecordedRemote(Func<string> targetTip) : IPushAdapter, ISecretScanner, ICheckedPushProvider
     {
         internal MemoryPullRequestProvider Memory { get; } = new();
         private readonly GitPushAdapter git = new();
@@ -1217,6 +1220,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         internal Action? BeforeMergeObservation { get; set; }
         internal int Pushes { get; private set; }
         private string? pushed;
+        private string? statusHead;
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded)
@@ -1242,7 +1246,17 @@ public sealed class OperatorRecordGitTests : IDisposable
         public ProviderDescriptor Descriptor => Memory.Descriptor;
         public string PushRemote(string destination) => Memory.PushRemote(destination);
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body) => Memory.Open(destination, branch, target, head, title, body);
-        public PullRequestObservation? Observe(string destination, string numberOrBranch) => Memory.Observe(destination, numberOrBranch);
+        public PullRequestObservation? Observe(string destination, string numberOrBranch)
+        {
+            PullRequestObservation? pull = Memory.Observe(destination, numberOrBranch);
+            return pull is not null && pull.Head == statusHead ? pull with
+            {
+                Checks = [.. pull.Checks, new ChangeCheck(CheckedPushStatus.Context, pull.Head, "completed", "success") { IsCommitStatus = true }],
+            } : pull;
+        }
+        public void SetCheckedPushStatus(string destination, string head) => statusHead = head;
+        public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) =>
+            new(true, [CheckedPushStatus.Context], false);
         public ChangeReceipt Merge(string destination, string number, string head) => Memory.Merge(destination, number, head);
         public TargetObservation ObserveTarget(string destination, string branch, string commit) => Memory.ObserveTarget(destination, branch, commit);
         public MergeQueueObservation ObserveQueue(string destination, string number)
