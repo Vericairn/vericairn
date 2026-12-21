@@ -176,8 +176,21 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
             await fixture.UiAsync(() => shell.RefreshAsync(cancellationToken: TestContext.Current.CancellationToken));
             await fixture.UiAsync(async () =>
             {
-                window.Focus(); window.KeyPress(Key.E, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.E, null);
-                await shell.PendingOperation;
+                CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+                await WaitForCommandSlotAsync(cancellationToken);
+                window.Focus();
+
+                // Reproduce a progress refresh taking the slot just before the release shortcut.
+                Task progress = shell.RefreshProgressAsync(cancellationToken);
+                Assert.True(shell.IsBusy);
+                Assert.Same(progress, shell.PendingOperation);
+                await WaitForCommandSlotAsync(cancellationToken);
+
+                Task previousOperation = shell.PendingOperation;
+                window.KeyPress(Key.E, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.E, null);
+                Task reopen = shell.PendingOperation;
+                Assert.NotSame(previousOperation, reopen);
+                await reopen.WaitAsync(TestTiming.HangTimeout, cancellationToken);
             });
             Assert.Same(workspace, shell.SelectedDocument);
             await ObserveWithKeyboardAsync(workspace);
@@ -209,12 +222,8 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
 
         Task ObserveWithKeyboardAsync(ReleaseWorkspace workspace) => fixture.UiAsync(async () =>
         {
-            // The progress timer uses the same command slot. Wait for it to release the slot before sending the shortcut.
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-            while (shell.IsBusy)
-            {
-                await shell.PendingOperation.WaitAsync(TestTiming.HangTimeout, cancellationToken);
-            }
+            await WaitForCommandSlotAsync(cancellationToken);
 
             Task previousOperation = shell.PendingOperation;
             ReleaseResponse? previousResponse = workspace.LastResponse;
@@ -225,6 +234,15 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
             Assert.NotNull(workspace.LastResponse);
             Assert.NotSame(previousResponse, workspace.LastResponse);
         });
+
+        // The progress timer shares the command slot with keyboard commands.
+        async Task WaitForCommandSlotAsync(CancellationToken cancellationToken)
+        {
+            while (shell.IsBusy)
+            {
+                await shell.PendingOperation.WaitAsync(TestTiming.HangTimeout, cancellationToken);
+            }
+        }
     }
 
     [Fact]
