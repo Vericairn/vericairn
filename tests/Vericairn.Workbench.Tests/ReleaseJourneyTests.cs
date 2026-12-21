@@ -51,6 +51,7 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
             Assert.Same(provider, connection!.Service!.Providers.Release("github-releases"));
             connection.Service.Providers = new ProviderRegistry();
             connection.Service.Providers.Register(provider);
+            Vericairn.Cli.Composition.Register(connection.Service.Providers);
             ReleaseGateSource.Prepare(connection.Service, "Example/widget", provider.HeadSha);
 
             // Ctrl+Shift+E opens the release workspace with the keyboard in its first field; the form is typed, Ctrl+Enter submits.

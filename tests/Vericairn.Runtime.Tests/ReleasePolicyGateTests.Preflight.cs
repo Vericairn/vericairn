@@ -4,6 +4,7 @@
 using System.Collections.Immutable;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Mcp;
@@ -86,6 +87,169 @@ public sealed partial class ReleasePolicyGateTests
         Assert.Equal(check.Problem!.Findings, submit.Problem!.Findings);
         Assert.Equal(before, BytesOf(f.Records.Estate.Root));
         Assert.Equal(0, f.Provider.Calls);
+    }
+
+    [Theory]
+    [InlineData("typeset-v12")]
+    [InlineData(null)]
+    public void BookAdmissionDoesNotRequireAGitRevisionOrClone(string? revision)
+    {
+        using var f = new Fixture();
+        var provider = new BookReleaseProvider(() => f.Clock.Now);
+        f.Api.Providers.Register(provider);
+        f.Api.Providers.Register(new UnexpectedGitSource());
+        JsonObject productBody = Fixture.ProductBody("anthology");
+        productBody["release"] = new JsonObject
+        {
+            ["destination"] = new JsonObject
+            {
+                ["provider"] = provider.Provider,
+                ["settings"] = new JsonObject { ["catalog"] = "trade-paperback" },
+            },
+        };
+        RecordEnvelope product = f.Records.Add("product", productBody);
+        ReleaseSubmitRequest request = f.Request with
+        {
+            Product = product.Id, Repository = null, Expected = product.ComputedHash, Commit = revision,
+        };
+
+        ReleaseResponse check = f.Api.ReleaseCheck(request);
+
+        Assert.True(check.Ok, check.Message);
+        Assert.Empty(check.Check!.Objections);
+        Assert.Equal(revision, check.Check.Commit);
+        Assert.Empty(provider.Dispatches);
+
+        ReleaseResponse submitted = f.Api.ReleaseSubmit(request);
+        Assert.True(submitted.Ok, submitted.Message);
+        Assert.Equal(revision, Assert.Single(provider.Dispatches).ExpectedCommit);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SubmissionJudgesTheDecodedBuildPinOnlyInTheReleaseClone(bool escaped)
+    {
+        using var f = new Fixture();
+        string pin = string.Concat("aB", new string('c', 38));
+        string normalized = pin.ToLowerInvariant();
+        string value = escaped ? @"\u0061" + pin[1..] : pin;
+        const string directory = "docs/releases/1.0.0", manifestPath = directory + "/manifest.json";
+        byte[] manifest = Encoding.UTF8.GetBytes($$"""
+            {
+              "commit": "{{value}}"
+            }
+            """);
+        byte[] guide = Encoding.UTF8.GetBytes($"# Guide\n\nThe estate kept {pin}.\n");
+        RecordEnvelope secondary = f.Records.Add("resource", new JsonObject
+        {
+            ["kind"] = "repository", ["name"] = "Archive source", ["role"] = "Release fixture source.",
+            ["location"] = new JsonObject { ["github"] = "Example/archive" }, ["visibility"] = "public",
+        });
+        string other = Path.Combine(f.Records.Estate.Root, "archive-clone");
+        RepositoryClones.Register(f.Api.Session.Manifest.Estate, secondary.Id, other);
+        bool primaryPublishesPin = false;
+        var primaryRequests = new List<string>();
+        var otherRequests = new List<string>();
+        CommitPublications Publications(string path, IReadOnlyCollection<string> commits)
+        {
+            bool release = path != other;
+            (release ? primaryRequests : otherRequests).AddRange(commits);
+            return new(release ? "https://github.com/Example/widget.git" : "https://github.com/Example/archive.git",
+                commits.ToDictionary(id => id, id => !release || primaryPublishesPin ? CommitPublication.Published : CommitPublication.Absent,
+                    StringComparer.Ordinal));
+        }
+
+        ReleaseGateSource.Prepare(f.Api, "Example/widget", Fixture.Commit, trees: path => path == directory
+            ? [new(manifestPath, manifest), new(directory + "/guide.md", guide)]
+            : [], publications: Publications);
+
+        ReleaseResponse check = f.Api.ReleaseCheck(f.Request);
+        ReleaseResponse submit = f.Api.ReleaseSubmit(f.Request);
+
+        Assert.False(check.Ok);
+        Assert.False(submit.Ok);
+        ReleaseObjection objection = Assert.Single(check.Check!.Objections);
+        Assert.Equal("release.documentation-commit", objection.Code);
+        Assert.Equal(manifestPath, objection.Location);
+        Assert.Contains("Line 2", objection.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(normalized, objection.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(check.Problem!.Findings, submit.Problem!.Findings);
+        Assert.Equal(0, f.Provider.Calls);
+        Assert.Empty(f.Api.Session.Read().OfType("operation"));
+        Assert.NotEmpty(primaryRequests);
+        Assert.NotEmpty(otherRequests);
+        Assert.All(primaryRequests.Concat(otherRequests), id => Assert.Equal(normalized, id));
+
+        primaryPublishesPin = true;
+        ReleaseResponse passed = f.Api.ReleaseCheck(f.Request);
+        Assert.True(passed.Ok, passed.Message);
+    }
+
+    // FIX-208 review round 6: submission reads committed files through the same judgment as the documentation commands.
+    [Theory]
+    [InlineData("spaced-link")]
+    [InlineData("utf-16")]
+    [InlineData("unmarked-utf-16")]
+    public void SubmissionJudgesASpacedLinkAndEncodedGuidesThroughTheSharedJudgment(string input)
+    {
+        using var f = new Fixture();
+        string id = string.Concat("aB", new string('d', 38));
+        const string directory = "docs/releases/1.0.0", guidePath = directory + "/guide.md";
+        byte[] guide = input switch
+        {
+            "spaced-link" => Encoding.UTF8.GetBytes($"# Guide\n\n[Elsewhere]( https://github.com/example/foreign/tree/(old)){id}\n"),
+            "utf-16" => [.. Encoding.BigEndianUnicode.GetPreamble(), .. Encoding.BigEndianUnicode.GetBytes($"# Guide\n\nThis copy names {id}.\n")],
+            _ => Encoding.Unicode.GetBytes($"# Guide\n\nThis copy names {id}.\n"),
+        };
+        ReleaseGateSource.Prepare(f.Api, "Example/widget", Fixture.Commit, trees: path => path == directory ? [new(guidePath, guide)] : [],
+            publications: (_, commits) => new("https://github.com/Example/widget.git",
+                commits.ToDictionary(commit => commit, _ => CommitPublication.Absent, StringComparer.Ordinal)));
+
+        ReleaseResponse check = f.Api.ReleaseCheck(f.Request);
+
+        Assert.False(check.Ok);
+        ReleaseObjection objection = Assert.Single(check.Check!.Objections);
+        Assert.Equal("release.documentation-commit", objection.Code);
+        Assert.Equal(guidePath, objection.Location);
+        Assert.Contains(input == "unmarked-utf-16" ? "could not be decoded" : "Line 3 names a forty-digit id", objection.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(id, objection.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, f.Provider.Calls);
+    }
+
+    public static TheoryData<string> UnreachableDocumentationLinkInputs =>
+        [.. DocumentationLinkCases.ReviewCases(Fixture.Commit).Select(input => input.Name)];
+
+    [Theory]
+    [MemberData(nameof(UnreachableDocumentationLinkInputs))]
+    public void SubmissionJudgesAnUnreachableCommitOutsideAValidRepositoryLink(string input)
+    {
+        using var f = new Fixture();
+        string id = string.Concat("aB", new string('d', 38));
+        string normalized = id.ToLowerInvariant();
+        var (_, text, line) = DocumentationLinkCases.ReviewCases(id).Single(example => example.Name == input);
+        const string directory = "docs/releases/1.0.0", readmePath = directory + "/README.md";
+        byte[] readme = Encoding.UTF8.GetBytes(text + $"\n\n[Foreign commit](https://github.com/other/repo/commit/{id})\n");
+        ReleaseGateSource.Prepare(f.Api, "Example/widget", Fixture.Commit, trees: path => path == directory ? [new(readmePath, readme)] : [],
+            publications: (_, commits) => new("https://github.com/Example/widget.git",
+                commits.ToDictionary(commit => commit, commit => commit == normalized ? CommitPublication.Unpublished : CommitPublication.Published,
+                    StringComparer.Ordinal)));
+        f.Api.BeforeSigningRecord = () => Assert.Fail("A refused submission must not sign.");
+
+        ReleaseResponse check = f.Api.ReleaseCheck(f.Request);
+
+        Assert.False(check.Ok, check.Message);
+        ReleaseObjection objection = Assert.Single(check.Check!.Objections);
+        Assert.Equal("release.documentation-commit", objection.Code);
+        Assert.Equal(readmePath, objection.Location);
+        Assert.StartsWith($"Line {line} names commit {normalized}, which no remote-tracking branch or tag", objection.Message, StringComparison.Ordinal);
+
+        ReleaseResponse submitted = f.Api.ReleaseSubmit(f.Request);
+
+        Assert.False(submitted.Ok);
+        Assert.Equal(check.Problem!.Findings, submitted.Problem!.Findings);
+        Assert.Equal(0, f.Provider.Calls);
+        Assert.Empty(f.Api.Session.Read().OfType("operation"));
     }
 
     [Fact]
@@ -267,6 +431,30 @@ public sealed partial class ReleasePolicyGateTests
 
     private static KeyValuePair<string, string>[] BytesOf(string root) => Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
         .Select(path => new KeyValuePair<string, string>(Path.GetRelativePath(root, path), SharedFileHash.Sha256(path))).OrderBy(p => p.Key, StringComparer.Ordinal).ToArray();
+
+    private sealed class BookReleaseProvider(Func<DateTimeOffset> now) : IReleaseProvider
+    {
+        internal List<DispatchRequest> Dispatches { get; } = [];
+        public string Provider => "book-releases";
+        public ProviderDescriptor Descriptor { get; } = new("book-release-fixture", IReleaseProvider.Contract, "implemented", [], [],
+            [new ProviderSetting("catalog", "The edition's catalog.", true)], "catalog");
+        public DispatchReceipt Dispatch(DispatchRequest request)
+        {
+            Dispatches.Add(request);
+            return new("typesetting-run", "https://books.example.invalid/jobs/typesetting-run", "Typesetting is queued.", RecordParser.FormatTimestamp(now()));
+        }
+        public RunObservation? ObserveRun(string destination, string runId) => throw new InvalidOperationException("Unexpected observation.");
+        public ReleaseObservation? ObserveRelease(string destination, string tag, IReadOnlyDictionary<string, string> settings) => throw new InvalidOperationException("Unexpected observation.");
+        public string ManualPublicationCommand(string destination, string tag) => throw new InvalidOperationException("Unexpected publication.");
+    }
+
+    private sealed class UnexpectedGitSource : ISourceAdapter
+    {
+        public ProviderDescriptor Descriptor { get; } = new("unused-source", ISourceAdapter.Contract, "implemented", [], []);
+        public bool IsRepository(string path) => throw new InvalidOperationException("A book does not require a Git repository.");
+        public RepositoryObservation Inspect(string path) => throw new InvalidOperationException("A book does not require Git inspection.");
+        public ReleaseSourceObservation? InspectRelease(string path) => throw new InvalidOperationException("A book does not require a default Git branch.");
+    }
 
     private sealed class CheckedSource(bool clean, string head) : ISourceAdapter
     {

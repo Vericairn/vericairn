@@ -48,6 +48,34 @@ public sealed partial class ReleaseDocumentGateTests
         if (objection is not null) Assert.Equal(check.Problem!.Findings, submitted.Problem!.Findings);
     }
 
+    [Theory]
+    [InlineData(".hand-kept.md")]
+    [InlineData(@"inputs\workflows\workflow-inputs.json")]
+    public void SubmissionPreservesNamesOfCommittedHandKeptFiles(string name)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows() && name.Contains('\\', StringComparison.Ordinal), "Windows reserves backslash as a path separator.");
+        using var f = new Fixture(covers: false);
+        const string set = "docs/releases/1.0.0";
+        string directory = Path.Combine(f.Repository, "docs", "releases", "1.0.0");
+        Directory.CreateDirectory(directory);
+        string file = Path.Combine(directory, name);
+        string absent = string.Concat("Ab", new string('c', 38));
+        // Use JSON in both fixtures so the content is judgeable even when the literal name ends in .json.
+        File.WriteAllText(file, $$"""{"reference":"{{absent}}"}""");
+        string head = f.Commit("The release guide.\n");
+        f.Review(head);
+        f.Provider.HeadSha = head;
+        ReleaseSubmitRequest request = f.Request with { Expected = f.Estate.Load().ById[f.Request.Product].ComputedHash, ClientBuild = EstateService.Version };
+
+        ReleaseResponse check = f.Service.ReleaseCheck(request);
+
+        Assert.False(check.Ok);
+        ReleaseObjection objection = Assert.Single(check.Check!.Objections, o => o.Code == "release.documentation-commit");
+        Assert.Equal(set + "/" + name, objection.Location);
+        Assert.DoesNotContain(absent, objection.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(f.Provider.Dispatches);
+    }
+
     [Fact]
     public void DirtyDocumentCloneInAnotherRepositoryIsAlsoAnObjection()
     {

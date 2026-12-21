@@ -22,6 +22,7 @@ internal static class Composition
         ArgumentNullException.ThrowIfNull(registry);
         registry.VericairnReleases ??= Vericairn.Providers.GitHub.Releases.GitHubReleaseSource.Default;
         registry.RegisterIfAbsent(new GitHubReleaseProvider());
+        registry.RegisterReleaseAdmissionIfAbsent(GitHubReleaseProvider.ProviderId, new SoftwareReleaseAdmission());
         SoftwareVerificationConfirmation.Register(registry, () =>
             registry.Release(GitHubReleaseProvider.ProviderId) is GitHubReleaseProvider provider ? provider.ConfirmVerificationRun : null);
         registry.RegisterIfAbsent(new GitHubPullRequestProvider());
