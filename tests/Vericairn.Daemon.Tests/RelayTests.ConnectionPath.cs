@@ -55,11 +55,19 @@ public partial class RelayTests
         await using LocalNetworkHarness runtime = await LocalNetworkHarness.StartAsync(systemClock: true,
             relay: new Uri("https://relay.invalid"), connectRelay: (_, _) => Task.FromResult(relay.Connect()),
             log: message => { if (message == "relay registration current") ready.TrySetResult(); });
-        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5), TestStop);
+        // The registration's own log line is the signal. The ceiling only stops a hung test and never decides readiness.
+        await ready.Task.WaitAsync(TestTiming.HangTimeout, TestStop);
 
         RuntimeConnection phone = runtime.Pair(runtime.Estate.BuilderId);
         Assert.NotNull(phone.Relay);
-        var store = new RuntimeConnections(runtime.DeviceHome, runtime.DeviceKeys) { ConnectRelay = (_, _) => Task.FromResult(relay.Connect()) };
+        // A client that holds a relay route gives its direct connection two seconds on its clock, then turns to the relay.
+        // A loaded machine takes longer than that to connect directly. These clients' clock reads the system's time and
+        // fires its timers only when moved, so the address decides each client's path, not the machine's load.
+        var store = new RuntimeConnections(runtime.DeviceHome, runtime.DeviceKeys)
+        {
+            Clock = new ManualTime(DateTimeOffset.UtcNow, running: true),
+            ConnectRelay = (_, _) => Task.FromResult(relay.Connect()),
+        };
         using VericairnClient direct = store.Connect(phone);
         using VericairnClient relayed = store.Connect(phone with { Address = "127.0.0.1:1" });
         var changes = new List<string?>();
