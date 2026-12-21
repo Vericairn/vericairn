@@ -157,6 +157,8 @@ public sealed partial class EstateService
             lock (gate) disclosures = session.Load();
             RefuseHeldDisclosure(disclosures, claim.Configuration.Repository, claim.Configuration.Product.Id, adapter, directory, plan);
             RefusePublicOutsideRecords(claim.Configuration.Repository, adapter, directory, plan);
+            // The basis is recorded from the dispatch on, where the scan passed: a push refused before it records none, so its retry may
+            // choose one (FIX-154).
             target["basis"] = basis;
             claim.ExposureInputs = ChangeCommitInputs(claim, plan.Branch, plan.TargetHead, plan.RemoteHead, operatorCommit);
 
@@ -181,8 +183,11 @@ public sealed partial class EstateService
                 return head;
             }, out RecordWritten receipt);
             if (observed != request.Head) throw new ProviderUncertainException("The pushed head was not confirmed at the remote branch.");
+            RecordPushObservationRequest(claim);
             FinishChange(claim, "observed-success", "The scanned commit was observed at the remote branch.");
-            return ChangeAnswer(claim, true, "The exact scanned head was pushed and observed." + (warned is null ? string.Empty : " " + warned)) with { Observation = receipt };
+            string? statusWarning = SendObservedPushEffect(claim);
+            return ChangeAnswer(claim, true, "The exact scanned head was pushed and observed." + (warned is null ? string.Empty : " " + warned) + statusWarning)
+                with { Observation = receipt };
 
             void Dispatch()
             {
@@ -197,7 +202,7 @@ public sealed partial class EstateService
                         throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the checked push.");
                     if (worktree is not null)
                         checkoutGuard!.RequireWorktreeGuard(worktree, directory, guardedIdentity, session.Root, guardedRepository!);
-                });
+                }, recordHandoff: PushHandoffRequired(claim.Configuration));
                 claim.EffectMayHaveStarted = true;
                 ClientOperationActivity.Report("pushing the scanned head, within git's own bound");
             }
@@ -444,6 +449,9 @@ public sealed partial class EstateService
         return ChangeEffect(request.Product, request.Repository, request.By, "change-merge", request.PullRequest, request.Head, request.Reconciliation, claim =>
         {
             if (claim.Configuration.Required.Count == 0) throw new ProviderRefusedException("No required checks are declared on the product.");
+            ICheckedChangeCheckPolicy checkPolicy = CheckedChangeFacade.ResolveCheckPolicy(Providers, claim.Configuration.Declaration, claim.Configuration.Provider)
+                ?? throw new ProviderRefusedException("The installed Domain Pack does not supply the checked merge policy.");
+            checkPolicy.RequireDeclaration(claim.Configuration.Declaration);
             BeforeDispatch(claim, "observing the pull request and its checks before the merge");
             // A retry keeps the route its earlier attempt recorded: a merge pinned to the merge queue goes through it again.
             bool pinnedToQueue = QueuedMerge(claim.Body);
@@ -460,8 +468,11 @@ public sealed partial class EstateService
                 }
                 return value;
             }, out RecordWritten observed);
-            claim.Body["checks"] = JsonSerializer.SerializeToNode(pull?.Checks ?? [], ChangeJson);
-            IReadOnlyList<string> refused = pull is null ? [] : ChangeGate.Refusals(request.Head, claim.Configuration.Required, pull.Checks, pull.Complete);
+            IReadOnlyList<ChangeCheck> headChecks = pull is null ? []
+                : checkPolicy.FilterHeadChecks(claim.Configuration.Declaration, request.Head, pull.Checks, queue is { Required: true });
+            claim.Body["checks"] = JsonSerializer.SerializeToNode(headChecks, ChangeJson);
+            IReadOnlyList<string> refused = pull is null ? []
+                : checkPolicy.RefuseHead(claim.Configuration.Declaration, request.Head, headChecks, pull.Complete);
             // A retry of a queued merge whose pull request the queue has merged at the pinned head records that merge, without another effect.
             if (pinnedToQueue && pull is { Complete: true, State: "merged" } && pull.Number == request.PullRequest && pull.Head == request.Head
                 && pull.Target == claim.Configuration.Target && pull.MergeCommit is not null && Patterns.Commit.IsMatch(pull.MergeCommit) && refused.Count == 0)
@@ -476,6 +487,8 @@ public sealed partial class EstateService
                 throw new ProviderRefusedException("Whether the target branch requires a merge queue could not be observed completely; nothing was merged.");
             if (queue.Required && claim.Body["target"]!["mergeQueue"]?.GetValue<string>() == "none")
                 throw new ProviderRefusedException("The target now requires a merge queue, and the stopped intent pins a direct merge.");
+            if (checkPolicy.ValidateTarget(claim.Configuration, queue.Required) is { } rulesEvidence)
+                AddChangeEvidence(claim.Body, rulesEvidence);
             // Every merged head rests on a complete checked push of exactly that head, which scanned and checked every commit it carries
             // that the target does not hold, even when its pull request was opened elsewhere (FIX-154).
             lock (gate)
@@ -513,6 +526,8 @@ public sealed partial class EstateService
             claim.Body["target"]!["pullRequest"] = pull.Number;
             claim.Body["target"]!["branch"] = pull.Branch;
             claim.Body["evidence"]!.AsArray().Add(new JsonObject { ["summary"] = "Checks observed before merge.", ["hash"] = observed.Hash, ["location"] = observed.Path });
+            if ((queue.Required || pinnedToQueue) && checkPolicy.QueueEvidence(claim.Configuration, pull, claim.MergeTargetHead) is { } workflowEvidence)
+                AddChangeEvidence(claim.Body, workflowEvidence);
             if (queue.Required || pinnedToQueue)
             {
                 if (!queue.Required)
@@ -794,11 +809,26 @@ public sealed partial class EstateService
             && (!complete || PushCoverage.Complete(model, o, claim.Configuration.Target)));
     }
 
-    private IReadOnlyList<PushCoverage.Covered> PushBases(ChangeConfiguration configuration, string branch, string? kept)
+    internal IReadOnlyList<PushCoverage.Covered> PushBases(ChangeConfiguration configuration, string branch, string? kept)
     {
-        IReadOnlyList<PushCoverage.Covered> covered;
-        lock (gate) covered = PushCoverage.Covering(session.Load(), configuration.Repository.Id, configuration.Destination, branch, configuration.Target);
-        return kept is null ? covered : [.. covered.Where(candidate => candidate.Operation == kept)];
+        lock (gate)
+        {
+            EstateModel model = session.Load();
+            // An existing retry keeps its recorded scan basis independently of eligibility for an outward observation.
+            Func<RecordEnvelope, bool>? verifyHandoff = kept is null && PushHandoffRequired(configuration) ? VerifyChangeHandoffs(model) : null;
+            IReadOnlyList<PushCoverage.Covered> covered = PushCoverage.Covering(model, configuration.Repository.Id,
+                configuration.Destination, branch, configuration.Target, verifyHandoff);
+            return kept is null ? covered : [.. covered.Where(candidate => candidate.Operation == kept)];
+        }
+    }
+
+    private bool PushHandoffRequired(ChangeConfiguration configuration) =>
+        CheckedChangeFacade.ResolvePushObservation(Providers, configuration) is not null;
+
+    private Func<RecordEnvelope, bool> VerifyChangeHandoffs(EstateModel model)
+    {
+        var journal = new EffectDispatchJournal(session);
+        return push => PushCoverage.HandedOffRange(model, push, journal.HasHandoff);
     }
 
     private static string ResolveEffectEndpoint<TAdapter>(TAdapter adapter, string endpoint) =>
@@ -865,6 +895,7 @@ public sealed partial class EstateService
         }), Ulid.IsValid(request.Operation) && request.Cancel is null ? ObserveSession(request.Operation) : null);
         ChangeClaim? claim = null;
         bool observeBeforeCancel = false;
+        CheckedChangeObservation? statusRetry = null;
         try
         {
             lock (gate)
@@ -939,10 +970,12 @@ public sealed partial class EstateService
                 return ObserveChangeTarget(claim, merged.GetValue<string>());
             if (action == "change-merge" && QueuedMerge(claim.Body)) return ObserveQueuedMerge(claim);
             bool confirmed;
+            Func<bool>? confirmRemoteHead = null;
             RecordWritten observation;
             if (ClientOperationActivity.StopRequested) return ObservationDeadlineStop(claim, bridged);
             if (action == "change-push")
             {
+                if (claim.Status == "observed-success" && request.Cancel is null) statusRetry = PushObservation(claim);
                 IPushAdapter adapter = Providers.PushAdapter ?? throw new ProviderRefusedException("No push adapter is registered.");
                 string directory = ChangeClone(claim.Configuration);
                 string branch = claim.Body["target"]!["branch"]!.GetValue<string>();
@@ -956,6 +989,7 @@ public sealed partial class EstateService
                     return value;
                 }, out observation);
                 confirmed = head == claim.Head;
+                if (confirmed) confirmRemoteHead = () => adapter.Observe(directory, remote, branch) == claim.Head;
             }
             else
             {
@@ -965,7 +999,16 @@ public sealed partial class EstateService
                     PullRequestObservation? value = action == "change-merge"
                         ? claim.Configuration.Provider.ObserveOutcome(claim.Configuration.Destination, identity)
                         : claim.Configuration.Provider.Observe(claim.Configuration.Destination, identity);
-                    if (value is not null) StorePullObservation(observed, value);
+                    if (value is not null)
+                    {
+                        // Operator record polls an opening before it calls the checked merge.
+                        ChangeConfiguration configuration = claim.Configuration;
+                        IReadOnlyList<ChangeCheck> checks = action == "change-open"
+                            ? CheckedChangeFacade.ResolveCheckPolicy(Providers, configuration.Declaration, configuration.Provider)
+                                ?.FilterHeadChecks(configuration.Declaration, claim.Head, value.Checks, queued: false) ?? value.Checks
+                            : value.Checks;
+                        StorePullObservation(observed, value with { Checks = checks });
+                    }
                     return value;
                 }, out observation);
                 if (action == "change-merge")
@@ -983,6 +1026,7 @@ public sealed partial class EstateService
             if (confirmed && claim.Status != "observed-success")
             {
                 if (action == "change-merge") RestorePriorMergeEvidence(claim);
+                if (action == "change-push") RecordPushObservationRequest(claim);
                 string key = OperationKey(EstateServiceValues.Element(claim.Body));
                 ExpectPresence(request.By, claim.Status is "not-started" or "known-failure" or "canceled"
                     ? [OperationSignature(action, "uncertain", key), OperationSignature(action, "observed-success", key)] : [OperationSignature(action, "observed-success", key)],
@@ -1005,14 +1049,20 @@ public sealed partial class EstateService
                 return ChangeAnswer(claim, false, confirmed ? "The original effect was confirmed and cannot be canceled."
                     : "The observation did not establish that the original dispatch had no effect. The branch stays reserved for reconciliation.")
                     with { Observation = observation, CheckStatus = confirmed ? null : "uncertain" };
-            return ChangeAnswer(claim, confirmed, confirmed ? "The original effect is confirmed." : "The original effect remains unconfirmed; do not retry.")
+            string? statusWarning = confirmRemoteHead is null ? null : SendObservedPushEffect(claim, confirmRemoteHead);
+            string message = confirmed ? "The original effect is confirmed." + statusWarning
+                : statusRetry is not null ? "The remote branch is not at the head recorded for the push." + statusRetry.Warning
+                : "The original effect remains unconfirmed; do not retry.";
+            return ChangeAnswer(claim, confirmed, message)
                 with { Observation = observation, CheckStatus = confirmed ? null : "uncertain" };
         }
         catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException or ChangeWriteException or IOException or UnauthorizedAccessException)
         {
-            return claim is null ? ChangeProblem(exception is ProviderRefusedException ? exception.Message : "Observation could not be recorded.")
-                : ChangeAnswer(claim, false, exception is ProviderRefusedException refusal ? refusal.SharedSummary ?? refusal.Message
-                    : "The observation is incomplete; the original outcome has not been changed.") with { CheckStatus = "uncertain" };
+            if (claim is null) return ChangeProblem(exception is ProviderRefusedException ? exception.Message : "Observation could not be recorded.");
+            string message = exception is ProviderRefusedException refusal ? refusal.SharedSummary ?? refusal.Message
+                : "The observation is incomplete; the original outcome has not been changed.";
+            if (statusRetry is not null) message += " The remote branch head could not be confirmed." + statusRetry.Warning;
+            return ChangeAnswer(claim, false, message) with { CheckStatus = "uncertain" };
         }
         finally
         {
@@ -1326,7 +1376,7 @@ public sealed partial class EstateService
         ["requiredChecks"] = new JsonArray(configuration.Required.Select(n => (JsonNode)n).ToArray()), ["evidence"] = new JsonArray(),
     };
 
-    private void DispatchChange(ChangeClaim claim, bool checkDeclaration = true, Action? verifyHandoff = null)
+    private void DispatchChange(ChangeClaim claim, bool checkDeclaration = true, Action? verifyHandoff = null, bool recordHandoff = false)
     {
         // From 0.9.6 (FIX-204) the last safe point of an effect: after its dispatch record the effect and its observation run to their own
         // bounds, and the client waits for them however long the command has run.
@@ -1348,9 +1398,14 @@ public sealed partial class EstateService
                 verifyHandoff?.Invoke();
                 claim.Body["dispatchedAt"] = Now();
                 SaveChange(claim, "dispatched");
-                if (claim.Action != "change-observe"
-                    && !new EffectDispatchJournal(session).RecordClaim(model.ById[model.Chain(current)[0]]))
-                    throw new ProviderRefusedException("The dispatch journal could not record the exact claim. Reconcile the operation.");
+                if (claim.Action != "change-observe")
+                {
+                    var journal = new EffectDispatchJournal(session);
+                    if (!journal.RecordClaim(model.ById[model.Chain(current)[0]]))
+                        throw new ProviderRefusedException("The dispatch journal could not record the exact claim. Reconcile the operation.");
+                    if (recordHandoff && !journal.RecordHandoff(session.Load().ById[claim.Written.Id]))
+                        throw new ProviderRefusedException("The dispatch journal could not record the exact handoff. Reconcile the operation.");
+                }
                 claim.InFlight ??= ClientOperationActivity.Dispatched();
                 return true;
             }, problem => throw new ChangeWriteException(problem));
@@ -1571,11 +1626,17 @@ public sealed partial class EstateService
         return ChangeExposureStop(session.Load().ById[stopped.Written!.Id]);
     }
 
-    private T ObserveChange<T>(ChangeClaim original, string kind, Func<ChangeClaim, T> observe, out RecordWritten written)
+    private static JsonObject ChangeObservationIntent(ChangeClaim original, string kind)
     {
         JsonObject body = ChangeIntent(original.Configuration, "change-observe", original.Identity + ":observe:" + Ulid.NewUlid().Value, original.Head);
         body["target"]!["operation"] = original.Written.Id;
         body["target"]!["observation"] = kind;
+        return body;
+    }
+
+    private T ObserveChange<T>(ChangeClaim original, string kind, Func<ChangeClaim, T> observe, out RecordWritten written)
+    {
+        JsonObject body = ChangeObservationIntent(original, kind);
         ChangeClaim observation;
         lock (gate)
         {
@@ -1607,24 +1668,27 @@ public sealed partial class EstateService
         // A queued merge's commit is the one its group's run tested: that run and the branch's push runs of the commit both count; a
         // commit the queue landed inside a group is judged by the runs of the group's head that landed it (CODE-71).
         bool queued = QueuedMerge(claim.Body);
-        TargetObservation target = ObserveChange(claim, "target-run", observation =>
+        ICheckedChangeCheckPolicy? checkPolicy = CheckedChangeFacade.ResolveCheckPolicy(Providers, claim.Configuration.Declaration, claim.Configuration.Provider);
+        CheckedChangeTargetObservation targetEvidence = ObserveChange(claim, "target-run", observation =>
         {
             observation.Body["target"]!["mergeCommit"] = commit;
             if (queued) observation.Body["target"]!["mergeQueue"] = "required";
-            TargetObservation value = queued
-                ? claim.Configuration.Provider.ObserveQueuedTarget(claim.Configuration.Destination, claim.Configuration.Target, commit)
-                : claim.Configuration.Provider.ObserveTarget(claim.Configuration.Destination, claim.Configuration.Target, commit);
+            CheckedChangeTargetObservation evidence = checkPolicy?.ObserveTarget(claim.Configuration, queued, commit)
+                ?? new(queued ? claim.Configuration.Provider.ObserveQueuedTarget(claim.Configuration.Destination, claim.Configuration.Target, commit)
+                    : claim.Configuration.Provider.ObserveTarget(claim.Configuration.Destination, claim.Configuration.Target, commit));
+            TargetObservation value = evidence.Observation;
             observation.Body["checks"] = JsonSerializer.SerializeToNode(value.Checks, ChangeJson);
             observation.Body["target"]!["observedHead"] = value.Head;
             observation.Body["target"]!["observedTarget"] = value.Branch;
             if (queued && value.Group is not null) observation.Body["target"]!["queueGroup"] = value.Group;
+            if (queued) observation.Body["target"]!["qualifiedCheck"] = evidence.QualifiedCheck ?? string.Empty;
             observation.Body["target"]!["complete"] = value.Complete && (value.Group is null || queued && Patterns.Commit.IsMatch(value.Group)) ? "true" : "false";
-            return value;
+            return evidence;
         }, out RecordWritten recorded);
+        TargetObservation target = targetEvidence.Observation;
         string gate = queued && target.Group is string group && Patterns.Commit.IsMatch(group) ? group : commit;
         bool exact = target.Head == commit && target.Branch == claim.Configuration.Target && target.Complete && (target.Group is null || gate == target.Group);
-        bool passed = exact && (queued ? ChangeGate.QueuedRefusals(gate, claim.Configuration.Required, target.Checks, true)
-            : ChangeGate.Refusals(commit, claim.Configuration.Required, target.Checks, true)).Count == 0;
+        bool passed = exact && checkPolicy?.RefuseTarget(claim.Configuration.Declaration, queued, gate, target.Checks, targetEvidence.QualifiedCheck).Count == 0;
         bool failed = exact && target.Checks.Any(c => c.Head == gate && c.Status == "completed"
             && c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required" or "stale" or "startup_failure");
         bool unknown = !exact || target.Checks.Any(c => c.Head != gate || c.Status == "unknown" || c.Conclusion == "unknown");

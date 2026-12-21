@@ -19,6 +19,7 @@
     <InternalsVisibleTo Include="Vericairn.Adapters.Git" />
     <InternalsVisibleTo Include="Vericairn.Providers.GitHub" />
     <InternalsVisibleTo Include="Vericairn.Packs.Software" />
+    <Compile Include="../Vericairn.Packs.Software/Compatibility/SoftwareLegacyCheckPolicy.cs" Link="Changes/SoftwareLegacyCheckPolicy.cs" />
   </ItemGroup>
 
   <ItemGroup>

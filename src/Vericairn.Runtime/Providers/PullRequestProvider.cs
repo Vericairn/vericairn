@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Changes;
+
 namespace Vericairn.Runtime.Providers;
 
 /// <summary>A named check as the host observed it, bound to the commit it tested.</summary>
-public sealed record ChangeCheck(string Name, string Head, string Status, string? Conclusion);
+public sealed record ChangeCheck(string Name, string Head, string Status, string? Conclusion)
+{
+    /// <summary>Whether the host reported a commit status rather than a check run.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsCommitStatus { get; init; }
+}
 
 /// <summary>A pull request and the check inventory when requested. Incomplete observations never authorize a merge.</summary>
 public sealed record PullRequestObservation(string Number, string Branch, string Target, string Head, string State,
@@ -78,6 +86,9 @@ public interface IPullRequestProvider
     /// <summary>The version implemented by every provider.</summary>
     const string Contract = "vericairn.provider.pull-request/1";
 
+    // A pack provider can supply its checked-change policy to an embedded host.
+    internal virtual ICheckedChangeCheckPolicy? CheckedChangePolicy => null;
+
     /// <summary>The stable provider id recorded with each operation.</summary>
     string Provider { get; }
 
@@ -138,6 +149,7 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
     private readonly object gate = new();
     private readonly Dictionary<string, PullRequestObservation> pulls = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TargetObservation> targets = new(StringComparer.Ordinal);
+    private readonly HashSet<(string Destination, string Head, string Context)> publishedStatuses = [];
     private int nextNumber;
 
     /// <inheritdoc />
@@ -145,7 +157,8 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
 
     /// <inheritdoc />
     public ProviderDescriptor Descriptor { get; } = new("memory-pull-requests", IPullRequestProvider.Contract, "implemented",
-        ["open", "observe", "merge", "observe-target", "enqueue", "observe-queue"], ["In-memory conformance implementation; no external effects."], Locations: ["github"]);
+        ["open", "observe", "merge", "observe-target", "enqueue", "observe-queue"],
+        ["In-memory conformance implementation; no external effects."], Locations: ["github"]);
 
     private readonly Dictionary<string, MergeQueueObservation> queue = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TargetObservation> queuedTargets = new(StringComparer.Ordinal);
@@ -162,7 +175,7 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
     /// <summary>The commit produced by the next merge.</summary>
     public string MergeCommit { get; set; } = new('b', 40);
 
-    /// <summary>The number of effects requested.</summary>
+    /// <summary>The number of pull-request openings, merges and enqueues requested.</summary>
     public int Effects { get; private set; }
 
     /// <inheritdoc />
@@ -189,7 +202,16 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
             PullRequestObservation? observation = pulls.TryGetValue(destination + "#" + numberOrBranch, out PullRequestObservation? pull) ? pull
                 : pulls.Where(p => p.Key.StartsWith(destination + "#", StringComparison.Ordinal)).Select(p => p.Value)
                     .SingleOrDefault(p => p.Branch == numberOrBranch);
-            return observation is not null && TargetHead is not null ? observation with { TargetHead = TargetHead } : observation;
+            if (observation is null) return null;
+            if (TargetHead is not null) observation = observation with { TargetHead = TargetHead };
+            var contexts = publishedStatuses.Where(status => status.Destination == destination && status.Head == observation.Head)
+                .Select(status => status.Context).ToHashSet(StringComparer.Ordinal);
+            if (contexts.Count == 0) return observation;
+            return observation with
+            {
+                Checks = [.. observation.Checks.Where(check => !(check.IsCommitStatus && check.Head == observation.Head && contexts.Contains(check.Name))),
+                    .. contexts.Select(context => new ChangeCheck(context, observation.Head, "completed", "success") { IsCommitStatus = true })],
+            };
         }
     }
 
@@ -320,5 +342,12 @@ public sealed class MemoryPullRequestProvider : IPullRequestProvider
     public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit)
     {
         lock (gate) return queuedTargets.GetValueOrDefault(destination + "#" + branch + "#" + commit) ?? ObserveTarget(destination, branch, commit);
+    }
+
+    /// <summary>Supplies a successful commit status for the in-memory host.</summary>
+    internal void SetCommitStatus(string destination, string head, string context)
+    {
+        if (!Patterns.Commit.IsMatch(head)) throw new ProviderRefusedException("An exact commit is required.");
+        lock (gate) publishedStatuses.Add((destination, head, context));
     }
 }

@@ -6,6 +6,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The records assembly compiles this release's closed observation bindings for signing and presentation. -->
+    <Compile Remove="Presence/SoftwarePresenceObservations.cs" />
+    <Compile Remove="Compatibility/SoftwareLegacyCheckPolicy.cs" />
     <!-- DocsTool reads these simple project-relative includes from the exact build commit. -->
     <CompanionSource Include="Companions/*.cs" />
     <CompanionSource Include="../Vericairn.Runtime/Portability/ExportZip.cs" />

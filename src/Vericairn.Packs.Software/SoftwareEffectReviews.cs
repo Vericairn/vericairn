@@ -38,7 +38,10 @@ public static class SoftwareEffectReviews
     {
         ArgumentNullException.ThrowIfNull(registry);
         registry.CheckedChanges ??= new(ChangeExposure.ReadCheckedIntent, ChangePayload.PutOpening,
-            (home, estate, hash) => ChangePayload.ReadOpening(home, estate, hash), CheckedEffectCompatibility.MergeRangeHoldMessage);
+            (home, estate, hash) => ChangePayload.ReadOpening(home, estate, hash), CheckedEffectCompatibility.MergeRangeHoldMessage)
+        {
+            CheckPolicy = CheckedPushPolicy.Instance,
+        };
         foreach (IEffectReviewProvider historical in CheckedEffectCompatibility.Reviews)
             registry.RegisterHistoricalEffectReview(historical);
     }

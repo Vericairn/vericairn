@@ -1478,6 +1478,7 @@ public sealed class ChangesFlowTests
     {
         internal Action? BeforePrepare { get; set; }
         internal Action? BeforePush { get; set; }
+        internal Action? AfterObserve { get; set; }
         internal bool Uncertain { get; set; }
         internal int Preparations { get; private set; }
         internal int Pushes { get; private set; }
@@ -1544,7 +1545,12 @@ public sealed class ChangesFlowTests
             if (Uncertain) throw new ProviderUncertainException("Unconfirmed request.");
             RemoteHead = plan.Head;
         }
-        public string? Observe(string directory, string remote, string branch) => RemoteHead;
+        public string? Observe(string directory, string remote, string branch)
+        {
+            string? head = RemoteHead;
+            AfterObserve?.Invoke();
+            return head;
+        }
         // The fixture's registered clone holds each requested branch and head unless a test moves it. It has no linked worktrees.
         internal bool CheckoutMoved { get; set; }
         public string? ResolveReviewCheckout(string directory, string branch, string head, string? selected) =>
@@ -1580,8 +1586,12 @@ public sealed class ChangesFlowTests
         }
     }
 
-    internal sealed class ControlledProvider : IPullRequestProvider
+    internal sealed class ControlledProvider : ICheckedPushProvider
     {
+        internal bool? QueueWorkflowChanged { get; set; }
+        public bool? ObserveQueueWorkflowChange(string destination, string number, string head, string target, string? targetHead) =>
+            targetHead is null ? null : QueueWorkflowChanged;
+
         internal MemoryPullRequestProvider Memory { get; } = new();
         internal Action<string>? BeforeEffect { get; set; }
         internal Action? AfterEffect { get; set; }
@@ -1616,6 +1626,18 @@ public sealed class ChangesFlowTests
             BeforeEndpoint?.Invoke();
             return Remote ?? Memory.PushRemote(destination);
         }
+        internal Action<string, string>? BeforeCheckedPushStatus { get; set; }
+        internal List<(string Destination, string Head)> CheckedPushRequests { get; } = [];
+        internal bool CheckedPushStatusUnavailable { get; set; }
+        internal CheckedPushRulesObservation? CheckedPushRules { get; set; }
+        public void SetCheckedPushStatus(string destination, string head)
+        {
+            BeforeCheckedPushStatus?.Invoke(destination, head);
+            CheckedPushRequests.Add((destination, head));
+            if (CheckedPushStatusUnavailable) throw new ProviderUncertainException("Status unconfirmed.");
+        }
+        public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) =>
+            CheckedPushRules ?? new(false, [], false);
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body)
         { Effect("change-open"); return Memory.Open(destination, branch, target, head, title, body); }
         public PullRequestObservation? Observe(string destination, string numberOrBranch)
@@ -1663,6 +1685,12 @@ public sealed class ChangesFlowTests
         { Effect("change-merge"); EnqueuedHead = head; ChangeReceipt result = Memory.Enqueue(destination, number, head); AfterEffect?.Invoke(); return result; }
         public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit)
         { Read(); ObservedTarget = commit; ObservedQueuedTarget = commit; return Memory.ObserveQueuedTarget(destination, branch, commit); }
+
+        public CheckedPushQueueObservation ObserveCheckedPushQueueTarget(string destination, string branch, string commit)
+        {
+            TargetObservation target = ObserveQueuedTarget(destination, branch, commit);
+            return new(target, [.. target.Checks.Where(check => check.Name == CheckedPushStatus.QueueCheck)]);
+        }
         private void Effect(string action) { BeforeEffect?.Invoke(action); Calls++; if (Uncertain) throw new ProviderUncertainException("Unconfirmed request."); }
         private void Read() { BeforeRead?.Invoke(); if (ReadUnavailable) throw new ProviderRefusedException("Observation unavailable."); }
     }

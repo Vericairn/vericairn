@@ -19,6 +19,9 @@ namespace Vericairn.Runtime.Changes;
 /// </summary>
 internal static class PushCoverage
 {
+    private static readonly string[] ObservationPins =
+        ["product", "productHash", "repository", "repositoryHash", "destination", "target", "head", "declaration", "declarationHash"];
+
     /// <summary>The basis of a push whose scan began at the merge base of its head with the target branch's observed head.</summary>
     internal const string MergeBase = "merge-base";
 
@@ -32,10 +35,11 @@ internal static class PushCoverage
     /// The complete recorded pushes of a repository's branch at a destination against a target, newest first, one for each head, at most
     /// <see cref="Limit"/>: the candidates a push's base is chosen from.
     /// </summary>
-    internal static IReadOnlyList<Covered> Covering(EstateModel model, string repository, string destination, string branch, string target)
+    internal static IReadOnlyList<Covered> Covering(EstateModel model, string repository, string destination, string branch, string target,
+        Func<RecordEnvelope, bool>? verifyHandoff = null)
     {
         ArgumentNullException.ThrowIfNull(model);
-        var judge = new Judge(model, Pushes(model, repository, destination, branch, target));
+        var judge = new Judge(model, Pushes(model, repository, destination, branch, target), verifyHandoff);
         return [.. judge.Pushes.Where(judge.Complete).OrderByDescending(p => p.AtTime).ThenByDescending(p => p.Id, StringComparer.Ordinal)
             .DistinctBy(p => Text(p, "head"), StringComparer.Ordinal).Take(Limit).Select(p => new Covered(p.Id, Text(p, "head")!))];
     }
@@ -44,13 +48,64 @@ internal static class PushCoverage
     /// Whether a recorded push is complete against the target the declaration names now. Anything other than a current, observed checked
     /// push scanned against that target is not.
     /// </summary>
-    internal static bool Complete(EstateModel model, RecordEnvelope push, string target)
+    internal static bool Complete(EstateModel model, RecordEnvelope push, string target, Func<RecordEnvelope, bool>? verifyHandoff = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(push);
-        if (!model.IsCurrent(push) || !Observed(push) || Text(push, "repository") is not string repository || Text(push, "destination") is not string destination
+        return EstateModel.BodyString(push, "status") == "observed-success" && CompleteWhenObserved(model, push, target, verifyHandoff);
+    }
+
+    // Used before settling an exact remote observation, so the resulting push includes the status request in its evidence.
+    internal static bool CompleteWhenObserved(EstateModel model, RecordEnvelope push, string target, Func<RecordEnvelope, bool>? verifyHandoff = null)
+    {
+        if (!model.IsCurrent(push) || !Scanned(push) || Text(push, "repository") is not string repository || Text(push, "destination") is not string destination
             || Text(push, "branch") is not string branch || Text(push, "target") != target) return false;
-        return new Judge(model, Pushes(model, repository, destination, branch, target)).Complete(push);
+        return new Judge(model, Pushes(model, repository, destination, branch, target), verifyHandoff).Complete(push);
+    }
+
+    // A dispatch revision precedes transport. Its exact local handoff can attest that the runtime passed that boundary.
+    internal static bool HandedOffRange(EstateModel model, RecordEnvelope push, Func<RecordEnvelope, bool> hasHandoff) =>
+        MatchingDispatch(model, push) is { } dispatch && hasHandoff(dispatch);
+
+    // A portable completion needs the direct signed outcome and the exact signed remote read the push made before sealing it.
+    // Reconciliation writes an uncertain bridge after a bare dispatch. The signed dispatch alone cannot replace a handoff.
+    internal static bool SignedDirectCompletion(EstateModel model, RecordEnvelope push)
+    {
+        if (!Observed(push) || MatchingDispatch(model, push) is not { } dispatch || push.Supersedes != dispatch.Id
+            || !SignedChain(model, push)) return false;
+
+        return model.About(dispatch.Id, "operation").Any(observation =>
+            model.IsCurrent(observation) && observation.By == push.By && observation.AtTime <= push.AtTime
+            && EstateModel.BodyString(observation, "action") == "change-observe"
+            && EstateModel.BodyString(observation, "status") == "observed-success"
+            && EstateModel.BodyString(observation, "provider") == EstateModel.BodyString(push, "provider")
+            && Text(observation, "operation") == dispatch.Id && Text(observation, "observation") == "push-head"
+            && Text(observation, "state") == "present" && Text(observation, "remoteObserved") == Text(push, "head")
+            && ObservationPins.All(pin => Text(observation, pin) == Text(push, pin))
+            && observation.Supersedes is { } previous && model.ById.TryGetValue(previous, out RecordEnvelope? read)
+            && EstateModel.BodyString(read, "status") == "dispatched" && SignedChain(model, observation));
+    }
+
+    private static bool SignedChain(EstateModel model, RecordEnvelope outcome) =>
+        model.Chain(outcome).All(id => SignatureChecks.IsAuthentic(model, model.ById[id]));
+
+    private static RecordEnvelope? MatchingDispatch(EstateModel model, RecordEnvelope push)
+    {
+        foreach (string id in model.Chain(push).Reverse())
+        {
+            RecordEnvelope revision = model.ById[id];
+            string? status = EstateModel.BodyString(revision, "status");
+            // A provider can refuse to start after the runtime hands the request to it.
+            // Later observation of the same head does not turn that refusal into a send.
+            if (status is "known-failure" or "canceled") return null;
+            if (status != "dispatched") continue;
+            return Scanned(revision)
+                && EstateModel.BodyString(revision, "dispatchedAt") == EstateModel.BodyString(push, "dispatchedAt")
+                && Text(revision, "head") == Text(push, "head") && Text(revision, "base") == Text(push, "base")
+                && Text(revision, "basis") == Text(push, "basis") && Text(revision, "targetHead") == Text(push, "targetHead")
+                && Text(revision, "remoteHead") == Text(push, "remoteHead") ? revision : null;
+        }
+        return null;
     }
 
     // The current, observed checked pushes of a branch, scanned against the target.
@@ -59,14 +114,16 @@ internal static class PushCoverage
             && Text(o, "branch") == branch && Text(o, "target") == target)];
 
     // A checked push observed at the remote after its scan of exactly base..head passed with no finding, as the record rules require of it.
-    private static bool Observed(RecordEnvelope push) => EstateModel.BodyString(push, "action") == "change-push"
-        && EstateModel.BodyString(push, "status") == "observed-success" && Text(push, "head") is string head && Patterns.Commit.IsMatch(head)
+    private static bool Observed(RecordEnvelope push) => EstateModel.BodyString(push, "status") == "observed-success" && Scanned(push);
+
+    private static bool Scanned(RecordEnvelope push) => EstateModel.BodyString(push, "action") == "change-push"
+        && Text(push, "head") is string head && Patterns.Commit.IsMatch(head)
         && Text(push, "base") is string basis && Patterns.Commit.IsMatch(basis)
         && push.Body.TryGetProperty("scan", out JsonElement scan) && scan.ValueKind == JsonValueKind.Object
         && Field(scan, "verdict") == "passed" && Field(scan, "range") == basis + ".." + head
         && scan.TryGetProperty("findingCount", out JsonElement count) && count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out int n) && n == 0;
 
-    private sealed class Judge(EstateModel model, List<RecordEnvelope> pushes)
+    private sealed class Judge(EstateModel model, List<RecordEnvelope> pushes, Func<RecordEnvelope, bool>? verifyHandoff)
     {
         private readonly Dictionary<string, bool> known = new(StringComparer.Ordinal);
         private readonly HashSet<string> open = new(StringComparer.Ordinal);
@@ -85,6 +142,8 @@ internal static class PushCoverage
 
         private bool Derive(RecordEnvelope push)
         {
+            // Historical scan coverage still counts for existing callers. A host status needs handoff evidence for every leg.
+            if (verifyHandoff is not null && !verifyHandoff(push)) return false;
             string basis = Text(push, "base")!;
             // From 0.9.4 a push records where its scan began: the merge base, or the complete push of the branch it continued, whose head
             // must be its base.
