@@ -161,6 +161,8 @@ public sealed class ChangesCommandTests
         provider.SetTargetHistory("Example/widget", "main", baseline, new(target, [new(target, false)]));
         using EstateService service = EstateService.Open(estate.Root);
         service.HostsEmbedded = true;
+        // A registry of its own: a stand-in left in the process's registry would serve every runtime a later test opens.
+        service.Providers = new();
         service.Providers.Register(provider);
 
         CliHarness.Outcome result = CliHarness.RunWithApi(service, null, "--estate", estate.Root, "--json", "changes", "audit",
