@@ -10,7 +10,7 @@ namespace Vericairn.Runtime.Changes;
 // Linked with the shared checked API to preserve its original single-repository contract.
 internal sealed partial record CheckedChangeFacade
 {
-    internal const string LegacyStatusContext = "vericairn/checked-push";
+    internal const string LegacyStatusContext = SoftwareCheckedChangeDeclaration.StatusContext;
 
     private static partial ICheckedChangeCheckPolicy? CompatibilityPolicy(ProductChangeDeclaration declaration) =>
         declaration.IsLegacy && !declaration.RequiredChecks.Contains(LegacyStatusContext, StringComparer.Ordinal)

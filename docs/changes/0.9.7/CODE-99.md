@@ -14,6 +14,18 @@
 > the operator signs a new product revision that restates the setting, reason
 > and decision and sets `settings.requiresReader: true` on that entry. The first
 > list reader refuses the marked revision.
+> A signed, reader-marked approval of `hostStatus: none` skips the
+> `vericairn/checked-push` status write after a complete checked push. Checked
+> merge skips the status requirement and the queue's source-qualified status
+> job. Other required checks and the declared queue route still apply.
+> `changes observe` and its presence plan skip the status step for a push
+> under that declaration. The push, merge and their observations record the
+> setting, reason and decision. A declaration listing `vericairn/checked-push`
+> in `requiredChecks` alongside that approval is refused.
+> Observation and queue recovery use the operation's original declaration.
+> A pending status write under a changed declaration stays held. Start a new
+> push to use the relaxation. A merge already enqueued still needs the queue
+> evidence its original declaration requires.
 > The checked push requires a complete message read even with no active filter.
 > Direct merge and enqueue recheck blocked-term lists at handoff, including
 > any addition or removal. With an active list, they also recheck the exact

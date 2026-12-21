@@ -192,6 +192,44 @@ public sealed class CheckedChangeSettingsTests
         }
     }
 
+    [Theory]
+    [InlineData(true, true, "vericairn/checked-push", true)]
+    [InlineData(true, false, "vericairn/checked-push", false)]
+    [InlineData(true, true, "vericairn-checked-push", false)]
+    [InlineData(false, false, "vericairn/checked-push", false)]
+    public void OnlyAnApprovedHostStatusRelaxationConflictsWithTheExactRequiredStatus(
+        bool relaxed, bool marked, string check, bool refused)
+    {
+        using var fixture = new PolicyFixture();
+        JsonObject entry = Entry(fixture, "code");
+        entry["requiredChecks"] = new JsonArray("tests", check);
+        if (relaxed)
+        {
+            var settings = new JsonObject { ["hostStatus"] = "none" };
+            if (marked) settings["requiresReader"] = true;
+            entry["settings"] = settings;
+            entry["relaxations"] = new JsonArray(Approval(fixture, "hostStatus"));
+        }
+        RecordEnvelope product = Product(fixture, entry);
+        EstateModel model = fixture.Estate.Load();
+
+        if (refused)
+        {
+            Finding finding = Assert.Single(model.Findings, item => item.Code == "product.changes-host-status");
+            Assert.Equal(Severity.Error, finding.Severity);
+            Assert.EndsWith(".changes.repositories[0].requiredChecks", finding.Location, StringComparison.Ordinal);
+            Assert.Contains(check, finding.Message, StringComparison.Ordinal);
+            Assert.Null(ProductChanges.Read(product.Body));
+        }
+        else
+        {
+            Assert.DoesNotContain(model.Findings, item => item.Severity == Severity.Error);
+            ProductChangeDeclaration declaration = Assert.Single(ProductChanges.Read(product.Body)!);
+            Assert.Equal(new[] { "tests", check }, declaration.RequiredChecks);
+            Assert.Equal(marked, declaration.Settings.Relaxations.Any(item => item.Setting == "hostStatus"));
+        }
+    }
+
     [Fact]
     public void ADecisionRecordedAfterTheDeclarationCannotApproveIt()
     {

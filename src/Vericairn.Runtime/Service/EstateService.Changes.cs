@@ -166,6 +166,7 @@ public sealed partial class EstateService
             // The basis is recorded from the dispatch on, where the scan passed: a push refused before it records none, so its retry may
             // choose one (FIX-154).
             target["basis"] = basis;
+            RecordCheckRelaxation(claim.Configuration, claim.Body);
             claim.ExposureInputs = ChangeCommitInputs(claim, plan.Branch, plan.TargetHead, plan.RemoteHead, operatorCommit);
 
             if (worktree is not null)
@@ -253,7 +254,7 @@ public sealed partial class EstateService
         var (messages, warnings) = CheckPushMessages(settings, adapter, directory, plan, guarded: false);
         string? trailerNotice = null;
         if (trailer is not null && RequiresWaivedTrailer(estate, messages))
-            trailerNotice = RecordChangeRelaxation(claim, trailer.Setting, trailer.Reason, trailer.Decision);
+            trailerNotice = RecordChangeRelaxation(claim.Body, trailer.Setting, trailer.Reason, trailer.Decision);
         string? warned = MessageWarning(claim.Configuration.Declaration.Key, settings, relaxations, warnings);
         if (settings.Checks)
         {
@@ -308,15 +309,22 @@ public sealed partial class EstateService
             + (warnings.Count > 5 ? $" {warnings.Count - 5} more commits carry one too." : string.Empty);
     }
 
-    private static string RecordChangeRelaxation(ChangeClaim claim, string setting, string? reason, string? decision, string? policy = null)
+    private static string RecordChangeRelaxation(JsonObject body, string setting, string? reason, string? decision, string? policy = null)
     {
         reason = SafeChangeRelaxationReason(reason);
         string summary = ChangeRelaxationSummary(setting, decision, policy);
-        JsonArray evidence = claim.Body["evidence"]!.AsArray();
+        JsonArray evidence = body["evidence"]!.AsArray();
         // The reason can be as long as an evidence summary by itself.
         evidence.Add(new JsonObject { ["summary"] = summary });
         if (reason is not null) evidence.Add(new JsonObject { ["summary"] = reason });
         return reason is null ? summary : summary + " " + reason;
+    }
+
+    private void RecordCheckRelaxation(ChangeConfiguration configuration, JsonObject evidence)
+    {
+        ICheckedChangeCheckPolicy? policy = CheckedChangeFacade.ResolveCheckPolicy(Providers, configuration.Declaration, configuration.Provider);
+        if (policy?.CheckRelaxation(configuration.Declaration) is { } relaxation)
+            RecordChangeRelaxation(evidence, relaxation.Setting, relaxation.Reason, relaxation.Decision);
     }
 
     private static string ChangeRelaxationSummary(string setting, string? decision, string? policy = null) =>
@@ -337,7 +345,7 @@ public sealed partial class EstateService
     {
         if (warning is null) return null;
         foreach (var (reason, decision, policy) in WarningApprovals(settings, relaxations))
-            warning += " " + RecordChangeRelaxation(claim, CheckedChangeSettings.BlockedTermsSetting, reason, decision, policy);
+            warning += " " + RecordChangeRelaxation(claim.Body, CheckedChangeSettings.BlockedTermsSetting, reason, decision, policy);
         return warning;
     }
 
@@ -553,6 +561,7 @@ public sealed partial class EstateService
             ICheckedChangeCheckPolicy checkPolicy = CheckedChangeFacade.ResolveCheckPolicy(Providers, claim.Configuration.Declaration, claim.Configuration.Provider)
                 ?? throw new ProviderRefusedException("The installed Domain Pack does not supply the checked merge policy.");
             checkPolicy.RequireDeclaration(claim.Configuration.Declaration);
+            RecordCheckRelaxation(claim.Configuration, claim.Body);
             BeforeDispatch(claim, "observing the pull request and its checks before the merge");
             // A retry keeps the route its earlier attempt recorded: a merge pinned to the merge queue goes through it again.
             bool pinnedToQueue = QueuedMerge(claim.Body);
@@ -923,7 +932,8 @@ public sealed partial class EstateService
     }
 
     private bool PushHandoffRequired(ChangeConfiguration configuration) =>
-        CheckedChangeFacade.ResolvePushObservation(Providers, configuration) is not null;
+        CheckedChangeFacade.ResolveCheckPolicy(Providers, configuration.Declaration, configuration.Provider)
+            ?.RequiresPushHandoff(configuration.Declaration) == true;
 
     private Func<RecordEnvelope, bool> VerifyChangeHandoffs(EstateModel model)
     {
@@ -1741,6 +1751,7 @@ public sealed partial class EstateService
     private T ObserveChange<T>(ChangeClaim original, string kind, Func<ChangeClaim, T> observe, out RecordWritten written)
     {
         JsonObject body = ChangeObservationIntent(original, kind);
+        RecordCheckRelaxation(original.Configuration, body);
         ChangeClaim observation;
         lock (gate)
         {

@@ -15,7 +15,7 @@ internal sealed record SoftwareCheckedChangeSettings
     internal const string GuardExemptBranchesSetting = "guard.exemptBranches";
     internal const string GuardTagsSetting = "guard.tags";
     internal const string WorkflowsSetting = "workflows";
-    internal const string HostStatusSetting = "hostStatus";
+    internal const string HostStatusSetting = SoftwareCheckedChangeDeclaration.HostStatusSetting;
 
     internal bool GuardEnabled { get; init; } = true;
     internal bool GuardTagsAllowed { get; init; }

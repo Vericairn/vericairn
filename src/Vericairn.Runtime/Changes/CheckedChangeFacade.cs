@@ -16,7 +16,9 @@ internal sealed record CheckedChangeTargetObservation(TargetObservation Observat
 
 internal interface ICheckedChangeCheckPolicy
 {
+    bool RequiresPushHandoff(ProductChangeDeclaration declaration) => false;
     CheckedChangeObservation? PushObservation(ProductChangeDeclaration declaration) => null;
+    CheckedChangeRelaxation? CheckRelaxation(ProductChangeDeclaration declaration) => null;
     void RequireDeclaration(ProductChangeDeclaration declaration);
     IReadOnlyList<ChangeCheck> FilterHeadChecks(ProductChangeDeclaration declaration, string head, IReadOnlyList<ChangeCheck> checks, bool queued);
     IReadOnlyList<string> RefuseHead(ProductChangeDeclaration declaration, string head, IReadOnlyList<ChangeCheck> checks, bool complete);

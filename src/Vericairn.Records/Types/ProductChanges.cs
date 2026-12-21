@@ -31,7 +31,7 @@ public sealed record ProductChangeDeclaration(string Key, string? Role, string R
 }
 
 /// <summary>Reads and validates both record forms of a product's checked repository declarations.</summary>
-public static class ProductChanges
+public static partial class ProductChanges
 {
     /// <summary>The implicit key of a single-form declaration.</summary>
     public const string DefaultKey = "default";
@@ -172,12 +172,15 @@ public static class ProductChanges
             if (reader.Has("queueChecks") && mergeQueue != "required")
                 reader.Error("product.changes-queue", "queueChecks", "Queue checks require mergeQueue: required.");
             settings = ReadSettings(reader, target, context, estate);
+            if (checks is not null) ValidateDomainChecks(reader, settings, checks);
         }
         reader.NoOtherKeys();
         if (key is null || !legacy && role is null || repository is null || provider is null || target is null || checks is null) return null;
         JsonElement value = legacy ? JsonSerializer.SerializeToElement(new { key, repository, provider, target, requiredChecks = checks }) : reader.Element;
         return new(key, role, repository, provider, target, checks, value) { Settings = settings };
     }
+
+    private static partial void ValidateDomainChecks(BodyReader reader, CheckedChangeSettings settings, IReadOnlyList<string> checks);
 
     private static CheckedChangeSettings ReadSettings(BodyReader entry, string? target, ValidationContext? context,
         Lazy<CommitMessages.Settings>? estate)
