@@ -16,7 +16,13 @@ public sealed partial class GitCommandAdapter
     private const long MaximumTreeBytes = 512L * 1024 * 1024;
 
     /// <inheritdoc />
-    public IReadOnlyList<SourceFile>? ReadTreeAtCommit(string root, string commit, IReadOnlyList<string> directories)
+    public IReadOnlyList<SourceFile>? ReadTreeAtCommit(string root, string commit, IReadOnlyList<string> directories) =>
+        ReadTreeAtCommit(root, commit, directories, preserveNames: false);
+
+    IReadOnlyList<SourceFile>? IPreservedSourceTree.ReadPreservedTreeAtCommit(string root, string commit, IReadOnlyList<string> directories) =>
+        ReadTreeAtCommit(root, commit, directories, preserveNames: true);
+
+    private static List<SourceFile>? ReadTreeAtCommit(string root, string commit, IReadOnlyList<string> directories, bool preserveNames)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentNullException.ThrowIfNull(directories);
@@ -24,30 +30,37 @@ public sealed partial class GitCommandAdapter
             || directories.Any(d => d.Length == 0 || d.Contains('\\', StringComparison.Ordinal) || d.Split('/').Any(s => s.Length == 0 || s is "." or "..")))
             return null;
 
-        // The estate's own repository only: never a containing repository, and never a shallow clone whose history is incomplete.
+        // Read only this repository at the exact commit, never a containing repository.
         using GitHardening? hardening = GitFileSource.OpenView(root, out _);
         if (hardening is null || hardening.Acquire(root) is not { Bare: false } view || view.Root != WorkspacePaths.Canonical(root)
-            || Line(hardening, root, "rev-parse", "--is-shallow-repository") != "false" || Line(hardening, root, "rev-parse", "--verify", "--quiet", commit + "^{commit}") != commit)
+            || Line(hardening, root, "rev-parse", "--verify", "--quiet", commit + "^{commit}") != commit)
             return null;
+        bool shallow = Line(hardening, root, "rev-parse", "--is-shallow-repository") != "false";
+        if (shallow && !preserveNames) return null;
 
         string[] arguments = ["ls-tree", "-r", "-z", "--full-tree", commit, "--", .. directories.Select(d => ":(literal)" + d)];
         if (GitFileSource.RunIsolated(hardening, root, out byte[] listing, arguments) != 0) return null;
+        if (listing.Length == 0) return [];
+        if (shallow) throw new ProviderRefusedException("The registered clone is shallow.");
         var entries = new List<(string Path, string Id)>();
         var strict = new UTF8Encoding(false, true);
         foreach (Range part in listing.AsSpan().Split((byte)0))
         {
             if (listing.AsSpan(part).IsEmpty) continue;
             string entry;
-            // A name that is not UTF-8 cannot be a record or a pinned document's path; it is skipped, and any pin it was meant to
-            // hold is unavailable at this commit.
             try { entry = strict.GetString(listing.AsSpan(part)); }
-            catch (DecoderFallbackException) { continue; }
+            catch (DecoderFallbackException)
+            {
+                if (preserveNames) throw new ProviderRefusedException("A committed file name cannot be decoded as UTF-8.");
+                // A non-UTF-8 name cannot be a record or a pinned document's path.
+                continue;
+            }
             int tab = entry.IndexOf('\t');
             if (tab < 0 || entries.Count >= MaximumTreeFiles) return null;
             string[] metadata = entry[..tab].Split(' ');
             string path = entry[(tab + 1)..];
             if (metadata.Length != 3) return null;
-            if (metadata[0] is not ("100644" or "100755") || metadata[1] != "blob" || !DocumentPatterns.IsSafePath(path)) continue;
+            if (metadata[0] is not ("100644" or "100755") || metadata[1] != "blob" || (!preserveNames && !DocumentPatterns.IsSafePath(path))) continue;
             entries.Add((path, metadata[2]));
         }
 

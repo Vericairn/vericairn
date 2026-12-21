@@ -42,12 +42,13 @@ internal sealed class ServiceConnection(string root, string? home = null) : IEst
 /// <summary>A runtime manager that records what was asked and answers as a daemon would.</summary>
 internal sealed class FakeRuntimeManager : IRuntimeManager
 {
+    internal static readonly DaemonInstance Launch = new(1234, Guid.NewGuid());
     public List<string> Calls { get; } = [];
 
     public Task<RuntimeOutcome> StartAsync(string root)
     {
         Calls.Add("start");
-        return Task.FromResult(new RuntimeOutcome(true, "daemon answered"));
+        return Task.FromResult(new RuntimeOutcome(true, "daemon answered") { Launch = Launch });
     }
 
     public Task<RuntimeOutcome> StopAsync(string root)
@@ -233,6 +234,19 @@ public class ShellTests(HeadlessFixture fixture)
         public string Where => inner?.Where ?? "no daemon answers";
 
         public void Refresh() { if (++refreshes > 1) inner ??= new ServiceConnection(Root); }
+
+        public Task<LaunchReconnect> ReconnectAsync(DaemonInstance launch, CancellationToken cancellationToken)
+        {
+            if (launch != FakeRuntimeManager.Launch) return Task.FromResult(LaunchReconnect.Mismatch);
+            Refresh();
+            return Task.FromResult(Api is null ? LaunchReconnect.Unavailable : LaunchReconnect.Connected);
+        }
+
+        public async Task<(LaunchReconnect, StatusResponse?)> ReadLaunchStatusAsync(CancellationToken cancellationToken)
+        {
+            if (Api is not { } api) return (LaunchReconnect.Unavailable, null);
+            return (LaunchReconnect.Connected, await api.StatusAsync(cancellationToken: cancellationToken).ConfigureAwait(false));
+        }
 
         public void Dispose() => inner?.Dispose();
     }

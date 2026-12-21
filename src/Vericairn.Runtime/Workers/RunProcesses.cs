@@ -19,7 +19,7 @@ internal static partial class RunProcesses
 
     internal static void ReadStarts(RunObservedState state, ContainedProcess? ownedChild = null)
     {
-        if (OperatingSystem.IsLinux())
+        if (UsesLinuxProcessEvidence)
         {
             ReadLinuxStarts(state, ownedChild?.Id);
         }
@@ -56,7 +56,7 @@ internal static partial class RunProcesses
 
             bool boundaryExited = Timestamp(state.ExitedAt, out DateTimeOffset exited) && exited >= launched;
             ProcessJudgment boundary = Boundary(state, launched, boundaryExited);
-            if (boundary == ProcessJudgment.Gone && OperatingSystem.IsWindows() && !boundaryExited
+            if (boundary == ProcessJudgment.Gone && !UsesLinuxProcessEvidence && OperatingSystem.IsWindows() && !boundaryExited
                 && Supervisor(state, launched).Judgment != ProcessJudgment.Gone)
                 return ProcessJudgment.Unresolved;
             return boundary;
@@ -78,7 +78,7 @@ internal static partial class RunProcesses
 
     private static ProcessObservation Observe(RunObservedState state, int pid, long? utc, long? ticks, ulong? inode, DateTimeOffset launched)
     {
-        if (!OperatingSystem.IsLinux()) return ObserveUtc(pid, utc, launched);
+        if (!UsesLinuxProcessEvidence) return ObserveUtc(pid, utc, launched);
         if (pid <= 0 || utc is <= 0 || utc > DateTime.MaxValue.Ticks || ticks is < 0) return new(ProcessJudgment.Unresolved);
         return ObserveLinux(state, pid, ticks, inode);
     }
@@ -119,9 +119,10 @@ internal static partial class RunProcesses
     internal static ProcessJudgment Boundary(RunObservedState state, DateTimeOffset launched, bool boundaryExited = false)
     {
         ProcessObservation harness = Harness(state, launched);
-        if (harness.Judgment != ProcessJudgment.Gone || OperatingSystem.IsWindows()) return harness.Judgment;
-        if (OperatingSystem.IsLinux())
-            return LinuxBoundary(harness, !harness.GroupGone && ContainedProcess.UnixGroupGone(state.ProcessId!.Value), boundaryExited);
+        if (harness.Judgment != ProcessJudgment.Gone) return harness.Judgment;
+        if (UsesLinuxProcessEvidence)
+            return LinuxBoundary(harness, !harness.GroupGone && LinuxGroupGone(state.ProcessId!.Value), boundaryExited);
+        if (OperatingSystem.IsWindows()) return ProcessJudgment.Gone;
 
         return (ContainedProcess.UnixGroupGone(state.ProcessId!.Value) || harness.Reused && boundaryExited)
             ? ProcessJudgment.Gone : ProcessJudgment.Unresolved;

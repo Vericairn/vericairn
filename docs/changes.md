@@ -30,7 +30,7 @@ another resource. The role describes the repository. The declaration's key selec
         "provider": "github-pull-requests",
         "repository": "<estate-repository-resource-id>",
         "target": "main",
-        "requiredChecks": ["check"]
+        "requiredChecks": ["check", "vericairn/checked-push"]
       },
       {
         "key": "code",
@@ -38,7 +38,7 @@ another resource. The role describes the repository. The declaration's key selec
         "provider": "github-pull-requests",
         "repository": "<product-repository-resource-id>",
         "target": "main",
-        "requiredChecks": ["tests (linux)", "tests (macos)", "tests (windows)"]
+        "requiredChecks": ["tests (linux)", "tests (macos)", "tests (windows)", "vericairn/checked-push"]
       }
     ]
   }
@@ -53,8 +53,10 @@ product and repository records, head, declaration key and declaration hash.
 Changes to other entries leave that entry's effect identity and dispatch check
 intact. Observations use the original pins.
 
-The list also validates optional `mergeQueue` and `queueChecks`. `queueChecks`
-requires `mergeQueue: required`.
+The list also supports optional `mergeQueue`, `queueChecks`, `settings` and
+`relaxations`. `queueChecks` requires `mergeQueue: required`. A checked merge
+verifies the host rule for the declared route. See the
+[checked-push host status](#checked-push-host-status-097) for direct and queued targets.
 
 ### Repository settings and relaxations
 
@@ -330,8 +332,9 @@ the disclosure hold, records none, so its retry records the basis it finds. A re
 of a push refused after its dispatch keeps the basis it recorded, as it keeps every
 target fact other than `base`, `remoteHead` and `targetHead`: it offers the adapter
 only that basis, and is refused, pushing nothing, when the remote branch no longer
-holds the push it continued; push a new head of the branch then. A runtime before
-0.9.4 reads `basis` as one more target fact, which no revision changes or drops, and
+holds the push it continued. Push a new head of the branch in that case. The scan
+keeps its eligible recorded basis independently of the host status handoff check.
+A runtime before 0.9.4 reads `basis` as one more target fact, which no revision changes or drops, and
 ignores it; its merge gate still takes any observed push of the head.
 
 Before 0.9.4 the scan of an existing branch began at the remote branch's head, so
@@ -861,6 +864,58 @@ The response's `status` describes the effect; `checkStatus` describes the target
 checks, or is `queued` while a change waits in a merge queue. The CLI's exit code
 is zero only when `ok` is true. `--json` retains both states and the record
 references, including refusals.
+
+### Checked-push host status (0.9.7)
+
+The operator-record workflow records a complete checked push's exact remote
+head before the provider sets `vericairn/checked-push` to success on that commit. The
+request has a fixed description and carries no estate record ID. If its result
+is held by outbound policy or unconfirmed, the push remains `observed-success`.
+Run `changes observe` with the push's operation ID to confirm the branch head
+and request the status again under the current actor's outbound policy. This
+can write a commit status on the host. When the clone has no local handoff
+receipt, the retry requires a signed operation chain that proves the completed
+push and a fresh observation of its exact head at the remote branch. It checks
+the branch again after signing the status intent. The response names missing
+proof in text and JSON. A held status intent records
+its exposure facts and the applicable review guidance.
+
+Standalone push intents stay held under the Software Domain Pack policy.
+
+List-form declarations default to `settings.hostStatus: required` and include
+`vericairn/checked-push` in `requiredChecks`. An ordinary target's host rules
+require the same context. With CODE-99's reader support, the operator can
+sign a product revision carrying `settings.requiresReader: true` and
+`hostStatus: none`. The matching relaxation names the reason and the operator's
+earlier decision. Historical declarations with `hostStatus: none` and no
+activation marker keep the default. Existing single-form declarations opt in
+by naming the status in `requiredChecks`. An embedded runtime can obtain the
+Software Domain Pack's checked-change policy from its configured checked-push
+provider.
+
+#### Queue job contract
+
+Queue repositories keep the status in the declaration's pull-request
+`requiredChecks`. Add the check `vericairn-checked-push` to `queueChecks` and
+require that check in the host's target rules. The workflow lives at
+`.github/workflows/vericairn-checked-push.yml`. The queue job reports on
+`merge_group` at the group's exact commit and needs only read access to
+repository and pull-request metadata and commit statuses. It verifies a
+successful `vericairn/checked-push` commit status on the exact head of every
+pull request in that group. Missing members, missing or unsuccessful statuses,
+incomplete reads, and stale group or head information fail the job. A rebuilt
+group needs its own result. The checked merge verifies the raw status at the
+pull request's head and the job's result at the group that lands. Qualify the
+host's pull-request report and queue-group report together before making the
+job required, as in CI-11. Operator recovery needs a fresh exact host
+observation when the saved queue receipt predates source qualification. A
+complete signed receipt with the passing qualification can settle recovery
+from its recorded checks.
+
+The host accepts status writes from principals and workflows with status-write
+access. The group uses the workflow as it exists at the group commit.
+For a repository that requires the checked-push status, the checked merge
+records when the pinned pull request changes that workflow.
 
 ### Required merge queues (0.9.3)
 

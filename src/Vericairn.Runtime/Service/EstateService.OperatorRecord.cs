@@ -49,7 +49,7 @@ public sealed partial class EstateService
     // How far an action went, from its checkpoint and its records: the signed record, the pull request and, once merged, its target run.
     private sealed record OperatorProgress(string Identity, OperatorCheckpoint Checkpoint, RecordEnvelope? Record, string Stage,
         string? PullRequest = null, RecordEnvelope? Merge = null, RecordEnvelope? Target = null, string? CheckStatus = null,
-        RecordEnvelope? Ask = null, RecordEnvelope? Review = null)
+        RecordEnvelope? Ask = null, RecordEnvelope? Review = null, bool NeedsQueueObservation = false)
     {
         internal string? Type => Record?.Type ?? Checkpoint.Type;
         internal string? Subject => Record?.Subject is RecordReference subject ? subject.Type + ":" + subject.Id + (subject.Hash is null ? string.Empty : ":" + subject.Hash) : Checkpoint.Subject;
@@ -815,7 +815,12 @@ public sealed partial class EstateService
             && ChangeText(t, "observation") == "target-run" && revisions.Contains(ChangeText(t, "operation") ?? string.Empty))
             .OrderBy(o => o.At, StringComparer.Ordinal).ThenBy(o => o.Id, StringComparer.Ordinal).LastOrDefault();
         RecordEnvelope? ask = model.Current("ask").Where(a => a.Subject is not null && revisions.Contains(a.Subject.Id)).OrderBy(a => a.Id, StringComparer.Ordinal).LastOrDefault();
-        return new(identity, checkpoint, record, stage, pull, merge, target, target is null ? null : TargetVerdict(merge!, target), ask);
+        string? checkStatus = target is null ? null : TargetVerdict(merge!, target, TargetVerdictDeclaration(model, merge!));
+        // An unfinished action needs a new observation when its signed queue receipt predates source qualification.
+        bool needsQueueObservation = target is not null && QueuedMerge(merge!)
+            && ChangeText(target.Body.GetProperty("target"), "qualifiedCheck") is null;
+        return new(identity, checkpoint, record, stage, pull, merge, target,
+            needsQueueObservation && checkStatus == "passed" ? "pending" : checkStatus, ask, NeedsQueueObservation: needsQueueObservation);
 
         RecordEnvelope? Operation(string action, string field, string value) => operations.Where(o => EstateModel.BodyString(o, "action") == action
             && ChangeText(o.Body.GetProperty("target"), field) == value).OrderBy(o => o.At, StringComparer.Ordinal).ThenBy(o => o.Id, StringComparer.Ordinal).LastOrDefault();
@@ -826,21 +831,30 @@ public sealed partial class EstateService
     private static string? QueueGate(JsonElement observed, string? commit) =>
         ChangeText(observed, "queueGroup") is string group && Patterns.Commit.IsMatch(group) ? group : commit;
 
+    private static ProductChangeDeclaration? TargetVerdictDeclaration(EstateModel model, RecordEnvelope merge)
+    {
+        JsonElement target = merge.Body.GetProperty("target");
+        return ChangeText(target, "product") is string product && model.ById.TryGetValue(product, out RecordEnvelope? pinned)
+            ? ProductChanges.Read(pinned.Body)?.SingleOrDefault(entry => entry.Key == (ChangeText(target, "declaration") ?? ProductChanges.DefaultKey))
+            : null;
+    }
+
     // A recorded target-run observation's verdict, by the rules the merge observation applies: passed, failed, pending or uncertain.
-    private static string TargetVerdict(RecordEnvelope merge, RecordEnvelope observation)
+    private string TargetVerdict(RecordEnvelope merge, RecordEnvelope observation, ProductChangeDeclaration? declaration)
     {
         JsonElement merged = merge.Body.GetProperty("target");
         JsonElement observed = observation.Body.GetProperty("target");
         string? commit = ChangeText(merged, "mergeCommit");
         ChangeCheck[] checks = observation.Body.TryGetProperty("checks", out JsonElement recorded) && recorded.ValueKind == JsonValueKind.Array
             ? JsonSerializer.Deserialize<ChangeCheck[]>(recorded, ProtocolJson.Options) ?? [] : [];
-        string[] required = merge.Body.TryGetProperty("requiredChecks", out JsonElement names) && names.ValueKind == JsonValueKind.Array
-            ? names.EnumerateArray().Select(n => n.GetString()).OfType<string>().ToArray() : [];
+        bool queued = QueuedMerge(merge);
         bool exact = commit is not null && ChangeText(observed, "observedHead") == commit && ChangeText(observed, "observedTarget") == ChangeText(merged, "target")
             && ChangeText(observed, "complete") == "true";
         // A commit a merge queue landed inside a group is judged by the runs of that group's head (CODE-71).
-        string? gate = QueuedMerge(merge) ? QueueGate(observed, commit) : commit;
-        if (exact && (QueuedMerge(merge) ? ChangeGate.QueuedRefusals(gate!, required, checks, true) : ChangeGate.Refusals(gate!, required, checks, true)).Count == 0) return "passed";
+        string? gate = queued ? QueueGate(observed, commit) : commit;
+        if (declaration is null || CheckedChangeFacade.ResolveCheckPolicy(Providers, declaration) is not { } checkPolicy) return "uncertain";
+        if (exact && checkPolicy.RefuseTarget(declaration, queued, gate!, checks, ChangeText(observed, "qualifiedCheck")).Count == 0)
+            return "passed";
         if (exact && checks.Any(c => c.Head == gate && c.Status == "completed"
             && c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required" or "stale" or "startup_failure")) return "failed";
         return !exact || checks.Any(c => c.Head != gate || c.Status == "unknown" || c.Conclusion == "unknown") ? "uncertain" : "pending";
@@ -880,6 +894,8 @@ public sealed partial class EstateService
         string finish = $"vericairn operator unfinished --finish --by {by}";
         if (progress.Finishable)
         {
+            if (progress.NeedsQueueObservation && progress.CheckStatus != "failed")
+                return $"Its signed queue receipt lacks source qualification. Run {finish} for a fresh exact host observation.";
             return progress.CheckStatus switch
             {
                 "failed" => $"Rerun or correct the failed target run at {progress.MergeCommit} on the host"
@@ -996,10 +1012,7 @@ public sealed partial class EstateService
             && ChangeText(observed, "operation") == merge.Id && ChangeText(observed, "observation") == "target-run"
             && ChangeText(observed, "complete") == "true" && ChangeText(observed, "observedHead") == completed.MergeCommit
             && ChangeText(observed, "observedTarget") == configuration.Target
-            && (QueuedMerge(merge) ? ChangeGate.QueuedRefusals(QueueGate(observed, completed.MergeCommit)!, configuration.Required,
-                JsonSerializer.Deserialize<ChangeCheck[]>(observation.Body.GetProperty("checks"), ProtocolJson.Options)!, true)
-            : ChangeGate.Refusals(completed.MergeCommit, configuration.Required,
-                JsonSerializer.Deserialize<ChangeCheck[]>(observation.Body.GetProperty("checks"), ProtocolJson.Options)!, true)).Count == 0;
+            && TargetVerdict(merge, observation, configuration.Declaration) == "passed";
     }
 
     private string PullChecks(RecordWritten observation, ChangeConfiguration configuration, string branch, string pullRequest, string head, out string reason)
@@ -1015,7 +1028,10 @@ public sealed partial class EstateService
                 reason = "The recorded pull-request observation is incomplete, closed or differs from the pinned branch, target or head.";
                 return "uncertain";
             }
-            ChangeCheck[] checks = JsonSerializer.Deserialize<ChangeCheck[]>(record.Body.GetProperty("checks"), ProtocolJson.Options)!;
+            ChangeCheck[] observedChecks = JsonSerializer.Deserialize<ChangeCheck[]>(record.Body.GetProperty("checks"), ProtocolJson.Options)!;
+            bool queued = ChangeText(configuration.Declaration.Entry, "mergeQueue") == "required";
+            IReadOnlyList<ChangeCheck> checks = CheckedChangeFacade.ResolveCheckPolicy(Providers, configuration.Declaration, configuration.Provider)
+                ?.FilterHeadChecks(configuration.Declaration, head, observedChecks, queued) ?? observedChecks;
             IReadOnlyList<string> refusals = ChangeGate.Refusals(head, configuration.Required, checks, true);
             reason = string.Join(" ", refusals);
             if (refusals.Count == 0) return "passed";

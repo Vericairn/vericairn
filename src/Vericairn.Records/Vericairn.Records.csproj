@@ -10,6 +10,7 @@
     <Compile Include="../Shared/PresentationContent.cs" Link="Templates/PresentationContent.cs" />
     <Compile Include="../Shared/PresentationContracts.cs" Link="Templates/PresentationContracts.cs" />
     <Compile Include="../Vericairn.Packs.Software/SoftwareCheckedChangeProfile.cs" Link="Types/ShippedCheckedChangeProfile.cs" />
+    <Compile Include="../Vericairn.Packs.Software/Presence/SoftwarePresenceObservations.cs" Link="Signing/SoftwarePresenceObservations.cs" />
     <InternalsVisibleTo Include="Vericairn.Records.Tests" />
     <InternalsVisibleTo Include="Vericairn.Runtime.Tests" />
     <InternalsVisibleTo Include="Vericairn.Runtime" />

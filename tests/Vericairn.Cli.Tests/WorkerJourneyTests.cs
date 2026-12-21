@@ -349,6 +349,94 @@ public sealed class WorkerJourneyTests : IDisposable
     }
 
     [Theory]
+    [InlineData("settle")]
+    [InlineData("stop")]
+    public void LinuxSingleViewRecoverySettlesThroughTheCli(string command)
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        estate.SetClock(DateTimeOffset.UtcNow.AddHours(-1));
+        StoreSigner signer = estate.AdmitFileSigner();
+        string op = estate.OperatorId;
+        string run = Ulid.NewUlid(estate.Clock).Value;
+        RecordEnvelope intent = estate.Add("operation", op, $$"""
+            {"provider":"generic","action":"agent-run","identity":"{{run}}","intent":"Observe a fixture harness.",
+             "target":{"assignment":"fixture","principal":"{{estate.BuilderId}}","workspace":"fixture","stallSeconds":"30"},
+             "status":"not-started","cap":{"wallMinutes":1},"evidence":[]}
+            """, id: run, signer: signer);
+        string launchedAt = RecordParser.FormatTimestamp(estate.Clock.AddSeconds(1));
+        JsonObject dispatch = JsonNode.Parse(intent.Body.GetRawText())!.AsObject();
+        dispatch["status"] = "dispatched";
+        dispatch["dispatchedAt"] = launchedAt;
+        estate.Add("operation", op, dispatch.ToJsonString(), supersedes: run, signer: signer);
+
+        // Open before writing the snapshot so the command exercises its own recovery after startup.
+        using EstateService service = EstateService.Open(estate.Root);
+        var directory = new RunDirectory(estate.Estate.Id, run);
+        directory.Create();
+        string procfs = Path.Combine(scratchHome, "proc");
+        string self = Path.Combine(procfs, "self");
+        string namespaces = Directory.CreateDirectory(Path.Combine(self, "ns")).FullName;
+        File.WriteAllText(Path.Combine(namespaces, "mnt"), "");
+        File.WriteAllText(Path.Combine(self, "status"), FormattableString.Invariant($"Pid:\t{Environment.ProcessId}\n"));
+        string boot = Directory.CreateDirectory(Path.Combine(procfs, "sys", "kernel", "random")).FullName;
+        File.WriteAllText(Path.Combine(boot, "boot_id"), Guid.NewGuid().ToString("D"));
+        string threadSelf = Directory.CreateDirectory(Path.Combine(procfs, "thread-self")).FullName;
+        File.WriteAllText(Path.Combine(threadSelf, "mountinfo"), "42 1 0:8 / /proc rw - proc proc rw\n");
+
+        const int supervisor = int.MaxValue;
+        const int harness = int.MaxValue - 1;
+        const int member = int.MaxValue - 2;
+        foreach (int pid in new[] { supervisor, harness, member })
+        {
+            string process = Directory.CreateDirectory(PidDirectory(pid)).FullName;
+            int group = pid == supervisor ? supervisor : harness;
+            File.WriteAllText(Path.Combine(process, "stat"),
+                FormattableString.Invariant($"{pid} (fixture) S 1 {group} 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100\n"));
+        }
+        var state = new RunObservedState
+        {
+            Run = run,
+            Supervisor = supervisor,
+            ProcessId = harness,
+            LaunchedAt = launchedAt,
+            Heartbeat = launchedAt,
+            HeartbeatSeconds = 1,
+            MinuteTicks = TimeSpan.TicksPerMinute,
+        };
+        LinuxProcessEvidence? previous = RunProcesses.LinuxEvidence.Value;
+        RunProcesses.LinuxEvidence.Value = new LinuxProcessEvidence(procfs, ProcessGone,
+            group => group == harness && ProcessGone(harness) && ProcessGone(member));
+        try
+        {
+            RunProcesses.ReadStarts(state);
+            directory.Write(state);
+            Directory.Delete(PidDirectory(harness), recursive: true);
+            Directory.Delete(PidDirectory(member), recursive: true);
+            Directory.Delete(PidDirectory(supervisor), recursive: true);
+            Assert.Equal("dispatched", Assert.Single(service.Runs().Runs, row => row.Run == run).Status);
+
+            CliHarness.Outcome result = CliHarness.RunWithApi(service, null, "--estate", estate.Root, "--json",
+                "worker", command, run, "--by", op);
+
+            Assert.True(result.Code == 0, result.Out + result.Err);
+            RunRow settled = Assert.Single(service.Runs().Runs, row => row.Run == run);
+            Assert.True(settled.Status == "known-failure", $"{settled.Status}: {result.Json.GetProperty("message").GetString()}");
+            Assert.Equal("known-failure", directory.Read()!.Settled);
+            if (command == "stop")
+            {
+                Assert.Equal("requested", settled.Stop!.State);
+                Assert.Null(settled.Stop.TransmittedAt);
+                Assert.Null(settled.Stop.ContainedAt);
+            }
+            else Assert.Null(settled.Stop);
+        }
+        finally { RunProcesses.LinuxEvidence.Value = previous; }
+
+        string PidDirectory(int pid) => Path.Combine(procfs, pid.ToString(CultureInfo.InvariantCulture));
+        bool ProcessGone(int pid) => !Directory.Exists(PidDirectory(pid));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public Task ASeparateCliKeepsTheRecordedHarnessInFlightUntilItsIdentityIsGone(bool reused)

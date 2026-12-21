@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Net;
 using System.Net.Http.Json;
 using Vericairn.Mcp;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -1005,6 +1006,7 @@ public sealed partial class ReleasePolicyGateTests
             Provider = new(() => Clock.Now);
             var registry = new ProviderRegistry();
             registry.Register(Provider);
+            registry.RegisterReleaseAdmissionIfAbsent(Provider.Provider, new SoftwareReleaseAdmission());
             Api.Providers = registry;
             ReleaseGateSource.Prepare(Api, "Example/widget", Commit);
         }

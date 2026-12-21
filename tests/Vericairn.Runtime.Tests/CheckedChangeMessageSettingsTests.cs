@@ -3,9 +3,11 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -178,11 +180,11 @@ public sealed class CheckedChangeMessageSettingsTests
         using var f = new ChangesFlowTests.Fixture();
         using var signing = new CommitMessageTests.Signing(f.Estate);
         JsonObject declaration = JsonNode.Parse(f.Estate.Load().ById[f.Product].Body.GetRawText())!.AsObject();
-        declaration["changes"] = new JsonObject { ["repositories"] = new JsonArray(f.Entry("code")) };
+        declaration["changes"] = new JsonObject { ["repositories"] = new JsonArray(CheckedMergeEntry(f, queued)) };
         string product = f.Estate.Add("product", f.Estate.OperatorId, declaration.ToJsonString(),
             supersedes: f.Product, signer: signing.Signer).Id;
         Assert.True(f.Service.ExerciseCheckedPush(f.Push with { Product = product }).Ok);
-        SetPullMessage(f, queued);
+        SetPullMessage(f, queued, requireStatus: true);
 
         bool revised = false;
         f.Service.PolicyClock = new DispatchClock(() =>
@@ -214,7 +216,7 @@ public sealed class CheckedChangeMessageSettingsTests
         using var f = new ChangesFlowTests.Fixture();
         using var signing = new CommitMessageTests.Signing(f.Estate);
         JsonObject declaration = JsonNode.Parse(f.Estate.Load().ById[f.Product].Body.GetRawText())!.AsObject();
-        declaration["changes"] = new JsonObject { ["repositories"] = new JsonArray(f.Entry("code")) };
+        declaration["changes"] = new JsonObject { ["repositories"] = new JsonArray(CheckedMergeEntry(f, queued)) };
         string product = f.Estate.Add("product", f.Estate.OperatorId, declaration.ToJsonString(),
             supersedes: f.Product, signer: signing.Signer).Id;
         DeclareTerms(f, signing);
@@ -225,7 +227,7 @@ public sealed class CheckedChangeMessageSettingsTests
         }, version: 2));
         f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget")];
         Assert.True(f.Service.ExerciseCheckedPush(f.Push with { Product = product }).Ok);
-        SetPullMessage(f, queued);
+        SetPullMessage(f, queued, requireStatus: true);
 
         bool revised = false;
         f.Service.PolicyClock = new DispatchClock(() =>
@@ -344,11 +346,32 @@ public sealed class CheckedChangeMessageSettingsTests
         CommitMessageTests.Declare(f.Estate, signing, "message-trailers", rule);
     }
 
-    private static void SetPullMessage(ChangesFlowTests.Fixture f, bool queued)
+    private static JsonObject CheckedMergeEntry(ChangesFlowTests.Fixture f, bool queued)
+    {
+        JsonObject entry = f.Entry("code");
+        entry["requiredChecks"]!.AsArray().Add(CheckedPushStatus.Context);
+        if (queued)
+        {
+            entry["mergeQueue"] = "required";
+            entry["queueChecks"] = new JsonArray(CheckedPushStatus.QueueCheck);
+        }
+        return entry;
+    }
+
+    private static IReadOnlyList<ChangeCheck> PullChecks(ChangesFlowTests.Fixture f, bool queued, bool requireStatus)
     {
         f.Provider.Memory.QueueRequired = queued;
+        IReadOnlyList<ChangeCheck> checks = ChangesFlowTests.Checks(ChangesFlowTests.Head);
+        if (!requireStatus) return checks;
+
+        f.Provider.CheckedPushRules = new(true, [queued ? CheckedPushStatus.QueueCheck : CheckedPushStatus.Context], queued);
+        return [.. checks, new ChangeCheck(CheckedPushStatus.Context, ChangesFlowTests.Head, "completed", "success") { IsCommitStatus = true }];
+    }
+
+    private static void SetPullMessage(ChangesFlowTests.Fixture f, bool queued, bool requireStatus = false)
+    {
         f.Provider.Memory.Set("Example/widget", new("1", "work/change", "main", ChangesFlowTests.Head,
-            "open", null, ChangesFlowTests.Checks(ChangesFlowTests.Head))
+            "open", null, PullChecks(f, queued, requireStatus))
         {
             Title = "Add the " + Term + " widget",
             Body = "Further details.",
@@ -382,15 +405,14 @@ public sealed class CheckedChangeMessageSettingsTests
         using var signing = new CommitMessageTests.Signing(f.Estate);
         DeclareTerms(f, signing);
         string decision = Approval(f, signing);
-        JsonObject entry = f.Entry("code");
+        JsonObject entry = CheckedMergeEntry(f, queued);
         SetMessage(entry, "blockedTerms", "warn", decision);
         string product = f.Declare(f.Product, signing.Signer, entry);
         f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget")];
         Assert.True(f.Service.ExerciseCheckedPush(f.Push with { Product = product }).Ok);
         Assert.DoesNotContain(Evidence(f.Current("change-push")), line => line.Contains(decision, StringComparison.Ordinal));
 
-        f.Provider.Memory.QueueRequired = queued;
-        f.Provider.Memory.Set("Example/widget", new("1", "work/change", "main", ChangesFlowTests.Head, "open", null, ChangesFlowTests.Checks(ChangesFlowTests.Head))
+        f.Provider.Memory.Set("Example/widget", new("1", "work/change", "main", ChangesFlowTests.Head, "open", null, PullChecks(f, queued, requireStatus: true))
         {
             Title = queued ? "Add the widget" : "Add the " + Term + " widget",
             Body = queued ? "Changes to the " + Term + " widget." : "Further details.",

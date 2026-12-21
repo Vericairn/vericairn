@@ -856,6 +856,29 @@ public sealed class OperatorRecordTests
         Assert.DoesNotContain(notices, n => n.Kind is "revised" or "renewed");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnOperatorPlanIncludesTheStatusObservationForACheckedProvider(bool packInstalled)
+    {
+        using var fixture = new Fixture(multipleRepositories: true);
+        if (!packInstalled) fixture.Service.Providers.CheckedChanges = null;
+        var helpers = new List<PresenceHelperStandIn>();
+        fixture.Service.KeyStores = [new RecordingCustody(VericairnHome.Path())];
+        fixture.Service.PresenceRequired = device => device == fixture.Device;
+        fixture.Service.HostsEmbedded = true;
+        fixture.Service.PresenceHost = StandInSessions.Host(helpers);
+
+        fixture.Run();
+
+        Assert.NotEmpty(helpers);
+        PresenceSessionRules terms = PresenceSessionRules.ReadTerms(Assert.Single(helpers[0].Terms));
+        PresenceTermsEntry binding = Assert.Single(terms.Entries, entry => entry.Observation == "push-status");
+        Assert.Equal("change-push", terms.Entries[binding.Observes!.Value].Action);
+        Assert.Equal(3, binding.Count);
+        Assert.True(binding.AtMost);
+    }
+
     [Fact]
     [Trait("Journey", "J132")]
     public void TheDefaultWaitInEachCheckPhaseRenewsWithTheRemainingSignatures()
@@ -1467,6 +1490,92 @@ public sealed class OperatorRecordTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FinishingAQueuedActionRequiresFreshEvidenceOnlyForAnOlderPassingReceipt(bool historical)
+    {
+        const string destination = "Example/widget";
+        using var f = new Fixture(multipleRepositories: true, queuedStatus: true);
+        OperatorRecordResponse queued = f.Run();
+        Assert.Equal("queued", queued.Change?.CheckStatus);
+        f.Remote.Memory.SettleQueue(destination, "1", "merged");
+        var target = new TargetObservation("main", Merged,
+            [.. Checks(Next), new("Queue workflow", Next, "completed", "success"),
+                new(CheckedPushStatus.QueueCheck, Next, "completed", "success")]) { Group = Next };
+        f.Remote.Memory.SetQueuedTarget(destination, target);
+        var request = new ChangesObserveRequest(queued.Change!.Operation!.Id, f.Estate.OperatorId);
+        var finish = new OperatorFinishRequest(f.Estate.OperatorId, 0);
+
+        if (historical)
+        {
+            // Stop after the target-run dispatch, then sign the receipt using revision 2's writer fields.
+            f.Remote.BeforeQueuedTarget = () => throw new NotSupportedException("The controlled target observation stopped.");
+            Assert.Throws<NotSupportedException>(() => f.Service.ChangesObserve(request));
+            f.Remote.BeforeQueuedTarget = null;
+            RecordEnvelope dispatched = Assert.Single(f.Service.Session.Load().Current("operation"), record =>
+                EstateModel.BodyString(record, "action") == "change-observe"
+                && record.Body.GetProperty("target").GetProperty("observation").ValueEquals("target-run"));
+            Assert.Equal("dispatched", EstateModel.BodyString(dispatched, "status"));
+            JsonObject body = JsonNode.Parse(dispatched.Body.GetRawText())!.AsObject();
+            JsonObject facts = body["target"]!.AsObject();
+            facts["mergeCommit"] = Merged;
+            facts["mergeQueue"] = "required";
+            facts["observedHead"] = target.Head;
+            facts["observedTarget"] = target.Branch;
+            facts["queueGroup"] = target.Group;
+            facts["complete"] = "true";
+            body["checks"] = JsonSerializer.SerializeToNode(target.Checks, ProtocolJson.Options);
+            body["status"] = "observed-success";
+            body["observed"] = new JsonObject
+            {
+                ["summary"] = "The host observation was recorded; missing facts and incomplete inventories remain uncertain.",
+                ["at"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
+            };
+            WriteOutcome saved = f.Service.NewRecord(new("operation", f.Estate.OperatorId, JsonSerializer.SerializeToElement(body),
+                $"operation:{dispatched.Subject!.Id}", dispatched.Id));
+            Assert.True(saved.Ok, saved.Problem?.Message);
+            RecordEnvelope receipt = f.Service.Session.Load().ById[saved.Written!.Id];
+            Assert.Single(receipt.Signatures);
+            Assert.False(receipt.Body.GetProperty("target").TryGetProperty("qualifiedCheck", out _));
+
+            OperatorUnfinishedAction unfinished = Assert.IsType<OperatorUnfinishedAction>(f.Service.OperatorUnfinished().Action);
+            Assert.Equal(receipt.Id, unfinished.TargetObservation!.Id);
+            Assert.Contains("fresh exact host observation", unfinished.NextStep, StringComparison.Ordinal);
+
+            f.Remote.QualifyQueueJob = true;
+            f.Remote.Memory.SetQueuedTarget(destination, target with { Group = Basis });
+            var wrongGroup = f.Service.OperatorFinish(finish, TestContext.Current.CancellationToken);
+            Assert.False(wrongGroup.Ok);
+            Assert.Equal("uncertain", wrongGroup.Change?.CheckStatus);
+            f.Remote.Memory.SetQueuedTarget(destination, target);
+        }
+        else
+        {
+            ChangeResponse unqualified = f.Service.ChangesObserve(request);
+            Assert.Equal("pending", unqualified.CheckStatus);
+            JsonElement facts = f.Service.Session.Load().ById[unqualified.Observation!.Id].Body.GetProperty("target");
+            Assert.True(facts.TryGetProperty("qualifiedCheck", out JsonElement qualification));
+            Assert.False(qualification.ValueEquals(CheckedPushStatus.QueueCheck));
+
+            f.Remote.QualifyQueueJob = true;
+            ChangeResponse observed = f.Service.ChangesObserve(request);
+            Assert.Equal("passed", observed.CheckStatus);
+        }
+
+        f.Reopen();
+        int events = f.Events.Count;
+        OperatorRecordResponse completed = f.Service.OperatorFinish(finish, TestContext.Current.CancellationToken);
+        Assert.True(completed.Ok, completed.Message);
+        Assert.Equal(historical ? ["target"] : Array.Empty<string>(), f.Events.Skip(events));
+        JsonElement completedFacts = f.Service.Session.Load().ById[completed.Change!.Observation!.Id].Body.GetProperty("target");
+        Assert.Equal(Next, completedFacts.GetProperty("queueGroup").GetString());
+        Assert.Equal(CheckedPushStatus.QueueCheck, completedFacts.GetProperty("qualifiedCheck").GetString());
+        events = f.Events.Count;
+        Assert.True(f.Run().Ok);
+        Assert.Empty(f.Events.Skip(events));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void AQueuedChangeOutOfTheQueueBeforeItsPullRequestReadsMergedIsObservedAgainAndCompletesWithoutAnotherMerge(bool reconciliation)
@@ -1588,15 +1697,20 @@ public sealed class OperatorRecordTests
         internal OperatorRecordRequest Request => new("acceptance", Actor, JsonSerializer.SerializeToElement(new
         { statement = "I accept the pinned evidence.", basis = Array.Empty<string>(), self = Actor == Subject.By }), $"{Subject.Type}:{Subject.Id}:{Subject.ComputedHash}", WaitSeconds: 0);
 
-        internal Fixture(IReadOnlyList<string>? required = null, bool device = true, bool release = false, bool multipleRepositories = false)
+        internal Fixture(IReadOnlyList<string>? required = null, bool device = true, bool release = false, bool multipleRepositories = false,
+            bool queuedStatus = false)
         {
             Actor = Estate.OperatorId;
             Repository = Estate.Add("resource", Estate.OperatorId, """{"kind":"repository","name":"Widget","role":"Estate","location":{"github":"Example/widget"},"visibility":"private"}""").Id;
-            string declaration = $$"""{"provider":"memory-pull-requests","repository":"{{Repository}}","target":"main","requiredChecks":{{JsonSerializer.Serialize(required ?? Required)}} }""";
+            IReadOnlyList<string> checks = required ?? Required;
+            if (multipleRepositories) checks = [.. checks, CheckedPushStatus.Context];
+            string declaration = $$"""{"provider":"memory-pull-requests","repository":"{{Repository}}","target":"main","requiredChecks":{{JsonSerializer.Serialize(checks)}} }""";
             if (multipleRepositories)
             {
                 string other = Estate.Add("resource", Estate.OperatorId,
                     """{"kind":"repository","name":"Widget tools","role":"Source","location":{"github":"Example/tools"},"visibility":"private"}""").Id;
+                if (queuedStatus)
+                    declaration = declaration[..^1] + $$""","mergeQueue":"required","queueChecks":["{{CheckedPushStatus.QueueCheck}}"]}""";
                 declaration = $$"""
                     {"repositories":[
                       {"key":"tools","role":"tools","provider":"memory-pull-requests","repository":"{{other}}","target":"main","requiredChecks":[]},
@@ -1616,6 +1730,12 @@ public sealed class OperatorRecordTests
             RepositoryClones.Register(Estate.Estate.Id, Repository, Estate.Root);
             Local = new(this);
             Remote = new(this);
+            if (multipleRepositories) Remote.CheckedPushRules = new(true, [CheckedPushStatus.Context], false);
+            if (queuedStatus)
+            {
+                Remote.Memory.QueueRequired = true;
+                Remote.CheckedPushRules = new(true, [CheckedPushStatus.QueueCheck], true);
+            }
             Service = Open();
             if (device)
             {
@@ -1751,7 +1871,7 @@ public sealed class OperatorRecordTests
         private void Clean() { if (Dirty) throw new ProviderRefusedException("Other changes remain."); }
     }
 
-    internal sealed class RemoteAdapter : IPushAdapter, ISecretScanner, IPullRequestProvider
+    internal sealed class RemoteAdapter : IPushAdapter, ISecretScanner, ICheckedPushProvider
     {
         private readonly Fixture fixture;
         internal MemoryPullRequestProvider Memory { get; } = new() { Checks = Checks(Head) };
@@ -1764,8 +1884,14 @@ public sealed class OperatorRecordTests
         internal RemoteAdapter(Fixture fixture)
         { this.fixture = fixture; Memory.SetTarget("Example/widget", new("main", Merged, Checks(Merged))); }
         public string Provider => Memory.Provider;
-        public ProviderDescriptor Descriptor => Memory.Descriptor;
+        public ProviderDescriptor Descriptor => Memory.Descriptor with
+        {
+            Operations = [.. Memory.Descriptor.Operations.Where(operation => operation != "observe-target-history")],
+        };
         public string PushRemote(string destination) => Memory.PushRemote(destination);
+        internal CheckedPushRulesObservation? CheckedPushRules { get; set; }
+        public void SetCheckedPushStatus(string destination, string head) => Memory.SetCommitStatus(destination, head, CheckedPushStatus.Context);
+        public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => CheckedPushRules ?? new(false, [], false);
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");
         // The records' heads each preparation was given (FIX-154).
@@ -1820,6 +1946,13 @@ public sealed class OperatorRecordTests
             BeforeQueuedTarget?.Invoke();
             return Memory.ObserveQueuedTarget(destination, branch, commit);
         }
+        internal bool QualifyQueueJob { get; set; }
+        public CheckedPushQueueObservation ObserveCheckedPushQueueTarget(string destination, string branch, string commit)
+        {
+            TargetObservation target = ObserveQueuedTarget(destination, branch, commit);
+            return new(target, QualifyQueueJob ? target.Checks : []);
+        }
+
         private void Receipt(string step) { if (LoseReceipt == step) throw new ProviderUncertainException("The receipt was lost."); }
     }
 }

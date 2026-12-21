@@ -299,10 +299,16 @@ jobs:
         if: runner.os == 'macOS'
         # Each failed test is retried once and reported in the run's summary; a second failure fails the job.
         run: python .github/scripts/run-tests.py --share ${{ matrix.share }} --platform ${{ matrix.os }} --reports artifacts/test-reports
+      - name: Verify Windows test cleanup
+        if: runner.os == 'Windows' && matrix.share == 5
+        timeout-minutes: 1
+        shell: pwsh
+        run: python .github/workflows/run-tests-windows.py --probe
       - name: Test with the hosted Visual C++ toolchain
+        # The launcher sets up the compiler and runs the share once inside job-object containment.
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./.github/scripts/test-windows.ps1 --share ${{ matrix.share }} --platform ${{ matrix.os }} --reports artifacts/test-reports
+        run: ./.github/workflows/test-windows.ps1 --share ${{ matrix.share }} --platform ${{ matrix.os }} --reports artifacts/test-reports
       - name: Test, with a secret service
         if: runner.os == 'Linux'
         env:

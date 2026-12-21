@@ -81,9 +81,11 @@ public class NetworkMcpCommandTests
             .Save(Path.GetDirectoryName(DaemonHost.EndpointFilePath(estate.Root))!);
         string home = VericairnHome.Path();
         CancellationToken stop = TestContext.Current.CancellationToken;
+        // Each daemon the two starts launch is held from the moment its receipt names it, and confirmed stopped on every exit path.
+        await using LaunchedDaemons daemons = RuntimeStartTests.HoldLaunches(estate.Root);
         try
         {
-            (string output, string error, int exit) = await RunExecutableAsync(home, "", "--estate", estate.Root, "runtime", "start");
+            (string output, string error, int exit) = await RunLaunchingAsync(home, daemons, "--estate", estate.Root, "runtime", "start");
             Assert.True(exit == 0, error + output);
             Assert.Contains("public MCP  unavailable", output, StringComparison.Ordinal);
             Assert.Contains("already in use", output, StringComparison.Ordinal);
@@ -96,7 +98,7 @@ public class NetworkMcpCommandTests
             Assert.Contains("stopped", CliHarness.Ok("--estate", estate.Root, "runtime", "stop").Out, StringComparison.Ordinal);
             await first.WaitForExitAsync(stop).WaitAsync(TestTiming.HangTimeout, stop);
 
-            (output, error, exit) = await RunExecutableAsync(home, "", "--estate", estate.Root, "runtime", "start");
+            (output, error, exit) = await RunLaunchingAsync(home, daemons, "--estate", estate.Root, "runtime", "start");
             Assert.True(exit == 0, error + output);
             Assert.Contains("public MCP  " + endpoint.Issuer + "/mcp", output, StringComparison.Ordinal);
             JsonElement live = CliHarness.Ok("--estate", estate.Root, "--json", "runtime", "status").Json.GetProperty("daemon");
@@ -114,7 +116,7 @@ public class NetworkMcpCommandTests
         }
         finally
         {
-            CliHarness.Run("--estate", estate.Root, "runtime", "stop");
+            await daemons.StopAsync();
         }
     }
 
@@ -224,7 +226,15 @@ public class NetworkMcpCommandTests
     }
 
     /// <summary>Runs the built command line with the test home and captures its streams to completion.</summary>
-    private static async Task<(string Output, string Error, int Exit)> RunExecutableAsync(string home, string input, params string[] arguments)
+    private static Task<(string Output, string Error, int Exit)> RunExecutableAsync(string home, string input, params string[] arguments) =>
+        RunExecutableAsync(home, input, null, arguments);
+
+    // A command line that may start the estate's daemon carries a launch request from the daemons this test holds.
+    private static Task<(string Output, string Error, int Exit)> RunLaunchingAsync(string home, LaunchedDaemons daemons, params string[] arguments) =>
+        RunExecutableAsync(home, "", daemons, arguments);
+
+    private static async Task<(string Output, string Error, int Exit)> RunExecutableAsync(string home, string input, LaunchedDaemons? daemons,
+        string[] arguments)
     {
         var info = new ProcessStartInfo(CliHarness.BuiltExecutable)
         {
@@ -237,6 +247,7 @@ public class NetworkMcpCommandTests
         }
 
         CliChildCustody.Isolate(info);
+        daemons?.Request(info);
         using Process process = Process.Start(info)!;
         Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
         Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
