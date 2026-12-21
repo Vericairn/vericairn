@@ -658,7 +658,8 @@ the merge observes the pull request, and a pull request whose title or descripti
 description edited after that observation, before the queue builds its merge commit, is not checked. The required trailer
 applies to the carried commits. Before dispatching a direct merge or enqueue, the runtime rechecks the effective message
 policy, including any addition or removal of a blocked-term list. When a list is active, it also rechecks the exact trailer
-lines exempt from blocked-term matching. With no list at either check, a trailer-only change lets the merge continue.
+lines exempt from blocked-term matching. A change limited to the estate's trailer policy lets the merge continue
+when neither check has an active list and the selected repository declaration remains current.
 From 0.9.7, `operator record` uses the selected
 repository's effective trailer requirements. It chooses exact lines that pass
 the current message judgment before storing the record or creating its commit.

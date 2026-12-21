@@ -685,7 +685,18 @@ public sealed class CheckedPushStatusTests
         Assert.Contains(plan.Entries, entry => entry.Observation == "push-head" && entry.ObservesReference == operation);
         if (expected)
         {
-            Assert.Single(plan.Entries, entry => entry.Observation == "push-status" && entry.ObservesReference == operation);
+            var statusTerms = plan.Entries.Where(entry => entry.Observation == "push-status");
+            var operationReferences = statusTerms.Where(entry => entry.ObservesReference is not null);
+            if (operation is null) Assert.Empty(operationReferences);
+            else
+            {
+                var reference = Assert.Single(operationReferences);
+                Assert.Equal(operation, reference.ObservesReference);
+            }
+
+            var inSession = Assert.Single(statusTerms, entry => entry.Observes is not null);
+            var outcome = Assert.Single(plan.Entries, entry => entry.Type == "operation" && entry.Action == "change-push");
+            Assert.Equal(outcome.Index, inSession.Observes);
         }
         else Assert.DoesNotContain(plan.Entries, entry => entry.Observation == "push-status");
     }

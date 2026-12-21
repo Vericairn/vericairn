@@ -29,8 +29,9 @@
 > The checked push requires a complete message read even with no active filter.
 > Direct merge and enqueue recheck blocked-term lists at handoff, including
 > any addition or removal. With an active list, they also recheck the exact
-> trailer lines exempt from matching. With no list at either check, a
-> trailer-only policy change lets the merge continue.
+> trailer lines exempt from matching. A change limited to the estate's trailer
+> policy lets the merge continue when neither check has an active list and the
+> selected repository declaration remains current.
 > `operator record` selects passing exact trailer lines from the repository's
 > effective requirements before storing new work. A new push of a retained
 > commit uses its actual message and requires reconciliation if it fails the

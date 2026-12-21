@@ -73,8 +73,17 @@ internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy
     private bool RequiresStatus(ProductChangeDeclaration declaration) =>
         RequiresPushHandoff(declaration) && CheckRelaxation(declaration) is null;
 
-    private static IReadOnlyList<ChangeCheck> WithoutHostStatus(IReadOnlyList<ChangeCheck> checks) =>
-        [.. checks.Where(check => !(check.IsCommitStatus && check.Name == CheckedPushStatus.Context))];
+    private static IReadOnlyList<ChangeCheck> WithoutHostStatus(ProductChangeDeclaration declaration, string head,
+        IReadOnlyList<ChangeCheck> checks, bool queued)
+    {
+        // Only an undeclared queue job is covered by the status waiver.
+        bool waiveQueueJob = queued && !declaration.RequiredChecks.Contains(CheckedPushStatus.QueueCheck, StringComparer.Ordinal)
+            && !(declaration.Entry.TryGetProperty("queueChecks", out JsonElement names)
+                && names.EnumerateArray().Any(name => name.ValueEquals(CheckedPushStatus.QueueCheck)));
+        return [.. checks.Where(check => check.IsCommitStatus
+            ? check.Name != CheckedPushStatus.Context
+            : !(waiveQueueJob && check.Name == CheckedPushStatus.QueueCheck && check.Head == head))];
+    }
 
     public void RequireDeclaration(ProductChangeDeclaration declaration)
     {
@@ -83,7 +92,7 @@ internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy
     }
 
     public IReadOnlyList<ChangeCheck> FilterHeadChecks(ProductChangeDeclaration declaration, string head, IReadOnlyList<ChangeCheck> checks, bool queued) =>
-        CheckRelaxation(declaration) is not null ? WithoutHostStatus(checks)
+        CheckRelaxation(declaration) is not null ? WithoutHostStatus(declaration, head, checks, queued)
             : queued && RequiresStatus(declaration)
             ? [.. checks.Where(check => !(check.Name == CheckedPushStatus.QueueCheck && check.Head == head
                 && check.Status == "completed" && check.Conclusion == "skipped"))]
@@ -149,9 +158,9 @@ internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy
         TargetObservation target = qualified?.Observation ?? (queued
             ? configuration.Provider.ObserveQueuedTarget(configuration.Destination, configuration.Target, commit)
             : configuration.Provider.ObserveTarget(configuration.Destination, configuration.Target, commit));
-        if (CheckRelaxation(configuration.Declaration) is not null)
-            target = target with { Checks = WithoutHostStatus(target.Checks) };
         string tested = queued ? target.Group ?? commit : commit;
+        if (CheckRelaxation(configuration.Declaration) is not null)
+            target = target with { Checks = WithoutHostStatus(configuration.Declaration, tested, target.Checks, queued) };
         string? qualifiedCheck = qualified?.QualifiedChecks.Any(check => check.Name == CheckedPushStatus.QueueCheck && Passed(check, tested)) == true
             ? CheckedPushStatus.QueueCheck : null;
         return new(target, qualifiedCheck);

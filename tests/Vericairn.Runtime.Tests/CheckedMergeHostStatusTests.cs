@@ -84,6 +84,110 @@ public sealed class CheckedMergeHostStatusTests
         AssertApproval(fixture, landed.Observation, decision);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void QueueAdmissionAcceptsTheExactHeadSkippedStatusJobWhenTheDeclaredChecksPass(bool relaxed)
+    {
+        using var fixture = new Fixture();
+        using var signing = new CommitMessageTests.Signing(fixture.Estate);
+        string product = Declare(fixture, signing.Signer, fixture.Product, relaxed, queued: true, out string? decision);
+        fixture.Provider.Memory.QueueRequired = true;
+        if (!relaxed) fixture.Provider.CheckedPushRules = new(true, [CheckedPushStatus.QueueCheck], true);
+        PreparePull(fixture, product, hostStatusPresent: !relaxed,
+            additionalCheck: new(CheckedPushStatus.QueueCheck, Head, "completed", "skipped"));
+
+        ChangeResponse enqueued = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
+
+        Assert.True(fixture.Provider.EnqueuedHead is not null, enqueued.Message);
+        Assert.Equal("queued", enqueued.CheckStatus);
+        Assert.Equal(Head, fixture.Provider.EnqueuedHead);
+        AssertApproval(fixture, enqueued.Operation, decision);
+    }
+
+    [Theory]
+    [InlineData(true, "passed")]
+    [InlineData(false, "failed")]
+    public void FailedExactLandingStatusJobRaisesAnAskOnlyWithDefaultHostStatus(bool relaxed, string expectedCheckStatus)
+    {
+        using var fixture = new Fixture();
+        using var signing = new CommitMessageTests.Signing(fixture.Estate);
+        string product = Declare(fixture, signing.Signer, fixture.Product, relaxed, queued: true, out string? decision);
+        fixture.Provider.Memory.QueueRequired = true;
+        if (!relaxed) fixture.Provider.CheckedPushRules = new(true, [CheckedPushStatus.QueueCheck], true);
+        PreparePull(fixture, product, hostStatusPresent: !relaxed);
+        ChangeResponse enqueued = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
+        Assert.Equal("queued", enqueued.CheckStatus);
+        string operation = Assert.IsType<RecordWritten>(enqueued.Operation).Id;
+        fixture.Provider.Memory.SettleQueue(Destination, PullRequest, "merged");
+        fixture.Provider.Memory.SetQueuedTarget(Destination, new(Target, Merged,
+            [.. Checks(Merged), new(CheckedPushStatus.QueueCheck, Merged, "completed", "failure")]));
+
+        ChangeResponse landed = fixture.Service.ChangesObserve(new(operation, fixture.Estate.OperatorId));
+
+        Assert.Equal("observed-success", landed.Status);
+        Assert.Equal(Merged, fixture.Provider.ObservedQueuedTarget);
+        Assert.Equal(expectedCheckStatus, landed.CheckStatus);
+        Assert.Equal(relaxed, landed.Ok);
+        AssertApproval(fixture, landed.Observation, decision);
+        var asks = fixture.Service.Session.Load().OfType("ask");
+        if (relaxed)
+        {
+            Assert.Null(landed.Ask);
+            Assert.Empty(asks);
+        }
+        else
+        {
+            RecordEnvelope ask = Assert.Single(asks);
+            Assert.Equal(Assert.IsType<RecordWritten>(landed.Operation).Id, ask.Subject?.Id);
+            Assert.Equal(ask.Id, Assert.IsType<RecordWritten>(landed.Ask).Id);
+        }
+    }
+
+    [Fact]
+    public void AFailedOrdinaryPullRequestCheckStillRefusesRelaxedEnqueue()
+    {
+        using var fixture = new Fixture();
+        using var signing = new CommitMessageTests.Signing(fixture.Estate);
+        string product = Declare(fixture, signing.Signer, fixture.Product, relaxed: true, queued: true, out _);
+        fixture.Provider.Memory.QueueRequired = true;
+        PreparePull(fixture, product, hostStatusPresent: false);
+        fixture.Provider.Memory.Set(Destination, new(PullRequest, Branch, Target, Head, "open", null,
+            [.. FailedOrdinaryCheck(Head), new(CheckedPushStatus.QueueCheck, Head, "completed", "skipped")]));
+
+        ChangeResponse refused = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
+
+        Assert.False(refused.Ok);
+        Assert.Equal("known-failure", refused.Status);
+        Assert.Contains($"Check '{Required[0]}' has not completed successfully.", refused.Message, StringComparison.Ordinal);
+        Assert.Null(fixture.Provider.EnqueuedHead);
+        Assert.Equal(0, fixture.Provider.Calls);
+    }
+
+    [Fact]
+    public void AFailedOrdinaryLandingCheckStillFailsAQueuedMergeWithRelaxedHostStatus()
+    {
+        using var fixture = new Fixture();
+        using var signing = new CommitMessageTests.Signing(fixture.Estate);
+        string product = Declare(fixture, signing.Signer, fixture.Product, relaxed: true, queued: true, out _);
+        fixture.Provider.Memory.QueueRequired = true;
+        PreparePull(fixture, product, hostStatusPresent: false);
+        ChangeResponse enqueued = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
+        Assert.Equal("queued", enqueued.CheckStatus);
+        string operation = Assert.IsType<RecordWritten>(enqueued.Operation).Id;
+        fixture.Provider.Memory.SettleQueue(Destination, PullRequest, "merged");
+        fixture.Provider.Memory.SetQueuedTarget(Destination, new(Target, Merged, FailedOrdinaryCheck(Merged)));
+
+        ChangeResponse landed = fixture.Service.ChangesObserve(new(operation, fixture.Estate.OperatorId));
+
+        Assert.Equal("observed-success", landed.Status);
+        Assert.False(landed.Ok);
+        Assert.Equal("failed", landed.CheckStatus);
+        RecordEnvelope ask = Assert.Single(fixture.Service.Session.Load().OfType("ask"));
+        Assert.Equal(Assert.IsType<RecordWritten>(landed.Operation).Id, ask.Subject?.Id);
+        Assert.Equal(ask.Id, Assert.IsType<RecordWritten>(landed.Ask).Id);
+    }
+
     [Fact]
     public void AHostStatusRelaxationStillRequiresTheOrdinaryPullRequestChecks()
     {
@@ -191,15 +295,20 @@ public sealed class CheckedMergeHostStatusTests
         return fixture.Declare(predecessor, signer, entry);
     }
 
-    private static void PreparePull(Fixture fixture, string product, bool hostStatusPresent, bool otherChecksPass = true)
+    private static void PreparePull(Fixture fixture, string product, bool hostStatusPresent, bool otherChecksPass = true,
+        ChangeCheck? additionalCheck = null)
     {
         ChangeResponse pushed = fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product });
         Assert.True(pushed.Ok, pushed.Message);
         IReadOnlyList<ChangeCheck> checks = Checks(Head);
         if (!otherChecksPass) checks = [.. checks.Skip(1)];
         if (hostStatusPresent) checks = [.. checks, new(CheckedPushStatus.Context, Head, "completed", "success") { IsCommitStatus = true }];
+        if (additionalCheck is not null) checks = [.. checks, additionalCheck];
         fixture.Provider.Memory.Set(Destination, new(PullRequest, Branch, Target, Head, "open", null, checks));
     }
+
+    private static IReadOnlyList<ChangeCheck> FailedOrdinaryCheck(string head) =>
+        [new(Required[0], head, "completed", "failure"), .. Checks(head).Skip(1)];
 
     private static void AssertApproval(Fixture fixture, RecordWritten? written, string? decision)
     {
