@@ -76,6 +76,12 @@ public sealed record ReleaseObservation(string Tag, bool Draft, string? Url, str
 /// <summary>The provider-verified run and exact draft from the same reconciliation.</summary>
 public sealed record ReleaseDispatchObservation(RunObservation Run, ReleaseObservation Draft);
 
+/// <summary>Settings that a release provider requires for dispatch beyond its read-only admission checks.</summary>
+internal interface IReleaseDispatchSettings
+{
+    bool IsDispatchOnly(string setting);
+}
+
 /// <summary>
 /// The release provider contract, version 1: a release is built by a dispatched build on a ref of a destination, observed as a
 /// run and as a draft with the checksums of its assets, and published by the operator's own manual step, which the provider

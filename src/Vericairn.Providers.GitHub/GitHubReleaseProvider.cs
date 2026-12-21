@@ -14,9 +14,10 @@ using Vericairn.Runtime.Release;
 namespace Vericairn.Providers.GitHub;
 
 /// <summary>The GitHub release provider over the REST API with the operator's existing GitHub CLI login.</summary>
-public sealed partial class GitHubReleaseProvider : IReleaseProvider
+public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDispatchSettings
 {
     private const string Host = "github.com";
+    private const string RefSetting = "ref";
     private static readonly IReadOnlyDictionary<string, string> NoSettings = new Dictionary<string, string>();
 
     /// <summary>Reads the existing GitHub CLI login for an authenticated request without storing it.</summary>
@@ -58,13 +59,15 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider
         [
             new ProviderSetting("repository", "GitHub.com owner/name of the repository whose workflow builds the release.", true),
             new ProviderSetting("workflow", "The workflow file that builds the release into a draft.", false, "release.yml"),
-            new ProviderSetting("ref", "The workflow ref. Dispatch requires an exact protected refs/tags/ ref.", true) { DispatchOnly = true },
+            new ProviderSetting(RefSetting, "The workflow ref. Dispatch requires an exact protected refs/tags/ ref.", true),
             new ProviderSetting("checksums", "The release asset that lists every other asset's SHA-256.", false, "SHA256SUMS"),
             new ProviderSetting(ProofProfileSetting, "The hosted proof contract for matching the workflow run, packaging evidence and draft assets.", false, FirstPartyProofProfile),
             new ProviderSetting(AuthoritiesSetting, "Exact HTTPS hosts for the GitHub API and its declared release evidence redirects.", false, DefaultAuthorities),
         ],
         "repository",
         ["github"]);
+
+    bool IReleaseDispatchSettings.IsDispatchOnly(string setting) => setting == RefSetting;
 
     /// <inheritdoc />
     public string? ResolveCommit(string destination, IReadOnlyDictionary<string, string> settings)

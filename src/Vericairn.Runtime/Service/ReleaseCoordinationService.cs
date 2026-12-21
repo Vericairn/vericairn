@@ -386,9 +386,9 @@ internal sealed partial class ReleaseCoordinationService(
         IReadOnlyDictionary<string, string> settings = profile.Settings(descriptor, providerId, requested);
         if (settings.Keys.Any(key => ReleaseMetadataKeys.Contains(key, StringComparer.Ordinal) || RecoveryPins.Contains(key, StringComparer.Ordinal)))
             setup.Add(new("error", "release.metadata-setting", "release", "Release line metadata belongs in the release fields, not provider settings."));
-        bool requireDispatchSettings = !checkOnly || includeDispatchSettings;
+        IReleaseDispatchSettings? dispatchSettings = checkOnly && !includeDispatchSettings ? provider as IReleaseDispatchSettings : null;
         foreach (string missing in descriptor.DeclaredSettings
-            .Where(s => s.Required && (requireDispatchSettings || !s.DispatchOnly) &&
+            .Where(s => s.Required && dispatchSettings?.IsDispatchOnly(s.Name) != true &&
                 (!settings.TryGetValue(s.Name, out string? value) || string.IsNullOrWhiteSpace(value))).Select(s => s.Name)
             .Concat(descriptor.Destination is { } key && (!settings.TryGetValue(key, out string? value) || string.IsNullOrWhiteSpace(value)) ? [key] : []).Distinct(StringComparer.Ordinal))
             setup.Add(new("error", "release.setting", "release:" + missing, $"The provider '{providerId}' needs the settings {missing}. Supply it on the request or product destination."));

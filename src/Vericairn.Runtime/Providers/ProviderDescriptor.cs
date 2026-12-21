@@ -10,11 +10,7 @@ namespace Vericairn.Runtime.Providers;
 /// <param name="Summary">What it is, for a person filling it in.</param>
 /// <param name="Required">Whether an operation is refused without it.</param>
 /// <param name="Default">The provider's own default, shown as such; null when there is none.</param>
-public sealed record ProviderSetting(string Name, string Summary, bool Required, string? Default = null)
-{
-    /// <summary>Whether the live submission requires this setting beyond the read-only admission checks.</summary>
-    internal bool DispatchOnly { get; init; }
-}
+public sealed record ProviderSetting(string Name, string Summary, bool Required, string? Default = null);
 
 /// <summary>What an adapter or provider implementation is and may claim: its contract version, the operations it supports, its recorded status, its limitations, and the settings it declares.</summary>
 /// <param name="Id">Stable implementation id, for example git-command or github-releases-gh.</param>
