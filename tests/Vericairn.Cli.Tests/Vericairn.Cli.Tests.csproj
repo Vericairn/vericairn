@@ -28,6 +28,7 @@
     <Compile Include="../TestSupport/CompanionWriteFixture.cs" Link="TestSupport/CompanionWriteFixture.cs" />
     <Compile Include="../TestSupport/PresenceHelperStandIn.cs" Link="TestSupport/PresenceHelperStandIn.cs" />
     <Compile Include="../TestSupport/EnclaveHelperStandIn.cs" Link="TestSupport/EnclaveHelperStandIn.cs" />
+    <Compile Include="../TestSupport/LaunchedDaemons.cs" Link="TestSupport/LaunchedDaemons.cs" />
   </ItemGroup>
 
   <ItemGroup>

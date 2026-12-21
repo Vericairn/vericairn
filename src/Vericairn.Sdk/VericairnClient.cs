@@ -12,6 +12,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Processes;
 
 namespace Vericairn.Sdk;
 
@@ -27,6 +28,8 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
     private readonly HttpClient asyncHttp;
     private readonly LocalNetworkCredential? credential;
     private readonly string transport;
+    // The launched process that a client of a launch's private address checks every stream against; null for every other client.
+    private readonly DaemonLaunchProcess? launch;
 
     /// <summary>Connects over the local socket of a published endpoint.</summary>
     public VericairnClient(DaemonEndpoint endpoint) : this(endpoint, signer: null)
@@ -34,13 +37,39 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
     }
 
     /// <summary>Connects over the published local socket, optionally signing explicit Workbench requests with the named device.</summary>
-    public VericairnClient(DaemonEndpoint endpoint, IRequestSigner? signer)
+    public VericairnClient(DaemonEndpoint endpoint, IRequestSigner? signer) : this(endpoint, signer, launch: null)
+    {
+    }
+
+    /// <summary>
+    /// Connects to a launched daemon's private local address. Every stream this client opens is refused unless the operating system
+    /// names the launched process as its peer while the held reference still identifies that process; a refusal carries a
+    /// <see cref="LocalPeerException"/>. The packable surface is unchanged: this is an internal hook for the runtime's own launchers.
+    /// </summary>
+    internal static VericairnClient ForLaunch(DaemonEndpoint endpoint, DaemonLaunchProcess launch, Func<string, TimeSpan?>? operationTimeout = null)
+    {
+        ArgumentNullException.ThrowIfNull(launch);
+        return new VericairnClient(endpoint, signer: null, launch) { OperationTimeout = operationTimeout };
+    }
+
+    /// <summary>
+    /// A client for this client's local endpoint that signs explicit Workbench requests with the named device. A client of a launch's
+    /// private address hands on its launch, so the signed client checks every stream it opens there against the same process.
+    /// </summary>
+    internal VericairnClient WithSigner(IRequestSigner signer)
+    {
+        ArgumentNullException.ThrowIfNull(signer);
+        return new VericairnClient(Endpoint, signer, launch);
+    }
+
+    private VericairnClient(DaemonEndpoint endpoint, IRequestSigner? signer, DaemonLaunchProcess? launch)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         if (signer is not null && endpoint.Kind is not ("unix" or "pipe"))
             throw new ArgumentException("A local socket endpoint is required.", nameof(endpoint));
         Endpoint = endpoint;
         transport = endpoint.Kind;
+        this.launch = launch;
         var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
@@ -52,6 +81,7 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
                     try
                     {
                         await pipe.ConnectAsync(5000, cancellationToken).ConfigureAwait(false);
+                        launch?.RequirePeer(pipe);
                         return pipe;
                     }
                     catch
@@ -65,7 +95,9 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
                 try
                 {
                     await socket.ConnectAsync(new UnixDomainSocketEndPoint(endpoint.Address), cancellationToken).ConfigureAwait(false);
-                    return new NetworkStream(socket, ownsSocket: true);
+                    if (launch is null) return new NetworkStream(socket, ownsSocket: true);
+                    launch.RequirePeer(socket);
+                    return launch.WatchPeer(socket, new NetworkStream(socket, ownsSocket: true));
                 }
                 catch
                 {
