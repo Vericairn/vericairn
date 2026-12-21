@@ -55,7 +55,8 @@ public partial class RelayTests
         await using LocalNetworkHarness runtime = await LocalNetworkHarness.StartAsync(systemClock: true,
             relay: new Uri("https://relay.invalid"), connectRelay: (_, _) => Task.FromResult(relay.Connect()),
             log: message => { if (message == "relay registration current") ready.TrySetResult(); });
-        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5), TestStop);
+        // The registration's own log line is the signal. The ceiling only stops a hung test and never decides readiness.
+        await ready.Task.WaitAsync(TestTiming.HangTimeout, TestStop);
 
         RuntimeConnection phone = runtime.Pair(runtime.Estate.BuilderId);
         Assert.NotNull(phone.Relay);
