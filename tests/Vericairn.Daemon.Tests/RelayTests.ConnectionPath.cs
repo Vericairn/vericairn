@@ -114,27 +114,36 @@ public partial class RelayTests
         await using LocalNetworkHarness runtime = await StartRelayRuntimeAsync(relay);
         RuntimeConnection phone = runtime.Pair(runtime.Estate.BuilderId);
         Assert.NotNull(phone.Relay);
-        using (VericairnClient direct = runtime.Connections.Connect(phone))
+        // Let the phone keep its real UTC offset for the TLS Date comparison. Hold its SDK timers so
+        // a slow direct connection can finish its clock proof without hitting the fallback deadline.
+        // A wall-clock hang guard still bounds the network calls.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestStop);
+        stop.CancelAfter(TestTiming.HangTimeout);
+        var directStore = new RuntimeConnections(runtime.DeviceHome, runtime.DeviceKeys)
         {
-            Assert.Equal(phone.Estate, (await direct.HealthAsync(TestStop)).Estate);
+            Clock = SkewJourneyPhoneClock(0),
+        };
+        using (VericairnClient direct = directStore.Connect(phone, Timeout.InfiniteTimeSpan))
+        {
+            Assert.Equal(phone.Estate, (await direct.HealthAsync(stop.Token)).Estate);
             Assert.Equal(ConnectionPaths.Direct, direct.ConnectionPath);
         }
 
         var store = new RuntimeConnections(runtime.DeviceHome, runtime.DeviceKeys)
         {
-            Clock = new SkewedPhoneClock(TimeSpan.FromSeconds(seconds)),
+            Clock = SkewJourneyPhoneClock(seconds),
             UseRuntimeTime = true,
             ConnectRelay = (_, _) => Task.FromResult(relay.Connect()),
         };
 
-        ConnectionStatus probe = await store.ProbeAsync(phone, cancellationToken: TestStop);
+        ConnectionStatus probe = await store.ProbeAsync(phone, Timeout.InfiniteTimeSpan, cancellationToken: stop.Token);
         Assert.Equal(ConnectionStates.Unavailable, probe.State);
         Assert.Contains("The phone's clock may be wrong", probe.Message, StringComparison.Ordinal);
         Assert.Contains(estimate, probe.Message, StringComparison.Ordinal);
         Assert.Equal(ConnectionPaths.Direct, probe.Path);
 
-        using VericairnClient client = store.Connect(phone);
-        ClientUnavailableException unavailable = await Assert.ThrowsAsync<ClientUnavailableException>(() => client.HealthAsync(TestStop));
+        using VericairnClient client = store.Connect(phone, Timeout.InfiniteTimeSpan);
+        ClientUnavailableException unavailable = await Assert.ThrowsAsync<ClientUnavailableException>(() => client.HealthAsync(stop.Token));
         Assert.Contains("The phone's clock may be wrong", unavailable.Message, StringComparison.Ordinal);
         Assert.Contains(estimate, unavailable.Message, StringComparison.Ordinal);
     }
@@ -181,6 +190,13 @@ public partial class RelayTests
         Assert.Equal(ConnectionPaths.Relayed, writer.ConnectionPath);
         Assert.Equal(phone.Device, Assert.Single(runtime.Estate.Load().ById[outcome.Written!.Id].Signatures).Device);
         Assert.Equal(3, Volatile.Read(ref joins));
+    }
+
+    private static ManualTime SkewJourneyPhoneClock(int seconds)
+    {
+        var clock = new ManualTime(DateTimeOffset.UtcNow, running: true);
+        clock.Advance(TimeSpan.FromSeconds(seconds));
+        return clock;
     }
 
     private sealed class SkewedPhoneClock(TimeSpan offset) : TimeProvider
