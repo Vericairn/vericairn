@@ -129,21 +129,13 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
             // Observing while the run is in progress records nothing; after the run succeeds the draft becomes a candidate with its hash.
             shell.ActingOverride = builder;
             await fixture.UiAsync(() => shell.RefreshAsync(cancellationToken: TestContext.Current.CancellationToken));
-            await fixture.UiAsync(async () =>
-            {
-                window.KeyPress(Key.Enter, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.Enter, null);
-                await shell.PendingOperation;
-            });
+            await ObserveWithKeyboardAsync(workspace);
             Assert.Contains("pending", workspace.Status, StringComparison.Ordinal);
             Assert.Empty(shell.Api!.Records("release"));
             provider.CompleteRun("Example/widget", run, true, "0.9.0");
             workspace.Qualified = "linux-x64";
             workspace.Limitations = "Nothing signed.";
-            await fixture.UiAsync(async () =>
-            {
-                window.KeyPress(Key.Enter, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.Enter, null);
-                await shell.PendingOperation;
-            });
+            await ObserveWithKeyboardAsync(workspace);
             Assert.Equal("observed-success", workspace.LastResponse!.Status);
             Assert.NotNull(workspace.LastResponse.Candidate);
             Assert.Contains("--draft=false", workspace.Publish, StringComparison.Ordinal);
@@ -188,18 +180,12 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
                 await shell.PendingOperation;
             });
             Assert.Same(workspace, shell.SelectedDocument);
-            await fixture.UiAsync(async () =>
-            {
-                window.KeyPress(Key.Enter, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.Enter, null);
-                await shell.PendingOperation;
-            });
+            await ObserveWithKeyboardAsync(workspace);
             Assert.Contains("a draft", workspace.Status, StringComparison.Ordinal);
+            Assert.Equal("candidate", workspace.LastResponse!.Status);
+            Assert.Equal(destination.ReleaseId, workspace.LastResponse.ReleaseId);
             provider.Publish("Example/widget", "v0.9.0");
-            await fixture.UiAsync(async () =>
-            {
-                window.KeyPress(Key.Enter, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.Enter, null);
-                await shell.PendingOperation;
-            });
+            await ObserveWithKeyboardAsync(workspace);
             Assert.Equal("published", workspace.LastResponse!.Status);
             Assert.NotNull(workspace.LastResponse.Release);
             destination = Assert.Single(workspace.Destinations);
@@ -220,6 +206,25 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
 
             await fixture.Ui(window.Close);
         }
+
+        Task ObserveWithKeyboardAsync(ReleaseWorkspace workspace) => fixture.UiAsync(async () =>
+        {
+            // The progress timer uses the same command slot. Wait for it to release the slot before sending the shortcut.
+            CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+            while (shell.IsBusy)
+            {
+                await shell.PendingOperation.WaitAsync(TestTiming.HangTimeout, cancellationToken);
+            }
+
+            Task previousOperation = shell.PendingOperation;
+            ReleaseResponse? previousResponse = workspace.LastResponse;
+            window.KeyPress(Key.Enter, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.Enter, null);
+            Task observation = shell.PendingOperation;
+            Assert.NotSame(previousOperation, observation);
+            await observation.WaitAsync(TestTiming.HangTimeout, cancellationToken);
+            Assert.NotNull(workspace.LastResponse);
+            Assert.NotSame(previousResponse, workspace.LastResponse);
+        });
     }
 
     [Fact]

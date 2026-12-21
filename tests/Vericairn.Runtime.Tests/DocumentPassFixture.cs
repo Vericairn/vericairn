@@ -123,7 +123,10 @@ public sealed class DocumentPassFixture : IDisposable
     {
         bool estateFile = EstateModel.BodyString(declaration, "repository") is null;
         string path = EstateModel.BodyString(declaration, "path")!;
-        byte[] bytes = estateFile ? File.ReadAllBytes(Path.Combine(Estate.Root, path)) : new GitFileSource().Read(Estate.Load(), declaration, commit)!;
+        byte[] bytes = estateFile
+            ? File.ReadAllBytes(Path.Combine(Estate.Root, path))
+            : new GitFileSource().Read(Estate.Load(), declaration, commit)
+                ?? throw new InvalidOperationException($"The document-pass fixture could not read '{path}' at commit '{commit}' from '{Repository.Root}'.");
         var content = new JsonObject { ["hash"] = ContentHash.Sha256(bytes), ["bytes"] = bytes.Length };
         if (!estateFile) content["commit"] = commit;
         var body = new JsonObject
