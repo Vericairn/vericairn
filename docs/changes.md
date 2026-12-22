@@ -82,7 +82,8 @@ unmarked exact trailer or refuse settings remain readable and use the estate's
 message rules. An exemption pattern can use `*` within a branch-name segment and
 `**` across segments. A pattern that
 matches the target is refused. CODE-101 will apply the workflow setting before
-a push and CODE-103 will apply the host status setting. The Software Domain Pack
+a push and CODE-99 applies the host-status setting on the checked push, checked
+merge, observation, and presence-planning paths. The Software Domain Pack
 supplies the default workflow allow-list path.
 
 Record each looser setting once in the entry's `relaxations` array. Each item
