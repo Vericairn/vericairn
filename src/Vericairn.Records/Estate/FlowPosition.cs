@@ -312,6 +312,9 @@ public static partial class FlowPosition
         /// <summary>The reminder window remains available for reconciliation after the step settles.</summary>
         internal StepDue? ReminderDue { get; init; }
 
+        /// <summary>The instant at which an armed reserved act must still be held, even when the step has settled.</summary>
+        internal DateTimeOffset? ReservedActDueAt { get; init; }
+
         /// <summary>
         /// For an optional step that is off, when it was skipped in the run's current shape (from 0.9.4, FIX-144): the operator's dismissal
         /// of its request, or the goal revision that turned it off, unless it was done or dismissed before that revision; null when it was
@@ -403,6 +406,18 @@ public static partial class FlowPosition
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(record);
         return SignatureChecks.IsAuthentic(model, record) && PolicyAuthority.OperatorAt(model, record);
+    }
+
+    /// <summary>A timed act armed before it was due lapses if its author no longer held the operator role when it ran.</summary>
+    internal static bool ReservedActLapsed(EstateModel model, RecordEnvelope act, DateTimeOffset at, DateTimeOffset? dueAt)
+    {
+        if (dueAt is not DateTimeOffset due || due > at || act.AtTime >= due)
+            return false;
+        if (model.CurrentPrincipal(act.By) is not RecordEnvelope current)
+            return true;
+
+        RecordEnvelope? then = model.Chain(current).Select(id => model.ById.GetValueOrDefault(id)).OfType<RecordEnvelope>().LastOrDefault(r => r.AtTime <= due);
+        return then is null || EstateModel.BodyString(then, "kind") != "human" || !TJson.Strings(then.Body, "roles").Contains(Roles.Operator, StringComparer.Ordinal);
     }
 
     /// <summary>Derives a run's position from the records at a time (due times, watches and backoffs read it); nothing is stored.</summary>
@@ -1035,9 +1050,17 @@ public static partial class FlowPosition
             List<RecordEnvelope> reviews = reviewing.GetValueOrDefault(reference) ?? [];
             RecordEnvelope? holder = holders.GetValueOrDefault(reference);
             RecordEnvelope? result = holder is null ? null : LatestResult(holder);
+            // From 0.9.4 (PROC-18) the step's timing contract: when it is due, computed from the records and the clock, and whether it
+            // missed its deadline. A step late under its rule says so after its other reasons.
+            FlowTiming timing = TimingOf(step);
+            List<StepInstance> waits = Dependencies(step, item).ToList();
+            StepDue? due = DueOf(step, item, timing, waits, bindings, holder);
+            DateTimeOffset? actDueAt = step.Reserved is not null && timing.Start != "due" ? due?.At : null;
+            RecordEnvelope ActOf(RecordEnvelope record) => PublicationObservation(step, record, actDueAt) ?? record;
+
             // A reserved act's done predicates count only the records of a principal who holds it, the operator (design/flow.md § 8).
             Func<RecordEnvelope, bool>? admit = Admit(step);
-            List<Check> done = DoneChecks(step, result, bindings, admit, includeWaitingWork: true);
+            List<Check> done = DoneChecks(step, result, bindings, admit, actDueAt, includeWaitingWork: true);
             string? outcome = result is null ? null : EstateModel.BodyString(result, "outcome");
             Closing completion = Completion(step, item, assignments, reviews, result, done);
             (bool complete, List<Output> outputs, List<ItemState> items, RecordEnvelope? review, RecordEnvelope? findings, string? pending) =
@@ -1046,11 +1069,11 @@ public static partial class FlowPosition
             // From 0.9.4 (FIX-142): a step done at no time the records give, every done predicate a count of at most none, counts only once
             // every step it waits on is done. Before then its predicates hold only because nothing is there yet to count, as the documents
             // a publication makes due are not due before it, so the documentation pass after publication never reads done before it.
-            bool vacuous = complete && FlowContract.Untimed(step.Kind, step.Outputs.Count, step.Done) && Dependencies(step, item).Any(w => w.State is not ("done" or "off"));
+            bool vacuous = complete && FlowContract.Untimed(step.Kind, step.Outputs.Count, step.Done) && waits.Any(w => w.State is not ("done" or "off"));
             complete &= !vacuous;
             bool doneMet = done.All(d => d.Verdict.Value == "met");
             // From 0.9.4 (FIX-146) the reviews and verifications that satisfy its items count too: it is done only once the last of them is.
-            DateTimeOffset? doneAt = complete ? new[] { step.Reserved is null ? result : null, review }.Concat(outputs.Select(o => o.Carrier)).Concat(done.SelectMany(d => Matches(d, admit)).Select(r => PublicationObservation(step, r) ?? r))
+            DateTimeOffset? doneAt = complete ? new[] { step.Reserved is null ? result : null, review }.Concat(outputs.Select(o => o.Carrier)).Concat(done.SelectMany(d => Matches(d, admit)).Select(ActOf))
                 .Concat(items.Where(i => i.Satisfied).SelectMany(i => i.Evidence.Prepend(i.Review)))
                 .OfType<RecordEnvelope>().Select(r => (DateTimeOffset?)r.AtTime).Max() : null;
             List<Input> inputs = Inputs(step, item, holder, complete && holder is null ? doneAt : null);
@@ -1058,11 +1081,6 @@ public static partial class FlowPosition
             List<AgentRuns.Run> carried = RunsOf(assignments);
             int used = carried.Count(r => r.Charged);
 
-            // From 0.9.4 (PROC-18) the step's timing contract: when it is due, computed from the records and the clock, and whether it
-            // missed its deadline. A step late under its rule says so after its other reasons.
-            FlowTiming timing = TimingOf(step);
-            List<StepInstance> waits = Dependencies(step, item).ToList();
-            StepDue? due = DueOf(step, item, timing, waits, bindings, holder);
             List<string> bindingReasons = outcome == "completed"
                 ? done.Where(d => d.Verdict.Value != "met").Select(d => d.BindingReason).OfType<string>().ToList()
                 : [];
@@ -1071,7 +1089,7 @@ public static partial class FlowPosition
                 Attempts = attempts, AttemptsUsed = used, AttemptsAllowed = ledger.AttemptsPerStep, AskedSince = asked,
                 WaitingWork = instance.State is "done" or "off" ? [] : PlacedWorkRows(done.SelectMany(check => check.WaitingWork)),
                 Due = instance.State is "done" or "off" ? null : due,
-                ReminderDue = due?.ReminderEnd is not null ? due : null,
+                ReminderDue = due?.ReminderEnd is not null ? due : null, ReservedActDueAt = actDueAt,
                 Reasons = instance.State is "done" or "off" ? instance.Reasons : OpenReasons(instance.Reasons),
             };
 
@@ -1111,25 +1129,25 @@ public static partial class FlowPosition
                 // recorded before its due time, such as arming a platform's scheduler, counts only once that time has come, and only while
                 // its author still holds the act then; an act recorded at or after its time was checked when it was made. A due time as
                 // before 0.9.4 keeps its meaning: it holds the step until then, and arms nothing.
-                if (step.Reserved is null || timing.Start == "due" || due?.At is not DateTimeOffset dueAt)
+                if (actDueAt is not DateTimeOffset dueAt)
                 {
                     return Shaped(new StepInstance(step, item, "done", reasons, Who(holder), holder, result, review, outputs, items, inputs, done, doneAt));
                 }
 
                 List<RecordEnvelope> acts = done.SelectMany(d => Matches(d, admit))
-                    .Select(r => PublicationObservation(step, r) ?? r).DistinctBy(r => r.Id).ToList();
+                    .Select(ActOf).DistinctBy(r => r.Id).ToList();
                 if (dueAt > at)
                 {
-                    return Shaped(new StepInstance(step, item, "blocked", [$"armed: the operator's act, recorded at {Time(doneAt ?? at)}, counts from {Time(dueAt)}, when the step is due ({due.Reason}), while its author still holds the act then"],
+                    return Shaped(new StepInstance(step, item, "blocked", [$"armed: the operator's act, recorded at {Time(doneAt ?? at)}, counts from {Time(dueAt)}, when the step is due ({due!.Reason}), while its author still holds the act then"],
                         Who(holder), holder, result, review, outputs, items, inputs, done, null));
                 }
 
-                lapsed = acts.Where(r => r.AtTime < dueAt).FirstOrDefault(r => !HoldsActAt(r.By, dueAt)) is RecordEnvelope gone
+                lapsed = acts.FirstOrDefault(r => ReservedActLapsed(model, r, at, dueAt)) is RecordEnvelope gone
                     ? $"the operator's act {gone.Type} {gone.Id} no longer counts: {Routing.NameOf(model, gone.By)} does not hold the act at {Time(dueAt)}, when the step runs"
                     : null;
                 if (lapsed is null)
                 {
-                    reasons.Add($"its act counts from {Time(dueAt)}, when it was due ({due.Reason})");
+                    reasons.Add($"its act counts from {Time(dueAt)}, when it was due ({due!.Reason})");
                     return Shaped(new StepInstance(step, item, "done", reasons, Who(holder), holder, result, review, outputs, items, inputs, done, doneAt is DateTimeOffset acted && acted > dueAt ? acted : dueAt));
                 }
             }
@@ -2442,21 +2460,6 @@ public static partial class FlowPosition
             return Routing.AsksOf(model, goal).Any(a => model.Latest(a).Subject is RecordReference subject && chain.Contains(subject.Id) && Asks.State(model, a).State == "answered");
         }
 
-        /// <summary>
-        /// Whether a principal holds a reserved act at a time (from 0.9.4, PROC-18): its principal record as it stood then, the latest
-        /// revision dated at or before it, is a person's with the operator role, so a timed act is checked again when it runs.
-        /// </summary>
-        private bool HoldsActAt(string principal, DateTimeOffset when)
-        {
-            if (model.CurrentPrincipal(principal) is not RecordEnvelope current)
-            {
-                return false;
-            }
-
-            RecordEnvelope? then = model.Chain(current).Select(id => model.ById.GetValueOrDefault(id)).OfType<RecordEnvelope>().LastOrDefault(r => r.AtTime <= when);
-            return then is not null && EstateModel.BodyString(then, "kind") == "human" && TJson.Strings(then.Body, "roles").Contains(Roles.Operator, StringComparer.Ordinal);
-        }
-
         /// <summary>A late step's words: when it missed its deadline, and that it runs once, late.</summary>
         private static string Late(StepDue due, DateTimeOffset missedAt) => due.Answered
             ? $"it missed its deadline at {Time(missedAt)}, and the sponsor answered the ask about it: it runs once, late"
@@ -2480,7 +2483,7 @@ public static partial class FlowPosition
         }
 
         private List<Check> DoneChecks(FlowStep step, RecordEnvelope? result, IReadOnlyDictionary<string, string> bindings,
-            Func<RecordEnvelope, bool>? admit, bool includeWaitingWork = false)
+            Func<RecordEnvelope, bool>? admit, DateTimeOffset? actDueAt = null, bool includeWaitingWork = false)
         {
             return step.Done.Select(predicate =>
             {
@@ -2489,7 +2492,7 @@ public static partial class FlowPosition
                 {
                     JsonElement bound = FlowRuns.Bind(predicate, bindings);
                     var (judgment, matches, blockers) = GoalPredicates.Count(model, bound, admit, includeWaitingWork: includeWaitingWork);
-                    return new Check(bound, PublicationBasis(step, judgment, matches)) { WaitingWork = blockers };
+                    return new Check(bound, PublicationBasis(step, judgment, matches, actDueAt)) { WaitingWork = blockers };
                 }
 
                 FlowDoneBindings.Values values = FlowDoneBindings.Find(provider)?.Read(model, goal, flow, result)
@@ -2574,7 +2577,7 @@ public static partial class FlowPosition
                 }
 
                 // The predicate and its output share one evidence judgment even if the source changes during this read.
-                verdict = PublicationBasis(step, verdict, selected);
+                verdict = PublicationBasis(step, verdict, selected, actDueAt);
                 return new Check(resolved, verdict.Value == "met" ? verdict : verdict with { Reason = reason })
                 {
                     BindingReason = reason,
@@ -2592,13 +2595,15 @@ public static partial class FlowPosition
             : record => IsReservedAct(model, record) || PublicationObservation(step, record) is not null;
 
         // Keep the release as the matched record and any output carrier. A signed re-observation supplies the act and its time.
-        private RecordEnvelope? PublicationObservation(FlowStep step, RecordEnvelope release) => step.Reserved == "publish"
-            ? ReleasePublicationObservations.Find(model, release, at) : null;
+        private RecordEnvelope? PublicationObservation(FlowStep step, RecordEnvelope release, DateTimeOffset? dueAt = null) =>
+            step.Reserved == "publish" && ReleasePublicationObservations.Find(model, release, at, dueAt, includeLapsed: true) is { Type: "observation" } observed
+                ? observed : null;
 
-        private GoalPredicates.Verdict PublicationBasis(FlowStep step, GoalPredicates.Verdict verdict, IReadOnlyList<RecordEnvelope> matches)
+        private GoalPredicates.Verdict PublicationBasis(FlowStep step, GoalPredicates.Verdict verdict, IReadOnlyList<RecordEnvelope> matches,
+            DateTimeOffset? dueAt)
         {
             if (step.Reserved != "publish") return verdict;
-            RecordReference[] observations = matches.Select(record => PublicationObservation(step, record))
+            RecordReference[] observations = matches.Select(record => PublicationObservation(step, record, dueAt))
                 .OfType<RecordEnvelope>().Select(record => record.Reference).Distinct().ToArray();
             return observations.Length == 0 ? verdict : verdict with { Read = [.. verdict.Read, .. observations] };
         }

@@ -692,8 +692,10 @@ When a release runs on the software pack's release flow
 No command of a later step appears before its step is next: publication's never shows while the acceptance that names the
 candidate is missing. Closing a request completes nothing by itself, except for a step whose record of your act is that close,
 such as a draft's deletion or an announcement; even then an agent's close citing your words completes nothing, and `goal step`
-asks you again. Only records you signed count: an agent's acceptance, publication observation or close is kept and shown as
-not counting. From 0.9.4, dismissing the request of an optional reserved step done by your close of its request, such as an
+asks you again. Your signed act supplies the evidence the reserved step counts. From 0.9.7 (FIX-210), `release observe`
+refuses to record a publication for a principal who does not hold its enabled `publish` reservation. If an earlier publication
+record cannot settle the step, the current holder can observe the same publication again to supply evidence against it.
+From 0.9.4, dismissing the request of an optional reserved step done by your close of its request, such as an
 optional post an estate's extension adds, with `vericairn operator dismiss <request> --by <operator-id> --reason <text>` settles
 the step as skipped, with no revision of the goal; the request of a required step you dismiss stays closed, and the step waits
 for your act. Dismissing the request of any other step skips nothing. A step placed after a skipped one is asked only from the

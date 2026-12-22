@@ -483,7 +483,13 @@ The release as intent, then observed effect:
    whose body states `statement`, `basis` and `self`) and publishes by hand with the command the CLI printed
    (for GitHub, `gh release edit vX -R <owner/name> --draft=false --latest`). Nothing in Vericairn publishes.
 4. `vericairn release observe` again records the observed publication as the `published` revision of the
-   candidate; without the operator's acceptance the runtime rejects it with `release.unaccepted`.
+   candidate. The runtime requires the operator's acceptance (`release.unaccepted`). From 0.9.7 (FIX-210),
+   when an enabled flow step reserves `publish` for this release, the holder records publication even if
+   the step is still waiting on earlier work. The reservation follows the step's resolved inputs and ends
+   if a decision skips the step. A refusal names the holder and the exact observation command. If the
+   release is already published in the estate, the holder can use that command to record fresh evidence
+   against the existing release when the step lacks evidence it can count, including when an early
+   observation's author lost the act before the step was due.
 5. `vericairn estate upgrade --to X --by <principal>` pins the estate to the published release (for Vericairn itself; the
    bootstrap fetches `vericairn-<version>-<platform>` by the hash the published record names).
 

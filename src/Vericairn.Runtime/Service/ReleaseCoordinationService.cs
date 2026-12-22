@@ -965,13 +965,13 @@ internal sealed partial class ReleaseCoordinationService(
                 return ReleaseProblem(identity, recorded.Status ?? "candidate", "conflict", "The recorded release changed during observation. Observe again.");
 
             bool reobserve = recorded.Status == "published";
-            if (reobserve && (FlowPosition.IsReservedAct(model, previous) || ReleasePublicationObservations.Find(model, previous, now()) is not null))
+            JsonElement publishedBody = reobserve ? previous.Body : Element(ReleaseFlow.PublishedBody(previous.Body, release));
+            RecordEnvelope publication = reobserve ? previous : new(previous.Type, previous.Id, previous.At, previous.By, previous.Subject,
+                previous.Supersedes, publishedBody, previous.DeclaredHash, previous.ComputedHash, [], previous.Format);
+            var reservation = PublicationReservation(model, publication, now(), reobserve);
+            if (reobserve && reservation is null)
                 return AlreadyPublished();
 
-            JsonElement publishedBody = reobserve ? previous.Body : Element(ReleaseFlow.PublishedBody(previous.Body, release));
-            var publication = new RecordEnvelope(previous.Type, previous.Id, previous.At, previous.By, previous.Subject,
-                previous.Supersedes, publishedBody, previous.DeclaredHash, previous.ComputedHash, [], previous.Format);
-            var reservation = PublicationReservation(model, publication, now());
             if (reservation is { } reserved && !FlowPosition.HoldsReservedAct(model, request.By))
             {
                 string? holder = FlowStops.RequestTo(model, reserved.Goal, reserved.Step);
@@ -987,7 +987,7 @@ internal sealed partial class ReleaseCoordinationService(
 
             bool withPresence = recordAccess.SignsWithPresence(model, request.By);
             if (reobserve)
-                return reservation is null ? AlreadyPublished() : ReobservePublication(request, identity, previous, release, withPresence);
+                return ReobservePublication(request, identity, previous, release, withPresence);
 
             if (withPresence)
                 Presence.Expect([new PresenceSignature("release", request.Version, "records the release's observed publication")], "the publication is observed");
@@ -998,50 +998,30 @@ internal sealed partial class ReleaseCoordinationService(
         }
     }
 
-    private static (RecordEnvelope Goal, FlowStep Step)? PublicationReservation(EstateModel model, RecordEnvelope publication, DateTimeOffset at)
+    private static (RecordEnvelope Goal, FlowStep Step)? PublicationReservation(EstateModel model, RecordEnvelope publication,
+        DateTimeOffset at, bool reobserve)
     {
+        using var confirmation = new EvidenceConfirmation { AllowsLiveReads = false };
         foreach (RecordEnvelope goal in model.Current("goal").Where(FlowRuns.IsRun))
         {
-            if (FlowRuns.Resolve(model, goal).Flow is not FlowDefinition flow)
-                continue;
-
-            FlowStep[] publishers = flow.Steps.Where(step => step.Reserved == "publish" && step.Done.Any(RequiresRelease)).ToArray();
-            if (publishers.Length == 0)
-                continue;
-
             string status = GoalRules.Status(model, goal);
             if (status != "proposed" && !GoalRules.IsLiveRunStatus(status))
                 continue;
+            if (FlowRuns.Resolve(model, goal).Flow is not FlowDefinition flow || !flow.Steps.Any(ReservesPublication))
+                continue;
 
-            FlowRuns.Configuration configured = FlowRuns.Configure(model, goal, flow);
-            FlowPosition.Position? position = null;
-            foreach (FlowStep step in publishers.Where(step => !configured.Off.ContainsKey(step.Key)))
+            FlowPosition.Position position = FlowPosition.Derive(model, goal, at, deliver: false, confirmation);
+            foreach (FlowPosition.StepInstance instance in position.Running.Where(instance => ReservesPublication(instance.Step)))
             {
-                if (flow.BranchOf(step.Key) is not null || step.Done.Where(RequiresRelease).Any(predicate =>
-                    TJson.Text(predicate, "bindings") is not null || step.Inputs.Any(input => input.From == "step" &&
-                        predicate.GetRawText().Contains($"{{input.{input.Name}.id}}", StringComparison.Ordinal))))
-                {
-                    // Resolve a producer's output or a branch from records without reading live CI evidence.
-                    using var confirmation = new EvidenceConfirmation { AllowsLiveReads = false };
-                    position ??= FlowPosition.Derive(model, goal, at, deliver: false, confirmation);
-                    if (position.Steps.Where(instance => instance.Step.Key == step.Key && instance.State != "off")
-                        .SelectMany(instance => instance.Done).Any(check => check.Bound && RequiresRelease(check.Predicate) && Matches(check.Predicate)))
-                        return (goal, step);
-                    continue;
-                }
-
-                IReadOnlyList<string?> instances = step.Each is { } each ? [.. FlowRuns.Items(model, goal, each)] : [null];
-                foreach (string? instance in instances)
-                {
-                    IReadOnlyDictionary<string, string> bindings = FlowRuns.Bindings(model, goal, flow, step, instance,
-                        input => input.From == "subject" ? FlowRuns.SubjectInput(model, goal, input) : null);
-                    if (step.Done.Where(RequiresRelease).Any(predicate => Matches(FlowRuns.Bind(predicate, bindings))))
-                        return (goal, step);
-                }
+                if (instance.Done.Any(check => check.Bound && RequiresRelease(check.Predicate) && Matches(check.Predicate))
+                    && (!reobserve || ReleasePublicationObservations.Find(model, publication, at, instance.ReservedActDueAt) is null))
+                    return (goal, instance.Step);
             }
         }
 
         return null;
+
+        static bool ReservesPublication(FlowStep step) => step.Reserved == "publish" && step.Done.Any(RequiresRelease);
 
         static bool RequiresRelease(JsonElement predicate) =>
             TJson.Text(predicate, "type") == "release" && GoalPredicates.Bounds(predicate).Min > 0;
