@@ -19,14 +19,16 @@ public sealed class CheckedChangeMessageSettingsTests
     private const string TrailerSetting = "messages.trailer";
     private const string Term = "Tern";
 
-    [Fact]
-    public void AStoredUnapprovedReplacementStillLoadsAndRequiresTheEstateTrailer()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AStoredUnapprovedReplacementStillLoadsAndRequiresTheEstateTrailer(bool hasReplacement)
     {
         using var f = new ChangesFlowTests.Fixture();
         using var signing = new CommitMessageTests.Signing(f.Estate);
         DeclareTrailers(f, signing, version: 1);
         JsonObject entry = f.Entry("code");
-        SetMessage(entry, "trailer", ReplacementTrailer);
+        if (hasReplacement) SetMessage(entry, "trailer", ReplacementTrailer);
         // The fixture stores signed historical bytes without running the current authoring checks.
         string product = f.Declare(f.Product, signing.Signer, entry);
         f.Reopen();
@@ -92,6 +94,38 @@ public sealed class CheckedChangeMessageSettingsTests
                     AssertApproval(evidence, TrailerSetting, decision);
             }
         }
+    }
+
+    [Fact]
+    public void ConfirmingAQueuedMergeAfterRetryKeepsTheApprovalFromItsDispatch()
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
+        DeclareTrailers(f, signing, version: 1);
+        string decision = Approval(f, signing);
+        JsonObject entry = CheckedMergeEntry(f, queued: true);
+        SetMessage(entry, "trailer", ReplacementTrailer, decision);
+        string product = f.Declare(f.Product, signing.Signer, entry);
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget\n\n" + ReplacementTrailer)];
+        Assert.True(f.Service.ExerciseCheckedPush(f.Push with { Product = product }).Ok);
+        SetPullMessage(f, queued: true, requireStatus: true);
+
+        var request = f.Merge with { Product = product };
+        ChangeResponse queued = f.Service.ChangesMerge(request);
+        Assert.Equal("queued", queued.CheckStatus);
+        AssertApproval(f.Current("change-merge"), TrailerSetting, decision);
+        f.Provider.Memory.SettleQueue("Example/widget", "1", "removed", "MANUAL");
+        Assert.Equal("known-failure", f.Service.ChangesObserve(new(queued.Operation!.Id, f.Estate.OperatorId)).Status);
+        f.Provider.Memory.Set("Example/widget", new("1", "work/change", "main", ChangesFlowTests.Head, "merged",
+            ChangesFlowTests.Merged, PullChecks(f, queued: true, requireStatus: true)));
+
+        ChangeResponse confirmed = f.Service.ChangesMerge(request with { Reconciliation = "The removal was resolved." });
+
+        Assert.Equal("observed-success", confirmed.Status);
+        Assert.Equal(1, f.Provider.Memory.Effects);
+        AssertApproval(f.Current("change-merge"), TrailerSetting, decision);
+        RecordEnvelope observation = f.Service.Session.Load().ById[confirmed.Observation!.Id];
+        AssertApproval(observation, TrailerSetting, decision);
     }
 
     [Fact]

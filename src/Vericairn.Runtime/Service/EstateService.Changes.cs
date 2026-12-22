@@ -617,7 +617,10 @@ public sealed partial class EstateService
             // A retry of a queued merge whose pull request the queue has merged at the pinned head records that merge, without another effect.
             if (pinnedToQueue && pull is { Complete: true, State: "merged" } && pull.Number == request.PullRequest && pull.Head == request.Head
                 && pull.Target == claim.Configuration.Target && pull.MergeCommit is not null && Patterns.Commit.IsMatch(pull.MergeCommit) && refused.Count == 0)
+            {
+                RestorePriorMergeEvidence(claim);
                 return RecordQueuedMerge(claim, pull.MergeCommit);
+            }
             if (pull is null || pull.Number != request.PullRequest || pull.Head != request.Head || pull.Target != claim.Configuration.Target || pull.State != "open")
                 throw new ProviderRefusedException(pinnedToQueue && pull?.State == "merged"
                     ? "The pull request is already merged; observe the original merge with vericairn changes observe --operation " + claim.Written.Id + ", which records the queue's outcome."
@@ -862,13 +865,12 @@ public sealed partial class EstateService
         return ObserveChangeTarget(claim, mergeCommit);
     }
 
-    // An interrupted retry can be current without usable checks. A confirmed landing can use the signed evidence of
-    // the latest dispatch of this identity. Keep it out of retry admission, which must check the head again.
+    // A confirmed landing carries the trailer approvals of its dispatch. An interrupted retry can also recover the
+    // dispatch's check inventory if its own is unusable. Retry admission itself must check the head again.
     private void RestorePriorMergeEvidence(ChangeClaim claim)
     {
-        if (claim.Status is not ("known-failure" or "canceled") && claim.Body["checks"] is JsonArray inventory
-            && ChangeOperationRules.PassingMergeChecks(claim.Head, claim.Configuration.Required, JsonSerializer.SerializeToElement(inventory)))
-            return;
+        bool keepChecks = claim.Status is not ("known-failure" or "canceled") && claim.Body["checks"] is JsonArray inventory
+            && ChangeOperationRules.PassingMergeChecks(claim.Head, claim.Configuration.Required, JsonSerializer.SerializeToElement(inventory));
         lock (gate)
         {
             EstateModel model = session.Load();
@@ -876,9 +878,15 @@ public sealed partial class EstateService
             RecordEnvelope? dispatch = ChangeOperationRules.LastMergeDispatch(model, current);
             if (dispatch is null || !dispatch.Body.TryGetProperty("checks", out JsonElement dispatched)
                 || !ChangeOperationRules.PassingMergeChecks(claim.Head, claim.Configuration.Required, dispatched)) return;
+            JsonArray dispatchEvidence = JsonNode.Parse(dispatch.Body.GetProperty("evidence").GetRawText())!.AsArray();
+            if (keepChecks)
+            {
+                CarryTrailerReplacements(dispatchEvidence, claim.Body);
+                return;
+            }
             claim.Body["checks"] = JsonNode.Parse(dispatched.GetRawText());
             JsonArray evidence = claim.Body["evidence"]!.AsArray();
-            foreach (JsonNode? item in JsonNode.Parse(dispatch.Body.GetProperty("evidence").GetRawText())!.AsArray())
+            foreach (JsonNode? item in dispatchEvidence)
                 if (!evidence.Any(recorded => JsonNode.DeepEquals(recorded, item))) evidence.Add(item?.DeepClone());
         }
     }

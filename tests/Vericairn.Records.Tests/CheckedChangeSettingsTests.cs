@@ -150,6 +150,46 @@ public sealed class CheckedChangeSettingsTests
     }
 
     [Theory]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(false, false, false, false)]
+    [InlineData(false, true, true, false)]
+    public void EqualLinesAndTrailerWaiversKeepTheirExistingApprovalRules(
+        bool matchesEstate, bool approved, bool delegated, bool valid)
+    {
+        using var fixture = new PolicyFixture();
+        const string line = "Reviewed-by: Estate Reviewer";
+        DeclareMessages(fixture, new() { ["trailer"] = line });
+        if (delegated)
+            fixture.Add("authority", new()
+            {
+                ["grantee"] = fixture.Estate.BuilderId, ["scope"] = new JsonArray(Scopes.Administer),
+                ["reserved"] = new JsonArray(), ["conditions"] = new JsonArray(), ["basis"] = fixture.Decision.Id,
+            });
+        JsonObject entry = Entry(fixture, "code");
+        entry["settings"] = new JsonObject
+        {
+            ["messages"] = new JsonObject { ["trailer"] = matchesEstate ? line : "none" },
+            ["requiresReader"] = true,
+        };
+        if (approved) entry["relaxations"] = new JsonArray(Approval(fixture, "messages.trailer"));
+
+        RecordEnvelope product = Product(fixture, [entry], builder: delegated, sign: true);
+        EstateModel model = fixture.Estate.Load();
+
+        Assert.Equal(valid, !model.Findings.HasErrors);
+        if (!valid)
+            Assert.Contains(model.Findings, finding => finding.Code == "product.changes-relaxation");
+        else
+        {
+            CheckedChangeSettings settings = Assert.Single(ProductChanges.Read(product.Body)!).Settings;
+            CommitMessages.Settings estate = CommitMessages.In(model, fixture.Estate.Clock);
+            Assert.Equal(matchesEstate, settings.Messages(estate, "code").RequiresTrailers);
+            Assert.Equal(approved, settings.EffectiveRelaxations(estate).Any());
+        }
+    }
+
+    [Theory]
     [InlineData("messages.blockedTerms")]
     [InlineData("messages.trailer")]
     public void ASettingThatEqualsTheEstateDefaultCannotCarryRelaxationApproval(string setting)
