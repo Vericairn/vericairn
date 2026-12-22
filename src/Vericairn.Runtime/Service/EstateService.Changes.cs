@@ -254,7 +254,8 @@ public sealed partial class EstateService
         var (messages, warnings) = CheckPushMessages(settings, adapter, directory, plan, guarded: false);
         string? trailerNotice = null;
         if (trailer is not null && RequiresWaivedTrailer(estate, messages))
-            trailerNotice = RecordChangeRelaxation(claim.Body, trailer.Setting, trailer.Reason, trailer.Decision);
+            trailerNotice = RecordChangeRelaxation(claim.Body, trailer.Setting, trailer.Reason, trailer.Decision,
+                location: claim.Configuration.Declaration.Settings.HasExactTrailer ? TrailerReplacementEvidence : null);
         string? warned = MessageWarning(claim.Configuration.Declaration.Key, settings, relaxations, warnings);
         if (settings.Checks)
         {
@@ -309,15 +310,45 @@ public sealed partial class EstateService
             + (warnings.Count > 5 ? $" {warnings.Count - 5} more commits carry one too." : string.Empty);
     }
 
-    private static string RecordChangeRelaxation(JsonObject body, string setting, string? reason, string? decision, string? policy = null)
+    private const string TrailerReplacementEvidence = "settings.messages.trailer";
+
+    private static string RecordChangeRelaxation(JsonObject body, string setting, string? reason, string? decision,
+        string? policy = null, string? location = null)
     {
         reason = SafeChangeRelaxationReason(reason);
         string summary = ChangeRelaxationSummary(setting, decision, policy);
         JsonArray evidence = body["evidence"]!.AsArray();
         // The reason can be as long as an evidence summary by itself.
-        evidence.Add(new JsonObject { ["summary"] = summary });
-        if (reason is not null) evidence.Add(new JsonObject { ["summary"] = reason });
+        Add(summary);
+        if (reason is not null) Add(reason);
         return reason is null ? summary : summary + " " + reason;
+
+        void Add(string text)
+        {
+            var row = new JsonObject { ["summary"] = text };
+            if (location is not null) row["location"] = location;
+            evidence.Add(row);
+        }
+    }
+
+    private static void CarryTrailerReplacements(JsonArray evidence, JsonObject body)
+    {
+        foreach (JsonNode? item in evidence)
+            if (item?["location"]?.GetValue<string>() == TrailerReplacementEvidence && item["summary"]?.GetValue<string>() is { } summary)
+                AddChangeEvidence(body, summary, TrailerReplacementEvidence);
+    }
+
+    private static void CarryCoveringTrailerReplacements(EstateModel model, RecordEnvelope push, JsonObject body)
+    {
+        // Coverage was already verified. Carry the approvals used over that range, including from an earlier declaration.
+        while (true)
+        {
+            var evidence = JsonNode.Parse(push.Body.GetProperty("evidence").GetRawText())!.AsArray();
+            CarryTrailerReplacements(evidence, body);
+            if (ChangeText(push.Body.GetProperty("target"), "basis") is not { } basis
+                || !model.ById.TryGetValue(basis, out RecordEnvelope? continued)) return;
+            push = model.Latest(continued);
+        }
     }
 
     private void RecordCheckRelaxation(ChangeConfiguration configuration, JsonObject evidence)
@@ -619,6 +650,7 @@ public sealed partial class EstateService
                             + "Other standalone pushes remain held in 0.9.7.";
                     throw new ProviderRefusedException(coverage + route);
                 }
+                CarryCoveringTrailerReplacements(session.Load(), push, claim.Body);
                 claim.MergeTargetHead = pull.TargetHead is { } observedHead && Patterns.Commit.IsMatch(observedHead) ? observedHead : null;
                 if (claim.MergeTargetHead != claim.Head)
                 {
@@ -1748,6 +1780,7 @@ public sealed partial class EstateService
         JsonObject body = ChangeIntent(original.Configuration, "change-observe", original.Identity + ":observe:" + Ulid.NewUlid().Value, original.Head);
         body["target"]!["operation"] = original.Written.Id;
         body["target"]!["observation"] = kind;
+        CarryTrailerReplacements(original.Body["evidence"]!.AsArray(), body);
         return body;
     }
 

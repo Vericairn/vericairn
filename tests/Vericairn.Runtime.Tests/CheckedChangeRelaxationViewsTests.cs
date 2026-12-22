@@ -65,6 +65,42 @@ public sealed class CheckedChangeRelaxationViewsTests
     }
 
     [Fact]
+    public void AllViewsShowTheApprovedReplacementTrailerForOnlyItsRepository()
+    {
+        using var fixture = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(fixture.Estate);
+        CommitMessageTests.Declare(fixture.Estate, signing, "message-trailers",
+            CommitMessageTests.Rule("trailer", CommitMessages.Kind, new() { ["trailer"] = "Reviewed-by: Estate Reviewer" }));
+        RecordEnvelope decision = Decision(fixture.Estate, signing);
+        const string reason = "Use the repository's trailer during its transition.";
+        JsonObject entry = fixture.Entry("code");
+        entry["settings"] = new JsonObject
+        {
+            ["requiresReader"] = true,
+            ["messages"] = new JsonObject { ["trailer"] = "Signed-off-by: Repository Builder" },
+        };
+        entry["relaxations"] = new JsonArray(new JsonObject
+        {
+            ["setting"] = "messages.trailer", ["reason"] = reason, ["decision"] = decision.Id,
+        });
+        fixture.Declare(fixture.Product, signing.Signer, entry, fixture.OtherEntry());
+        string repository = entry["repository"]!.GetValue<string>();
+
+        foreach ((string text, JsonElement json) in Views(fixture.Service))
+        {
+            Assert.Contains("Widget (" + repository + "), messages.trailer", text, StringComparison.Ordinal);
+            Assert.Contains("decision " + decision.Id, text, StringComparison.Ordinal);
+            Assert.Contains(reason, text, StringComparison.Ordinal);
+            JsonElement row = Assert.Single(json.GetProperty("checkedChangeRelaxations").EnumerateArray());
+            Assert.Equal(repository, Text(row, "repository"));
+            Assert.Equal("code", Text(row, "declaration"));
+            Assert.Equal("messages.trailer", Text(row, "setting"));
+            Assert.Equal(reason, Text(row, "reason"));
+            Assert.Equal(decision.Id, Text(row, "decision"));
+        }
+    }
+
+    [Fact]
     public void RelaxationViewsKeepApprovalDetailsWithoutRepeatingCredentialShapedText()
     {
         using var fixture = new ChangesFlowTests.Fixture();

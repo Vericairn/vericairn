@@ -67,7 +67,7 @@ message of the merge commit at the selected repository's blocked-term level.
 | Setting | Default | Looser value |
 | --- | --- | --- |
 | `messages.blockedTerms` | The estate level, which defaults to `refuse` | `warn` when the estate refuses |
-| `messages.trailer` | The estate's required trailers | `none` when the estate requires a trailer |
+| `messages.trailer` | The estate's required trailers | `none` when the estate requires a trailer, or an exact line that on its own fails any estate trailer requirement |
 | `guard.state` | `on` | `off` |
 | `guard.exemptBranches` | No exempt branches | Up to eight patterns that exempt matching branches from the guard's fast-forward rule |
 | `guard.tags` | `refused` | `allowed` |
@@ -91,6 +91,14 @@ decision the operator recorded before the product revision. The operator's
 signature on the marked product revision binds the repository and the setting's
 value. Validation checks who recorded the decision and when. Default and
 tighter values take no relaxation on a marked entry.
+
+An exact repository trailer replaces the estate's requirements. It needs a
+`messages.trailer` relaxation if it differs from any line the estate requires
+or appears in none of the lines in any one required alternatives group.
+The write is refused without approval. A previously stored revision with an
+unapproved replacement stays valid and uses the estate's current trailer
+requirements until the operator records an approved revision. An exact line
+needs no approval when it meets every estate requirement on its own.
 
 Historical relaxations on unmarked entries remain inactive, including entries
 carried forward by the single-to-list conversion. To activate one after the
