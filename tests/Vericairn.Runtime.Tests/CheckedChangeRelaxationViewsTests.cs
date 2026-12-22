@@ -101,6 +101,42 @@ public sealed class CheckedChangeRelaxationViewsTests
     }
 
     [Fact]
+    public void AllViewsOmitAReplacementWithARefusedDecisionReference()
+    {
+        using var fixture = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(fixture.Estate);
+        CommitMessageTests.Declare(fixture.Estate, signing, "message-trailers",
+            CommitMessageTests.Rule("trailer", CommitMessages.Kind, new() { ["trailer"] = "Reviewed-by: Estate Reviewer" }));
+        const string replacement = "Signed-off-by: Repository Builder";
+        const string reason = "Use the repository's trailer during its transition.";
+        JsonObject entry = fixture.Entry("code");
+        entry["settings"] = new JsonObject
+        {
+            ["requiresReader"] = true,
+            ["messages"] = new JsonObject { ["trailer"] = replacement },
+        };
+        entry["relaxations"] = new JsonArray(new JsonObject
+        {
+            ["setting"] = "messages.trailer", ["reason"] = reason, ["decision"] = fixture.Product,
+        });
+        string product = fixture.Declare(fixture.Product, signing.Signer, entry);
+        fixture.Reopen();
+        fixture.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget\n\n" + replacement)];
+
+        Assert.Contains(fixture.Service.Validate().Findings, finding => finding.Code == "body.reference"
+            && finding.Message.Contains("must reference a decision record", StringComparison.Ordinal));
+        ChangeResponse push = fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product });
+        Assert.False(push.Ok, push.Message);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+
+        Assert.All(Views(fixture.Service, hasErrors: true), view =>
+        {
+            Assert.False(view.Json.TryGetProperty("checkedChangeRelaxations", out _));
+            Assert.DoesNotContain(reason, view.Text, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public void RelaxationViewsKeepApprovalDetailsWithoutRepeatingCredentialShapedText()
     {
         using var fixture = new ChangesFlowTests.Fixture();
@@ -199,12 +235,12 @@ public sealed class CheckedChangeRelaxationViewsTests
              "notAuthorized":["publication"]}
             """, signer: signing.Signer);
 
-    private static (string Text, JsonElement Json)[] Views(EstateService service)
+    private static (string Text, JsonElement Json)[] Views(EstateService service, bool hasErrors = false)
     {
         StatusResponse status = service.Status();
         ProgressResponse progress = service.Progress();
         OperatorActionsResponse actions = service.OperatorActions(view: new(Status: "short"));
-        Assert.False(actions.HasErrors, "Operator actions reported an estate error.");
+        Assert.Equal(hasErrors, actions.HasErrors);
         return [(status.Text, status.Json), (progress.Text, progress.Json), (actions.Text, actions.Json)];
     }
 

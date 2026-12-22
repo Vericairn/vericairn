@@ -107,10 +107,14 @@ its reason and its earlier decision and sets `settings.requiresReader: true`
 on the entry.
 
 Before handing off an effect, the runtime records the judgment and the approvals
-it used. Completion is recorded after verification. `status`, `progress` and
-`operator list` list the effective relaxations by repository, including inherited
-warnings on undeclared repository resources. An existing version 1 warning
-remains effective and appears without a recorded reason.
+it used. Completion is recorded after verification. When a retry confirms that
+the queue landed the pinned head, the pull-request observation records the
+trailer approval used by the original dispatch. `status`, `progress` and
+`operator list` show an exact trailer relaxation only while it has a valid
+approval and is looser than the current estate rule. The views list relaxations
+by repository, including inherited warnings on undeclared repository resources.
+An existing version 1 warning remains effective and appears without a recorded
+reason.
 
 The `vericairn.estate/commit-messages` version 2 rule accepts a `warn` level with
 its reason and the id of a decision the operator recorded before the policy,

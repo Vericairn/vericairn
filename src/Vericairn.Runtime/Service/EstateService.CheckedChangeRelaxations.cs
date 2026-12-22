@@ -34,7 +34,11 @@ public sealed partial class EstateService
                 if (resource is not null && Providers.GuardDestination(declaration.Provider) is { } provider)
                     declaredDestinations.Add((provider, GuardLocation(resource)));
                 foreach (CheckedChangeRelaxation item in declaration.Settings.EffectiveRelaxations(estate))
+                {
+                    if (item.Setting == CheckedChangeSettings.TrailerSetting && declaration.Settings.HasExactTrailer
+                        && !ProductChanges.HasApprovedTrailerReplacement(model, product, declaration)) continue;
                     rows.Add(new(repository, name, declaration.Key, item.Setting, SafeChangeRelaxationReason(item.Reason), item.Decision));
+                }
                 foreach (CommitMessages.WarningRelaxation warning in declaration.Settings.Messages(estate, declaration.Key).WarningRelaxations)
                     rows.Add(new(repository, name, declaration.Key, CheckedChangeSettings.BlockedTermsSetting, SafeChangeRelaxationReason(warning.Reason), warning.Decision, warning.Policy));
             }

@@ -124,8 +124,17 @@ public sealed class CheckedChangeMessageSettingsTests
         Assert.Equal("observed-success", confirmed.Status);
         Assert.Equal(1, f.Provider.Memory.Effects);
         AssertApproval(f.Current("change-merge"), TrailerSetting, decision);
-        RecordEnvelope observation = f.Service.Session.Load().ById[confirmed.Observation!.Id];
-        AssertApproval(observation, TrailerSetting, decision);
+        EstateModel model = f.Service.Session.Load();
+        RecordEnvelope targetRun = model.ById[confirmed.Observation!.Id];
+        AssertApproval(targetRun, TrailerSetting, decision);
+        RecordEnvelope landing = Assert.Single(model.Current("operation"), operation =>
+            EstateModel.BodyString(operation, "action") == "change-observe"
+            && EstateModel.BodyString(operation, "status") == "observed-success"
+            && operation.Body.TryGetProperty("target", out JsonElement target)
+            && target.TryGetProperty("observation", out JsonElement kind) && kind.GetString() == "pull-request"
+            && target.TryGetProperty("state", out JsonElement state) && state.GetString() == "merged");
+        Assert.Equal(ChangesFlowTests.Head, landing.Body.GetProperty("target").GetProperty("observedHead").GetString());
+        AssertApproval(landing, TrailerSetting, decision);
     }
 
     [Fact]

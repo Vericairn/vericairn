@@ -12,5 +12,8 @@
 > still validate and use the estate's current trailer requirements while a
 > looser repository line lacks approval.
 > When the relaxation is used, the checked push, merge and observation evidence
-> names it, and the pre-push guard prints it. Status, progress and the operator
-> list show the effective approval for that repository.
+> names it, and the pre-push guard prints it. If a retry confirms that the
+> queue landed the pinned head, its pull-request observation records the
+> original dispatch's trailer approval. Status, progress and the operator list
+> show an exact trailer relaxation while its approval is valid and the
+> replacement remains looser than the estate's current requirements.

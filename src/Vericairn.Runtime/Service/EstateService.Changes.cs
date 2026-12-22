@@ -597,30 +597,36 @@ public sealed partial class EstateService
             // A retry keeps the route its earlier attempt recorded: a merge pinned to the merge queue goes through it again.
             bool pinnedToQueue = QueuedMerge(claim.Body);
             MergeQueueObservation? queue = null;
+            IReadOnlyList<string> refused = [];
+            string? confirmedMergeCommit = null;
             PullRequestObservation? pull = ObserveChange(claim, "pull-request", observation =>
             {
                 PullRequestObservation? value = claim.Configuration.Provider.Observe(claim.Configuration.Destination, request.PullRequest);
-                if (value is not null)
+                if (value is null)
                 {
-                    StorePullObservation(observation, value);
-                    // The same observation records whether the target branch requires a merge queue, and the pull request's place in it.
-                    queue = claim.Configuration.Provider.ObserveQueue(claim.Configuration.Destination, value.Number);
-                    StoreQueueObservation(observation, queue);
+                    claim.Body["checks"] = new JsonArray();
+                    return null;
+                }
+                StorePullObservation(observation, value);
+                // The same observation records whether the target branch requires a merge queue, and the pull request's place in it.
+                queue = claim.Configuration.Provider.ObserveQueue(claim.Configuration.Destination, value.Number);
+                StoreQueueObservation(observation, queue);
+                IReadOnlyList<ChangeCheck> headChecks = checkPolicy.FilterHeadChecks(claim.Configuration.Declaration,
+                    request.Head, value.Checks, queue is { Required: true });
+                claim.Body["checks"] = JsonSerializer.SerializeToNode(headChecks, ChangeJson);
+                refused = checkPolicy.RefuseHead(claim.Configuration.Declaration, request.Head, headChecks, value.Complete);
+                // A retry can confirm the queue's earlier landing at the pinned head. Carry the dispatch approval before signing that observation.
+                if (pinnedToQueue && value is { Complete: true, State: "merged" } && value.Number == request.PullRequest
+                    && value.Head == request.Head && value.Target == claim.Configuration.Target
+                    && value.MergeCommit is not null && Patterns.Commit.IsMatch(value.MergeCommit) && refused.Count == 0)
+                {
+                    RestorePriorMergeEvidence(claim);
+                    CarryTrailerReplacements(claim.Body["evidence"]!.AsArray(), observation.Body);
+                    confirmedMergeCommit = value.MergeCommit;
                 }
                 return value;
             }, out RecordWritten observed);
-            IReadOnlyList<ChangeCheck> headChecks = pull is null ? []
-                : checkPolicy.FilterHeadChecks(claim.Configuration.Declaration, request.Head, pull.Checks, queue is { Required: true });
-            claim.Body["checks"] = JsonSerializer.SerializeToNode(headChecks, ChangeJson);
-            IReadOnlyList<string> refused = pull is null ? []
-                : checkPolicy.RefuseHead(claim.Configuration.Declaration, request.Head, headChecks, pull.Complete);
-            // A retry of a queued merge whose pull request the queue has merged at the pinned head records that merge, without another effect.
-            if (pinnedToQueue && pull is { Complete: true, State: "merged" } && pull.Number == request.PullRequest && pull.Head == request.Head
-                && pull.Target == claim.Configuration.Target && pull.MergeCommit is not null && Patterns.Commit.IsMatch(pull.MergeCommit) && refused.Count == 0)
-            {
-                RestorePriorMergeEvidence(claim);
-                return RecordQueuedMerge(claim, pull.MergeCommit);
-            }
+            if (confirmedMergeCommit is not null) return RecordQueuedMerge(claim, confirmedMergeCommit);
             if (pull is null || pull.Number != request.PullRequest || pull.Head != request.Head || pull.Target != claim.Configuration.Target || pull.State != "open")
                 throw new ProviderRefusedException(pinnedToQueue && pull?.State == "merged"
                     ? "The pull request is already merged; observe the original merge with vericairn changes observe --operation " + claim.Written.Id + ", which records the queue's outcome."

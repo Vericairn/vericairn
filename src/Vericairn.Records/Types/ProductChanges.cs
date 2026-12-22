@@ -67,6 +67,17 @@ public static partial class ProductChanges
 
     internal static void Validate(ValidationContext context) => Read(context.Body, context);
 
+    // The body-only reader establishes the entry's shape. Judge the exact replacement against its signed revision before
+    // a view compares the approved value with the live estate policy.
+    internal static bool HasApprovedTrailerReplacement(EstateModel model, RecordEnvelope product, ProductChangeDeclaration declaration)
+    {
+        var findings = new FindingList();
+        var context = new ValidationContext(model, product, findings);
+        var entry = new BodyReader(declaration.Entry, context.Body.Location + ".changes.repositories", findings, context.Format);
+        CheckedChangeSettings settings = ReadSettings(entry, declaration.Target, context, new(() => MessagesAt(context)));
+        return !findings.HasErrors && settings.Relaxations.Any(item => item.Setting == CheckedChangeSettings.TrailerSetting);
+    }
+
     internal static bool HasRequiredReader(JsonElement productBody)
     {
         JsonElement entries = PolicyRecords.Property(PolicyRecords.Property(productBody, "changes"), "repositories");
