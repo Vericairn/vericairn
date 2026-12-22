@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Jason Furr
 
-"""Run each Windows test command in a job that cleans up before the test runner waits for output EOF."""
+"""Bound the Windows CI share and clean up each test process tree before waiting for output EOF."""
 
 from contextlib import contextmanager, ExitStack
 import ctypes
@@ -20,6 +20,7 @@ import windows_test_watchdog as watchdog
 
 SCRIPT = Path(__file__).resolve()
 JOB_OBJECT_ASSIGN_PROCESS = 0x0001
+JOB_OBJECT_QUERY = 0x0004
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -57,11 +58,15 @@ set_job_information = win32("SetInformationJobObject", wintypes.BOOL, wintypes.H
                             ctypes.c_void_p, wintypes.DWORD)
 open_job = win32("OpenJobObjectW", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR)
 assign_job = win32("AssignProcessToJobObject", wintypes.BOOL, wintypes.HANDLE, wintypes.HANDLE)
+terminate_job = win32("TerminateJobObject", wintypes.BOOL, wintypes.HANDLE, wintypes.UINT)
 current_process = win32("GetCurrentProcess", wintypes.HANDLE)
 close_handle = win32("CloseHandle", wintypes.BOOL, wintypes.HANDLE)
 open_process = win32("OpenProcess", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
 in_job = win32("IsProcessInJob", wintypes.BOOL, wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL))
 wait_handle = win32("WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD)
+counter_ptr = ctypes.POINTER(ctypes.c_int64)
+query_counter = win32("QueryPerformanceCounter", wintypes.BOOL, counter_ptr)
+query_frequency = win32("QueryPerformanceFrequency", wintypes.BOOL, counter_ptr)
 filetime_ptr = ctypes.POINTER(wintypes.FILETIME)
 process_times = win32("GetProcessTimes", wintypes.BOOL, wintypes.HANDLE, filetime_ptr, filetime_ptr,
                       filetime_ptr, filetime_ptr)
@@ -131,11 +136,12 @@ def created_ns(process):
     return ((created.dwHighDateTime << 32 | created.dwLowDateTime) - 116444736000000000) * 100
 
 
-def diagnose(job_name, job, activity, marker):
-    deadline = time.monotonic() + watchdog.DUMP_BUDGET_SECONDS
+def diagnose(job_name, activity, deadline):
+    job = check(open_job(JOB_OBJECT_QUERY, False, job_name))
     now_ms = time.time_ns() // 1_000_000
     hosts = {}
     with ExitStack() as handles:
+        handles.callback(close_handle, job)
         for events in sorted(activity.glob("*.jsonl")):
             if not events.stem.isascii() or not events.stem.isdecimal():
                 continue
@@ -158,32 +164,68 @@ def diagnose(job_name, job, activity, marker):
                 except (OSError, ValueError, KeyError, TypeError):
                     print(f"Could not read activity for test host PID {pid}.", flush=True)
         watchdog.report(hosts, os.environ.get("GITHUB_STEP_SUMMARY"))
-        watchdog.dump_hosts(hosts, marker, job_name, deadline)
+        watchdog.dump_hosts(hosts, os.environ["VERICAIRN_CI_DUMP_MARKER"], job_name, deadline)
 
 
-def run_with_watchdog(arguments, budget):
+def launcher_age():
+    # Stopwatch.GetTimestamp in PowerShell and these Windows calls use the same monotonic counter.
+    started = int(os.environ["VERICAIRN_CI_TEST_STARTED_TICKS"])
+    counter, frequency = ctypes.c_int64(), ctypes.c_int64()
+    check(query_frequency(ctypes.byref(frequency)))
+    check(query_counter(ctypes.byref(counter)))
+    if not 0 <= started <= counter.value:
+        raise ValueError("The Windows CI launcher timestamp is invalid.")
+    return (counter.value - started) / frequency.value
+
+
+@contextmanager
+def launch_job(command, environment, stop):
+    with test_job() as (name, job):
+        process = subprocess.Popen(wrapper("--join-job", name, *command), env=environment, stdin=subprocess.DEVNULL)
+        try:
+            yield name, process
+        finally:
+            # Stop the descendants even if another process briefly holds a query handle.
+            check(terminate_job(job, watchdog.TIMEOUT_EXIT))
+            # The bootstrap may still be outside the job if it never reached --join-job.
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=max(0, stop - time.monotonic()))
+
+
+def collect_diagnostics(test_job_name, activity, marker, diagnostic_stop):
+    deadline = min(diagnostic_stop, time.monotonic() + watchdog.DUMP_BUDGET_SECONDS)
+    if deadline <= time.monotonic():
+        raise ValueError("The Windows test diagnostic budget expired before collection started.")
+    environment = watchdog.environment(watchdog.SYSTEM_ENV + ("GITHUB_STEP_SUMMARY",), marker)
+    command = wrapper("--diagnose", test_job_name, str(activity), str(deadline))
+    with launch_job(command, environment, diagnostic_stop) as (_, collector):
+        if collector.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+            raise ValueError("The Windows test diagnostic worker failed.")
+
+
+def run_with_watchdog(arguments):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    started_ms = int(os.environ["VERICAIRN_CI_TEST_STARTED_MS"])
-    deadline = time.monotonic() + budget - (time.time_ns() // 1_000_000 - started_ms) / 1000
+    budget = watchdog.time_limit(os.environ.get("VERICAIRN_CI_TEST_TIMEOUT_SECONDS"))
+    age = launcher_age()
+    diagnose_at, diagnostic_stop, stop = watchdog.deadlines(budget, age, time.monotonic())
+    if diagnose_at <= time.monotonic():
+        print("::error::Windows test launcher reached its time limit before starting the share.", flush=True)
+        return watchdog.TIMEOUT_EXIT
     marker = f"ci-dump-{uuid.uuid4()}"
-    with tempfile.TemporaryDirectory(prefix="vericairn-test-activity-", dir=os.environ["RUNNER_TEMP"]) as directory:
-        activity = Path(directory)
-        environment = watchdog.environment(watchdog.SYSTEM_ENV + watchdog.TEST_ENV, marker)
-        environment["VERICAIRN_CI_TEST_ACTIVITY"] = directory
-        environment["xUnit__synchronousReporting"] = "1"
-        # Hold an outer job for the entire share, including discovery and any retries. The existing
-        # per-command child jobs still close their own descendants before the reader waits for EOF.
-        with test_job() as (name, job):
-            process = subprocess.Popen(wrapper("--join-job", name, *wrapper("--run-tests", *arguments)),
-                                       env=environment, stdin=subprocess.DEVNULL)
-            seconds = max(0, deadline - time.monotonic())
-            code = watchdog.wait_for_tests(process, seconds, lambda: diagnose(name, job, activity, marker))
-        # Normally the controller is already gone. If the deadline expired before it joined the
-        # job, kill that bootstrap process too so it cannot start any work after the deadline.
-        if process.poll() is None:
-            process.kill()
-            process.wait(timeout=5)
-        return code
+    # RUNNER_TEMP is cleaned by the runner. The watchdog does no directory cleanup at the deadline.
+    activity = tempfile.mkdtemp(prefix="vericairn-test-activity-", dir=os.environ["RUNNER_TEMP"])
+    environment = watchdog.environment(watchdog.SYSTEM_ENV + watchdog.TEST_ENV, marker)
+    environment["VERICAIRN_CI_TEST_ACTIVITY"] = activity
+    environment["xUnit__synchronousReporting"] = "1"
+    setup = ["pwsh.exe", "-NoProfile", "-NonInteractive", "-File", str(SCRIPT.with_name("run-windows-share.ps1"))]
+    # The outer job covers toolchain setup, discovery, tests and retries. Per-command jobs
+    # still close their own descendants before the existing test runner waits for output EOF.
+    with launch_job([*setup, *arguments], environment, stop) as (name, process):
+        return watchdog.wait_for_tests(
+            process, max(0, diagnose_at - time.monotonic()),
+            lambda: collect_diagnostics(name, activity, marker, diagnostic_stop),
+        )
 
 
 def probe():
@@ -220,5 +262,10 @@ if __name__ == "__main__":
         sys.exit(run_tests())
     if arguments == ["--probe"]:
         sys.exit(probe())
-    budget = os.environ.get("VERICAIRN_CI_TEST_TIMEOUT_SECONDS")
-    sys.exit(run_with_watchdog(arguments, int(budget)) if budget else run_tests())
+    if arguments[:1] == ["--diagnose"]:
+        sys.exit(diagnose(arguments[1], Path(arguments[2]), float(arguments[3])))
+    try:
+        sys.exit(run_with_watchdog(arguments))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print(f"::error::Windows test watchdog failed: {error}", flush=True)
+        sys.exit(watchdog.WATCHDOG_FAILURE_EXIT)

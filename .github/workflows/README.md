@@ -119,9 +119,11 @@ locked restores (including distributables), the Linux secret service, gitleaks,
 the local tool and SDK feed check, API baseline downloads, the bill of materials
 step that installs CycloneDX, and package or artifact downloads. A hung install
 fails its step when that limit expires. The job limit bounds the whole job,
-including a hung test and its retry. The `Test` and `Test with the hosted Visual C++ toolchain`
-steps in `ci.yml` also have 40-minute limits. The Windows watchdog starts diagnostics
-at 39 minutes so it can stop the tests before GitHub's step limit.
+including a hung test and its retry. In `ci.yml`, the Windows launcher bounds its
+share to 40 minutes from launcher entry, including Visual C++ setup, discovery,
+tests, retries and hang diagnostics. It reserves the last minute for diagnostics
+and process cleanup. `VERICAIRN_CI_TEST_TIMEOUT_SECONDS` can shorten the launcher
+limit. The Windows job's 60-minute limit remains the backstop.
 
 The `package` callers in `ci.yml` and `release.yml` use a reusable workflow.
 GitHub does not support `timeout-minutes` on those caller jobs; the limits apply
@@ -344,15 +346,20 @@ When the Windows watchdog expires, the step's log and summary list the test case
 still running, along with their elapsed times. The watchdog captures filtered
 thread stacks and thread, module, and system metadata for each live test host it
 identifies. It checks that memory ranges are confined to the stacks and that the
-dump omits the test processes' inert environment marker. The job uploads validated
-`.dmp` files as `test-hangs-<platform>-<share>` for seven days. Closing the outer
-job object ends the test host and its children. The timeout fails the job and
-`ci-gate` and is ineligible for the runner-failure re-run.
+dump omits the test processes' inert environment marker. Only validated `.dmp`
+files enter `artifacts/test-reports/windows-hangs/`. The existing report upload
+keeps them for 14 days after an uncanceled run, including after a failed test step.
+The watchdog terminates the outer Windows job object to stop the test host and
+its children. Timeout exits with status 124 even if diagnostics fail or run out
+of time. A detected watchdog error fails the step with status 125 and closes the
+job object. If the watchdog itself becomes unresponsive, GitHub enforces the
+60-minute job limit. A stopped step fails the job and `ci-gate` and is ineligible
+for the runner-failure re-run.
 
 Compare the longest share on each platform and record any test retries.
 
-Each leg uploads its xUnit XML reports as `test-reports-<platform>-<share>` for 14
-days. To rebalance, download the reports of a full gate, a `merge_group` or push run
+Each leg uploads `artifacts/test-reports` as `test-reports-<platform>-<share>` for
+14 days. Shard measurement reads the xUnit XML files in the downloaded reports. To rebalance, download the reports of a full gate, a `merge_group` or push run
 of `ci.yml` and never a pull request's, which holds Linux's only and ran that pull
 request's code, and write their times into the plan; review the change like any
 other. Nothing reads the reports otherwise, and the plan only weighs the classes

@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Jason Furr
 
 import io
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -16,6 +17,31 @@ WATCHDOG = Path(__file__).resolve().parents[1] / "workflows" / "windows_test_wat
 class WatchdogTests(unittest.TestCase):
     def setUp(self):
         self.watchdog = runpy.run_path(str(WATCHDOG))
+
+    def test_the_default_limit_is_40_minutes_and_an_override_can_only_shorten_it(self):
+        limit = self.watchdog["time_limit"]
+        for override, expected in ((None, 2400), ("90", 90), ("2400", 2400), ("3600", 2400)):
+            with self.subTest(override=override):
+                self.assertEqual(expected, limit(override))
+        for override in ("0", "-30", "invalid"):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                limit(override)
+
+    def test_the_deadline_counts_launcher_start_and_reserves_diagnostics_and_cleanup(self):
+        schedule = self.watchdog["deadlines"]
+        # The launcher has already run for 12 seconds when the controller starts.
+        self.assertEqual((3340, 3390, 3400), schedule(2400, 12, 1012))
+        self.assertEqual((1060, 1080, 1090), schedule(90, 12, 1012))
+        self.assertEqual((1060, 1080, 1090), schedule(90, 120, 1120))
+
+    def test_a_timed_out_diagnostics_worker_still_fails_the_share(self):
+        child = Mock()
+        child.wait.side_effect = subprocess.TimeoutExpired("test host", 10)
+        collect = Mock(side_effect=subprocess.TimeoutExpired("diagnostics", 5))
+        with patch("sys.stdout", new_callable=io.StringIO) as log:
+            self.assertEqual(124, self.watchdog["wait_for_tests"](child, 10, collect))
+        self.assertIn("diagnostics", log.getvalue())
+        collect.assert_called_once_with()
 
     def test_activity_keeps_parallel_cases_and_ignores_a_partial_line(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -52,6 +78,40 @@ class WatchdogTests(unittest.TestCase):
         self.assertIn("dump failed", log.getvalue())
         child.wait.assert_called_once_with(timeout=10)
         collect.assert_called_once_with()
+
+    def test_only_validated_dumps_reach_the_reports_tree_and_the_shard_reader_ignores_them(self):
+        measure = runpy.run_path(str(WATCHDOG.parent.parent / "scripts" / "shard-durations.py"))["measure"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reports = root / "artifacts" / "test-reports"
+            reports.mkdir(parents=True)
+            (reports / "example.xml").write_text(
+                '<assemblies><assembly name="Example.Tests.dll">'
+                '<test type="Example.Tests.One" time="1.25" /></assembly></assemblies>',
+                encoding="utf-8",
+            )
+            before = measure([reports])
+            cwd = Path.cwd()
+            os.chdir(root)
+            try:
+                def capture(command, **_):
+                    staged = Path(command[-1]).resolve()
+                    self.assertFalse(staged.is_relative_to(reports))
+                    if command[-2] == "322":
+                        staged.with_suffix(".partial").write_bytes(b"unvalidated")
+                        raise subprocess.TimeoutExpired(command, 1)
+                    staged.write_bytes(b"validated minidump")
+                    return subprocess.CompletedProcess(command, 0)
+
+                with patch("subprocess.run", side_effect=capture), patch("time.monotonic", return_value=0):
+                    self.watchdog["dump_hosts"]({321: [], 322: []}, "inert", "test-job", 10)
+                dump = reports / "windows-hangs" / "test-host-321.dmp"
+                self.assertEqual(b"validated minidump", dump.read_bytes())
+                self.assertEqual({reports / "example.xml", dump}, {p for p in reports.rglob("*") if p.is_file()})
+                self.assertEqual({"Example.Tests": {"Example.Tests.One": 1.25}}, before)
+                self.assertEqual(before, measure([reports]))
+            finally:
+                os.chdir(cwd)
 
     def test_normal_completion_preserves_the_status_without_diagnostics(self):
         child = Mock()

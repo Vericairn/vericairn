@@ -97,9 +97,12 @@ class VerdictTests(unittest.TestCase):
                          step(3, "Test with the hosted Visual C++ toolchain", "failure")]
         jobs = [job(1, "build-test (windows-latest, 1)", windows_steps),
                 job(2, "build-test (windows-latest, 2)", build_test("Restore (locked)"))]
-        retry, lines = rf["verdict"](jobs, {1: [f"Process completed with exit code {exit_code}.", LOST], 2: [KILLED]})
-        self.assertFalse(retry)
-        self.assertIn("build-test (windows-latest, 1): not a runner failure", lines)
+        for code in (exit_code, watchdog["WATCHDOG_FAILURE_EXIT"]):
+            with self.subTest(code=code):
+                retry, lines = rf["verdict"](
+                    jobs, {1: [f"Process completed with exit code {code}.", LOST], 2: [KILLED]})
+                self.assertFalse(retry)
+                self.assertIn("build-test (windows-latest, 1): not a runner failure", lines)
 
     def test_one_test_failure_beside_runner_failures_retries_nothing(self):
         jobs = [job(1, "build-test (windows-latest, 1)", build_test("Restore (locked)")),

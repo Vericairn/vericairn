@@ -1307,9 +1307,10 @@ planned, with every share the shard plan gives each platform. A run that failed 
 did, killed or lost while still setting up, is re-run once by `retry.yml`. The builder's queue script queues
 the pull request of a group that failed only because of its runners again. Within a test step, CI retries up
 to five named failed tests once each when the run accounts for every failure. This includes tests that reach
-their own time limit. A Windows test step that reaches its 40-minute limit fails the job and the gate.
-The log and job summary show the tests still running, and the job keeps filtered thread stack dumps for
-seven days. See [CI workflow details](../.github/workflows/README.md) for the test step and runner retry rules.
+their own time limit. The Windows launcher in `ci.yml` bounds its share to 40 minutes from launcher start,
+including hang diagnostics. A timeout fails the job and the gate. The log and job summary show the tests
+still running and their elapsed times. The existing test-reports artifact keeps validated, filtered thread
+stack dumps for 14 days. See [CI workflow details](../.github/workflows/README.md) for the test step and runner retry rules.
 
 The self-contained publishes restore locked from committed runtime-specific lock files:
 `packages.distributable.lock.json` beside each `packages.lock.json` of the projects the command line and

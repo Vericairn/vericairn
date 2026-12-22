@@ -103,16 +103,15 @@ class GateTests(unittest.TestCase):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         build = workflow.split("  build-test:\n", 1)[1].split("\n  dotnet-11:", 1)[0]
         self.assertIn("\n    timeout-minutes: 60\n", build)
-        for name in ("Test", "Test with the hosted Visual C++ toolchain"):
-            with self.subTest(step=name):
-                step = build.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
-                self.assertIn("        timeout-minutes: 40", step)
-                self.assertNotIn("continue-on-error", step)
-        self.assertIn('VERICAIRN_CI_TEST_TIMEOUT_SECONDS: "2340"', build)
-        upload = build.split("      - name: Keep Windows test hang dumps\n", 1)[1].split("\n      - ", 1)[0]
-        self.assertIn("!cancelled() && runner.os == 'Windows'", upload)
-        self.assertIn("retention-days: 7", upload)
-        self.assertIn("path: artifacts/test-hangs/*.dmp", upload)
+        windows = build.split("      - name: Test with the hosted Visual C++ toolchain\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("./.github/workflows/test-windows.ps1 --share", windows)
+        self.assertNotIn("continue-on-error", windows)
+        upload = build.split("      - name: Keep the test reports\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("if: ${{ !cancelled() }}", upload)
+        self.assertIn("retention-days: 14", upload)
+        self.assertIn("path: artifacts/test-reports\n", upload)
+        watchdog = runpy.run_path(str(WORKFLOW.with_name("windows_test_watchdog.py")))
+        self.assertEqual(Path("artifacts/test-reports/windows-hangs"), watchdog["DUMP_DIRECTORY"])
         results, plan = full_gate()
         results["build-test"] = "failure"
         output = self.assertFails("merge_group", needs(results, plan))
