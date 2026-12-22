@@ -166,11 +166,7 @@ public sealed class ChangesApiTests
             RepositoryClones.Register(estate.Estate.Id, repository.Id, clone);
             AddHistoricalScannedPush(estate, product, repository, selection);
         }
-        var provider = new MemoryPullRequestProvider
-        {
-            Checks = [new("tests", head, "completed", "success")],
-            CheckedPushRules = new(true, [CheckedPushStatus.Context], false),
-        };
+        var provider = new StatusProvider(head);
         var push = new LocalStandIn();
         await using DaemonHost? host = overListener
             ? await DaemonTestHome.StartAsync(estate.Root, loopback: false, cancellationToken: TestContext.Current.CancellationToken) : null;
@@ -225,9 +221,9 @@ public sealed class ChangesApiTests
         ChangeResponse opened = api.ChangesOpen(new(product.Id, "work/change", head, "Change", "Review it.", estate.OperatorId) { Repository = selection });
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the opening outcome.");
         Assert.True(opened.Ok, opened.Message);
-        provider.Set("Example/widget", provider.Observe("Example/widget", opened.PullRequest!)! with { TargetHead = head });
-        provider.HostVisibility = RepositoryVisibility.Private;
-        provider.SetTargetHistory("Example/widget", "main", head, new(Merged, [new(Merged, false)]), through: Merged);
+        provider.Memory.Set("Example/widget", provider.Observe("Example/widget", opened.PullRequest!)! with { TargetHead = head });
+        provider.Memory.HostVisibility = RepositoryVisibility.Private;
+        provider.Memory.SetTargetHistory("Example/widget", "main", head, new(Merged, [new(Merged, false)]), through: Merged);
         ChangeResponse merged = api.ChangesMerge(new(product.Id, opened.PullRequest!, head, estate.OperatorId) { Repository = selection });
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the merge outcome.");
         Assert.Equal("observed-success", merged.Status);
@@ -236,17 +232,17 @@ public sealed class ChangesApiTests
         Assert.Equal(Merged, merged.MergeCommit);
         Assert.NotNull(merged.Audit);
         Assert.Null(merged.AuditAsk);
-        provider.SetTarget("Example/widget", new("main", Merged, [new("tests", Merged, "completed", "success")]));
+        provider.Memory.SetTarget("Example/widget", new("main", Merged, [new("tests", Merged, "completed", "success")]));
         ChangeResponse observed = api.ChangesObserve(new(merged.Operation!.Id, estate.OperatorId));
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the target observation.");
         Assert.True(observed.Ok, observed.Message);
         Assert.Equal(merged.Identity, observed.Identity);
         Assert.Equal(merged.Operation, observed.Operation);
         Assert.Equal("passed", observed.CheckStatus);
-        Assert.Equal(2, provider.Effects);
+        Assert.Equal(2, provider.Memory.Effects);
         Assert.Equal(worktree is null ? 0 : 1, push.Pushes);
 
-        provider.SetTargetHistory("Example/widget", "main", Basis, new(Merged, [new(head, false), new(Merged, false)]));
+        provider.Memory.SetTargetHistory("Example/widget", "main", Basis, new(Merged, [new(head, false), new(Merged, false)]));
         var auditRequest = new ChangesAuditRequest(product.Id, estate.OperatorId) { Repository = selection, From = Basis };
         ChangeResponse audited = await api.ChangesAuditAsync(auditRequest, TestContext.Current.CancellationToken);
         Assert.True(audited.Ok, audited.Message);
@@ -293,6 +289,30 @@ public sealed class ChangesApiTests
         body["status"] = "observed-success";
         body["observed"] = new JsonObject { ["summary"] = "The scanned head was observed at the remote branch.", ["at"] = RecordParser.FormatTimestamp(estate.Clock.AddSeconds(1)) };
         estate.Add("operation", estate.OperatorId, body.ToJsonString(), product.Reference, supersedes: dispatched.Id);
+    }
+
+    private sealed class StatusProvider(string head) : ICheckedPushProvider
+    {
+        internal MemoryPullRequestProvider Memory { get; } = new() { Checks = [new("tests", head, "completed", "success")] };
+        internal int StatusRequests { get; private set; }
+        public string Provider => Memory.Provider;
+        public ProviderDescriptor Descriptor => Memory.Descriptor;
+        public string PushRemote(string destination) => Memory.PushRemote(destination);
+        public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default) =>
+            Memory.ObserveRepositoryVisibility(destination, cancellationToken);
+        public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through = null,
+            CancellationToken cancellationToken = default) => Memory.ObserveTargetHistory(destination, branch, baseline, through, cancellationToken);
+        public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body) =>
+            Memory.Open(destination, branch, target, head, title, body);
+        public PullRequestObservation? Observe(string destination, string numberOrBranch) => Memory.Observe(destination, numberOrBranch);
+        public ChangeReceipt Merge(string destination, string number, string head) => Memory.Merge(destination, number, head);
+        public TargetObservation ObserveTarget(string destination, string branch, string commit) => Memory.ObserveTarget(destination, branch, commit);
+        public void SetCheckedPushStatus(string destination, string head)
+        {
+            Memory.SetCommitStatus(destination, head, CheckedPushStatus.Context);
+            StatusRequests++;
+        }
+        public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => new(true, [CheckedPushStatus.Context], false);
     }
 
     private sealed class LocalStandIn : IPushGuardAdapter, ISecretScanner
@@ -345,14 +365,17 @@ public sealed class ChangesApiTests
         }
         public string? Observe(string directory, string remote, string branch) => remoteHead;
 
+        public IReadOnlyList<PushedCommit> CommitMessages(string directory, PushPlan plan) => [new(plan.Head, "Fixture payload.")];
+
         public void RequireWorktreeGuard(string directory, string registeredDirectory, string? registeredIdentity, string estateRoot, string repository)
         {
             guard.RequireWorktreeGuard(directory, registeredDirectory, registeredIdentity, estateRoot, repository);
             GuardChecks++;
         }
 
-        public string ObserveDefaultBranch(string directory, string remote) => throw new NotSupportedException();
-        public PushPlan? PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded) =>
+        public string ObserveDefaultTarget(string directory, string remote) => throw new NotSupportedException();
+        public GuardPreparation PrepareGuard(string directory, string remote, GuardUpdate update,
+            string target, Func<IReadOnlyList<string>> recorded, GuardRules rules) =>
             throw new NotSupportedException();
     }
 }

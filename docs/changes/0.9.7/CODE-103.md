@@ -6,10 +6,16 @@
 
 > The operator-record workflow records a complete checked push's exact head
 > before setting `vericairn/checked-push` on the host. Use `changes observe`
-> on its operation ID to set it again after an unconfirmed status. List-form
-> declarations require the status by default. A declaration that disables it
-> carries the reason and recorded operator decision. The
-> [changes guide](changes.md) specifies the required merge queue job.
+> on its operation ID to request it again after a held or unconfirmed status.
+> The push keeps its confirmed outcome. When the clone has no handoff
+> receipt, the retry requires the signed chain that proves the completed push
+> and a fresh observation of its exact remote branch head. A held status
+> intent records the exposure facts and review guidance. List-form
+> declarations require the status by default. CODE-99 permits a relaxation
+> in an operator-signed product revision with the reader marker, its reason
+> and the recorded decision. Operator recovery requests a fresh exact host
+> observation for a saved queue receipt that predates source qualification.
+> The [changes guide](changes.md) specifies the required merge queue job.
 >
 > Use `changes audit --product <id> --repository <key> --by <principal>` to
 > compare target first-parent history with recorded checked merges. The operator
@@ -18,6 +24,15 @@
 > One operator ask per audit identifies unmatched commits, landed queue
 > workflow changes, and observed drift. See the [changes guide](changes.md)
 > for the merge queue job contract.
+
+### In "Presence prompts, announced and counted (0.9.3)", in the signature table
+
+> In the `operator record` and `changes push`, `open`, `merge`, `observe`
+> rows, add up to 3 signatures when a complete push's host status is recorded.
+> A new `operator record` action can ask for up to 25 signatures before
+> additional observations. Observing a confirmed push can ask for up to 6
+> signatures when it records the remote head and the status. The status
+> observation can share the applicable presence session.
 
 ## docs/limitations-and-platforms.md
 

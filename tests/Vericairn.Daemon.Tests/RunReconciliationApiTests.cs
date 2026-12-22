@@ -6,6 +6,11 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
@@ -13,6 +18,8 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Tests;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
 using Vericairn.Runtime.Workers;
 using Vericairn.Sdk;
@@ -33,6 +40,107 @@ public sealed class RunReconciliationApiTests
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux uses a comparable kernel start to prove group-number reuse.");
         return ReconcileWithIndependentRecord(groupLeader: true);
+    }
+
+    [Fact]
+    public async Task RestartedDaemonPreviewsReconciliationAfterTheSingleViewLinuxGroupWasReaped()
+    {
+        DaemonTestHome.Ensure();
+        using var estate = new TestEstate(3);
+        const int supervisor = 41001, harness = 41002, member = 41003;
+        var state = new RunObservedState
+        {
+            Supervisor = supervisor,
+            ProcessId = harness,
+            LaunchedAt = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
+        };
+        string procfs = Path.Combine(estate.Root, "procfs");
+        string ns = Directory.CreateDirectory(Path.Combine(procfs, "self", "ns")).FullName;
+        File.WriteAllText(Path.Combine(ns, "mnt"), "");
+        File.WriteAllText(Path.Combine(procfs, "self", "status"), FormattableString.Invariant($"Pid:\t{Environment.ProcessId}\n"));
+        string boot = Directory.CreateDirectory(Path.Combine(procfs, "sys", "kernel", "random")).FullName;
+        File.WriteAllText(Path.Combine(boot, "boot_id"), Guid.NewGuid().ToString("D"));
+        string threadSelf = Directory.CreateDirectory(Path.Combine(procfs, "thread-self")).FullName;
+        File.WriteAllText(Path.Combine(threadSelf, "mountinfo"), "42 1 0:8 / /proc rw - proc proc rw\n");
+        WriteStat(supervisor, supervisor);
+        WriteStat(harness, harness);
+        WriteStat(member, harness);
+
+        var previous = RunProcesses.LinuxEvidence.Value;
+        RunProcesses.LinuxEvidence.Value = new LinuxProcessEvidence(procfs,
+            pid => !Directory.Exists(PidDirectory(pid)),
+            group => group == harness && !Directory.Exists(PidDirectory(harness)) && !Directory.Exists(PidDirectory(member)));
+        try
+        {
+            StoreSigner signer = estate.AdmitFileSigner();
+            estate.NameFirstAuthority(Assert.Single(estate.Load().Records, record => record.Type == "admission").Id);
+            RunProcesses.ReadStarts(state);
+            string run = AddSettledReadingRun(estate, signer, state);
+            using (EstateService original = EstateService.Open(estate.Root))
+                Assert.Equal(1, original.RunReconcile(new()).OpenRuns);
+
+            // The harness and its member have both been reaped by the time the supervisor disappears.
+            Directory.Delete(PidDirectory(member), recursive: true);
+            Directory.Delete(PidDirectory(harness), recursive: true);
+            Directory.Delete(PidDirectory(supervisor), recursive: true);
+            Assert.Null(new RunDirectory(estate.Estate.Id, run).Read()!.ExitedAt);
+
+            using var restarted = EstateService.Open(estate.Root);
+            RunReconcileResponse preview = await PreviewReconciliation(restarted);
+            Assert.True(preview.Ok, preview.Problem?.Message);
+            Assert.Equal(1, preview.OpenRuns);
+            RunReconcileItem item = Assert.Single(preview.Runs);
+            Assert.Equal(run, item.Run);
+            Assert.Equal("gone", item.Liveness);
+            Assert.Null(preview.Written);
+        }
+        finally { RunProcesses.LinuxEvidence.Value = previous; }
+
+        string PidDirectory(int pid) => Path.Combine(procfs, pid.ToString(CultureInfo.InvariantCulture));
+
+        void WriteStat(int pid, int group)
+        {
+            string path = Directory.CreateDirectory(PidDirectory(pid)).FullName;
+            File.WriteAllText(Path.Combine(path, "stat"),
+                FormattableString.Invariant($"{pid} (fixture) S 1 {group} 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100\n"));
+        }
+    }
+
+    private static async Task<RunReconcileResponse> PreviewReconciliation(EstateService service)
+    {
+        // Run the daemon's real POST delegate without requiring a local listener.
+        await using ServiceProvider services = new ServiceCollection().AddLogging().AddRouting().BuildServiceProvider();
+        var routes = new MemoryRoutes(services);
+        ApiRoutes.Map(routes, service, () => Assert.Fail("Reconciliation preview cannot shut down the daemon."));
+        const string path = "/v1/runs/reconcile";
+        RouteEndpoint endpoint = Assert.Single(routes.DataSources.SelectMany(source => source.Endpoints).OfType<RouteEndpoint>(),
+            route => route.RoutePattern.RawText == path);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        var context = new DefaultHttpContext { RequestServices = services, RequestAborted = token };
+        using var input = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new RunReconcileRequest(), ProtocolJson.Options));
+        using var output = new MemoryStream();
+        context.Request.Method = HttpMethods.Post;
+        context.Request.Path = path;
+        context.Request.ContentType = "application/json";
+        context.Request.ContentLength = input.Length;
+        context.Request.Body = input;
+        context.Features.Set<IHttpRequestBodyDetectionFeature>(new PreviewBody());
+        context.Response.Body = output;
+        await endpoint.RequestDelegate!(context);
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        return Assert.IsType<RunReconcileResponse>(JsonSerializer.Deserialize<RunReconcileResponse>(output.ToArray(), ProtocolJson.Options));
+    }
+
+    private sealed class MemoryRoutes(IServiceProvider services) : IEndpointRouteBuilder
+    {
+        public IServiceProvider ServiceProvider => services;
+        public ICollection<EndpointDataSource> DataSources { get; } = [];
+        public IApplicationBuilder CreateApplicationBuilder() => new ApplicationBuilder(services);
+    }
+
+    private sealed class PreviewBody : IHttpRequestBodyDetectionFeature
+    {
+        public bool CanHaveBody => true;
     }
 
     private static async Task ReconcileWithIndependentRecord(bool groupLeader)
@@ -242,12 +350,13 @@ public sealed class RunReconciliationApiTests
         Assert.Equal(item, Assert.Single((await client.RunReconcileAsync(new(), token)).Runs));
     }
 
-    private static string AddSettledReadingRun(LocalNetworkHarness harness, RunObservedState? state = null)
+    private static string AddSettledReadingRun(LocalNetworkHarness harness, RunObservedState? state = null) =>
+        AddSettledReadingRun(harness.Estate, new StoreSigner(new FileKeyStore(harness.Host.Service.Session.Home), harness.OperatorDevice), state);
+
+    private static string AddSettledReadingRun(TestEstate estate, StoreSigner signer, RunObservedState? state)
     {
-        var estate = harness.Estate;
         string by = estate.OperatorId;
-        string local = harness.OperatorDevice;
-        var signer = new StoreSigner(new FileKeyStore(harness.Host.Service.Session.Home), local);
+        string local = signer.DeviceId;
         estate.SetClock(DateTimeOffset.UtcNow);
         string run = Ulid.NewUlid().Value;
         string hash = ContentHash.Sha256([1]);

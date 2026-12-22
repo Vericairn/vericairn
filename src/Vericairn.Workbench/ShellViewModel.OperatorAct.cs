@@ -42,7 +42,8 @@ public sealed partial class ShellViewModel
                 row.SetPreviewRestriction(restriction);
                 return null;
             }
-            using VericairnClient? signed = api is VericairnClient runtime && signer is not null ? new(runtime.Endpoint, signer) : null;
+            // A client of a launch's private address hands its launch to the signed client, which checks each stream's peer.
+            using VericairnClient? signed = api is VericairnClient runtime && signer is not null ? DaemonConnection.Signing(runtime, signer) : null;
             OperatorActListResponse answer = await (signed ?? api).OperatorHeldReviewAsync(by, row.Item.Subject.Id, token).ConfigureAwait(true);
             if (connection?.Api != api || ActingPrincipalId != by || SelectedDocument != act || !row.CanOpen) return null;
             string text = answer is { Ok: true, ExactReview: { } review } && review.Request == row.Item.Subject

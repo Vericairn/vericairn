@@ -4,6 +4,7 @@
 using System.CommandLine;
 using Vericairn.Adapters.Git;
 using Vericairn.Cli;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -18,6 +19,16 @@ namespace Vericairn.Cli.Tests;
 public sealed class ChangesCommandTests
 {
     private static readonly string[] Actions = ["audit", "guard", "merge", "observe", "open", "push", "scan"];
+
+    [Fact]
+    public void ObserveHelpDisclosesTheRemoteStatusWrite()
+    {
+        RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
+        Command changes = root.Subcommands.Single(command => command.Name == "changes");
+        Command observe = changes.Subcommands.Single(command => command.Name == "observe");
+
+        Assert.Contains("set the checked-push commit status on the host", observe.Description, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void TheWorkspaceGuardRefusesWithoutOpeningAnEstate()
@@ -153,17 +164,13 @@ public sealed class ChangesCommandTests
             """).Id;
         string baseline = new('a', 40);
         string target = new('b', 40);
-        var provider = new MemoryPullRequestProvider
-        {
-            HostVisibility = RepositoryVisibility.Private,
-            CheckedPushRules = new(true, [CheckedPushStatus.Context], false),
-        };
+        var provider = new MemoryPullRequestProvider { HostVisibility = RepositoryVisibility.Private };
         provider.SetTargetHistory("Example/widget", "main", baseline, new(target, [new(target, false)]));
         using EstateService service = EstateService.Open(estate.Root);
         service.HostsEmbedded = true;
         // A registry of its own: a stand-in left in the process's registry would serve every runtime a later test opens.
         service.Providers = new();
-        service.Providers.Register(provider);
+        service.Providers.Register(new AuditProvider(provider));
 
         CliHarness.Outcome result = CliHarness.RunWithApi(service, null, "--estate", estate.Root, "--json", "changes", "audit",
             "--product", product, "--repository", "code", "--by", estate.OperatorId, "--from", baseline);
@@ -307,5 +314,23 @@ public sealed class ChangesCommandTests
         Assert.DoesNotContain("--cancel", observed.Out, StringComparison.Ordinal);
         Assert.DoesNotContain("operator done", observed.Out, StringComparison.Ordinal);
         Assert.Equal(0, fixture.Pushes);
+    }
+
+    private sealed class AuditProvider(MemoryPullRequestProvider memory) : ICheckedPushProvider
+    {
+        public string Provider => memory.Provider;
+        public ProviderDescriptor Descriptor => memory.Descriptor;
+        public string PushRemote(string destination) => memory.PushRemote(destination);
+        public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default) =>
+            memory.ObserveRepositoryVisibility(destination, cancellationToken);
+        public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through = null,
+            CancellationToken cancellationToken = default) => memory.ObserveTargetHistory(destination, branch, baseline, through, cancellationToken);
+        public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => new(true, [CheckedPushStatus.Context], false);
+        public void SetCheckedPushStatus(string destination, string head) => memory.SetCommitStatus(destination, head, CheckedPushStatus.Context);
+        public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body) =>
+            memory.Open(destination, branch, target, head, title, body);
+        public PullRequestObservation? Observe(string destination, string numberOrBranch) => memory.Observe(destination, numberOrBranch);
+        public ChangeReceipt Merge(string destination, string number, string head) => memory.Merge(destination, number, head);
+        public TargetObservation ObserveTarget(string destination, string branch, string commit) => memory.ObserveTarget(destination, branch, commit);
     }
 }

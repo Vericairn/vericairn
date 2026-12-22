@@ -781,7 +781,14 @@ let kindActions: Set<String> = ["change-push", "change-open", "change-merge", "c
 let exactActions: Set<String> = kindActions.union(["agent-run", "delete-release-draft"])
 let operationStatuses: Set<String> = ["not-started", "dispatched", "observed-success", "known-failure", "canceled", "uncertain"]
 let releaseStatuses: Set<String> = ["candidate", "published"]
-let observations: Set<String> = ["push-head", "push-status", "pull-request", "target-run", "target-history"]
+// This table mirrors the release's compiled pack bindings. PresenceSessionRulesTests checks both copies.
+// BEGIN PACK OBSERVATION BINDINGS
+let packObservationBindings: [String: String] = [
+    "push-status": "change-push",
+    "target-history": "change-merge",
+]
+// END PACK OBSERVATION BINDINGS
+let observations = Set(["push-head", "pull-request", "target-run"]).union(packObservationBindings.keys)
 let targetAuditPins = ["provider", "repository", "product", "productHash", "declaration", "declarationHash", "head"]
 let changeActions: Set<String> = ["change-push", "change-open", "change-merge", "change-observe"]
 
@@ -1715,8 +1722,9 @@ final class PresenceSession {
             let named: Bool
             if let index = entry.observes { named = (signedUnder[index] ?? []).contains(observed) } else { named = entry.observesReference == observed }
             guard named, let operation = recordNamed(observed, terms) else { return "An observation names an operation neither signed under the entry it observes nor referenced." }
-            if (entry.observation == Array("push-status".utf8) && operation.field("action")?.text != "change-push")
-                || (entry.observation == Array("target-history".utf8) && operation.field("action")?.text != "change-merge") {
+            if let observation = entry.observation,
+               let requiredAction = packObservationBindings[String(decoding: observation, as: UTF8.self)],
+               operation.field("action")?.text != requiredAction {
                 return "The operation is outside this observation kind."
             }
             guard let subject = record.subject, subject.type == Array("operation".utf8), subject.id == observed, subject.hash == nil || subject.hash == operation.hashBytes else {

@@ -143,13 +143,13 @@ public sealed partial class ShellViewModel
     public Task RefreshAsync() => RefreshAsync(CancellationToken.None);
 
     /// <summary>Refresh with caller cancellation.</summary>
-    public Task RefreshAsync(CancellationToken cancellationToken) => RunCommandAsync("Refresh", token => RefreshCoreAsync(token), cancellationToken);
+    public Task RefreshAsync(CancellationToken cancellationToken) => RunCommandAsync("Refresh", token => RefreshCoreAsync(cancellationToken: token), cancellationToken);
 
     /// <summary>Start Runtime through a cancellable application command.</summary>
     public Task StartRuntimeAsync() => StartRuntimeAsync(CancellationToken.None);
 
     /// <summary>Start Runtime with caller cancellation.</summary>
-    public Task StartRuntimeAsync(CancellationToken cancellationToken) => RunCommandAsync("Start Runtime", token => StartRuntimeCommandCoreAsync(token), cancellationToken);
+    public Task StartRuntimeAsync(CancellationToken cancellationToken) => RunCommandAsync("Start Runtime", StartRuntimeCoreAsync, cancellationToken);
 
     /// <summary>Stop Runtime through a cancellable application command.</summary>
     public Task StopRuntimeAsync() => StopRuntimeAsync(CancellationToken.None);
@@ -294,7 +294,7 @@ public sealed partial class ShellViewModel
                 _ => string.Empty,
             };
             Status = outcome;
-            if (refresh) await RefreshCoreAsync(token).ConfigureAwait(true);
+            if (refresh) await RefreshCoreAsync(cancellationToken: token).ConfigureAwait(true);
             Status = outcome;
         }, cancellationToken);
     }

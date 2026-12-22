@@ -25,6 +25,7 @@ public sealed class ProviderRegistry
 
     private readonly object gate = new();
     private readonly Dictionary<string, IReleaseProvider> releases = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Release.IReleaseAdmissionCheck> releaseAdmission = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IPullRequestProvider> pullRequests = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IPackageRegistryProvider> packages = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ISecurityAdvisoryReader> advisories = new(StringComparer.Ordinal);
@@ -80,6 +81,8 @@ public sealed class ProviderRegistry
             RepositoryHistory = policy;
         }
     }
+
+    internal Func<CheckedChangeSettings, GuardRules>? CheckedChangeGuardRules { get; set; }
 
     /// <summary>Registers the installed Domain Pack's review provider if the action does not already have one.</summary>
     public bool RegisterIfAbsent(IEffectReviewProvider provider)
@@ -521,6 +524,18 @@ public sealed class ProviderRegistry
         {
             return releases.TryAdd(provider.Provider, provider);
         }
+    }
+
+    internal void RegisterReleaseAdmissionIfAbsent(string provider, Release.IReleaseAdmissionCheck check)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(provider);
+        ArgumentNullException.ThrowIfNull(check);
+        lock (gate) releaseAdmission.TryAdd(provider, check);
+    }
+
+    internal Release.IReleaseAdmissionCheck? ReleaseAdmission(string provider)
+    {
+        lock (gate) return releaseAdmission.GetValueOrDefault(provider);
     }
 
     /// <summary>Makes a source adapter available for its kind, replacing the one registered before; returns that one, or null.</summary>

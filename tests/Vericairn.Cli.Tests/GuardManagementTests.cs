@@ -654,18 +654,19 @@ public sealed partial class GuardManagementTests
             """).Id;
         RepositoryClones.Register(estate.Estate.Id, repository, probe.Repository);
         const string reason = "The operator approved a temporary exception.";
+        var signer = estate.AdmitFileSigner();
         string decision = estate.Add("decision", estate.OperatorId, $$"""
             {"title":"Guard decision","statement":"Approve the exception.","summary":"Temporary exception.","synthesis":"For this fixture.","effects":["Approve the guard relaxation."],"affects":[],"decidedBy":"{{estate.OperatorId}}","decidedAt":"2026-10-13T12:00:00Z","stake":"low","notAuthorized":[]}
-            """).Id;
+            """, signer: signer).Id;
         estate.Add("product", estate.OperatorId, $$"""
             {"name":"Widget","slug":"widget","summary":"A widget.",
              "editions":[{"name":"Community","slug":"community","summary":"Free."}],
              "surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
              "changes":{"repositories":[{"key":"code","role":"code","provider":"github-pull-requests",
                 "repository":"{{repository}}","target":"main","requiredChecks":[],
-                "settings":{"guard":{"state":"off"} },
+                "settings":{"requiresReader":true,"guard":{"state":"off"} },
                 "relaxations":[{"setting":"guard.state","reason":"{{reason}}","decision":"{{decision}}"}]}]} }
-            """);
+            """, signer: signer);
 
         JsonElement finding = Finding(Doctor(estate.Root), probe.Repository);
         Assert.Equal("off", finding.GetProperty("state").GetString());

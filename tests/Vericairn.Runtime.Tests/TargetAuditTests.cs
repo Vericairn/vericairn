@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
@@ -477,6 +478,7 @@ public sealed class TargetAuditTests
         Assert.True(fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product }).Ok);
         fixture.SeedPull(pushed: false);
         fixture.Provider.Memory.QueueRequired = true;
+        fixture.Provider.Memory.Set("Example/widget", new("1", "work/change", "main", Head, "open", null, Checks(Head)) { TargetHead = Head });
         fixture.Provider.QueueWorkflowChanged = true;
         fixture.Provider.Memory.SetQueuedTarget("Example/widget", new("main", Merged, Checks(LaterMerge)) { Group = LaterMerge });
         fixture.Provider.TargetHistory = (baseline, through) =>
@@ -572,9 +574,10 @@ public sealed class TargetAuditTests
     {
         string decision = Value(fixture.Grant().Body, "basis");
         JsonObject entry = fixture.Entry("code");
-        entry["settings"] = new JsonObject { ["hostStatus"] = "none" };
+        entry["settings"] = new JsonObject { ["hostStatus"] = "none", ["requiresReader"] = true };
         entry["relaxations"] = new JsonArray(new JsonObject { ["setting"] = "hostStatus", ["reason"] = "Use the recorded merge audit.", ["decision"] = decision });
-        return fixture.Declare(fixture.Product, entry);
+        using var signing = new CommitMessageTests.Signing(fixture.Estate);
+        return fixture.Declare(fixture.Product, signing.Signer, entry);
     }
 
     private static JsonElement AuditTarget(Fixture fixture, RecordWritten audit) => fixture.Service.Session.Load().ById[audit.Id].Body.GetProperty("target");

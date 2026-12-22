@@ -15,6 +15,7 @@ public static class SoftwareGuardDestinations
         ArgumentNullException.ThrowIfNull(registry);
         registry.RegisterIfAbsent(new GitHubGuardDestination());
         registry.RegisterIfAbsent(new DirectGitGuardDestination());
+        registry.CheckedChangeGuardRules ??= SoftwareCheckedChangeSettings.GuardRules;
     }
 
     internal static string? Text(JsonElement location, string property) => location.ValueKind == JsonValueKind.Object

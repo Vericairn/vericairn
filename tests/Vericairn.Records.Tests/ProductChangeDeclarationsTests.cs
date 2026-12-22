@@ -168,6 +168,7 @@ public sealed class ProductChangeDeclarationsTests
         entry["settings"] = new JsonObject
         {
             ["messages"] = new JsonObject { ["blockedTerms"] = "warn", ["trailer"] = "Signed-off-by: An Operator" },
+            ["requiresReader"] = true,
             ["guard"] = new JsonObject { ["state"] = "on", ["exemptBranches"] = new JsonArray(scenario == "target" ? "**" : "scratch/**") },
             ["workflows"] = new JsonObject { ["allowList"] = ".github/workflows/actions.allow" },
             ["hostStatus"] = "required",
@@ -179,7 +180,8 @@ public sealed class ProductChangeDeclarationsTests
         if (scenario == "blank-reason") reason["reason"] = "  ";
         if (scenario == "default-setting") reason["setting"] = "guard.state";
         entry["relaxations"] = new JsonArray(reason, new JsonObject { ["setting"] = "guard.exemptBranches", ["reason"] = "Allow disposable scratch branches.", ["decision"] = decision.Id });
-        fixture.List(entry);
+        fixture.Estate.Add("product", fixture.Estate.OperatorId, fixture.ListBody(entry).ToJsonString(),
+            supersedes: fixture.Product.Id, signer: fixture.Estate.AdmitFileSigner());
         EstateModel model = fixture.Estate.Load();
         if (scenario == "valid") Assert.DoesNotContain(model.Findings, finding => finding.Severity == Severity.Error);
         else Assert.Contains(model.Findings, finding => finding.Code == "product.changes-relaxation");

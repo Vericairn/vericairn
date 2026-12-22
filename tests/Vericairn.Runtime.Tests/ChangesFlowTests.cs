@@ -11,6 +11,7 @@ using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
@@ -1425,12 +1426,14 @@ public sealed class ChangesFlowTests
             return entry;
         }
 
-        internal string Declare(string predecessor, params JsonObject[] entries)
+        internal string Declare(string predecessor, params JsonObject[] entries) => Declare(predecessor, null, entries);
+
+        internal string Declare(string predecessor, IRecordSigner? signer, params JsonObject[] entries)
         {
             JsonObject product = JsonNode.Parse(Estate.Load().ById[predecessor].Body.GetRawText())!.AsObject();
             product["changes"] = new JsonObject { ["repositories"] = new JsonArray(entries.Select(entry => entry.DeepClone()).ToArray()) };
             Estate.SetClock(DateTimeOffset.UtcNow);
-            return Estate.Add("product", Estate.OperatorId, product.ToJsonString(), supersedes: predecessor).Id;
+            return Estate.Add("product", Estate.OperatorId, product.ToJsonString(), supersedes: predecessor, signer: signer).Id;
         }
 
         internal string HumanEngineer() => Estate.Add("principal", Estate.OperatorId,
@@ -1501,6 +1504,7 @@ public sealed class ChangesFlowTests
 
         internal Action? BeforePrepare { get; set; }
         internal Action? BeforePush { get; set; }
+        internal Action? AfterObserve { get; set; }
         internal bool Uncertain { get; set; }
         internal int Preparations { get; private set; }
         internal int Pushes { get; private set; }
@@ -1517,19 +1521,32 @@ public sealed class ChangesFlowTests
         public void RequireWorktreeGuard(string directory, string registeredDirectory, string? registeredIdentity, string estateRoot, string repository) =>
             Assert.Equal(Worktree, directory);
 
-        public string ObserveDefaultBranch(string directory, string remote)
+        public string ObserveDefaultTarget(string directory, string remote)
         {
             GuardDefaultReads++;
             return GuardDefaultBranch;
         }
 
-        public PushPlan? PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded)
+        internal bool GuardNonFastForward { get; set; }
+
+        public GuardPreparation PrepareGuard(string directory, string remote, GuardUpdate update,
+            string target, Func<IReadOnlyList<string>> recorded, GuardRules rules)
         {
-            if (update.Destination == target) throw new GuardRefusedException("guard.target", "The push would update the target.");
-            return update.Head is null ? null : Prepare(directory, remote, update.Destination, target, update.Head, recorded) with
-            {
-                RemoteHead = update.RemoteHead,
-            };
+            GitGuardUpdate? tag = update is GitGuardUpdate { IsTag: true } reference ? reference : null;
+            if (tag is null && update.Destination == target)
+                throw new GuardRefusedException("guard.target", "The push would update the target.");
+            var applied = new List<string>();
+            bool off = rules.OptionalChecksExemption is not null;
+            if (tag is not null)
+                applied.Add(rules.AllowUpdateKind?.Invoke(GitPrePushUpdates.TagPrefix)
+                    ?? throw new GuardRefusedException("guard.tag", "Tag updates are refused by the push guard."));
+            if (update.Head is null) return new(null, applied);
+            if (tag is null && GuardNonFastForward && !off)
+                applied.Add(rules.ExemptDestination?.Invoke(update.Destination, target)
+                    ?? throw new GuardRefusedException("guard.non-fast-forward", "The update is not a fast-forward."));
+            PushPlan plan = Prepare(directory, remote, update.Destination, target, update.Head, tag is null ? recorded() : [])
+                with { RemoteHead = update.RemoteHead };
+            return new(plan, applied, tag?.Reference);
         }
 
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree)
@@ -1567,7 +1584,12 @@ public sealed class ChangesFlowTests
             if (Uncertain) throw new ProviderUncertainException("Unconfirmed request.");
             RemoteHead = plan.Head;
         }
-        public string? Observe(string directory, string remote, string branch) => RemoteHead;
+        public string? Observe(string directory, string remote, string branch)
+        {
+            string? head = RemoteHead;
+            AfterObserve?.Invoke();
+            return head;
+        }
         // The fixture's registered clone holds each requested branch and head unless a test moves it. It has no linked worktrees.
         internal bool CheckoutMoved { get; set; }
         public string? ResolveReviewCheckout(string directory, string branch, string head, string? selected) =>
@@ -1587,7 +1609,14 @@ public sealed class ChangesFlowTests
         public string? PublishedText(string directory, PushPlan plan) => Text;
         internal IReadOnlyList<PushedCommit>? Commits { get; set; } = [];
         internal int MessageReads { get; private set; }
-        public IReadOnlyList<PushedCommit>? CommitMessages(string directory, PushPlan plan) { MessageReads++; return Commits; }
+        internal Action? BeforeMessages { get; set; }
+
+        public IReadOnlyList<PushedCommit>? CommitMessages(string directory, PushPlan plan)
+        {
+            MessageReads++;
+            BeforeMessages?.Invoke();
+            return Commits;
+        }
         internal IReadOnlyDictionary<string, IReadOnlyList<string>>? Paths { get; set; }
         internal int PathReads { get; private set; }
         public IReadOnlyDictionary<string, IReadOnlyList<string>>? ChangedPaths(string directory, PushPlan plan) { PathReads++; return Paths; }
@@ -1603,7 +1632,7 @@ public sealed class ChangesFlowTests
         }
     }
 
-    internal sealed class ControlledProvider : IPullRequestProvider
+    internal sealed class ControlledProvider : ICheckedPushProvider
     {
         internal Func<string, string?, TargetHistoryObservation>? TargetHistory { get; set; }
         internal bool SupportsTargetAudit { get; set; }
@@ -1611,7 +1640,8 @@ public sealed class ChangesFlowTests
         public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through = null,
             CancellationToken cancellationToken = default) =>
             TargetHistory?.Invoke(baseline, through) ?? new(through ?? baseline, [], false);
-        public bool? ObserveQueueWorkflowChange(string destination, string number, string head) => QueueWorkflowChanged;
+        public bool? ObserveQueueWorkflowChange(string destination, string number, string head, string target, string? targetHead) =>
+            targetHead is null ? null : QueueWorkflowChanged;
 
         internal MemoryPullRequestProvider Memory { get; } = new();
         internal Action<string>? BeforeEffect { get; set; }
@@ -1721,8 +1751,11 @@ public sealed class ChangesFlowTests
         public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit)
         { Read(); ObservedTarget = commit; ObservedQueuedTarget = commit; return Memory.ObserveQueuedTarget(destination, branch, commit); }
 
-        public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit, bool requireCheckedPushJob) =>
-            ObserveQueuedTarget(destination, branch, commit);
+        public CheckedPushQueueObservation ObserveCheckedPushQueueTarget(string destination, string branch, string commit)
+        {
+            TargetObservation target = ObserveQueuedTarget(destination, branch, commit);
+            return new(target, [.. target.Checks.Where(check => check.Name == CheckedPushStatus.QueueCheck)]);
+        }
         private void Effect(string action) { BeforeEffect?.Invoke(action); Calls++; if (Uncertain) throw new ProviderUncertainException("Unconfirmed request."); }
         private void Read() { BeforeRead?.Invoke(); if (ReadUnavailable) throw new ProviderRefusedException("Observation unavailable."); }
     }

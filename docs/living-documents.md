@@ -464,8 +464,8 @@ against the resolved build and the independently reviewed journeys.
   signature when it uses an individual-record cut. Keep RUN-10's launcher redesign and ID-18's read-only
   triage tokens marked as planned.
 
-After publication, use `vericairn docs pass 0.9.6` to see the declared documents still due for that
-release. For each one, review the exact revised bytes and run its declared checks. Record the outcome
+For documents still due for the 0.9.6 publication, follow the [publication procedure](#after-a-publication).
+For each one, review the exact revised bytes and run its declared checks. Record the outcome
 with `docs review <path>` under the declaration's required independence, then inspect `docs living`
 to verify the clearance. An ordinary living-document review keeps the guide current. It does not
 supply a repository baseline or a cutting review for an exposed run.

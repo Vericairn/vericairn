@@ -4,14 +4,16 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using Vericairn.Packs.Software;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Providers.GitHub;
 
 /// <summary>Pull requests over bounded gh processes using the user's own login. No credential or diagnostic output is retained.</summary>
-public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
+public sealed partial class GitHubPullRequestProvider : ICheckedPushProvider
 {
+    private const string GitHubHost = "github.com";
     private readonly Func<ProcessStartInfo, CancellationToken, ProcessResult> run;
 
     /// <summary>Each invocation has a two-minute deadline and bounded output.</summary>
@@ -63,14 +65,14 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
     public string PushRemote(string destination)
     {
         Destination(destination);
-        return "https://github.com/" + destination + ".git";
+        return $"https://{GitHubHost}/{destination}.git";
     }
 
     /// <inheritdoc />
     public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default)
     {
         Destination(destination);
-        using JsonDocument document = Read(cancellationToken, "repo", "view", "github.com/" + destination, "--json", "nameWithOwner,visibility");
+        using JsonDocument document = Read(cancellationToken, "repo", "view", $"{GitHubHost}/{destination}", "--json", "nameWithOwner,visibility");
         JsonElement repository = document.RootElement;
         if (repository.ValueKind != JsonValueKind.Object
             || repository.EnumerateObject().Count(property => property.NameEquals("nameWithOwner")) != 1
@@ -93,7 +95,7 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
         Commit(head);
         using JsonDocument resolved = Read("api", $"repos/{destination}/commits/{Uri.EscapeDataString(branch)}");
         if (Text(resolved.RootElement, "sha") != head) throw new ProviderRefusedException("The pushed branch is not at the expected head.");
-        Effect("pr", "create", "--repo", destination, "--head", branch, "--base", target, "--title", title, "--body", body);
+        Effect("pr", "create", "--repo", $"{GitHubHost}/{destination}", "--head", branch, "--base", target, "--title", title, "--body", body);
         try
         {
             PullRequestObservation? pull = Observe(destination, branch);
@@ -125,7 +127,7 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
     public PullRequestObservation ObserveOutcome(string destination, string numberOrBranch)
     {
         Destination(destination);
-        using JsonDocument document = Read("pr", "view", numberOrBranch, "--repo", destination, "--json",
+        using JsonDocument document = Read("pr", "view", numberOrBranch, "--repo", $"{GitHubHost}/{destination}", "--json",
             "number,headRefOid,headRefName,baseRefName,baseRefOid,state,mergeCommit,isCrossRepository,title,body");
         try
         {
@@ -202,10 +204,11 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
                 if (Text(workflow, "head_branch") != branch || Text(workflow, "event") != "push")
                     return new(branch, commit, checks, false);
                 checks.Add(Check("workflow:" + Text(workflow, "name"), head, Status(Text(workflow, "status")), Conclusion(Text(workflow, "conclusion"))));
+                string? source = head == commit ? WorkflowPath(workflow) : null;
                 string id = workflow.GetProperty("id").GetInt64().ToString(CultureInfo.InvariantCulture);
                 using JsonDocument jobs = Pages($"repos/{destination}/actions/runs/{id}/jobs?filter=latest&per_page=100");
                 foreach (JsonElement job in Items(jobs, "jobs"))
-                    checks.Add(Check(Text(job, "name"), Text(job, "head_sha"), Status(Text(job, "status")), Conclusion(Text(job, "conclusion"))));
+                    checks.Add(WorkflowJob(job, commit, source));
             }
             return new(branch, commit, checks);
         }
@@ -288,30 +291,32 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
 
     /// <inheritdoc />
     public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit) =>
-        ObserveQueuedTarget(destination, branch, commit, requireCheckedPushJob: false);
+        ReadQueuedTarget(destination, branch, commit, requireCheckedPushJob: false).Observation;
 
     /// <inheritdoc />
-    public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit, bool requireCheckedPushJob)
+    public CheckedPushQueueObservation ObserveCheckedPushQueueTarget(string destination, string branch, string commit) =>
+        ReadQueuedTarget(destination, branch, commit, requireCheckedPushJob: true);
+
+    private CheckedPushQueueObservation ReadQueuedTarget(string destination, string branch, string commit, bool requireCheckedPushJob)
     {
-        TargetObservation exact = QueuedRuns(destination, branch, commit, requireCheckedPushJob);
-        if (!exact.Complete) return exact;
-        bool hasRun = requireCheckedPushJob
-            ? exact.Checks.Any(check => check.Name == CheckedPushStatus.QueueCheck && check.Head == commit)
-            : exact.Checks.Count > 0;
+        CheckedPushQueueObservation exact = QueuedRuns(destination, branch, commit, requireCheckedPushJob);
+        if (!exact.Observation.Complete) return exact;
+        bool hasRun = requireCheckedPushJob ? exact.QualifiedChecks.Count > 0 : exact.Observation.Checks.Count > 0;
         if (hasRun) return exact;
         // An interior commit can have a push run while the required queue job is still on the group's head.
         // If the landing cannot be established, the exact commit's own observations remain the only evidence.
         if (LandingGroup(destination, branch, commit) is not string group || group == commit) return exact;
-        TargetObservation landed = QueuedRuns(destination, branch, group, requireCheckedPushJob);
-        return new(branch, commit, landed.Checks, landed.Complete) { Group = group };
+        CheckedPushQueueObservation landed = QueuedRuns(destination, branch, group, requireCheckedPushJob);
+        return new(new(branch, commit, landed.Observation.Checks, landed.Observation.Complete) { Group = group }, landed.QualifiedChecks);
     }
 
     // The branch's push runs and the queue's merge_group runs of exactly one commit, with their jobs.
-    private TargetObservation QueuedRuns(string destination, string branch, string commit, bool requireCheckedPushJob)
+    private CheckedPushQueueObservation QueuedRuns(string destination, string branch, string commit, bool requireCheckedPushJob)
     {
         TargetObservation pushed = ObserveTarget(destination, branch, commit);
-        if (!pushed.Complete) return pushed;
-        List<ChangeCheck> checks = [.. pushed.Checks.Where(check => !requireCheckedPushJob || check.Name != CheckedPushStatus.QueueCheck)];
+        if (!pushed.Complete) return new(pushed, []);
+        List<ChangeCheck> checks = [.. pushed.Checks];
+        List<ChangeCheck> qualified = [];
         string queuePrefix = "gh-readonly-queue/" + branch + "/";
         using JsonDocument pages = Pages($"repos/{destination}/actions/runs?head_sha={commit}&event=merge_group&per_page=100");
         try
@@ -322,18 +327,22 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
                 string groupBranch = Text(workflow, "head_branch");
                 if (Text(workflow, "event") != "merge_group" || !groupBranch.StartsWith(queuePrefix, StringComparison.Ordinal)
                     || groupBranch.Length == queuePrefix.Length || groupBranch.AsSpan(queuePrefix.Length).Contains('/'))
-                    return new(branch, commit, checks, false);
-                checks.Add(Check("workflow:" + Text(workflow, "name"), Text(workflow, "head_sha"), Status(Text(workflow, "status")), Conclusion(Text(workflow, "conclusion"))));
+                    return new(new(branch, commit, checks, Complete: false), []);
+                string workflowHead = Text(workflow, "head_sha");
+                checks.Add(Check("workflow:" + Text(workflow, "name"), workflowHead, Status(Text(workflow, "status")), Conclusion(Text(workflow, "conclusion"))));
+                bool qualifiedWorkflow = requireCheckedPushJob && workflowHead == commit && Text(workflow, "path") == CheckedPushQueueWorkflow;
+                string? source = workflowHead == commit ? WorkflowPath(workflow) : null;
                 string id = workflow.GetProperty("id").GetInt64().ToString(CultureInfo.InvariantCulture);
                 using JsonDocument jobs = Pages($"repos/{destination}/actions/runs/{id}/jobs?filter=latest&per_page=100");
                 foreach (JsonElement job in Items(jobs, "jobs"))
                 {
-                    string name = Text(job, "name");
-                    if (requireCheckedPushJob && name == CheckedPushStatus.QueueCheck && Text(workflow, "path") != CheckedPushQueueWorkflow) continue;
-                    checks.Add(Check(name, Text(job, "head_sha"), Status(Text(job, "status")), Conclusion(Text(job, "conclusion"))));
+                    ChangeCheck check = WorkflowJob(job, commit, source);
+                    checks.Add(check);
+                    if (qualifiedWorkflow && check.Name == CheckedPushStatus.QueueCheck && check.Head == commit)
+                        qualified.Add(check);
                 }
             }
-            return new(branch, commit, checks);
+            return new(new(branch, commit, checks), qualified);
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
         {
@@ -423,8 +432,14 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
     {
         List<ChangeCheck> checks = [];
         using JsonDocument runs = Pages($"repos/{destination}/commits/{head}/check-runs?filter=latest&per_page=100");
-        foreach (JsonElement check in Items(runs, "check_runs"))
-            checks.Add(Check(Text(check, "name"), Text(check, "head_sha"), Status(Text(check, "status")), Conclusion(Text(check, "conclusion"))));
+        List<JsonElement> reports = Items(runs, "check_runs");
+        var urls = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonElement report in reports)
+        {
+            if (Text(report, "head_sha") == head && Text(report, "url") is { Length: > 0 } url)
+                urls.Add(url);
+            checks.Add(Check(Text(report, "name"), Text(report, "head_sha"), Status(Text(report, "status")), Conclusion(Text(report, "conclusion"))));
+        }
         using JsonDocument statuses = Pages($"repos/{destination}/commits/{head}/status?per_page=100");
         _ = Items(statuses, "statuses");
         foreach (JsonElement page in statuses.RootElement.EnumerateArray())
@@ -434,7 +449,69 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
                 checks.Add(Check(Text(check, "context"), Text(page, "sha"), state == "pending" ? "in_progress" : "completed",
                     state == "success" ? "success" : state is "failure" or "error" ? "failure" : "unknown") with { IsCommitStatus = true });
             }
+        if (urls.Count > 0)
+        {
+            Dictionary<string, string?> sources = CommitCheckSources(destination, head, urls);
+            for (int i = 0; i < reports.Count; i++)
+                if (checks[i].Head == head && sources.TryGetValue(Text(reports[i], "url"), out string? source) && source is not null)
+                    checks[i] = checks[i] with { SourceIdentity = source };
+        }
         return checks;
+    }
+
+    // GitHub links each Actions job to its check run by URL. Display names can be shared by jobs in different workflows.
+    private Dictionary<string, string?> CommitCheckSources(string destination, string head, HashSet<string> urls)
+    {
+        var sources = new Dictionary<string, string?>(StringComparer.Ordinal);
+        try
+        {
+            using JsonDocument workflows = Pages($"repos/{destination}/actions/runs?head_sha={head}&per_page=100");
+            foreach (JsonElement workflow in Items(workflows, "workflow_runs"))
+            {
+                if (Text(workflow, "head_sha") != head) continue;
+                string? source = WorkflowPath(workflow);
+                long id = workflow.GetProperty("id").GetInt64();
+                using JsonDocument jobs = Pages($"repos/{destination}/actions/runs/{id.ToString(CultureInfo.InvariantCulture)}/jobs?filter=latest&per_page=100");
+                foreach (JsonElement job in Items(jobs, "jobs"))
+                {
+                    string url = Text(job, "check_run_url");
+                    if (Text(job, "head_sha") != head || !urls.Contains(url)
+                        || !job.TryGetProperty("run_id", out JsonElement run) || run.ValueKind != JsonValueKind.Number
+                        || !run.TryGetInt64(out long runId) || runId != id) continue;
+                    if (!sources.TryAdd(url, source)) sources[url] = null;
+                }
+            }
+            return sources;
+        }
+        catch (Exception exception) when (exception is ProviderRefusedException or JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+        {
+            // The check inventory was already read completely. Keep every report if optional source evidence could not be read.
+            return [];
+        }
+    }
+
+    private static ChangeCheck WorkflowJob(JsonElement job, string head, string? source)
+    {
+        string jobHead = Text(job, "head_sha");
+        return Check(Text(job, "name"), jobHead, Status(Text(job, "status")), Conclusion(Text(job, "conclusion")))
+            with { SourceIdentity = jobHead == head ? source : null };
+    }
+
+    private static string? WorkflowPath(JsonElement workflow)
+    {
+        string path = Text(workflow, "path");
+        if (path.Length == 0) return null;
+        // GitHub can append a ref with an @ separator. A valid filename containing @ is already a path.
+        int refStart = path.IndexOf('@');
+        return refStart > 0 && refStart < path.Length - 1 && refStart == path.LastIndexOf('@')
+            && !IsWorkflowFile(path) && IsWorkflowFile(path.AsSpan(0, refStart)) ? path[..refStart] : path;
+    }
+
+    private static bool IsWorkflowFile(ReadOnlySpan<char> path)
+    {
+        const string directory = ".github/workflows/";
+        return path.StartsWith(directory, StringComparison.Ordinal) && !path[directory.Length..].Contains('/')
+            && (path.EndsWith(".yml", StringComparison.Ordinal) || path.EndsWith(".yaml", StringComparison.Ordinal));
     }
 
     private static List<JsonElement> Items(JsonDocument pages, string property)
@@ -489,6 +566,11 @@ public sealed partial class GitHubPullRequestProvider : IPullRequestProvider
     {
         var info = new ProcessStartInfo("gh") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (string argument in arguments) info.ArgumentList.Add(argument);
+        if (arguments[0] == "api")
+        {
+            info.ArgumentList.Add("--hostname");
+            info.ArgumentList.Add(GitHubHost);
+        }
         info.Environment["GH_PROMPT_DISABLED"] = "1";
         return run(info, cancellationToken);
     }

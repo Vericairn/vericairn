@@ -8,8 +8,21 @@ using Vericairn.Records.Processes;
 
 namespace Vericairn.Workbench;
 
-/// <summary>What a runtime operation observed: the command's exit and what it printed, never a claim beyond that.</summary>
-public sealed record RuntimeOutcome(bool Ok, string Output);
+/// <summary>The local daemon process and the identifier in its launch receipt.</summary>
+public readonly record struct DaemonInstance(int ProcessId, Guid InstanceId);
+
+/// <summary>What a runtime operation observed: the command's exit, its output and any launch that answered.</summary>
+public sealed record RuntimeOutcome(bool Ok, string Output)
+{
+    /// <summary>The new instance observed answering by this start command.</summary>
+    public DaemonInstance? Launch { get; init; }
+
+    // A receipt exists for the start's request, or its directory cannot be read, yet no usable receipt identifies a launch.
+    internal bool LaunchReceiptUnavailable { get; init; }
+
+    // The start launched nothing: no receipt exists for its request, as when the command found a daemon already serving.
+    internal bool LaunchedNothing { get; init; }
+}
 
 /// <summary>Starts, stops and plans the daemon for an estate; Workbench is the runtime's manager, never its host.</summary>
 public interface IRuntimeManager
@@ -68,6 +81,19 @@ public interface IRuntimeManager
 /// <summary>Drives the vericairn command line found beside this executable, named by VERICAIRN_CLI, or on the path.</summary>
 public sealed class CliRuntimeManager : IRuntimeManager
 {
+    private readonly Action<ProcessStartInfo>? configure;
+    private readonly Func<Guid>? launchRequests;
+
+    /// <summary>Uses the installed command line for local runtime operations.</summary>
+    public CliRuntimeManager() { }
+
+    // Tests choose each start's launch request, so they can hold the daemon its receipt names from the moment it is published.
+    internal CliRuntimeManager(Action<ProcessStartInfo> configure, Func<Guid>? launchRequests = null)
+    {
+        this.configure = configure;
+        this.launchRequests = launchRequests;
+    }
+
     /// <summary>Where the command line was found, for the target context.</summary>
     public static string Locate()
     {
@@ -87,7 +113,7 @@ public sealed class CliRuntimeManager : IRuntimeManager
 
     /// <inheritdoc />
     public Task<RuntimeOutcome> StartAsync(string root, CancellationToken cancellationToken) =>
-        ClientOperation.RunAsync("RuntimeStart", token => RunAsync(root, token, "runtime", "start"), true, TimeSpan.FromMinutes(15), cancellationToken);
+        ClientOperation.RunAsync("RuntimeStart", token => StartAndObserveAsync(root, token), true, TimeSpan.FromMinutes(15), cancellationToken);
 
     /// <inheritdoc />
     public Task<RuntimeOutcome> StopAsync(string root) => StopAsync(root, CancellationToken.None);
@@ -117,7 +143,42 @@ public sealed class CliRuntimeManager : IRuntimeManager
     public Task<RuntimeOutcome> UninstallAsync(string root, CancellationToken cancellationToken) =>
         ClientOperation.RunAsync("RuntimeUninstall", token => RunAsync(root, token, "runtime", "uninstall"), true, TimeSpan.FromMinutes(15), cancellationToken);
 
-    private static async Task<RuntimeOutcome> RunAsync(string root, CancellationToken cancellationToken, params string[] arguments)
+    private readonly record struct CommandOutput(bool Ok, string StandardOutput, string StandardError)
+    {
+        internal RuntimeOutcome Outcome => new(Ok, WithDiagnostics(StandardOutput));
+
+        internal string WithDiagnostics(string message) => string.IsNullOrEmpty(StandardError) ? message
+            : string.IsNullOrEmpty(message) ? StandardError : message + Environment.NewLine + StandardError;
+    }
+
+    private async Task<RuntimeOutcome> StartAndObserveAsync(string root, CancellationToken cancellationToken)
+    {
+        Guid request = launchRequests?.Invoke() ?? Guid.NewGuid();
+        CommandOutput command = await RunCommandAsync(root, request, cancellationToken, "runtime", "start").ConfigureAwait(false);
+        if (!command.Ok) return command.Outcome;
+
+        DaemonLaunchReceipt? receipt = DaemonLaunchReceipt.ReadFor(root, request);
+        if (receipt is null || receipt.InstanceId != request)
+        {
+            // A start that finds a daemon already serving launches nothing, so no receipt exists for its request.
+            bool launchedNothing = DaemonLaunchReceipt.IsAbsentFor(root, request);
+            return new RuntimeOutcome(true, command.WithDiagnostics(string.Empty))
+            {
+                LaunchedNothing = launchedNothing,
+                LaunchReceiptUnavailable = !launchedNothing,
+            };
+        }
+
+        return new RuntimeOutcome(true, command.WithDiagnostics($"Daemon process {receipt.ProcessId} answered."))
+        {
+            Launch = new DaemonInstance(receipt.ProcessId, request),
+        };
+    }
+
+    private async Task<RuntimeOutcome> RunAsync(string root, CancellationToken cancellationToken, params string[] arguments) =>
+        (await RunCommandAsync(root, null, cancellationToken, arguments).ConfigureAwait(false)).Outcome;
+
+    private async Task<CommandOutput> RunCommandAsync(string root, Guid? launchRequest, CancellationToken cancellationToken, params string[] arguments)
     {
         try
         {
@@ -129,19 +190,22 @@ public sealed class CliRuntimeManager : IRuntimeManager
                 start.ArgumentList.Add(argument);
             }
 
+            configure?.Invoke(start);
+            if (launchRequest is { } request) start.Environment[DaemonLaunchReceipt.RequestVariable] = request.ToString("N");
             cancellationToken.ThrowIfCancellationRequested();
             using Process? process = ProgramPath.Start(start);
             if (process is null)
             {
-                return new RuntimeOutcome(false, "The command line could not be started.");
+                return new CommandOutput(false, string.Empty, "The command line could not be started.");
             }
 
             // The command's exit is what is awaited, never the end of its output: a service it starts may hold that output
             // open for as long as it runs. What the command wrote is collected while it runs and for a moment after it exits.
-            var collected = new StringBuilder();
+            var stdout = new StringBuilder();
+            var stderr = new StringBuilder();
             var gate = new object();
-            Task readOutput = Collect(process.StandardOutput, collected, gate, cancellationToken);
-            Task readError = Collect(process.StandardError, collected, gate, cancellationToken);
+            Task readOutput = Collect(process.StandardOutput, stdout, gate, cancellationToken);
+            Task readError = Collect(process.StandardError, stderr, gate, cancellationToken);
             try
             {
                 await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
@@ -158,12 +222,12 @@ public sealed class CliRuntimeManager : IRuntimeManager
             }
             lock (gate)
             {
-                return new RuntimeOutcome(process.ExitCode == 0, collected.ToString().Trim());
+                return new CommandOutput(process.ExitCode == 0, stdout.ToString().Trim(), stderr.ToString().Trim());
             }
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
-            return new RuntimeOutcome(false, exception.Message);
+            return new CommandOutput(false, string.Empty, exception.Message);
         }
     }
 

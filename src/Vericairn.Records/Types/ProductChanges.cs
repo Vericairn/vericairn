@@ -24,22 +24,25 @@ public sealed record ProductChangeDeclaration(string Key, string? Role, string R
     /// <summary>Whether the entry came from the single form.</summary>
     public bool IsLegacy => Role is null;
 
+    internal CheckedChangeSettings Settings { get; init; } = CheckedChangeSettings.Default;
+
     /// <summary>The hash of the canonical entry, independent of the product revision carrying it.</summary>
     public string Hash => ContentHash.Sha256(CanonicalJson.SerializeUtf8(Entry));
 }
 
 /// <summary>Reads and validates both record forms of a product's checked repository declarations.</summary>
-public static class ProductChanges
+public static partial class ProductChanges
 {
     /// <summary>The implicit key of a single-form declaration.</summary>
     public const string DefaultKey = "default";
 
     /// <summary>The repository roles a list entry can name.</summary>
-    internal static readonly ImmutableArray<string> Roles = ["code", "estate", "profile", "site", "tools", "docs", "other"];
+    internal static readonly ImmutableArray<string> RepositoryRoles = ["code", "estate", "profile", "site", "tools", "docs", "other"];
 
     internal const int KeyLength = 24;
     private const int MaximumRepositories = 16;
     internal const string RepositoryCode = "product.changes-repository";
+    private const string ReaderMarker = "requiresReader";
     private const string RelaxationCode = "product.changes-relaxation";
 
     /// <summary>Returns all entries, empty when absent, or null when the declaration is malformed or ambiguous.</summary>
@@ -63,6 +66,13 @@ public static class ProductChanges
     }
 
     internal static void Validate(ValidationContext context) => Read(context.Body, context);
+
+    internal static bool HasRequiredReader(JsonElement productBody)
+    {
+        JsonElement entries = PolicyRecords.Property(PolicyRecords.Property(productBody, "changes"), "repositories");
+        return entries.ValueKind == JsonValueKind.Array && entries.EnumerateArray().Any(entry =>
+            PolicyRecords.Property(PolicyRecords.Property(entry, "settings"), ReaderMarker).ValueKind == JsonValueKind.True);
+    }
 
     internal readonly record struct RepositoryKey(string Kind, string Provider, string Location);
 
@@ -100,7 +110,7 @@ public static class ProductChanges
     {
         BodyReader? changes = body.Nested("changes", false);
         if (changes is null) return [];
-        if (!changes.Has("repositories")) return Entry(changes, context, null, legacy: true) is { } single ? [single] : [];
+        if (!changes.Has("repositories")) return Entry(changes, context, null, legacy: true, null) is { } single ? [single] : [];
 
         IReadOnlyList<BodyReader>? repositories = changes.NestedArray("repositories", true, allowEmpty: false);
         changes.NoOtherKeys();
@@ -111,8 +121,9 @@ public static class ProductChanges
         var entries = new List<ProductChangeDeclaration>();
         var keys = new HashSet<string>(StringComparer.Ordinal);
         var resources = new HashSet<string>(StringComparer.Ordinal);
+        Lazy<CommitMessages.Settings>? estate = context is null ? null : new(() => MessagesAt(context));
         foreach (BodyReader repository in repositories)
-            if (Entry(repository, context, (keys, resources), legacy: false) is { } entry) entries.Add(entry);
+            if (Entry(repository, context, (keys, resources), legacy: false, estate) is { } entry) entries.Add(entry);
         if (context is not null)
         {
             var destinations = new HashSet<RepositoryKey>();
@@ -128,10 +139,10 @@ public static class ProductChanges
     }
 
     private static ProductChangeDeclaration? Entry(BodyReader reader, ValidationContext? context,
-        (HashSet<string> Keys, HashSet<string> Repositories)? seen, bool legacy)
+        (HashSet<string> Keys, HashSet<string> Repositories)? seen, bool legacy, Lazy<CommitMessages.Settings>? estate)
     {
         string? key = legacy ? DefaultKey : reader.Text("key", true, KeyLength, Patterns.Slug, "a lower-case kebab-case slug");
-        string? role = legacy ? null : reader.Enum("role", true, Roles);
+        string? role = legacy ? null : reader.Enum("role", true, RepositoryRoles);
         string? provider = reader.Text("provider", true, 100, Patterns.Slug, "a provider id");
         string? repository = reader.Ulid("repository", true);
         string? target = reader.Text("target", true, 200);
@@ -153,84 +164,117 @@ public static class ProductChanges
                 reader.RelationshipError(RepositoryCode, "repository", "Only one current product can declare checked changes for a repository.");
         }
 
+        CheckedChangeSettings settings = CheckedChangeSettings.Default;
         if (!legacy)
         {
             string? mergeQueue = reader.Enum("mergeQueue", false, "required", "none");
             reader.StringArray("queueChecks", false, allowEmpty: true, maxItemLength: 200);
             if (reader.Has("queueChecks") && mergeQueue != "required")
                 reader.Error("product.changes-queue", "queueChecks", "Queue checks require mergeQueue: required.");
-            Settings(reader, target, context);
+            settings = ReadSettings(reader, target, context, estate);
+            if (checks is not null) ValidateDomainChecks(reader, settings, checks);
         }
         reader.NoOtherKeys();
         if (key is null || !legacy && role is null || repository is null || provider is null || target is null || checks is null) return null;
         JsonElement value = legacy ? JsonSerializer.SerializeToElement(new { key, repository, provider, target, requiredChecks = checks }) : reader.Element;
-        return new(key, role, repository, provider, target, checks, value);
+        return new(key, role, repository, provider, target, checks, value) { Settings = settings };
     }
 
-    private static void Settings(BodyReader entry, string? target, ValidationContext? context)
+    private static partial void ValidateDomainChecks(BodyReader reader, CheckedChangeSettings settings, IReadOnlyList<string> checks);
+
+    private static CheckedChangeSettings ReadSettings(BodyReader entry, string? target, ValidationContext? context,
+        Lazy<CommitMessages.Settings>? estate)
     {
-        // These are structural checks. The settings become effective under later work orders.
-        var looser = new HashSet<string>(StringComparer.Ordinal);
-        if (entry.Nested("settings", false) is { } settings)
+        var values = CheckedChangeSettings.Default;
+        CommitMessages.Settings? messageDefaults = null;
+        BodyReader? settings = entry.Nested("settings", false);
+        bool marked = settings?.Flag(ReaderMarker, false) == true;
+        if (settings is not null)
         {
             if (settings.Nested("messages", false) is { } messages)
             {
-                if (messages.Enum("blockedTerms", false, CommitMessages.Refuse, CommitMessages.Warn) == CommitMessages.Warn) looser.Add("messages.blockedTerms");
-                if (messages.Text("trailer", false, CommitMessages.MaximumTrailer) is string trailer)
+                string? level = messages.Enum("blockedTerms", false, CommitMessages.Refuse, CommitMessages.Warn);
+                string? trailer = messages.Text("trailer", false, CommitMessages.MaximumTrailer);
+                if (level == CommitMessages.Warn || trailer is not null) messageDefaults = estate?.Value;
+                if (trailer is not null and not "none")
                 {
-                    if (trailer == "none") looser.Add("messages.trailer");
-                    else if (!CommitMessages.IsTrailerLine(trailer)) messages.Error("body.value", "trailer", "Use one exact trailer line or none.");
+                    if (!CommitMessages.IsTrailerLine(trailer))
+                        messages.Error("body.value", "trailer", "Use one exact trailer line or none.");
+                    else if (marked && messageDefaults is not null && CommitMessages.HoldsBlockedTerm(trailer, messageDefaults.Lists.SelectMany(list => list.Terms)))
+                        messages.RelationshipError("product.changes-trailer", "trailer", "A required trailer cannot contain a blocked term.");
                 }
+                values = values with { BlockedTerms = level, Trailer = trailer };
                 messages.NoOtherKeys();
             }
-            if (settings.Nested("guard", false) is { } guard)
-            {
-                if (guard.Enum("state", false, "on", "off") == "off") looser.Add("guard.state");
-                if (guard.Enum("tags", false, "refused", "allowed") == "allowed") looser.Add("guard.tags");
-                if (guard.StringArray("exemptBranches", false, maxItemLength: 200) is { Count: > 0 } patterns)
-                {
-                    looser.Add("guard.exemptBranches");
-                    if (patterns.Count > 8 || patterns.Any(p => !PathPatterns.Valid(p) || p.Any(char.IsWhiteSpace)
-                        || p.IndexOfAny(['?', '[', ']', '~', '^']) >= 0 || p.Contains("***", StringComparison.Ordinal)))
-                        guard.Error("body.value", "exemptBranches", "Declare at most eight branch patterns, with * within a segment or ** across segments.");
-                    if (target is not null && patterns.Any(p => p.Contains('*', StringComparison.Ordinal) ? PathPatterns.Matches(target, p) : p == target))
-                        guard.Error(RelaxationCode, "exemptBranches", "A guard exemption must not match the declared target.");
-                }
-                guard.NoOtherKeys();
-            }
-            if (settings.Has("workflows"))
-            {
-                if (settings.Element.GetProperty("workflows").ValueKind == JsonValueKind.String)
-                {
-                    if (settings.Enum("workflows", true, "none") == "none") looser.Add("workflows");
-                }
-                else if (settings.Nested("workflows", true) is { } workflows)
-                {
-                    workflows.Text("allowList", true, 500, Patterns.RelativePath, "a normalized repository-relative allow-list path");
-                    workflows.NoOtherKeys();
-                }
-            }
-            if (settings.Enum("hostStatus", false, "required", "none") == "none") looser.Add("hostStatus");
+            values = values with { Domain = CheckedChangeSettingProfile.Read(settings, target, RelaxationCode) };
             settings.NoOtherKeys();
         }
 
+        ImmutableArray<CheckedChangeRelaxation> relaxations = ReadRelaxations(entry, context, values, messageDefaults, marked);
+        if (settings is not null)
+        {
+            bool strengthensMessages = values.BlockedTerms == CommitMessages.Refuse || values.Trailer is not null and not "none";
+            if (settings.Has(ReaderMarker) && (!marked || !strengthensMessages && relaxations.IsEmpty))
+                settings.Error("product.changes-reader", ReaderMarker, "Set requiresReader to true when requiring an exact trailer, refusing blocked terms or recording a relaxation.");
+        }
+
+        // The first list reader validated these fields but did not use them. A signed, marked revision opts in
+        // to the new judgment and is refused by readers whose closed settings shape does not know the marker.
+        if (!marked) return CheckedChangeSettings.Default with { Domain = values.Domain };
+        if (!relaxations.IsEmpty && context is not null && !context.HasRole(context.Record.By, Roles.Operator))
+            entry.RelationshipError(RelaxationCode, "relaxations", "Have the operator sign this revision to apply its checked-change relaxations.");
+        return values with { Relaxations = relaxations };
+    }
+
+    private static ImmutableArray<CheckedChangeRelaxation> ReadRelaxations(BodyReader entry, ValidationContext? context,
+        CheckedChangeSettings values, CommitMessages.Settings? estate, bool marked)
+    {
+        string[] settings = [CheckedChangeSettings.BlockedTermsSetting, CheckedChangeSettings.TrailerSetting, .. values.Domain.LooserSettings];
+        // Older readers allowed these rows even when an explicit warn or none equaled the estate default.
+        var remaining = new HashSet<string>(settings.Where(setting => values.IsLooser(setting, marked ? estate : null)), StringComparer.Ordinal);
+        var relaxations = ImmutableArray.CreateBuilder<CheckedChangeRelaxation>();
         foreach (BodyReader relaxation in entry.NestedArray("relaxations", false) ?? [])
         {
             string? setting = relaxation.Text("setting", true, 100);
             string? reason = relaxation.Text("reason", true, 2000);
             string? decision = relaxation.Ulid("decision", true);
-            if (setting is null || !looser.Remove(setting))
-                relaxation.Error(RelaxationCode, "setting", "Name one looser setting once. A default or stricter value takes no relaxation.");
+            if (setting is null || !remaining.Remove(setting))
+            {
+                const string problem = "Name one looser setting once. A default or stricter value takes no relaxation.";
+                if (setting is not null && values.IsLooser(setting, null) && !values.IsLooser(setting, estate))
+                    relaxation.RelationshipError(RelaxationCode, "setting", problem);
+                else relaxation.Error(RelaxationCode, "setting", problem);
+            }
             if (string.IsNullOrWhiteSpace(reason) || decision is null)
                 relaxation.Error(RelaxationCode, "reason", "A relaxation needs a reason and the id of the operator's decision.");
+            else if (setting is not null)
+                relaxations.Add(new(setting, reason, decision));
             if (decision is not null && context is not null
                 && (context.RequireReference(Field(context, relaxation, "decision"), decision, "decision") is not { } recorded
-                    || recorded.AtTime > context.Record.AtTime))
-                relaxation.RelationshipError(RelaxationCode, "decision", "A relaxation needs an operator decision already recorded in this estate.");
+                    || (marked ? !DecisionType.OperatorRecordedBefore(context.Model, recorded, context.Record)
+                        : recorded.AtTime > context.Record.AtTime)))
+                relaxation.RelationshipError(RelaxationCode, "decision", marked
+                    ? "A relaxation needs a decision the operator recorded before this product revision."
+                    : "A historical relaxation needs a decision recorded no later than this product revision.");
             relaxation.NoOtherKeys();
         }
-        foreach (string setting in looser.Order(StringComparer.Ordinal))
-            entry.Error(RelaxationCode, "relaxations", $"'{setting}' needs a reason and the operator's decision.");
+        foreach (string setting in remaining.Where(setting => values.IsLooser(setting, estate)).Order(StringComparer.Ordinal))
+        {
+            bool message = setting is CheckedChangeSettings.BlockedTermsSetting or CheckedChangeSettings.TrailerSetting;
+            if (message && context is null) continue; // Reading a pinned entry alone has no estate defaults to compare.
+            if (message) entry.RelationshipError(RelaxationCode, "relaxations", $"'{setting}' needs a reason and the operator's decision.");
+            else entry.Error(RelaxationCode, "relaxations", $"'{setting}' needs a reason and the operator's decision.");
+        }
+        return relaxations.ToImmutable();
+    }
+
+    private static CommitMessages.Settings MessagesAt(ValidationContext context)
+    {
+        // Validate against the policies already recorded at this revision. Later policy amendments do not rewrite signed history.
+        EstateModel model = context.Model;
+        RecordEnvelope[] policies = model.OfType("estate-policy").Where(policy => GoalRules.Before(policy, context.Record) && model.Counts(policy)
+            && (!model.SupersededBy.TryGetValue(policy.Id, out string? next) || !GoalRules.Before(model.ById[next], context.Record))).ToArray();
+        return CommitMessages.In(model, context.Record.AtTime, policies);
     }
 
     private static string Field(ValidationContext context, BodyReader reader, string name) =>

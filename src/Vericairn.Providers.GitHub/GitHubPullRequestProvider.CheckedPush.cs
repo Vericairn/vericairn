@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Text.Json;
+using Vericairn.Packs.Software;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 
@@ -11,7 +12,7 @@ namespace Vericairn.Providers.GitHub;
 public sealed partial class GitHubPullRequestProvider
 {
     private const string CheckedPushDescription = "Complete Vericairn checked push.";
-    internal const string CheckedPushQueueWorkflow = ".github/workflows/vericairn-checked-push.yml";
+    internal const string CheckedPushQueueWorkflow = CheckedPushStatus.QueueWorkflow;
     private static readonly string[] QueueWorkflowPath = CheckedPushQueueWorkflow.Split('/');
 
     /// <inheritdoc />
@@ -75,23 +76,24 @@ public sealed partial class GitHubPullRequestProvider
     }
 
     /// <inheritdoc />
-    public bool? ObserveQueueWorkflowChange(string destination, string number, string head)
+    public bool? ObserveQueueWorkflowChange(string destination, string number, string head, string target, string? targetHead)
     {
         Destination(destination);
         Commit(head);
         long pullNumber = Number(number);
+        if (targetHead is null || !Patterns.Commit.IsMatch(targetHead)) return null;
         try
         {
             PullRequestObservation pull = ObserveOutcome(destination, number);
             if (!pull.Complete || pull.Head != head || pull.Number != pullNumber.ToString(CultureInfo.InvariantCulture)
-                || pull.TargetHead is not string targetHead) return null;
+                || pull.Target != target || pull.TargetHead != targetHead) return null;
             using JsonDocument comparison = Read("api", $"repos/{destination}/compare/{targetHead}...{head}?per_page=1");
             if (Text(comparison.RootElement.GetProperty("base_commit"), "sha") != targetHead) return null;
             string basis = Text(comparison.RootElement.GetProperty("merge_base_commit"), "sha");
             Commit(basis);
             var entries = new Dictionary<(string Tree, string Path), TreeEntry?>();
-            return WorkflowRevision(destination, ReadPinnedCommit(destination, basis).Tree, entries)
-                != WorkflowRevision(destination, ReadPinnedCommit(destination, head).Tree, entries);
+            return WorkflowRevision(destination, ReadPinnedTree(destination, basis), entries)
+                != WorkflowRevision(destination, ReadPinnedTree(destination, head), entries);
         }
         catch (Exception exception) when (IncompleteCheckedPushRead(exception))
         {
@@ -159,17 +161,29 @@ public sealed partial class GitHubPullRequestProvider
     private sealed record PinnedCommit(string Sha, string Tree, string? Parent);
     private sealed record TreeEntry(string Sha, string Mode, string Type);
 
-    private PinnedCommit ReadPinnedCommit(string destination, string sha, CancellationToken cancellationToken = default)
+    private string ReadPinnedTree(string destination, string sha)
+    {
+        using JsonDocument document = Read("api", $"repos/{destination}/git/commits/{sha}");
+        return PinnedTree(document.RootElement, sha);
+    }
+
+    private PinnedCommit ReadPinnedCommit(string destination, string sha, CancellationToken cancellationToken)
     {
         using JsonDocument document = Read(cancellationToken, "api", $"repos/{destination}/git/commits/{sha}");
         JsonElement root = document.RootElement;
-        if (Text(root, "sha") != sha) throw new ProviderRefusedException("The host returned a different commit.");
-        string tree = Text(root.GetProperty("tree"), "sha");
-        Commit(tree);
+        string tree = PinnedTree(root, sha);
         JsonElement parents = root.GetProperty("parents");
         string? parent = parents.GetArrayLength() > 0 ? Text(parents[0], "sha") : null;
         if (parent is not null) Commit(parent);
         return new(sha, tree, parent);
+    }
+
+    private static string PinnedTree(JsonElement commit, string sha)
+    {
+        if (Text(commit, "sha") != sha) throw new ProviderRefusedException("The host returned a different commit.");
+        string tree = Text(commit.GetProperty("tree"), "sha");
+        Commit(tree);
+        return tree;
     }
 
     private List<TargetHistoryCommit> WorkflowChanges(string destination, string baseline, List<PinnedCommit> newestFirst,

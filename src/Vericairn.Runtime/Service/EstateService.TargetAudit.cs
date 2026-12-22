@@ -10,6 +10,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
 
@@ -20,9 +21,9 @@ public sealed partial class EstateService
     private const string TargetHistory = "target-history";
     private const string AuditQuestion = "How should the target audit findings be resolved? The pinned audit lists every finding.";
 
-    private static bool AuditsCheckedMerges(ChangeConfiguration configuration) => !configuration.Declaration.IsLegacy
+    private bool AuditsCheckedMerges(ChangeConfiguration configuration) => !configuration.Declaration.IsLegacy
         || configuration.Provider.Descriptor.Operations.Contains("observe-target-history", StringComparer.Ordinal)
-        || RequiresCheckedPushStatus(configuration);
+        || CheckedChangeFacade.ResolvePushObservation(Providers, configuration) is not null;
 
     private sealed record TargetAuditResult(bool Complete, string? Head, int Commits, IReadOnlyList<string> Unmatched,
         IReadOnlyList<string> WorkflowChanges, string? HostVisibility, string? RecordedVisibility, bool RulesDrift)
@@ -187,15 +188,8 @@ public sealed partial class EstateService
         };
         RecordEnvelope visibilityRepository = configuration.EffectiveRepository;
         string? recordedVisibility = EstateModel.BodyString(visibilityRepository, "visibility");
-        bool requiresStatus = RequiresCheckedPushStatus(configuration);
-        CheckedPushRulesObservation? rules = requiresStatus
-            ? TryObserveChangeFact(() => configuration.Provider.ObserveCheckedPushRules(configuration.Destination, configuration.Target)) : null;
-        bool wholeRules = !requiresStatus || rules is { Complete: true };
-        string? queue = ChangeText(configuration.Declaration.Entry, "mergeQueue");
-        bool rulesDrift = requiresStatus && rules is { Complete: true }
-            && (queue == "required" && !rules.MergeQueueRequired || queue == "none" && rules.MergeQueueRequired
-                || rules.MergeQueueRequired && rules.RequiredChecks.Contains(CheckedPushStatus.Context, StringComparer.Ordinal)
-                || !rules.RequiredChecks.Contains(rules.MergeQueueRequired ? CheckedPushStatus.QueueCheck : CheckedPushStatus.Context, StringComparer.Ordinal));
+        ICheckedChangeCheckPolicy? policy = CheckedChangeFacade.ResolveCheckPolicy(Providers, configuration.Declaration, configuration.Provider);
+        (bool wholeRules, bool rulesDrift) = policy is null ? (false, false) : TryObserveChangeFact(() => policy.AuditTargetRules(configuration));
 
         bool wholeHistory = history is { Complete: true } && WholeTargetHistory(history, baseline, through);
         IReadOnlyList<TargetHistoryCommit> commits = wholeHistory ? history!.Commits : [];
@@ -207,6 +201,13 @@ public sealed partial class EstateService
             commits.Count, unmatched, workflowChanges, visibility, recordedVisibility, rulesDrift);
         StoreTargetAudit(audit, baseline, through, visibilityRepository.Reference, result);
         return result;
+    }
+
+    private static T TryObserveChangeFact<T>(Func<T> observe)
+    {
+        try { return observe(); }
+        catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException
+            or IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or OperationCanceledException) { return default!; }
     }
 
     private static bool WholeTargetHistory(TargetHistoryObservation history, string baseline, string? through) =>

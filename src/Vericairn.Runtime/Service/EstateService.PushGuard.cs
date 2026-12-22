@@ -39,8 +39,15 @@ public sealed partial class EstateService
             ?? throw new GuardRefusedException("guard.unavailable", "The checked push adapter is unavailable.");
         string remote = provider.MatchGuardAddress(expected.Address, address)
             ?? throw new GuardRefusedException("guard.remote", "The push address does not name the registered repository. Push to its declared remote.");
+        CommitMessages.Settings estate = CommitMessages.In(model, DateTimeOffset.UtcNow);
+        CheckedChangeSettings repositorySettings = declaration?.Entry.Settings ?? CheckedChangeSettings.Default;
+        string? key = declaration?.Entry.Key;
+        IReadOnlyList<CheckedChangeRelaxation> relaxations = repositorySettings.EffectiveRelaxations(estate);
+        var approvals = relaxations.ToDictionary(approval => approval.Setting, StringComparer.Ordinal);
+        GuardRules rules = Providers.CheckedChangeGuardRules?.Invoke(repositorySettings) ?? GuardRules.Default;
+        adapter.RequireSupportedUpdates(updates, rules);
         if (updates.Count == 0) return [];
-        string target = declaration?.Entry.Target ?? adapter.ObserveDefaultBranch(directory, remote);
+        string target = declaration?.Entry.Target ?? adapter.ObserveDefaultTarget(directory, remote);
         string destination = declaration?.Destination.DeclarationKey ?? expected.Address;
         string coverageRepository = declaration?.Repository.Id ?? resource.Id;
         RecordEnvelope effectiveRepository = declaration?.EffectiveRepository ?? resource;
@@ -55,13 +62,27 @@ public sealed partial class EstateService
             throw new GuardRefusedException(mismatch.Code, mismatch.Message);
         bool applyPublicHold = usesHostVisibility && visibility.ApplyPublicHold;
         RecordEnvelope disclosureRepository = recordedPublic ? effectiveRepository : resource;
-        CommitMessages.Settings settings = CommitMessages.In(model, DateTimeOffset.UtcNow);
         var warnings = new List<string>();
+        var applied = new HashSet<string>(StringComparer.Ordinal);
+        string? optional = rules.OptionalChecksExemption;
+        if (optional is not null)
+        {
+            if (!approvals.ContainsKey(optional))
+                throw new GuardRefusedException("guard.unavailable", "The push guard reported an unapproved relaxation. Review the repository settings.");
+            applied.Add(optional);
+        }
+        CommitMessages.Settings settings = optional is not null ? CommitMessages.Settings.None
+            : key is null ? estate : repositorySettings.Messages(estate, key);
         foreach (GuardUpdate update in updates)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string[] covered = [.. PushCoverage.Covering(model, coverageRepository, destination, update.Destination, target).Select(c => c.Head)];
-            PushPlan? plan = adapter.PrepareGuard(directory, remote, update, target, covered);
+            GuardPreparation prepared = adapter.PrepareGuard(directory, remote, update, target,
+                () => [.. PushCoverage.Covering(model, coverageRepository, destination, update.Destination, target).Select(c => c.Head)],
+                rules);
+            if (prepared.AppliedRelaxations.Any(setting => !approvals.ContainsKey(setting)))
+                throw new GuardRefusedException("guard.unavailable", "The push guard adapter reported an unapproved relaxation. Review the repository settings.");
+            applied.UnionWith(prepared.AppliedRelaxations);
+            PushPlan? plan = prepared.Plan;
             if (plan is null && update.Head is null) continue;
             if (plan is null || plan.Head != update.Head || plan.RemoteHead != update.RemoteHead || plan.Branch != update.Destination
                 || plan.Target != target || !Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.TargetHead))
@@ -91,8 +112,11 @@ public sealed partial class EstateService
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                (_, string? warning) = CheckPushMessages(settings, adapter, directory, plan, guarded: true);
-                if (warning is not null) warnings.Add(warning);
+                var (messages, findings) = CheckPushMessages(settings, adapter, directory, plan, guarded: true);
+                if (optional is null && approvals.ContainsKey(CheckedChangeSettings.TrailerSetting) && RequiresWaivedTrailer(estate, messages))
+                    applied.Add(CheckedChangeSettings.TrailerSetting);
+                if (MessageWarning(key, settings, relaxations, findings) is string warning)
+                    warnings.Add(warning + " The change was permitted by the guard.");
             }
             catch (ProviderRefusedException error)
             {
@@ -103,7 +127,7 @@ public sealed partial class EstateService
             try
             {
                 RefuseHeldDisclosure(model, disclosureRepository, declaration?.Product.Id, adapter, directory, plan,
-                    treatAsPublic: applyPublicHold);
+                    prepared.PublishedName, treatAsPublic: applyPublicHold);
                 RefusePublicOutsideRecords(disclosureRepository, adapter, directory, plan, (model, files),
                     treatAsPublic: applyPublicHold);
             }
@@ -118,8 +142,23 @@ public sealed partial class EstateService
                 out _, guarded: true) is { } historyProblem)
             throw new GuardRefusedException(historyProblem.Code, historyProblem.Message);
         cancellationToken.ThrowIfCancellationRequested();
+        if (warnings.Count != 0)
+        {
+            string[] notices = [.. WarningApprovals(settings, relaxations).Select(approval =>
+                GuardRelaxation(CheckedChangeSettings.BlockedTermsSetting, approval.Reason, approval.Decision, approval.Policy))];
+            warnings[^1] = string.Join(" ", new[] { warnings[^1] }.Concat(notices));
+        }
+        foreach (string setting in applied.Order(StringComparer.Ordinal))
+        {
+            CheckedChangeRelaxation approval = approvals[setting];
+            warnings.Add(GuardRelaxation(setting, approval.Reason, approval.Decision));
+        }
         return warnings;
     }
+
+    private static string GuardRelaxation(string setting, string? reason, string? decision, string? policy = null) =>
+        ChangeRelaxationSummary(setting, decision, policy)
+        + (SafeChangeRelaxationReason(reason) is { } safe ? " " + safe : string.Empty);
 
     private sealed record GuardDeclaration(RecordEnvelope Product, RecordEnvelope Repository, RecordEnvelope EffectiveRepository,
         ProductChangeDeclaration Entry, IGuardDestinationProvider Provider, GuardDestination Destination);

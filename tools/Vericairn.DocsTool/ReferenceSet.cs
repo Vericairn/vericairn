@@ -5,9 +5,11 @@ using System.CommandLine;
 using System.CommandLine.Help;
 using System.Globalization;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Cli;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
@@ -76,7 +78,7 @@ internal static partial class ReferenceSet
             string manifestPath = Path.Combine(output, "manifest.json");
             if (File.Exists(manifestPath))
             {
-                notes = (JsonNode.Parse(File.ReadAllText(manifestPath)) as JsonObject)?["notes"]?.DeepClone();
+                notes = (JsonNode.Parse(DocumentationCommits.Decode(File.ReadAllBytes(manifestPath))) as JsonObject)?["notes"]?.DeepClone();
             }
 
             Directory.CreateDirectory(output);
@@ -134,8 +136,8 @@ internal static partial class ReferenceSet
         }
     }
 
-    /// <summary>Refuses a set whose manifest does not match this build: a command, an operation or a record type the build has and the set lacks, or the reverse; every difference at once.</summary>
-    public static int CompareWithBuild(string directory, bool json, string? artifacts = null)
+    /// <summary>Reports every difference from this build and checks commit references in a version-matched or frozen set.</summary>
+    public static int CompareWithBuild(string directory, bool json, string? artifacts = null, IReadOnlyList<string>? also = null)
     {
         var findings = new List<FindingDto>();
         string manifestPath = Path.Combine(directory, "manifest.json");
@@ -144,18 +146,41 @@ internal static partial class ReferenceSet
             return Commands.Fail($"{manifestPath}: missing.");
         }
 
-        using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(manifestPath));
-        JsonElement manifest = document.RootElement;
+        JsonElement manifest;
+        try
+        {
+            using JsonDocument document = DocumentationCommits.ReadManifest(File.ReadAllBytes(manifestPath));
+            manifest = document.RootElement.Clone();
+            if (manifest.ValueKind != JsonValueKind.Object) throw new JsonException();
+        }
+        catch (Exception error) when (error is JsonException or DecoderFallbackException)
+        {
+            findings.Add(new("error", "docs.manifest", "manifest.json", "The file could not be read as a JSON manifest for comparison."));
+            string directoryVersion = Path.GetFileName(Path.TrimEndingDirectorySeparator(directory));
+            bool earlier = Docs.Frozen(directory) && Docs.Earlier(directoryVersion, ReleaseVersion);
+            findings.AddRange(SetCommitFindings(directory, also, earlier, publishedBuild: false));
+            return Commands.ReportFindings(new FindingsResponse($"{directory}: differs from this build", findings.Count(f => f.Severity == "error"),
+                findings.Count(f => f.Severity == "warning"), findings), json);
+        }
         string version = Str(manifest, "version") ?? string.Empty;
-        if (version != ReleaseVersion)
+        string? build = DocumentationCommits.BuildPin(manifest);
+        bool versionMatched = version == ReleaseVersion;
+        bool publishedBuild = false;
+        Func<string, byte[], DocumentationCommits.Occurrence, bool>? verifiedWorkflowAction = null;
+        if (!versionMatched)
         {
             findings.Add(new FindingDto("error", "docs.version", "manifest.json", $"The set documents {version}; this build is {ReleaseVersion}. Compare a set with the build of the version it documents."));
         }
         else
         {
             // From 0.9.7 (FIX-208): the build commit the set retains is one the pushed history holds, as where the release workflow compares it.
-            if (Str(manifest, "commit") is string build && Patterns.Commit.IsMatch(build) && UnpublishedBuild(build) is string unpublished)
-                findings.Add(new FindingDto("error", "docs.build-commit", "manifest.json", unpublished));
+            if (build is not null)
+            {
+                string? unpublished = UnpublishedBuild(build);
+                publishedBuild = unpublished is null;
+                if (unpublished is not null)
+                    findings.Add(new FindingDto("error", "docs.build-commit", "manifest.json", unpublished));
+            }
             Compare(Walk(CliApp.Build(), string.Empty).Select(c => c.Path).ToList(), Strings(manifest, "commands"), "command", "cli-reference.md", c => $"vericairn {c}", findings);
             using JsonDocument api = JsonDocument.Parse(OpenApiDocument.Json);
             Compare(Operations(api.RootElement), Strings(manifest, "operations"), "operation", "api-reference.md", o => o, findings);
@@ -163,10 +188,10 @@ internal static partial class ReferenceSet
 
             if (Str(manifest, "referenceInventory") != ReferenceInventoryFiles.Name)
                 findings.Add(new("error", "docs.reference-inventory", "manifest.json", "The set must name reference-inventory.json."));
-            findings.AddRange(ReferenceInventoryFiles.Check(directory, Str(manifest, "commit"),
+            findings.AddRange(ReferenceInventoryFiles.Check(directory, build,
                 Walk(CliApp.Build(), string.Empty).Select(c => "vericairn " + c.Path), Operations(api.RootElement), RecordTypeRegistry.All.Select(t => t.Name)));
 
-            findings.AddRange(CompareCompanions(directory, manifest, artifacts));
+            findings.AddRange(CompareCompanions(directory, manifest, artifacts, out verifiedWorkflowAction));
 
             // The release observer records the record formats the set states as the release's own, so they must be this build's.
             string built = DescribeFormats(BuildRecordFormat());
@@ -179,8 +204,24 @@ internal static partial class ReferenceSet
             }
         }
 
+        bool frozen = Docs.Frozen(directory);
+        if (versionMatched || frozen)
+        {
+            try
+            {
+                RefuseLinks(directory);
+                findings.AddRange(SetCommitFindings(directory, also, frozen && Docs.Earlier(version, ReleaseVersion), publishedBuild,
+                    verifiedWorkflowAction));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                findings.Add(new("error", "docs.commit", "set", exception.Message));
+            }
+        }
+
         int errors = findings.Count(f => f.Severity == "error");
-        return Commands.ReportFindings(new FindingsResponse(errors == 0 ? $"{directory}: matches this build" : $"{directory}: differs from this build", errors, 0, findings), json);
+        return Commands.ReportFindings(new FindingsResponse(errors == 0 ? $"{directory}: matches this build" : $"{directory}: differs from this build", errors,
+            findings.Count(f => f.Severity == "warning"), findings), json);
     }
 
     /// <summary>The record formats this build reads and writes, as a set's manifest states them for the release it documents.</summary>

@@ -39,6 +39,9 @@ public sealed class DocumentPassFixture : IDisposable
     {
         Git("init", "--initial-branch=main");
         Git("config", "core.autocrlf", "false");
+        // Keep this fixture's object store stable while the Git source takes its exact-commit snapshots.
+        Git("config", "maintenance.auto", "false");
+        Git("config", "gc.auto", "0");
         Repository.WriteFile("README.md", "# Widget" + newline + newline + "The current published release is 0.1.0, from" + newline + "October 13, 2026." + (finalNewline ? newline : ""));
         Repository.WriteFile("ROADMAP.md", "# Roadmap" + newline + newline + "## 0.1.0 — current published release" + newline + newline + "Earlier work." + newline + newline + "## 0.2.0 — planned" + newline + newline + "New work." + newline);
         Repository.WriteFile("docs/releases/README.md", "# Releases" + newline + newline + "The current published release is **0.1.0**, published on October 13, 2026." + newline + "Historical details stay here." + newline);
@@ -123,7 +126,10 @@ public sealed class DocumentPassFixture : IDisposable
     {
         bool estateFile = EstateModel.BodyString(declaration, "repository") is null;
         string path = EstateModel.BodyString(declaration, "path")!;
-        byte[] bytes = estateFile ? File.ReadAllBytes(Path.Combine(Estate.Root, path)) : new GitFileSource().Read(Estate.Load(), declaration, commit)!;
+        byte[] bytes = estateFile
+            ? File.ReadAllBytes(Path.Combine(Estate.Root, path))
+            : new GitFileSource().Read(Estate.Load(), declaration, commit)
+                ?? throw new InvalidOperationException($"The document-pass fixture could not read '{path}' at commit '{commit}' from '{Repository.Root}'.");
         var content = new JsonObject { ["hash"] = ContentHash.Sha256(bytes), ["bytes"] = bytes.Length };
         if (!estateFile) content["commit"] = commit;
         var body = new JsonObject

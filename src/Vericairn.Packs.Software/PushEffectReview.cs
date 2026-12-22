@@ -141,8 +141,7 @@ internal sealed partial class PushEffectReview : IEffectReviewProvider,
                 // Endpoint lookup belongs to the read-only preparation, including failures in a third-party host.
                 return new(null, EndpointUnavailable) { LocalSourceRequired = linkedCheckout };
             }
-            var bases = PushCoverage.Covering(service.Session.Load(), configuration.Repository.Id,
-                configuration.Destination, request.Branch, configuration.Target);
+            var bases = service.PushBases(configuration, request.Branch, kept: null);
             EffectReviewPreparation prepared = PrepareOutgoing(home, estate, installed.Adapter, installed.Read, directory, destination,
                 configuration.Target, request, bases);
             prepared = prepared with { LocalSourceRequired = linkedCheckout };

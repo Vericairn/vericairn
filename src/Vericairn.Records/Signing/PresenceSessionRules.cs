@@ -13,7 +13,7 @@ namespace Vericairn.Records.Signing;
 /// From 0.9.4 (ID-16): the presence session's protocol, as the runtime holds it (design/presence-sessions.md §§ 5, 6 and 10): the terms'
 /// format, the action vocabulary, the allow-list of exact types, the closed set of kind entries, and the protocol's bounds.
 /// </summary>
-internal static class PresenceSessionProtocol
+internal static partial class PresenceSessionProtocol
 {
     /// <summary>The terms' format and the protocol's name.</summary>
     internal const string Format = "vericairn.presence-session/1";
@@ -60,8 +60,21 @@ internal static class PresenceSessionProtocol
     /// <summary>The statuses a release kind entry may allow.</summary>
     internal static readonly FrozenSet<string> ReleaseStatuses = FrozenSet.ToFrozenSet(["candidate", "published"], StringComparer.Ordinal);
 
+    /// <summary>The observation bindings the release compiles from its installed packs.</summary>
+    internal static readonly FrozenDictionary<string, PresenceObservationBinding> PackObservations = ReadPackObservations();
+
     /// <summary>The observations of the closed set.</summary>
-    internal static readonly FrozenSet<string> Observations = FrozenSet.ToFrozenSet(["push-head", "push-status", "pull-request", "target-run", "target-history"], StringComparer.Ordinal);
+    internal static readonly FrozenSet<string> Observations = FrozenSet.ToFrozenSet(
+        PackObservations.Keys.Concat(["push-head", "pull-request", "target-run"]), StringComparer.Ordinal);
+
+    private static FrozenDictionary<string, PresenceObservationBinding> ReadPackObservations()
+    {
+        var bindings = new Dictionary<string, PresenceObservationBinding>(StringComparer.Ordinal);
+        RegisterPackObservations(bindings);
+        return bindings.ToFrozenDictionary(StringComparer.Ordinal);
+    }
+
+    static partial void RegisterPackObservations(Dictionary<string, PresenceObservationBinding> bindings);
 
     /// <summary>The fixed values that bind a standalone audit to one declared target and a starting commit.</summary>
     internal static readonly string[] TargetAuditPins = ["provider", "repository", "product", "productHash", "declaration", "declarationHash", "head"];
@@ -108,6 +121,9 @@ internal static class PresenceSessionProtocol
         _ => false,
     };
 }
+
+/// <summary>A release-bound observation's allowed operation action and its client label.</summary>
+internal readonly record struct PresenceObservationBinding(string ObservedAction, string Label);
 
 /// <summary>A refusal of the session's protocol: its code (§ 6) and a detail of at most 200 characters, never record content.</summary>
 internal sealed class PresenceSessionRefusal : InvalidOperationException
@@ -892,8 +908,8 @@ internal sealed class PresenceSessionRules
             if (!PresenceText.IsUlid(observedId)) return "An observation names no operation.";
             bool named = entry.Observes is int observedEntry ? signedUnder.GetValueOrDefault(observedEntry, []).Contains(observedId!, StringComparer.Ordinal) : entry.ObservesReference == observedId;
             if (!named || RecordNamed(observedId) is not PresenceRecord operation) return "An observation names an operation neither signed under the entry it observes nor referenced.";
-            if ((entry.Observation == "push-status" && operation.Field("action") != "change-push")
-                || (entry.Observation == "target-history" && operation.Field("action") != "change-merge"))
+            if (entry.Observation is { } observation && PresenceSessionProtocol.PackObservations.TryGetValue(observation, out var binding)
+                && operation.Field("action") != binding.ObservedAction)
                 return "The operation is outside this observation kind.";
             if (record.Subject is not { } subject || subject.Type != "operation" || subject.Id != observedId || subject.Hash is not null && subject.Hash != operation.Hash)
                 return "An observation's subject names the operation it observes.";

@@ -35,6 +35,9 @@ public sealed class DocumentPassApiTests
         Assert.Single(client.Records("assignment"));
         Assert.Empty(f.Git("status", "--porcelain"));
         Assert.Equal(f.SecondCommit, f.Git("rev-parse", "HEAD").Trim());
+        // The fixture's exact-commit reads must have a stable object store throughout setup and the route calls.
+        Assert.Equal("false", f.Git("config", "--local", "--default=true", "--get", "maintenance.auto").Trim());
+        Assert.Equal("0", f.Git("config", "--local", "--default=6700", "--get", "gc.auto").Trim());
     }, TestContext.Current.CancellationToken);
 
     [Theory]
