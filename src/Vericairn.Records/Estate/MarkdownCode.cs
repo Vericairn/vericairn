@@ -166,9 +166,8 @@ internal static class MarkdownCode
                 OpenHtml(closing, line.First, outerColumn);
                 block = true;
             }
-            else if (completeBarriers && outerIndent <= 3 && newParagraph && IsLinkReference(text.AsSpan(line.First, to - line.First)))
+            else if (completeBarriers && outerIndent <= 3 && newParagraph && TryMarkReference(line.First, outerColumn))
             {
-                MarkReference(line.First, outerColumn);
                 blank = false;
             }
             else
@@ -227,9 +226,9 @@ internal static class MarkdownCode
                             paragraph = false;
                             single = true;
                         }
-                        else if (completeBarriers && IsLinkReference(text.AsSpan(item, to - item)))
+                        else if (completeBarriers)
                         {
-                            MarkReference(item, content);
+                            TryMarkReference(item, content);
                         }
                     }
                 }
@@ -253,21 +252,14 @@ internal static class MarkdownCode
                 blank = false;
             }
 
-            void MarkReference(int first, int column)
+            bool TryMarkReference(int first, int column)
             {
-                // A definition without a same-line title can take one from the next line in the same container.
-                if (end < text.Length && ReferenceWithoutTitle.IsMatch(text.AsSpan(first, to - first)))
-                {
-                    int nextStart = end + 1, nextEnd = text.IndexOf('\n', nextStart);
-                    if (nextEnd < 0) nextEnd = text.Length;
-                    int nextTo = nextEnd > nextStart && text[nextEnd - 1] == '\r' ? nextEnd - 1 : nextEnd;
-                    Line next = Read(text, nextStart, nextTo, quoteDepth);
-                    if (next.Depth == quoteDepth && next.FirstColumn >= column
-                        && StandaloneLinkTitle.IsMatch(text.AsSpan(next.First, nextTo - next.First))) end = nextEnd;
-                }
+                if (ReferenceEnd(text, first, to, end, quoteDepth, column) is not int last) return false;
+                end = last;
                 Mark(code, start, end);
                 paragraph = false;
                 single = true;
+                return true;
             }
 
             start = end + 1;
@@ -299,11 +291,139 @@ internal static class MarkdownCode
         """\A(?:</[A-Za-z][A-Za-z0-9-]*[ \t]*>|<[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:[^ \t\r\n\f"'=<>`]+|"[^"]*"|'[^']*'))?)*[ \t]*/?>)[ \t]*\z""",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
-    // CommonMark 0.31.2 § 4.7. A complete stand-alone definition has no inline Markdown, even in a link title.
-    private static bool IsLinkReference(ReadOnlySpan<char> text) => !text.IsEmpty && text[0] == '[' && CompleteLinkReference.IsMatch(text);
+    // CommonMark 0.31.2 § 4.7. Only a complete definition has no inline Markdown. Leave an invalid title
+    // in prose if it starts after the destination line, or leave the whole candidate in prose if it starts there.
+    private static int? ReferenceEnd(string text, int first, int to, int end, int quoteDepth, int column)
+    {
+        ReadOnlySpan<char> line = text.AsSpan(first, to - first);
+        if (line.IsEmpty || line[0] != '[') return null;
+        if (CompleteLinkReference.IsMatch(line))
+        {
+            if (!ReferenceWithoutTitle.IsMatch(line)
+                || !ReadReferenceLine(text, end, quoteDepth, column, out int next, out int nextTo, out int nextEnd))
+                return end;
+            if (StandaloneLinkTitle.IsMatch(text.AsSpan(next, nextTo - next))) return nextEnd;
 
-    private const string ReferenceDestination = """\A\[(?:\\[\[\]]|[^\[\]\r\n])+\]:[ \t]*(?:<(?:\\[<>]|[^<>\r\n])*>|[^\x00-\x20\x7f<>]+)""";
+            // Keep the existing definition if the destination or the tentative multiline title is invalid.
+            if (MultilineLabelEnd(line) is not int labelEnd) return end;
+            int destinationStart = first + labelEnd;
+            int destinationOnlyEnd = LinkDestinationEnd(text, destinationStart, to);
+            if (destinationOnlyEnd == destinationStart || !IsBlank(text, destinationOnlyEnd, to)) return end;
+            return ReferenceTitleEnd(text, next, nextTo, nextEnd, quoteDepth, column) ?? end;
+        }
+
+        if (MultilineLabelEnd(line) is not int prefixLength) return null;
+        first += prefixLength;
+        int labelLineEnd = end;
+        bool splitDestination = first == to;
+        if (splitDestination && !ReadReferenceLine(text, end, quoteDepth, column, out first, out to, out end))
+            return null;
+
+        int destinationEnd = LinkDestinationEnd(text, first, to);
+        if (destinationEnd == first) return null;
+        if (IsBlank(text, destinationEnd, to))
+        {
+            if (ReadReferenceLine(text, end, quoteDepth, column, out int next, out int nextTo, out int nextEnd)
+                && ReferenceTitleEnd(text, next, nextTo, nextEnd, quoteDepth, column) is int titleEnd
+                && (splitDestination || titleEnd > nextEnd))
+                return titleEnd;
+            return splitDestination ? end : null;
+        }
+
+        if (text[destinationEnd] is not (' ' or '\t')) return null;
+        while (text[destinationEnd] is ' ' or '\t') destinationEnd++;
+        int? last = ReferenceTitleEnd(text, destinationEnd, to, end, quoteDepth, column);
+        return last > labelLineEnd ? last : null;
+    }
+
+    private static int? MultilineLabelEnd(ReadOnlySpan<char> line)
+    {
+        var matches = MultilineLabelPrefix.EnumerateMatches(line);
+        if (!matches.MoveNext()) return null;
+        int end = matches.Current.Length;
+        ReadOnlySpan<char> label = line[..end].TrimEnd(" \t")[1..^2];
+        if (label.IndexOfAnyExcept(' ', '\t') < 0) return null;
+        if (label.Length > 999)
+        {
+            int characters = 0;
+            foreach (var rune in label.EnumerateRunes())
+                if (++characters > 999) return null;
+        }
+        return end;
+    }
+
+    private static int LinkDestinationEnd(string text, int first, int to)
+    {
+        if (text[first] == '<')
+        {
+            for (int i = first + 1; i < to; i++)
+            {
+                if (text[i] == '\\' && i + 1 < to && IsAsciiPunctuation(text[i + 1])) i++;
+                else if (text[i] == '>') return i + 1;
+                else if (text[i] == '<') break;
+            }
+            return first;
+        }
+
+        int end = first, depth = 0;
+        while (end < to && text[end] is not (<= ' ' or '\x7f'))
+        {
+            char ch = text[end++];
+            if (ch == '\\' && end < to && IsAsciiPunctuation(text[end])) end++;
+            else if (ch == '(') depth++;
+            else if (ch == ')' && --depth < 0) return first;
+        }
+        return depth == 0 ? end : first;
+    }
+
+    private static int? ReferenceTitleEnd(string text, int first, int to, int end, int quoteDepth, int column)
+    {
+        char opening = text[first];
+        if (opening is not ('"' or '\'' or '(')) return null;
+        char closing = opening == '(' ? ')' : opening;
+        first++;
+        while (true)
+        {
+            for (int i = first; i < to; i++)
+            {
+                char ch = text[i];
+                if (ch == '\\' && i + 1 < to && IsAsciiPunctuation(text[i + 1])) i++;
+                else if (ch == closing) return IsBlank(text, i + 1, to) ? end : null;
+                else if (opening == '(' && ch == '(') return null;
+            }
+
+            if (!ReadReferenceLine(text, end, quoteDepth, column, out first, out to, out end)) return null;
+        }
+    }
+
+    private static bool ReadReferenceLine(string text, int after, int quoteDepth, int column,
+        out int first, out int to, out int end)
+    {
+        first = to = end = after;
+        if (after >= text.Length) return false;
+        int start = after + 1;
+        end = text.IndexOf('\n', start);
+        if (end < 0) end = text.Length;
+        to = end > start && text[end - 1] == '\r' ? end - 1 : end;
+        Line line = Read(text, start, to, quoteDepth);
+        first = line.First;
+        if (line.Blank || line.Depth != quoteDepth || line.FirstColumn < column) return false;
+        if (line.FirstColumn - Math.Max(column, line.ContentColumn) >= 4) return true;
+
+        // A definition is read from one block's paragraph content. An interrupt starts another block.
+        char ch = text[first];
+        return ch != '>' && !IsHeading(text, first, to) && !IsSetextUnderline(text, first, to)
+            && !IsThematicBreak(text, first, to) && HtmlBlockEnd(text.AsSpan(first, to - first), newParagraph: false) is null
+            && !(ch is '`' or '~' && Run(text, first, to, ch) is >= 3 and int run
+                && (ch == '~' || text.AsSpan(first + run, to - first - run).IndexOf('`') < 0))
+            && !(ListItem(text, first, line.FirstColumn, to) is (_, int item) && CanInterruptParagraph(text, first, item, to));
+    }
+
+    private const string ReferenceLabel = """\A\[(?:\\[\[\]]|[^\[\]\r\n])+\]:[ \t]*""";
+    private const string ReferenceDestination = ReferenceLabel + """(?:<(?:\\[<>]|[^<>\r\n])*>|[^\x00-\x20\x7f<>]+)""";
     private const string LinkTitle = """(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))""";
+    private static readonly Regex MultilineLabelPrefix = new("""\A\[(?:\\[^\r\n]|[^\\\[\]\r\n])+\]:[ \t]*""",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly Regex CompleteLinkReference = new(ReferenceDestination + """(?:[ \t]+""" + LinkTitle + """)?[ \t]*\z""",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly Regex ReferenceWithoutTitle = new(ReferenceDestination + """[ \t]*\z""",
