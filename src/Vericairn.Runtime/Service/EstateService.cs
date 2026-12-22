@@ -217,6 +217,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     EstateStatus.Render(model, checks, readAt, liveRuns) + RunExposureStatus.Render(exposures, reading, stops)
                     + adapterText + developmentBuildText + "\n" + PolicyPresentation.Render(sections.Policies, includeDiagnostics: false)
                     + "\n" + PolicyPresentation.Render(sections.Exceptions, includeDiagnostics: false)
+                    + RenderCheckedChangeRelaxations(sections.CheckedChangeRelaxations)
                     + "\nWhat waits on the operator\n" + OperatorDutyText(sections),
                     Element(json), model.Findings.HasErrors || checks.HasErrors)
                 {
@@ -281,7 +282,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         json["requestedProgress"] = JsonSerializer.SerializeToNode(requested, ProtocolJson.Options);
         List<RunRow> watched = Runs(model).Runs.Where(r => r.Signals is { Count: > 0 }).ToList();
         json["runSignals"] = JsonSerializer.SerializeToNode(watched.Select(r => new { r.Run, r.Status, r.Signals }), ProtocolJson.Options);
-        string text = ProgressReport.Render(model, checks) + OperatorDutyText(sections) + "\n" + PolicyPresentation.Render(sections.Policies, includeDiagnostics: false) + "\n" + PolicyPresentation.Render(sections.Exceptions, includeDiagnostics: false);
+        string text = ProgressReport.Render(model, checks) + OperatorDutyText(sections) + "\n" + PolicyPresentation.Render(sections.Policies, includeDiagnostics: false)
+            + "\n" + PolicyPresentation.Render(sections.Exceptions, includeDiagnostics: false) + RenderCheckedChangeRelaxations(sections.CheckedChangeRelaxations);
         if (claims.Count > 0)
         {
             text += "\nAgent progress claims (latest local notes; not worker observations or acceptance):\n"

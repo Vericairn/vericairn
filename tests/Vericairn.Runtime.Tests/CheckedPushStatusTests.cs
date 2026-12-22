@@ -22,6 +22,7 @@ public sealed class CheckedPushStatusTests
     private const string Destination = "Example/widget";
     private const string Branch = "work/change";
     private const string Target = "main";
+    internal const string HostStatusReason = "This test repository's host does not support commit status.";
 
     [Fact]
     public void ACompletePushPublishesItsExactStatusOnlyAfterTheObservedSuccessIsRecorded()
@@ -59,6 +60,90 @@ public sealed class CheckedPushStatusTests
         Assert.Contains("remote", moved.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("head", moved.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(moved.Message, JsonSerializer.SerializeToElement(moved, ProtocolJson.Options).GetProperty("message").GetString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ThePinnedHostStatusSettingGovernsAPushAndItsObservationAndPresencePlans(bool relaxed)
+    {
+        using var fixture = new Fixture();
+        var helpers = PlanPresence(fixture, out IRecordSigner signer);
+        string? decision = null;
+        string product = relaxed
+            ? DeclareHostStatusRelaxation(fixture, fixture.Product, signer, out decision)
+            : Declare(fixture, signer: signer);
+
+        ChangeResponse pushed = fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product });
+
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Equal(relaxed ? [] : new[] { (Destination, Head) }, fixture.Provider.CheckedPushRequests);
+        RecordWritten push = Assert.IsType<RecordWritten>(pushed.Operation);
+        EstateModel model = fixture.Service.Session.Load();
+        RecordEnvelope dispatch = model.Chain(model.ById[push.Id]).Select(id => model.ById[id])
+            .Single(operation => EstateModel.BodyString(operation, "status") == "dispatched");
+        Assert.True(new EffectDispatchJournal(fixture.Service.Session).HasHandoff(dispatch));
+        AssertPushStatusPlanned(Assert.Single(helpers), "changes push", !relaxed);
+        AssertHostStatusEvidence(model.ById[push.Id], decision);
+        AssertHostStatusEvidence(model.ById[Assert.IsType<RecordWritten>(pushed.Observation).Id], decision);
+        helpers.Clear();
+
+        ChangeResponse observed = fixture.Service.ChangesObserve(new(push.Id, fixture.Estate.OperatorId));
+
+        Assert.True(observed.Ok, observed.Message);
+        Assert.Equal(relaxed ? [] : new[] { (Destination, Head), (Destination, Head) }, fixture.Provider.CheckedPushRequests);
+        AssertPushStatusPlanned(Assert.Single(helpers), "changes observe", !relaxed, push.Id);
+        model = fixture.Service.Session.Load();
+        AssertHostStatusEvidence(model.ById[Assert.IsType<RecordWritten>(observed.Observation).Id], decision);
+        if (relaxed) Assert.DoesNotContain(model.OfType("operation"), operation => Field(operation, "observation") == "push-status");
+        Assert.Equal(1, fixture.Adapter.Pushes);
+    }
+
+    [Fact]
+    public void AnUnconfirmedPushKeepsItsOriginalStatusPlanWhenANewDeclarationRelaxesStatus()
+    {
+        using var fixture = new Fixture();
+        var helpers = PlanPresence(fixture, out IRecordSigner signer);
+        string decision = RecordHostStatusDecision(fixture, signer);
+        string originalProduct = Declare(fixture, signer: signer);
+        fixture.Adapter.Uncertain = true;
+        fixture.Adapter.RemoteHead = Basis;
+        ChangeResponse uncertain = fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = originalProduct });
+        Assert.Equal("uncertain", uncertain.Status);
+        RecordWritten original = Assert.IsType<RecordWritten>(uncertain.Operation);
+        Assert.Empty(fixture.Provider.CheckedPushRequests);
+        string revisedProduct = DeclareHostStatusRelaxation(fixture, originalProduct, signer, decision);
+        helpers.Clear();
+        fixture.Adapter.Uncertain = false;
+        fixture.Adapter.RemoteHead = Head;
+
+        ChangeResponse observed = fixture.Service.ChangesObserve(new(original.Id, fixture.Estate.OperatorId));
+
+        Assert.True(observed.Ok, observed.Message);
+        Assert.Contains("host status was not confirmed", observed.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.Provider.CheckedPushRequests);
+        AssertPushStatusPlanned(Assert.Single(helpers), "changes observe", expected: true, operation: original.Id);
+        EstateModel model = fixture.Service.Session.Load();
+        RecordEnvelope exactHead = model.ById[Assert.IsType<RecordWritten>(observed.Observation).Id];
+        Assert.Equal(Head, Field(exactHead, "remoteObserved"));
+        Assert.Equal(originalProduct, Field(exactHead, "product"));
+        AssertHostStatusEvidence(exactHead, null);
+        RecordEnvelope earlier = model.ById[original.Id];
+        Assert.Equal(original.Hash, earlier.ComputedHash);
+        Assert.True(earlier.HasSignatures);
+        Assert.DoesNotContain(model.OfType("operation"), operation => Field(operation, "observation") == "push-status");
+        Assert.Equal(1, fixture.Adapter.Pushes);
+        helpers.Clear();
+
+        ChangeResponse newPush = fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = revisedProduct, Head = Merged });
+
+        Assert.True(newPush.Ok, newPush.Message);
+        Assert.Empty(fixture.Provider.CheckedPushRequests);
+        AssertPushStatusPlanned(Assert.Single(helpers), "changes push", expected: false);
+        RecordEnvelope recorded = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(newPush.Operation).Id];
+        Assert.Equal(revisedProduct, Field(recorded, "product"));
+        AssertHostStatusEvidence(recorded, decision);
+        Assert.Equal(2, fixture.Adapter.Pushes);
     }
 
     [Fact]
@@ -408,8 +493,10 @@ public sealed class CheckedPushStatusTests
         Assert.True(pushed.Ok, pushed.Message);
         Assert.Equal(new[] { (Destination, Head) }, fixture.Provider.CheckedPushRequests);
         Assert.DoesNotContain(reason, Evidence(fixture.Current("change-push")), StringComparison.Ordinal);
+        var helpers = PlanPresence(fixture, out _);
         Assert.True(fixture.Service.ChangesObserve(new(pushed.Operation!.Id, fixture.Estate.OperatorId)).Ok);
         Assert.Equal(new[] { (Destination, Head), (Destination, Head) }, fixture.Provider.CheckedPushRequests);
+        AssertPushStatusPlanned(Assert.Single(helpers), "changes observe", expected: true, operation: pushed.Operation.Id);
 
         fixture.Provider.Memory.Set(Destination, new("1", Branch, Target, Head, "open", null, Checks(Head)));
         ChangeResponse merged = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
@@ -533,13 +620,99 @@ public sealed class CheckedPushStatusTests
     private static ChangeCheck Status(string head, bool commitStatus = true) =>
         new(CheckedPushStatus.Context, head, "completed", "success") { IsCommitStatus = commitStatus };
 
-    private static string Declare(Fixture fixture, bool includeStatus = true, bool queued = false, bool declareQueueJob = true)
+    private static string Declare(Fixture fixture, bool includeStatus = true, bool queued = false, bool declareQueueJob = true,
+        IRecordSigner? signer = null)
     {
         JsonObject entry = fixture.Entry("code");
         if (includeStatus) entry["requiredChecks"]!.AsArray().Add(CheckedPushStatus.Context);
         if (queued) entry["mergeQueue"] = "required";
         if (queued && declareQueueJob) entry["queueChecks"] = new JsonArray(CheckedPushStatus.QueueCheck);
-        return fixture.Declare(fixture.Product, entry);
+        return fixture.Declare(fixture.Product, signer, entry);
+    }
+
+    internal static string DeclareHostStatusRelaxation(Fixture fixture, string predecessor, IRecordSigner signer,
+        out string decision, JsonObject? entry = null)
+    {
+        decision = RecordHostStatusDecision(fixture, signer);
+        return DeclareHostStatusRelaxation(fixture, predecessor, signer, decision, entry);
+    }
+
+    internal static string RecordHostStatusDecision(Fixture fixture, IRecordSigner signer) =>
+        fixture.Estate.Add("decision", fixture.Estate.OperatorId, $$"""
+            {"title":"Relax the checked-push status","statement":"Approve this repository's host-status relaxation.",
+             "summary":"Use the checked merge gate.","synthesis":"This test host lacks commit status.",
+             "effects":["Allow the named relaxation."],"affects":[],
+             "decidedBy":"{{fixture.Estate.OperatorId}}","decidedAt":"{{RecordParser.FormatTimestamp(fixture.Estate.Clock)}}",
+             "stake":"low","notAuthorized":["publication"]}
+            """, signer: signer).Id;
+
+    internal static string DeclareHostStatusRelaxation(Fixture fixture, string predecessor, IRecordSigner signer,
+        string decision, JsonObject? entry = null)
+    {
+        entry ??= fixture.Entry("code");
+        entry["settings"] ??= new JsonObject();
+        entry["settings"]!["hostStatus"] = "none";
+        entry["settings"]!["requiresReader"] = true;
+        entry["relaxations"] ??= new JsonArray();
+        entry["relaxations"]!.AsArray().Add(new JsonObject
+        {
+            ["setting"] = "hostStatus", ["reason"] = HostStatusReason, ["decision"] = decision,
+        });
+        return fixture.Declare(predecessor, signer, entry);
+    }
+
+    private static List<PresenceHelperStandIn> PlanPresence(Fixture fixture, out IRecordSigner signer)
+    {
+        WriteOutcome created = fixture.Service.DeviceCreate(new(fixture.Estate.OperatorId, "Operator device", "file"));
+        Assert.True(created.Ok, created.Problem?.Message);
+        string device = created.Written!.Id;
+        WriteOutcome admitted = fixture.Service.DeviceAdmit(new(device, fixture.Estate.OperatorId, "Admit the operator's own device."));
+        Assert.True(admitted.Ok, admitted.Problem?.Message);
+        signer = new StoreSigner(new FileKeyStore(VericairnHome.Path()), device);
+        fixture.Estate.SetClock(DateTimeOffset.UtcNow);
+        fixture.Service.KeyStores = [new RecordingCustody(VericairnHome.Path())];
+        fixture.Service.PresenceRequired = id => id == device;
+        var helpers = new List<PresenceHelperStandIn>();
+        fixture.Service.HostsEmbedded = true;
+        fixture.Service.PresenceHost = StandInSessions.Host(helpers);
+        return helpers;
+    }
+
+    private static void AssertPushStatusPlanned(PresenceHelperStandIn helper, string action, bool expected, string? operation = null)
+    {
+        PresenceSessionRules plan = PresenceSessionRules.ReadTerms(Assert.Single(helper.Terms));
+        Assert.Equal(action, plan.Action);
+        Assert.Contains(plan.Entries, entry => entry.Observation == "push-head" && entry.ObservesReference == operation);
+        if (expected)
+        {
+            var statusTerms = plan.Entries.Where(entry => entry.Observation == "push-status");
+            var operationReferences = statusTerms.Where(entry => entry.ObservesReference is not null);
+            if (operation is null) Assert.Empty(operationReferences);
+            else
+            {
+                var reference = Assert.Single(operationReferences);
+                Assert.Equal(operation, reference.ObservesReference);
+            }
+
+            var inSession = Assert.Single(statusTerms, entry => entry.Observes is not null);
+            var outcome = Assert.Single(plan.Entries, entry => entry.Type == "operation" && entry.Action == "change-push");
+            Assert.Equal(outcome.Index, inSession.Observes);
+        }
+        else Assert.DoesNotContain(plan.Entries, entry => entry.Observation == "push-status");
+    }
+
+    internal static void AssertHostStatusEvidence(RecordEnvelope operation, string? decision)
+    {
+        string?[] summaries = operation.Body.GetProperty("evidence").EnumerateArray()
+            .Select(row => row.GetProperty("summary").GetString()).ToArray();
+        if (decision is null)
+        {
+            Assert.DoesNotContain(summaries, summary => summary?.Contains("hostStatus", StringComparison.Ordinal) == true);
+            return;
+        }
+        Assert.Contains(summaries, summary => summary?.Contains("hostStatus", StringComparison.Ordinal) == true
+            && summary.Contains(decision, StringComparison.Ordinal));
+        Assert.Contains(HostStatusReason, summaries);
     }
 
     private static string? Field(RecordEnvelope operation, string key) =>

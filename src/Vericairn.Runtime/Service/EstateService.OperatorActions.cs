@@ -18,10 +18,13 @@ public sealed partial class EstateService
         {
             EstateModel model = session.Load();
             JsonObject report = Actions.Derive(model, FlowClock.GetUtcNow());
+            IReadOnlyList<CheckedChangeRelaxationRow> relaxations = ReadCheckedChangeRelaxations(model, PolicyClock.GetUtcNow());
+            AddCheckedChangeRelaxations(report, relaxations);
             using JsonDocument json = JsonDocument.Parse(Actions.RenderJson(report));
             CommunicationProfile profile = Communication(recipient ?? Routing.RootOperator(model), assignment, view);
             string text = CommunicationPresentation.Protected(profile, "status", "operator actions",
-                "Every recorded waiting item follows, with its reason and required action. Reading changes nothing.", Actions.RenderText(report));
+                "Every recorded waiting item follows, with its reason and required action. Reading changes nothing.",
+                Actions.RenderText(report) + RenderCheckedChangeRelaxations(relaxations));
             return new OperatorActionsResponse(text, json.RootElement.Clone(), model.Findings.HasErrors);
         }
     }

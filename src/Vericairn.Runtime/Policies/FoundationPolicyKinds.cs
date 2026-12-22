@@ -44,7 +44,9 @@ internal static partial class FoundationPolicyKinds
 
     internal static IReadOnlyList<PolicyFinding> Evaluate(PolicyRuleContext context)
     {
-        if (!Get(context.Rule, "version").TryGetInt64Safe(out long version) || version != 1) return [context.Unavailable("The exact rule kind version is not installed.")];
+        if (!Get(context.Rule, "version").TryGetInt64Safe(out long version)
+            || version != 1 && !(version == 2 && Text(context.Rule, "kind") == Messages))
+            return [context.Unavailable("The exact rule kind version is not installed.")];
         IEnumerable<PolicyFinding> results = Text(context.Rule, "kind") switch
         {
             Placement => Placements(context),
@@ -112,7 +114,12 @@ internal static partial class FoundationPolicyKinds
     // no records, so its evaluation reports only that no subject is selected.
     private static IEnumerable<PolicyFinding> CommitMessageSettings(PolicyRuleContext context)
     {
-        if (CommitMessages.Validate(context.Parameters) is string problem) throw new PolicyParameterException(problem);
+        Get(context.Rule, "version").TryGetInt64Safe(out long version);
+        if (CommitMessages.Validate(context.Parameters, version) is string problem) throw new PolicyParameterException(problem);
+        if (version == 2 && CommitMessages.ValidateVersionTwoReader(context.Rule, context.Parameters) is string marker)
+            throw new PolicyParameterException(marker);
+        if (version == 2 && CommitMessages.ValidateVersionTwoReferences(context.Model, context.Policy, context.Parameters) is string missing)
+            throw new PolicyInputException(missing);
         yield break;
     }
 

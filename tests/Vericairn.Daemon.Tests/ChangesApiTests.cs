@@ -320,14 +320,17 @@ public sealed class ChangesApiTests
         }
         public string? Observe(string directory, string remote, string branch) => remoteHead;
 
+        public IReadOnlyList<PushedCommit> CommitMessages(string directory, PushPlan plan) => [new(plan.Head, "Fixture payload.")];
+
         public void RequireWorktreeGuard(string directory, string registeredDirectory, string? registeredIdentity, string estateRoot, string repository)
         {
             guard.RequireWorktreeGuard(directory, registeredDirectory, registeredIdentity, estateRoot, repository);
             GuardChecks++;
         }
 
-        public string ObserveDefaultBranch(string directory, string remote) => throw new NotSupportedException();
-        public PushPlan? PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded) =>
+        public string ObserveDefaultTarget(string directory, string remote) => throw new NotSupportedException();
+        public GuardPreparation PrepareGuard(string directory, string remote, GuardUpdate update,
+            string target, Func<IReadOnlyList<string>> recorded, GuardRules rules) =>
             throw new NotSupportedException();
     }
 }

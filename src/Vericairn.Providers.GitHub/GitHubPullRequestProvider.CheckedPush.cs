@@ -12,7 +12,7 @@ namespace Vericairn.Providers.GitHub;
 public sealed partial class GitHubPullRequestProvider
 {
     private const string CheckedPushDescription = "Complete Vericairn checked push.";
-    internal const string CheckedPushQueueWorkflow = ".github/workflows/vericairn-checked-push.yml";
+    internal const string CheckedPushQueueWorkflow = CheckedPushStatus.QueueWorkflow;
     private static readonly string[] QueueWorkflowPath = CheckedPushQueueWorkflow.Split('/');
 
     /// <inheritdoc />

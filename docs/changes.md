@@ -58,6 +58,66 @@ The list also supports optional `mergeQueue`, `queueChecks`, `settings` and
 verifies the host rule for the declared route. See the
 [checked-push host status](#checked-push-host-status-097) for direct and queued targets.
 
+### Repository settings and relaxations
+
+From 0.9.7 (CODE-99), each list entry can override the estate's commit-message
+level and trailer. The push checks each carried commit. The merge checks the
+message of the merge commit at the selected repository's blocked-term level.
+
+| Setting | Default | Looser value |
+| --- | --- | --- |
+| `messages.blockedTerms` | The estate level, which defaults to `refuse` | `warn` when the estate refuses |
+| `messages.trailer` | The estate's required trailers | `none` when the estate requires a trailer |
+| `guard.state` | `on` | `off` |
+| `guard.exemptBranches` | No exempt branches | Up to eight patterns that exempt matching branches from the guard's fast-forward rule |
+| `guard.tags` | `refused` | `allowed` |
+| `workflows` | `{ "allowList": ".github/workflows/actions.allow" }` for repositories with workflows | `none` |
+| `hostStatus` | `required` | `none` |
+
+A repository can require an exact trailer line of its own. Set
+`settings.requiresReader: true` when setting `messages.blockedTerms: refuse`,
+supplying an exact trailer, or activating a repository relaxation. A marked
+revision needs an admitted device's signature. The first list reader and other readers that lack the marker refuse the revision. Older
+unmarked exact trailer or refuse settings remain readable and use the estate's
+message rules. An exemption pattern can use `*` within a branch-name segment and
+`**` across segments. A pattern that
+matches the target is refused. CODE-101 will apply the workflow setting before
+a push and CODE-103 will apply the host status setting. The Software Domain Pack
+supplies the default workflow allow-list path.
+
+Record each looser setting once in the entry's `relaxations` array. Each item
+names the setting, a nonblank reason of up to 2,000 characters and the id of the
+decision the operator recorded before the product revision. The operator's
+signature on the marked product revision binds the repository and the setting's
+value. Validation checks who recorded the decision and when. Default and
+tighter values take no relaxation on a marked entry.
+
+Historical relaxations on unmarked entries remain inactive, including entries
+carried forward by the single-to-list conversion. To activate one after the
+upgrade, the operator signs a new product revision that restates the setting,
+its reason and its earlier decision and sets `settings.requiresReader: true`
+on the entry.
+
+Before handing off an effect, the runtime records the judgment and the approvals
+it used. Completion is recorded after verification. `status`, `progress` and
+`operator list` list the effective relaxations by repository, including inherited
+warnings on undeclared repository resources. An existing version 1 warning
+remains effective and appears without a recorded reason.
+
+The `vericairn.estate/commit-messages` version 2 rule accepts a `warn` level with
+its reason and the id of a decision the operator recorded before the policy,
+and an array of alternative exact trailer lines. Each
+commit must carry an exact line from every applicable requirement. An altered
+form of a required token refuses the push. Record alternatives after the
+operator has signed the list-form conversion. Put `requiresReader: true` on the
+rule alongside `version` and `parameters` when the rule contains alternatives.
+An older reader refuses the rule when it encounters that field. Declaring an
+alternative that already contains a blocked term is refused.
+
+The secret scan, commit range and message reads, checked push lease, target-push
+refusal, disclosure hold, exact-head merge gate, nonempty required merge checks
+and required authority remain mandatory.
+
 ### Upgrading an existing declaration
 
 Run `estate upgrade --to <version> --check` with the destination release's command
@@ -576,7 +636,7 @@ pushed lines. A commit the target branch already holds, as the remote reported i
 repository already: a branch that takes in a newer target, with its merge commits that carry no required trailer, is checked
 only for its own commits.
 
-An estate policy may also require an exact trailer line, such as a `Signed-off-by:` line, on every pushed commit. A commit
+A version 1 estate policy may also require an exact trailer line, such as a `Signed-off-by:` line, on every pushed commit. A commit
 whose closing paragraph lacks that exact line is refused, as is one whose closing paragraph carries the line's token with other
 text, an altered form of it; trailing whitespace and carriage returns do not count. The trailer is required whatever the level.
 The exact required line is exempt from the blocked terms, since the estate requires its text.
@@ -584,9 +644,9 @@ The exact required line is exempt from the blocked terms, since the estate requi
 The refusal names the commit and the estate policy whose list or trailer it concerns, by the policy's identity, and never the
 matched text or the trailer, so the operation that records the refusal never repeats a term. The push's operation records, as
 evidence, how many of its commits were checked and, at the `warn` level, the commits that carried a term and the policies
-that set the level. The push adapter reads the messages (`IPushAdapter.CommitMessages`); while the estate declares a blocked
-term or a required trailer, a push whose messages cannot be read, as with an adapter that does not implement it, is refused.
-With neither declared, no message is read.
+that set the level. From 0.9.7, the push adapter must read every carried message
+through `IPushAdapter.CommitMessages` even when no message filter is active. An
+incomplete or unavailable read refuses the checked push.
 
 `changes merge` matches the message of the merge commit it would create against the same terms at the same level, before
 anything is merged: `Merge pull request #<number> from <owner>/<branch>`, then the pull request's title as the host reports
@@ -596,8 +656,17 @@ through a required merge queue cannot set the message, and the queue's merge com
 where the repository's setting adds it: the check then reads that message with the description, as the host reports both when
 the merge observes the pull request, and a pull request whose title or description cannot be observed is refused. A title or
 description edited after that observation, before the queue builds its merge commit, is not checked. The required trailer
-applies to the commits a push carries, not to the merge commit the host creates. `operator record` pushes and merges through
-the same checks, and its commit ends with the estate's required trailer lines, so its push meets the requirement.
+applies to the carried commits. Before dispatching a direct merge or enqueue, the runtime rechecks the effective message
+policy, including any addition or removal of a blocked-term list. When a list is active, it also rechecks the exact trailer
+lines exempt from blocked-term matching. A change limited to the estate's trailer policy lets the merge continue
+when neither check has an active list and the selected repository declaration remains current.
+From 0.9.7, `operator record` uses the selected
+repository's effective trailer requirements. It chooses exact lines that pass
+the current message judgment before storing the record or creating its commit.
+Before dispatching a new push, it checks the retained commit's actual message against
+the current policy. A refusal on that path asks the operator to reconcile the action.
+On recovery, it observes an earlier dispatched push or reuses its recorded success
+and continues the original action.
 
 ## The pre-push guard (0.9.7)
 
@@ -695,11 +764,24 @@ and the original resource revision before updating the hook or inventory.
 
 The hook reads the estate and the push's remote and ref updates. It protects the
 declared target or, for an undeclared repository, the remote's default branch.
-It refuses tag and non-branch updates and non-fast-forward pushes. Deleting a
-branch other than the target is allowed. For a branch update it uses the checked
-push's recorded coverage, commit-message checks, secret scanner and disclosure
-hold. Missing inputs, failed reads and timeouts stop the push. The guard writes
-no operation record. From 0.9.7 (CODE-177), `changes push` records a held push and
+By default it refuses tags and non-fast-forward branch updates. Deleting a
+branch other than the target is allowed. The guard uses the checked push's
+coverage, commit-message checks, secret scanner and disclosure hold. An approved
+branch exemption can permit a confirmed non-fast-forward update. An approved tag
+setting allows lightweight tags pointing directly to commits and tag deletions.
+The disclosure hold checks the full published tag ref as well as its exact
+commit range, including a tag on a commit the target already holds. The scanner
+covers commit ranges, so publishing an annotated tag or a tag that
+points to another object is refused. Ref updates outside branches and tags are
+always refused.
+
+When the guard is declared off, its fast-forward and message policy judgments
+are off. The required remote, target, range, complete message read, secret scan
+and disclosure checks still apply. The guard prints the setting, reason and
+decision for relaxations it applies. Missing inputs, failed reads and timeouts
+stop the push. The guard writes no operation record.
+
+From 0.9.7 (CODE-177), `changes push` records a held push and
 sends no commits, so it no longer makes an exact, recorded checked push. In 0.9.7
 only `operator record` makes one, for the record it commits ([Push and open](#push-and-open)).
 

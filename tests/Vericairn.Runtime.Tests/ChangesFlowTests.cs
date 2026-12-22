@@ -11,6 +11,7 @@ using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
@@ -1421,12 +1422,14 @@ public sealed class ChangesFlowTests
             return entry;
         }
 
-        internal string Declare(string predecessor, params JsonObject[] entries)
+        internal string Declare(string predecessor, params JsonObject[] entries) => Declare(predecessor, null, entries);
+
+        internal string Declare(string predecessor, IRecordSigner? signer, params JsonObject[] entries)
         {
             JsonObject product = JsonNode.Parse(Estate.Load().ById[predecessor].Body.GetRawText())!.AsObject();
             product["changes"] = new JsonObject { ["repositories"] = new JsonArray(entries.Select(entry => entry.DeepClone()).ToArray()) };
             Estate.SetClock(DateTimeOffset.UtcNow);
-            return Estate.Add("product", Estate.OperatorId, product.ToJsonString(), supersedes: predecessor).Id;
+            return Estate.Add("product", Estate.OperatorId, product.ToJsonString(), supersedes: predecessor, signer: signer).Id;
         }
 
         internal string HumanEngineer() => Estate.Add("principal", Estate.OperatorId,
@@ -1495,19 +1498,32 @@ public sealed class ChangesFlowTests
         public void RequireWorktreeGuard(string directory, string registeredDirectory, string? registeredIdentity, string estateRoot, string repository) =>
             Assert.Equal(Worktree, directory);
 
-        public string ObserveDefaultBranch(string directory, string remote)
+        public string ObserveDefaultTarget(string directory, string remote)
         {
             GuardDefaultReads++;
             return GuardDefaultBranch;
         }
 
-        public PushPlan? PrepareGuard(string directory, string remote, GuardUpdate update, string target, IReadOnlyList<string> recorded)
+        internal bool GuardNonFastForward { get; set; }
+
+        public GuardPreparation PrepareGuard(string directory, string remote, GuardUpdate update,
+            string target, Func<IReadOnlyList<string>> recorded, GuardRules rules)
         {
-            if (update.Destination == target) throw new GuardRefusedException("guard.target", "The push would update the target.");
-            return update.Head is null ? null : Prepare(directory, remote, update.Destination, target, update.Head, recorded) with
-            {
-                RemoteHead = update.RemoteHead,
-            };
+            GitGuardUpdate? tag = update is GitGuardUpdate { IsTag: true } reference ? reference : null;
+            if (tag is null && update.Destination == target)
+                throw new GuardRefusedException("guard.target", "The push would update the target.");
+            var applied = new List<string>();
+            bool off = rules.OptionalChecksExemption is not null;
+            if (tag is not null)
+                applied.Add(rules.AllowUpdateKind?.Invoke(GitPrePushUpdates.TagPrefix)
+                    ?? throw new GuardRefusedException("guard.tag", "Tag updates are refused by the push guard."));
+            if (update.Head is null) return new(null, applied);
+            if (tag is null && GuardNonFastForward && !off)
+                applied.Add(rules.ExemptDestination?.Invoke(update.Destination, target)
+                    ?? throw new GuardRefusedException("guard.non-fast-forward", "The update is not a fast-forward."));
+            PushPlan plan = Prepare(directory, remote, update.Destination, target, update.Head, tag is null ? recorded() : [])
+                with { RemoteHead = update.RemoteHead };
+            return new(plan, applied, tag?.Reference);
         }
 
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded, string? worktree)
@@ -1570,7 +1586,14 @@ public sealed class ChangesFlowTests
         public string? PublishedText(string directory, PushPlan plan) => Text;
         internal IReadOnlyList<PushedCommit>? Commits { get; set; } = [];
         internal int MessageReads { get; private set; }
-        public IReadOnlyList<PushedCommit>? CommitMessages(string directory, PushPlan plan) { MessageReads++; return Commits; }
+        internal Action? BeforeMessages { get; set; }
+
+        public IReadOnlyList<PushedCommit>? CommitMessages(string directory, PushPlan plan)
+        {
+            MessageReads++;
+            BeforeMessages?.Invoke();
+            return Commits;
+        }
         internal IReadOnlyDictionary<string, IReadOnlyList<string>>? Paths { get; set; }
         internal int PathReads { get; private set; }
         public IReadOnlyDictionary<string, IReadOnlyList<string>>? ChangedPaths(string directory, PushPlan plan) { PathReads++; return Paths; }

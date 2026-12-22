@@ -12,6 +12,10 @@ public sealed record ChangeCheck(string Name, string Head, string Status, string
     /// <summary>Whether the host reported a commit status rather than a check run.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsCommitStatus { get; init; }
+
+    /// <summary>The host-established identity of the source that produced this report, if known.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? SourceIdentity { get; init; }
 }
 
 /// <summary>A pull request and the check inventory when requested. Incomplete observations never authorize a merge.</summary>

@@ -181,10 +181,11 @@ public sealed partial class GitHubPullRequestProvider : ICheckedPushProvider
                 if (Text(workflow, "head_branch") != branch || Text(workflow, "event") != "push")
                     return new(branch, commit, checks, false);
                 checks.Add(Check("workflow:" + Text(workflow, "name"), head, Status(Text(workflow, "status")), Conclusion(Text(workflow, "conclusion"))));
+                string? source = head == commit ? WorkflowPath(workflow) : null;
                 string id = workflow.GetProperty("id").GetInt64().ToString(CultureInfo.InvariantCulture);
                 using JsonDocument jobs = Pages($"repos/{destination}/actions/runs/{id}/jobs?filter=latest&per_page=100");
                 foreach (JsonElement job in Items(jobs, "jobs"))
-                    checks.Add(Check(Text(job, "name"), Text(job, "head_sha"), Status(Text(job, "status")), Conclusion(Text(job, "conclusion"))));
+                    checks.Add(WorkflowJob(job, commit, source));
             }
             return new(branch, commit, checks);
         }
@@ -307,11 +308,12 @@ public sealed partial class GitHubPullRequestProvider : ICheckedPushProvider
                 string workflowHead = Text(workflow, "head_sha");
                 checks.Add(Check("workflow:" + Text(workflow, "name"), workflowHead, Status(Text(workflow, "status")), Conclusion(Text(workflow, "conclusion"))));
                 bool qualifiedWorkflow = requireCheckedPushJob && workflowHead == commit && Text(workflow, "path") == CheckedPushQueueWorkflow;
+                string? source = workflowHead == commit ? WorkflowPath(workflow) : null;
                 string id = workflow.GetProperty("id").GetInt64().ToString(CultureInfo.InvariantCulture);
                 using JsonDocument jobs = Pages($"repos/{destination}/actions/runs/{id}/jobs?filter=latest&per_page=100");
                 foreach (JsonElement job in Items(jobs, "jobs"))
                 {
-                    ChangeCheck check = Check(Text(job, "name"), Text(job, "head_sha"), Status(Text(job, "status")), Conclusion(Text(job, "conclusion")));
+                    ChangeCheck check = WorkflowJob(job, commit, source);
                     checks.Add(check);
                     if (qualifiedWorkflow && check.Name == CheckedPushStatus.QueueCheck && check.Head == commit)
                         qualified.Add(check);
@@ -407,8 +409,14 @@ public sealed partial class GitHubPullRequestProvider : ICheckedPushProvider
     {
         List<ChangeCheck> checks = [];
         using JsonDocument runs = Pages($"repos/{destination}/commits/{head}/check-runs?filter=latest&per_page=100");
-        foreach (JsonElement check in Items(runs, "check_runs"))
-            checks.Add(Check(Text(check, "name"), Text(check, "head_sha"), Status(Text(check, "status")), Conclusion(Text(check, "conclusion"))));
+        List<JsonElement> reports = Items(runs, "check_runs");
+        var urls = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonElement report in reports)
+        {
+            if (Text(report, "head_sha") == head && Text(report, "url") is { Length: > 0 } url)
+                urls.Add(url);
+            checks.Add(Check(Text(report, "name"), Text(report, "head_sha"), Status(Text(report, "status")), Conclusion(Text(report, "conclusion"))));
+        }
         using JsonDocument statuses = Pages($"repos/{destination}/commits/{head}/status?per_page=100");
         _ = Items(statuses, "statuses");
         foreach (JsonElement page in statuses.RootElement.EnumerateArray())
@@ -418,7 +426,69 @@ public sealed partial class GitHubPullRequestProvider : ICheckedPushProvider
                 checks.Add(Check(Text(check, "context"), Text(page, "sha"), state == "pending" ? "in_progress" : "completed",
                     state == "success" ? "success" : state is "failure" or "error" ? "failure" : "unknown") with { IsCommitStatus = true });
             }
+        if (urls.Count > 0)
+        {
+            Dictionary<string, string?> sources = CommitCheckSources(destination, head, urls);
+            for (int i = 0; i < reports.Count; i++)
+                if (checks[i].Head == head && sources.TryGetValue(Text(reports[i], "url"), out string? source) && source is not null)
+                    checks[i] = checks[i] with { SourceIdentity = source };
+        }
         return checks;
+    }
+
+    // GitHub links each Actions job to its check run by URL. Display names can be shared by jobs in different workflows.
+    private Dictionary<string, string?> CommitCheckSources(string destination, string head, HashSet<string> urls)
+    {
+        var sources = new Dictionary<string, string?>(StringComparer.Ordinal);
+        try
+        {
+            using JsonDocument workflows = Pages($"repos/{destination}/actions/runs?head_sha={head}&per_page=100");
+            foreach (JsonElement workflow in Items(workflows, "workflow_runs"))
+            {
+                if (Text(workflow, "head_sha") != head) continue;
+                string? source = WorkflowPath(workflow);
+                long id = workflow.GetProperty("id").GetInt64();
+                using JsonDocument jobs = Pages($"repos/{destination}/actions/runs/{id.ToString(CultureInfo.InvariantCulture)}/jobs?filter=latest&per_page=100");
+                foreach (JsonElement job in Items(jobs, "jobs"))
+                {
+                    string url = Text(job, "check_run_url");
+                    if (Text(job, "head_sha") != head || !urls.Contains(url)
+                        || !job.TryGetProperty("run_id", out JsonElement run) || run.ValueKind != JsonValueKind.Number
+                        || !run.TryGetInt64(out long runId) || runId != id) continue;
+                    if (!sources.TryAdd(url, source)) sources[url] = null;
+                }
+            }
+            return sources;
+        }
+        catch (Exception exception) when (exception is ProviderRefusedException or JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+        {
+            // The check inventory was already read completely. Keep every report if optional source evidence could not be read.
+            return [];
+        }
+    }
+
+    private static ChangeCheck WorkflowJob(JsonElement job, string head, string? source)
+    {
+        string jobHead = Text(job, "head_sha");
+        return Check(Text(job, "name"), jobHead, Status(Text(job, "status")), Conclusion(Text(job, "conclusion")))
+            with { SourceIdentity = jobHead == head ? source : null };
+    }
+
+    private static string? WorkflowPath(JsonElement workflow)
+    {
+        string path = Text(workflow, "path");
+        if (path.Length == 0) return null;
+        // GitHub can append a ref with an @ separator. A valid filename containing @ is already a path.
+        int refStart = path.IndexOf('@');
+        return refStart > 0 && refStart < path.Length - 1 && refStart == path.LastIndexOf('@')
+            && !IsWorkflowFile(path) && IsWorkflowFile(path.AsSpan(0, refStart)) ? path[..refStart] : path;
+    }
+
+    private static bool IsWorkflowFile(ReadOnlySpan<char> path)
+    {
+        const string directory = ".github/workflows/";
+        return path.StartsWith(directory, StringComparison.Ordinal) && !path[directory.Length..].Contains('/')
+            && (path.EndsWith(".yml", StringComparison.Ordinal) || path.EndsWith(".yaml", StringComparison.Ordinal));
     }
 
     private static List<JsonElement> Items(JsonDocument pages, string property)

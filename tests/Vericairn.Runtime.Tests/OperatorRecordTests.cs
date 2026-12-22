@@ -1489,6 +1489,138 @@ public sealed class OperatorRecordTests
         Assert.Equal(0, f.Service.Validate().Errors);
     }
 
+    [Fact]
+    public void RelaxedQueueWaitsAfterAnOpeningPollWithTheSkippedStatusVerifier()
+    {
+        using var f = new Fixture(multipleRepositories: true, queuedStatus: true);
+        RelaxQueueHostStatus(f);
+        SetQueueReport(f, CheckedPushStatus.QueueWorkflow, "skipped");
+
+        AssertWaitsInQueue(f, f.Run());
+    }
+
+    [Theory]
+    [InlineData(".github/workflows/ordinary.yml", "skipped")]
+    [InlineData(".github/workflows/ordinary.yml", "failure")]
+    [InlineData(null, "skipped")]
+    public void RelaxedQueueStopsAtTheOpeningPollForUnsuccessfulOrdinaryOrUnknownReports(string? source, string conclusion)
+    {
+        using var f = new Fixture(multipleRepositories: true, queuedStatus: true);
+        RelaxQueueHostStatus(f);
+        SetQueueReport(f, source, conclusion);
+
+        AssertStopsAtOpeningPoll(f, f.Run());
+    }
+
+    [Theory]
+    [InlineData(CheckedPushStatus.QueueWorkflow)]
+    [InlineData(".github/workflows/ordinary.yml")]
+    [InlineData(null)]
+    public void DefaultQueueStillWaitsWhenItsQueueJobNameIsReportedSkipped(string? source)
+    {
+        using var f = new Fixture(multipleRepositories: true, queuedStatus: true);
+        SetQueueReport(f, source, "skipped");
+
+        AssertWaitsInQueue(f, f.Run());
+    }
+
+    [Fact]
+    public void DefaultQueueStillStopsAtTheOpeningPollWhenItsQueueJobNameIsReportedFailed()
+    {
+        using var f = new Fixture(multipleRepositories: true, queuedStatus: true);
+        SetQueueReport(f, ".github/workflows/ordinary.yml", "failure");
+
+        AssertStopsAtOpeningPoll(f, f.Run());
+    }
+
+    [Fact]
+    public void RelaxedQueueWritesTheSameSignedOpeningPollBytesForTheSkippedStatusVerifier()
+    {
+        using var f = new Fixture(multipleRepositories: true, queuedStatus: true);
+        RelaxQueueHostStatus(f);
+        SetQueueReport(f, CheckedPushStatus.QueueWorkflow, "skipped");
+
+        OperatorRecordResponse result = f.Run();
+
+        EstateModel model = f.Service.Session.Load();
+        RecordEnvelope opening = Assert.Single(model.Current("operation"), record =>
+            EstateModel.BodyString(record, "action") == "change-open");
+        RecordEnvelope poll = Assert.Single(model.Current("operation"), record =>
+            EstateModel.BodyString(record, "action") == "change-observe" && record.Subject?.Id == opening.Id);
+        Assert.Equal("observed-success", EstateModel.BodyString(poll, "status"));
+        Assert.Single(poll.Signatures);
+
+        // Reconstruct the fifth commit's receipt from the dispatch, preserving the generated envelope and observation time.
+        JsonObject expectedBody = JsonNode.Parse(model.ById[poll.Supersedes!].Body.GetRawText())!.AsObject();
+        expectedBody["status"] = "observed-success";
+        expectedBody["observed"] = new JsonObject
+        {
+            ["at"] = poll.Body.GetProperty("observed").GetProperty("at").GetString(),
+            ["summary"] = "The host observation was recorded; missing facts and incomplete inventories remain uncertain.",
+        };
+        JsonObject target = expectedBody["target"]!.AsObject();
+        target["observedHead"] = Head;
+        target["pullRequest"] = "1";
+        target["state"] = "open";
+        target["branch"] = result.Branch;
+        target["observedTarget"] = "main";
+        target["complete"] = "true";
+        target["targetHead"] = Basis;
+        expectedBody["checks"] = JsonSerializer.SerializeToNode(
+            Required.Select(name => new { name, head = Head, status = "completed", conclusion = "success" })
+                .Append(new { name = CheckedPushStatus.QueueCheck, head = Head, status = "completed", conclusion = "skipped" }));
+
+        byte[] actual = File.ReadAllBytes(Path.Combine(f.Estate.Root, poll.ExpectedPath));
+        JsonObject expected = JsonNode.Parse(actual)!.AsObject();
+        expected["body"] = expectedBody;
+        Assert.Equal(CanonicalJson.SerializePrettyUtf8(JsonSerializer.SerializeToElement(expected)), actual);
+    }
+
+    private static void RelaxQueueHostStatus(Fixture f)
+    {
+        var signer = new StoreSigner(new FileKeyStore(VericairnHome.Path()), f.Device!);
+        f.Estate.SetClock(DateTimeOffset.UtcNow);
+        RecordEnvelope decision = f.Estate.Add("decision", f.Estate.OperatorId, $$"""
+            {"title":"Relax the checked-push status","statement":"Approve this repository's host-status relaxation.",
+             "summary":"Use the checked merge gate.","synthesis":"This test host lacks commit status.",
+             "effects":["Allow the named relaxation."],"affects":[],
+             "decidedBy":"{{f.Estate.OperatorId}}","decidedAt":"{{RecordParser.FormatTimestamp(f.Estate.Clock)}}",
+             "stake":"low","notAuthorized":["publication"]}
+            """, signer: signer);
+        JsonObject product = JsonNode.Parse(f.Estate.Load().ById[f.Product].Body.GetRawText())!.AsObject();
+        JsonObject declaration = product["changes"]!["repositories"]![1]!.AsObject();
+        declaration["requiredChecks"] = JsonSerializer.SerializeToNode(Required);
+        declaration.Remove("queueChecks");
+        declaration["settings"] = new JsonObject { ["hostStatus"] = "none", ["requiresReader"] = true };
+        declaration["relaxations"] = new JsonArray(new JsonObject
+        {
+            ["setting"] = "hostStatus", ["reason"] = CheckedPushStatusTests.HostStatusReason, ["decision"] = decision.Id,
+        });
+        f.Estate.Add("product", f.Estate.OperatorId, product.ToJsonString(), supersedes: f.Product, signer: signer);
+    }
+
+    private static void SetQueueReport(Fixture f, string? source, string conclusion) =>
+        f.Remote.Memory.Checks = [.. Checks(Head),
+            new(CheckedPushStatus.QueueCheck, Head, "completed", conclusion) { SourceIdentity = source }];
+
+    private static void AssertWaitsInQueue(Fixture f, OperatorRecordResponse result)
+    {
+        Assert.False(result.Ok);
+        Assert.True(result.Status == "waiting", result.Message);
+        Assert.Equal(("dispatched", "queued"), (result.Change!.Status, result.Change.CheckStatus));
+        Assert.Equal(["branch", "commit", "scan", "push", "open", "pull", "pull", "enqueue", "pull"], f.Events);
+    }
+
+    private static void AssertStopsAtOpeningPoll(Fixture f, OperatorRecordResponse result)
+    {
+        Assert.False(result.Ok);
+        Assert.Equal("stopped", result.Status);
+        Assert.Contains($"Check '{CheckedPushStatus.QueueCheck}' has not completed successfully.", result.Message, StringComparison.Ordinal);
+        Assert.Equal(["branch", "commit", "scan", "push", "open", "pull"], f.Events);
+        Assert.DoesNotContain(f.Service.Session.Load().OfType("operation"), record =>
+            EstateModel.BodyString(record, "action") == "change-merge");
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -1879,6 +2011,7 @@ public sealed class OperatorRecordTests
         internal string? RemoteHead { get; set; }
         internal string? PushTargetHead { get; set; }
         internal int Pushes { get; private set; }
+        internal string CommitMessage { get; set; } = "Record the operator action.";
         internal Func<PullRequestObservation, PullRequestObservation>? Read { get; set; }
         internal RemoteAdapter(Fixture fixture)
         { this.fixture = fixture; Memory.SetTarget("Example/widget", new("main", Merged, Checks(Merged))); }
@@ -1913,6 +2046,8 @@ public sealed class OperatorRecordTests
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded)
         { fixture.Step("push"); Assert.True(scan.Passed(plan)); Pushes++; RemoteHead = plan.Head; Receipt("push"); }
         public string? Observe(string directory, string remote, string branch) => RemoteHead;
+
+        public IReadOnlyList<PushedCommit> CommitMessages(string directory, PushPlan plan) => [new(plan.Head, CommitMessage)];
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body)
         { fixture.Step("open"); ChangeReceipt receipt = Memory.Open(destination, branch, target, head, title, body); Receipt("open"); return receipt; }
         public PullRequestObservation? Observe(string destination, string numberOrBranch)

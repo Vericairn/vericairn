@@ -225,6 +225,27 @@ public sealed class GitRecordCommitAdapter : IRecordCommitAdapter
             && Regex.IsMatch(header[expected.Length..], @"^ [0-9]+ [+-][0-9]{4}$");
     }
 
+    /// <inheritdoc />
+    string? IRecordCommitAdapter.PrepareCommitMessage(string recordPath, int carriedCount, IReadOnlyList<string> trailers) =>
+        CommitMessage(recordPath, carriedCount, trailers);
+
+    /// <inheritdoc />
+    string? IRecordCommitAdapter.ReadCommitMessage(string directory, string head)
+    {
+        if (!Patterns.Commit.IsMatch(head) || GitFileSource.RunIsolated(directory, out byte[] bytes, "cat-file", "commit", head) != 0)
+            return null;
+        try
+        {
+            string commit = new UTF8Encoding(false, true).GetString(bytes);
+            int separator = commit.IndexOf("\n\n", StringComparison.Ordinal);
+            return separator >= 0 ? commit[(separator + 2)..] : null;
+        }
+        catch (DecoderFallbackException)
+        {
+            return null;
+        }
+    }
+
     private static string CommitMessage(string record, int carriedCount, IReadOnlyList<string> trailers) =>
         "Record operator action " + Path.GetFileNameWithoutExtension(record)
         + (carriedCount == 0 ? string.Empty : $" and carry {carriedCount} trail {(carriedCount == 1 ? "record" : "records")} of earlier actions")

@@ -18,6 +18,9 @@ public static class CheckedPushStatus
 
     /// <summary>The exact check name of the job that verifies queue members.</summary>
     public const string QueueCheck = "vericairn-checked-push";
+
+    /// <summary>The workflow that produces the queue's status verification job.</summary>
+    public const string QueueWorkflow = ".github/workflows/vericairn-checked-push.yml";
 }
 
 /// <summary>The observed active rules relevant to checked-push status.</summary>
@@ -63,10 +66,28 @@ internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy
     public CheckedChangeObservation? PushObservation(ProductChangeDeclaration declaration) =>
         RequiresStatus(declaration) ? StatusObservation : null;
 
-    // The activation marker and operator authorization belong to CODE-99's effective profile.
-    // This reader keeps historical settings inert, including in a converted declaration.
-    private static bool RequiresStatus(ProductChangeDeclaration declaration) =>
+    public bool RequiresPushHandoff(ProductChangeDeclaration declaration) =>
         !declaration.IsLegacy || declaration.RequiredChecks.Contains(CheckedPushStatus.Context, StringComparer.Ordinal);
+
+    public CheckedChangeRelaxation? CheckRelaxation(ProductChangeDeclaration declaration) =>
+        SoftwareCheckedChangeSettings.From(declaration.Settings).HostStatusRequired ? null
+            : declaration.Settings.Relaxations.Single(approval => approval.Setting == SoftwareCheckedChangeSettings.HostStatusSetting);
+
+    private bool RequiresStatus(ProductChangeDeclaration declaration) =>
+        RequiresPushHandoff(declaration) && CheckRelaxation(declaration) is null;
+
+    private static IReadOnlyList<ChangeCheck> WithoutHostStatus(ProductChangeDeclaration declaration, string head,
+        IReadOnlyList<ChangeCheck> checks, bool queued)
+    {
+        // Only the status verifier from its known workflow is covered by the job waiver.
+        bool waiveQueueJob = queued && !declaration.RequiredChecks.Contains(CheckedPushStatus.QueueCheck, StringComparer.Ordinal)
+            && !(declaration.Entry.TryGetProperty("queueChecks", out JsonElement names)
+                && names.EnumerateArray().Any(name => name.ValueEquals(CheckedPushStatus.QueueCheck)));
+        return [.. checks.Where(check => check.IsCommitStatus
+            ? check.Name != CheckedPushStatus.Context
+            : !(waiveQueueJob && check.Name == CheckedPushStatus.QueueCheck && check.Head == head
+                && check.SourceIdentity == CheckedPushStatus.QueueWorkflow))];
+    }
 
     public void RequireDeclaration(ProductChangeDeclaration declaration)
     {
@@ -75,7 +96,8 @@ internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy
     }
 
     public IReadOnlyList<ChangeCheck> FilterHeadChecks(ProductChangeDeclaration declaration, string head, IReadOnlyList<ChangeCheck> checks, bool queued) =>
-        queued && RequiresStatus(declaration)
+        CheckRelaxation(declaration) is not null ? WithoutHostStatus(declaration, head, checks, queued)
+            : queued && RequiresStatus(declaration)
             ? [.. checks.Where(check => !(check.Name == CheckedPushStatus.QueueCheck && check.Head == head
                 && check.Status == "completed" && check.Conclusion == "skipped"))]
             : checks;
@@ -90,10 +112,13 @@ internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy
 
     public string? ValidateTarget(EstateService.ChangeConfiguration configuration, bool queued)
     {
-        if (!RequiresStatus(configuration.Declaration)) return null;
+        bool status = RequiresStatus(configuration.Declaration);
         JsonElement declaration = configuration.Declaration.Entry;
         if (!queued && declaration.TryGetProperty("mergeQueue", out JsonElement queue) && queue.ValueEquals("required"))
-            throw new ProviderRefusedException("The declaration requires a merge queue with the checked-push job, but the target rules do not require a queue.");
+            throw new ProviderRefusedException(status
+                ? "The declaration requires a merge queue with the checked-push job, but the target rules do not require a queue."
+                : "The declaration requires a merge queue, but the target rules do not require a queue.");
+        if (!status) return null;
         if (queued && (!declaration.TryGetProperty("queueChecks", out JsonElement names)
             || !names.EnumerateArray().Any(name => name.ValueEquals(CheckedPushStatus.QueueCheck))))
             throw new ProviderRefusedException($"The repository requires the checked-push status in its merge queue. Add {CheckedPushStatus.QueueCheck} to the declaration's queueChecks.");
@@ -138,6 +163,8 @@ internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy
             ? configuration.Provider.ObserveQueuedTarget(configuration.Destination, configuration.Target, commit)
             : configuration.Provider.ObserveTarget(configuration.Destination, configuration.Target, commit));
         string tested = queued ? target.Group ?? commit : commit;
+        if (CheckRelaxation(configuration.Declaration) is not null)
+            target = target with { Checks = WithoutHostStatus(configuration.Declaration, tested, target.Checks, queued) };
         string? qualifiedCheck = qualified?.QualifiedChecks.Any(check => check.Name == CheckedPushStatus.QueueCheck && Passed(check, tested)) == true
             ? CheckedPushStatus.QueueCheck : null;
         return new(target, qualifiedCheck);

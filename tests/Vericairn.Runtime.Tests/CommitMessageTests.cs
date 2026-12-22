@@ -241,15 +241,35 @@ public sealed class CommitMessageTests
         Assert.Equal(0, f.Adapter.PathReads);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APrivateCheckedPushRefusesIncompleteMessagesEvenWithoutAPolicy(bool partial)
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        f.Adapter.Commits = partial ? [new(ChangesFlowTests.Head, null!)] : null;
+
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push);
+
+        Assert.False(pushed.Ok);
+        Assert.Equal("known-failure", pushed.Status);
+        Assert.Contains("commit messages could not be read", pushed.Message, StringComparison.Ordinal);
+        Assert.Equal(1, f.Adapter.MessageReads);
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
     [Fact]
-    public void WithNothingToCheckThePushReadsNoMessages()
+    public void ACheckedPushReadsCompleteMessagesWithNoActiveFilter()
     {
         using var f = new ChangesFlowTests.Fixture();
         using var signing = new Signing(f.Estate);
         Declare(f.Estate, signing, "commit-messages", Rule("level", CommitMessages.Kind, new JsonObject { ["blockedTerms"] = "warn" }));
-        f.Adapter.Commits = null;
-        Assert.True(f.Service.ExerciseCheckedPush(f.Push).Ok);
-        Assert.Equal(0, f.Adapter.MessageReads);
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget")];
+
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push);
+
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Equal(1, f.Adapter.MessageReads);
     }
 
     [Theory]
@@ -305,10 +325,18 @@ public sealed class CommitMessageTests
     private static void AssertNoTermRecorded(Service.EstateService service) =>
         Assert.All(service.Session.Load().OfType("operation"), o => Assert.DoesNotContain("tern", o.Body.GetRawText(), StringComparison.OrdinalIgnoreCase));
 
-    internal static JsonObject Rule(string key, string kind, JsonObject parameters) => new() { ["key"] = key, ["kind"] = kind, ["version"] = 1, ["parameters"] = parameters };
+    internal static JsonObject Rule(string key, string kind, JsonObject parameters, int version = 1) =>
+        new() { ["key"] = key, ["kind"] = kind, ["version"] = version, ["parameters"] = parameters };
 
     // An estate policy as the operator declares it: a decision approves its exact definition, and the policy names that decision.
     internal static RecordEnvelope Declare(TestEstate estate, Signing signing, string key, params JsonObject[] rules)
+    {
+        RecordEnvelope policy = RecordDeclaration(estate, signing, key, rules);
+        Assert.False(estate.Load().Findings.HasErrors, string.Join('\n', estate.Load().Findings));
+        return policy;
+    }
+
+    internal static RecordEnvelope RecordDeclaration(TestEstate estate, Signing signing, string key, params JsonObject[] rules)
     {
         ArgumentNullException.ThrowIfNull(signing);
         var body = new JsonObject
@@ -333,9 +361,7 @@ public sealed class CommitMessageTests
         {
             ["decision"] = new JsonObject { ["type"] = approval.Type, ["id"] = approval.Id, ["hash"] = approval.ComputedHash }, ["requirement"] = "definition",
         });
-        RecordEnvelope policy = estate.Add("estate-policy", estate.OperatorId, body.ToJsonString(), signer: signing.Signer);
-        Assert.False(estate.Load().Findings.HasErrors, string.Join('\n', estate.Load().Findings));
-        return policy;
+        return estate.Add("estate-policy", estate.OperatorId, body.ToJsonString(), signer: signing.Signer);
     }
     // The operator's signing device, admitted in the estate: an estate policy and the decision approving it need its signature.
     internal sealed class Signing : IDisposable

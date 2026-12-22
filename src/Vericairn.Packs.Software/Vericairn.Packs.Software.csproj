@@ -6,6 +6,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Bare record readers validate the shipped shape through this data-only contribution. -->
+    <Compile Remove="SoftwareCheckedChangeProfile.cs" />
+    <!-- Records validates the shipped declaration rule before admitting a signed revision. -->
+    <Compile Remove="Compatibility/SoftwareCheckedChangeDeclaration.cs" />
     <!-- The records assembly compiles this release's closed observation bindings for signing and presentation. -->
     <Compile Remove="Presence/SoftwarePresenceObservations.cs" />
     <Compile Remove="Compatibility/SoftwareLegacyCheckPolicy.cs" />
