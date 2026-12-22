@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
@@ -37,17 +38,45 @@ public sealed partial class GitHubReleaseProvider
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
         ArgumentException.ThrowIfNullOrWhiteSpace(runId);
-        string hostPrefix = Host + "/";
-        string repository = destination.StartsWith(hostPrefix, StringComparison.OrdinalIgnoreCase)
-            ? destination[hostPrefix.Length..]
-            : destination;
-        RequireRepository(repository);
+        string repository = SelectedRepository(destination);
         if (!SoftwareVerificationSource.IsGitHubId(runId)) return null;
 
         var requests = new Requests(this);
         RunObservation? run = ReadVerificationRun(requests.GetJson, repository.ToLowerInvariant(), runId, null, [], out _);
         return run is null ? null : run with { Redirects = requests.Redirects };
     }
+
+    // Accepts the GitHub.com forms of the GitHub CLI's -R selector: OWNER/REPO, HOST/OWNER/REPO, a repository URL
+    // and git@HOST:OWNER/REPO. As in the CLI, schemes are lowercase and only a URL drops slashes and a .git suffix.
+    private static string SelectedRepository(string selector)
+    {
+        (string host, string repository) = (Host, selector);
+        string url = selector.StartsWith("git@", StringComparison.Ordinal) && selector.Split(':', 2) is [var login, var path]
+            ? $"ssh://{login}/{path}"
+            : selector;
+        if (RepositoryUrl().Match(url) is { Success: true } match)
+        {
+            host = match.Groups["host"].Value;
+            repository = Uri.UnescapeDataString(match.Groups["path"].Value).Trim('/');
+            if (repository.EndsWith(".git", StringComparison.Ordinal)) repository = repository[..^".git".Length];
+        }
+        else if (selector.Split('/') is [var named, var owner, var name])
+        {
+            (host, repository) = (named, $"{owner}/{name}");
+        }
+
+        // The CLI reads GitHub.com for each of its subdomains except the internal instance, which has its own API.
+        string authority = "." + host;
+        bool firstParty = FileName(host) && authority.EndsWith("." + Host, StringComparison.OrdinalIgnoreCase)
+            && !authority.EndsWith(".garage." + Host, StringComparison.OrdinalIgnoreCase);
+        // A selector for another host is refused whole, because it is never a bare owner/name.
+        RequireRepository(firstParty ? repository : selector);
+        return repository;
+    }
+
+    // The login, port, query and fragment never select the repository.
+    [GeneratedRegex(@"\A(?:https?|ssh|git(?:\+https|\+ssh)?)://(?:[A-Za-z0-9._~!$&'()*+,;=:@%-]*@)?(?<host>[^/?#@:]+)(?::[0-9]*)?/(?<path>[^?#]*)", RegexOptions.CultureInvariant)]
+    private static partial Regex RepositoryUrl();
 
     // Gate evaluation reads GitHub directly over TLS without an operator login. Recording a provider report
     // or keeping its receipt does not confirm the declared release check.

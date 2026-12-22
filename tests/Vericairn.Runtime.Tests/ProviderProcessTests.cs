@@ -30,6 +30,29 @@ public sealed class ProviderProcessTests
     [Theory]
     [InlineData("Example/Widget")]
     [InlineData("github.com/Example/Widget")]
+    [InlineData("GITHUB.COM/EXAMPLE/WIDGET")]
+    [InlineData("www.github.com/Example/Widget")]
+    [InlineData("WWW.GitHub.com/Example/Widget")]
+    [InlineData("api.github.com/Example/Widget")]
+    [InlineData("https://github.com/Example/Widget")]
+    [InlineData("https://github.com/Example/Widget.git")]
+    [InlineData("https://github.com/Example/Widget/")]
+    [InlineData("https://github.com/Example/Widget.git/")]
+    [InlineData("https://github.com//Example/Widget")]
+    [InlineData("https://GitHub.com/Example/Widget")]
+    [InlineData("https://www.github.com/Example/Widget.git")]
+    [InlineData("https://github.com:443/Example/Widget")]
+    [InlineData("https://fixture@github.com/Example/Widget.git")]
+    [InlineData("https://github.com/Example/Widget?tab=readme-ov-file#readme")]
+    [InlineData("https://github.com/Example%2FWid%67et")]
+    [InlineData("http://github.com/Example/Widget")]
+    [InlineData("git+https://github.com/Example/Widget.git")]
+    [InlineData("git://github.com/Example/Widget.git")]
+    [InlineData("ssh://git@github.com/Example/Widget.git")]
+    [InlineData("ssh://git@ssh.github.com:443/Example/Widget.git")]
+    [InlineData("git+ssh://git@github.com/Example/Widget.git")]
+    [InlineData("git@github.com:Example/Widget.git")]
+    [InlineData("git@github.com:/Example/Widget")]
     public void GitHubVerificationUsesTheReportedWorkflowAndRepository(string repository)
     {
         const string commit = "0123456789abcdef0123456789abcdef01234567";
@@ -57,12 +80,63 @@ public sealed class ProviderProcessTests
         Assert.Equal(runUrl, verification["evidence"]![0]!["location"]!.GetValue<string>());
     }
 
-    [Fact]
-    public void GitHubVerificationRefusesAnotherHostBeforeReading()
+    // Only a URL drops a .git suffix. The GitHub CLI sends the name in the other forms as written.
+    [Theory]
+    [InlineData("Example/Widget.git")]
+    [InlineData("github.com/Example/Widget.git")]
+    [InlineData("www.github.com/Example/Widget.git")]
+    public void GitHubVerificationReadsANameOutsideAUrlAsWritten(string repository)
+    {
+        string? read = null;
+        var provider = new GitHubReleaseStandIn(http =>
+        {
+            read = GitHubReleaseStandIn.Path(http);
+            return GitHubReleaseStandIn.Missing();
+        }).Provider();
+
+        Assert.Null(provider.ObserveVerificationRun(repository, "42"));
+        Assert.Equal("repos/example/widget.git/actions/runs/42", read);
+    }
+
+    [Theory]
+    [InlineData("example.com/Example/Widget")]
+    [InlineData("https://example.com/Example/Widget")]
+    [InlineData("ssh://git@example.com/Example/Widget.git")]
+    [InlineData("git@example.com:Example/Widget.git")]
+    [InlineData("tenant.ghe.com/Example/Widget")]
+    [InlineData("notgithub.com/Example/Widget")]
+    [InlineData("https://github.com.example.com/Example/Widget")]
+    [InlineData("https://github.com@example.com/Example/Widget")]
+    [InlineData("https://example.com?@github.com/Example/Widget")]
+    [InlineData("https://example.com\\@github.com/Example/Widget")]
+    [InlineData("garage.github.com/Example/Widget")]
+    [InlineData("https://www.garage.github.com/Example/Widget")]
+    public void GitHubVerificationRefusesAnotherHostBeforeReading(string repository)
+    {
+        AssertRefusedBeforeReading(repository);
+    }
+
+    [Theory]
+    [InlineData("Example/Widget/")]
+    [InlineData("github.com/Example/Widget/")]
+    [InlineData("https://github.com/Example")]
+    [InlineData("https://github.com/Example//Widget")]
+    [InlineData("https://github.com/Example/Widget/actions/runs/42")]
+    [InlineData("https://github.com/Example/..")]
+    [InlineData("HTTPS://github.com/Example/Widget")]
+    [InlineData("ftp://github.com/Example/Widget")]
+    [InlineData("https:/github.com/Example/Widget")]
+    [InlineData("git@github.com/Example/Widget")]
+    public void GitHubVerificationRefusesAFormTheGitHubCliRefuses(string repository)
+    {
+        AssertRefusedBeforeReading(repository);
+    }
+
+    private static void AssertRefusedBeforeReading(string repository)
     {
         var provider = new GitHubReleaseStandIn(_ => throw new InvalidOperationException("Unexpected provider request.")).Provider();
 
-        Assert.Throws<ProviderRefusedException>(() => provider.ObserveVerificationRun("example.com/Example/Widget", "42"));
+        Assert.Throws<ProviderRefusedException>(() => provider.ObserveVerificationRun(repository, "42"));
     }
 
     [Fact]
