@@ -10,6 +10,7 @@ using Vericairn.Protocol;
 using Vericairn.Providers.GitHub;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
@@ -550,7 +551,7 @@ public sealed class GuardJudgmentTests
         using var signing = new Signing(f.Estate);
         Declare(f.Estate, signing, "avoid-terms", Rule("terms", BlockedTerms.Kind, new() { ["terms"] = new JsonArray("Tern") }));
         Declare(f.Estate, signing, "commit-messages", Rule("messages", CommitMessages.Kind, new() { ["trailer"] = Trailer }));
-        string decision = Approve(f, signing);
+        string decision = Approve(f, signing.Signer);
         JsonObject code = f.Entry("code");
         code["settings"] = JsonNode.Parse("""{"requiresReader":true,"messages":{"blockedTerms":"warn","trailer":"none"}}""");
         code["relaxations"] = new JsonArray(Approval("messages.blockedTerms", decision), Approval("messages.trailer", decision));
@@ -581,7 +582,7 @@ public sealed class GuardJudgmentTests
     {
         using var f = new Fixture();
         using var signing = new Signing(f.Estate);
-        string decision = Approve(f, signing);
+        string decision = Approve(f, signing.Signer);
         string inert = "sk-" + new string('x', 36);
         JsonObject code = f.Entry("code");
         code["settings"] = new JsonObject { ["requiresReader"] = true, ["guard"] = new JsonObject { ["state"] = "off" } };
@@ -603,7 +604,7 @@ public sealed class GuardJudgmentTests
         using var f = new Fixture();
         using var signing = new Signing(f.Estate);
         Declare(f.Estate, signing, "avoid-terms", Rule("terms", BlockedTerms.Kind, new() { ["terms"] = new JsonArray("Tern") }));
-        string decision = Approve(f, signing);
+        string decision = Approve(f, signing.Signer);
         JsonObject rule = Rule("messages", CommitMessages.Kind, new()
         {
             ["blockedTerms"] = "warn", ["reason"] = ApprovalReason, ["decision"] = decision,
@@ -624,7 +625,7 @@ public sealed class GuardJudgmentTests
     {
         using var f = new Fixture();
         using var signing = new Signing(f.Estate);
-        string decision = Approve(f, signing);
+        string decision = Approve(f, signing.Signer);
         JsonObject code = f.Entry("code");
         code["settings"] = JsonNode.Parse("""{"requiresReader":true,"guard":{"exemptBranches":["work/**"]}}""");
         code["relaxations"] = new JsonArray(Approval("guard.exemptBranches", decision));
@@ -646,7 +647,7 @@ public sealed class GuardJudgmentTests
     {
         using var f = new Fixture();
         using var signing = new Signing(f.Estate);
-        string decision = Approve(f, signing);
+        string decision = Approve(f, signing.Signer);
         JsonObject code = f.Entry("code");
         code["settings"] = JsonNode.Parse("""{"requiresReader":true,"guard":{"tags":"allowed"}}""");
         code["relaxations"] = new JsonArray(Approval("guard.tags", decision));
@@ -667,14 +668,14 @@ public sealed class GuardJudgmentTests
     public void AnApprovedTagCannotPublishAHeldWorkOrderThroughItsDestinationName()
     {
         using var f = new Fixture(visibility: "public");
-        RecordPassingHistory(f);
-        using var signing = new Signing(f.Estate);
-        string decision = Approve(f, signing);
+        IRecordSigner signer = f.Estate.AdmitFileSigner();
+        RecordPassingHistory(f, admitSigner: false);
+        string decision = Approve(f, signer);
         JsonObject code = f.Entry("code");
         code["settings"] = JsonNode.Parse(
             """{"requiresReader":true,"messages":{"blockedTerms":"refuse"},"guard":{"tags":"allowed"}}""");
         code["relaxations"] = new JsonArray(Approval("guard.tags", decision));
-        f.Declare(f.Product, signing.Signer, code);
+        f.Declare(f.Product, signer, code);
         HoldWork(f.Estate);
         f.Adapter.ChooseBase = _ => Head;
         f.Adapter.TargetHead = Head;
@@ -697,14 +698,14 @@ public sealed class GuardJudgmentTests
     public void TheOffApprovalKeepsRequiredJudgmentsAndIsPrinted()
     {
         using var f = new Fixture(visibility: "public");
-        RecordPassingHistory(f);
-        using var signing = new Signing(f.Estate);
-        Declare(f.Estate, signing, "commit-messages", Rule("messages", CommitMessages.Kind, new() { ["trailer"] = Trailer }));
-        string decision = Approve(f, signing);
+        IRecordSigner signer = f.Estate.AdmitFileSigner();
+        RecordPassingHistory(f, admitSigner: false);
+        Declare(f.Estate, signer, "commit-messages", Rule("messages", CommitMessages.Kind, new() { ["trailer"] = Trailer }));
+        string decision = Approve(f, signer);
         JsonObject code = f.Entry("code");
         code["settings"] = JsonNode.Parse("""{"requiresReader":true,"guard":{"state":"off"}}""");
         code["relaxations"] = new JsonArray(Approval("guard.state", decision));
-        f.Declare(f.Product, signing.Signer, code);
+        f.Declare(f.Product, signer, code);
         HoldWork(f.Estate);
         f.Adapter.Commits = [new(Head, "Clean subject")];
 
@@ -726,13 +727,13 @@ public sealed class GuardJudgmentTests
             {"key":"FIX-90","kind":"ordinary","title":"Widget cache fix","intent":"Repair the widget cache.","scope":["Repair the cache."],"exitQuestion":"Is it closed?","inputs":[],"deliverables":["The fix"],"disclosure":"held"}
             """);
 
-    private static string Approve(Fixture fixture, Signing signing) =>
+    private static string Approve(Fixture fixture, IRecordSigner signer) =>
         fixture.Estate.Add("decision", fixture.Estate.OperatorId, $$"""
             {"title":"Approve repository settings","statement":"Approve these settings.","summary":"Permit the declared relaxation.",
              "synthesis":"The operator reviewed the effects.","effects":["Apply the approved repository setting."],"affects":[],
              "decidedBy":"{{fixture.Estate.OperatorId}}","decidedAt":"2026-10-13T12:00:00Z","stake":"low",
              "notAuthorized":[]}
-            """, signer: signing.Signer).Id;
+            """, signer: signer).Id;
 
     private static JsonObject Approval(string setting, string decision) =>
         new() { ["setting"] = setting, ["reason"] = ApprovalReason, ["decision"] = decision };
