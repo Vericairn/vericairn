@@ -17,7 +17,7 @@ public sealed partial class EstateService
     private sealed record CheckedChangeRelaxationRow(string Repository, string RepositoryName, string? Declaration,
         string Setting, string? Reason, string? Decision, string? Policy = null);
 
-    private IReadOnlyList<CheckedChangeRelaxationRow> ReadCheckedChangeRelaxations(EstateModel model, DateTimeOffset now)
+    private IReadOnlyList<CheckedChangeRelaxationRow> ReadCheckedChangeRelaxations(EstateModel model, DateTimeOffset now, EstateModel? judged = null)
     {
         CommitMessages.Settings estate = CommitMessages.In(model, now);
         var rows = new List<CheckedChangeRelaxationRow>();
@@ -35,8 +35,9 @@ public sealed partial class EstateService
                     declaredDestinations.Add((provider, GuardLocation(resource)));
                 foreach (CheckedChangeRelaxation item in declaration.Settings.EffectiveRelaxations(estate))
                 {
+                    // A withheld decision still counts. The row uses only fields from the visible declaration.
                     if (item.Setting == CheckedChangeSettings.TrailerSetting && declaration.Settings.HasExactTrailer
-                        && !ProductChanges.HasApprovedTrailerReplacement(model, product, declaration)) continue;
+                        && !ProductChanges.HasApprovedTrailerReplacement(judged ?? model, product, declaration)) continue;
                     rows.Add(new(repository, name, declaration.Key, item.Setting, SafeChangeRelaxationReason(item.Reason), item.Decision));
                 }
                 foreach (CommitMessages.WarningRelaxation warning in declaration.Settings.Messages(estate, declaration.Key).WarningRelaxations)

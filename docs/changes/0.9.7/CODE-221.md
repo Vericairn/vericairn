@@ -12,8 +12,10 @@
 > still validate and use the estate's current trailer requirements while a
 > looser repository line lacks approval.
 > When the relaxation is used, the checked push, merge and observation evidence
-> names it, and the pre-push guard prints it. If a retry confirms that the
-> queue landed the pinned head, its pull-request observation records the
+> names it, and the pre-push guard prints it. When the runtime confirms the
+> pinned landing after a merge retry, the pull-request observation records the
 > original dispatch's trailer approval. Status, progress and the operator list
 > show an exact trailer relaxation while its approval is valid and the
-> replacement remains looser than the estate's current requirements.
+> replacement remains looser than the estate's current requirements. An agent
+> session that can read the declaration sees its reason, with credential-shaped
+> text redacted, and its decision ID even when the decision record is withheld.

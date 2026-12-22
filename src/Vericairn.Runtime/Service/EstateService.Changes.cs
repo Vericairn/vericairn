@@ -788,6 +788,7 @@ public sealed partial class EstateService
     {
         string number = claim.Body["target"]!["pullRequest"]!.GetValue<string>();
         MergeQueueObservation? queue = null;
+        string? mergeCommit = null;
         PullRequestObservation? pull = ObserveChange(claim, "pull-request", observation =>
         {
             // The queue is read first: a merge between the two reads then shows as merged, never as an open change out of the queue.
@@ -799,14 +800,16 @@ public sealed partial class EstateService
             PullRequestObservation? value = claim.Configuration.Provider.ObserveOutcome(claim.Configuration.Destination, number);
             if (value is not null) StorePullObservation(observation, value);
             StoreQueueObservation(observation, queue);
+            mergeCommit = MergeLanding(value, number, claim.Head, claim.Configuration.Target);
+            if (mergeCommit is not null)
+            {
+                RestorePriorMergeEvidence(claim);
+                CarryTrailerReplacements(claim.Body["evidence"]!.AsArray(), observation.Body);
+            }
             return value;
         }, out RecordWritten observation);
         string key = OperationKey(EstateServiceValues.Element(claim.Body));
-        if (MergeLanding(pull, number, claim.Head, claim.Configuration.Target) is string mergeCommit)
-        {
-            RestorePriorMergeEvidence(claim);
-            return RecordQueuedMerge(claim, mergeCommit);
-        }
+        if (mergeCommit is not null) return RecordQueuedMerge(claim, mergeCommit);
         bool complete = pull is { Complete: true } && pull.Number == number && pull.Target == claim.Configuration.Target && WholeQueue(queue);
         bool open = complete && pull!.State == "open";
         bool atHead = open && pull!.Head == claim.Head && queue!.Head == claim.Head;
@@ -1152,6 +1155,7 @@ public sealed partial class EstateService
             else
             {
                 string identity = claim.Body["target"]!["pullRequest"]?.GetValue<string>() ?? claim.Body["target"]!["branch"]!.GetValue<string>();
+                string? landing = null;
                 PullRequestObservation? pull = ObserveChange(claim, "pull-request", observed =>
                 {
                     PullRequestObservation? value = action == "change-merge"
@@ -1168,11 +1172,19 @@ public sealed partial class EstateService
                         if (action == "change-open") judgeOpeningChecks?.Invoke(checks);
                         StorePullObservation(observed, value with { Checks = checks });
                     }
+                    if (action == "change-merge")
+                    {
+                        landing = MergeLanding(value, identity, claim.Head, claim.Configuration.Target);
+                        if (landing is not null)
+                        {
+                            RestorePriorMergeEvidence(claim);
+                            CarryTrailerReplacements(claim.Body["evidence"]!.AsArray(), observed.Body);
+                        }
+                    }
                     return value;
                 }, out observation);
                 if (action == "change-merge")
                 {
-                    string? landing = MergeLanding(pull, identity, claim.Head, claim.Configuration.Target);
                     confirmed = landing is not null;
                     if (confirmed) claim.Body["target"]!["mergeCommit"] = landing;
                 }
@@ -1184,7 +1196,6 @@ public sealed partial class EstateService
             }
             if (confirmed && claim.Status != "observed-success")
             {
-                if (action == "change-merge") RestorePriorMergeEvidence(claim);
                 if (action == "change-push") RecordPushObservationRequest(claim);
                 string key = OperationKey(EstateServiceValues.Element(claim.Body));
                 ExpectPresence(request.By, claim.Status is "not-started" or "known-failure" or "canceled"

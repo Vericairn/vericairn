@@ -101,14 +101,7 @@ public sealed class CheckedChangeMessageSettingsTests
     {
         using var f = new ChangesFlowTests.Fixture();
         using var signing = new CommitMessageTests.Signing(f.Estate);
-        DeclareTrailers(f, signing, version: 1);
-        string decision = Approval(f, signing);
-        JsonObject entry = CheckedMergeEntry(f, queued: true);
-        SetMessage(entry, "trailer", ReplacementTrailer, decision);
-        string product = f.Declare(f.Product, signing.Signer, entry);
-        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget\n\n" + ReplacementTrailer)];
-        Assert.True(f.Service.ExerciseCheckedPush(f.Push with { Product = product }).Ok);
-        SetPullMessage(f, queued: true, requireStatus: true);
+        (string product, string decision) = PushWithTrailerApproval(f, signing, queued: true);
 
         var request = f.Merge with { Product = product };
         ChangeResponse queued = f.Service.ChangesMerge(request);
@@ -127,10 +120,34 @@ public sealed class CheckedChangeMessageSettingsTests
         EstateModel model = f.Service.Session.Load();
         RecordEnvelope targetRun = model.ById[confirmed.Observation!.Id];
         AssertApproval(targetRun, TrailerSetting, decision);
+        AssertTrailerApprovalOnLanding(model, decision);
+    }
+
+    internal static (string Product, string Decision) PushWithTrailerApproval(
+        ChangesFlowTests.Fixture f, CommitMessageTests.Signing signing, bool queued)
+    {
+        DeclareTrailers(f, signing, version: 1);
+        string decision = Approval(f, signing);
+        JsonObject entry = CheckedMergeEntry(f, queued);
+        SetMessage(entry, "trailer", ReplacementTrailer, decision);
+        string product = f.Declare(f.Product, signing.Signer, entry);
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget\n\n" + ReplacementTrailer)];
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push with { Product = product });
+        Assert.True(pushed.Ok, pushed.Message);
+        SetPullMessage(f, queued, requireStatus: true);
+        return (product, decision);
+    }
+
+    internal static void AssertTrailerApproval(RecordEnvelope operation, string decision) =>
+        AssertApproval(operation, TrailerSetting, decision);
+
+    internal static void AssertTrailerApprovalOnLanding(EstateModel model, string decision, string? attempt = null)
+    {
         RecordEnvelope landing = Assert.Single(model.Current("operation"), operation =>
             EstateModel.BodyString(operation, "action") == "change-observe"
             && EstateModel.BodyString(operation, "status") == "observed-success"
             && operation.Body.TryGetProperty("target", out JsonElement target)
+            && (attempt is null || target.GetProperty("operation").GetString() == attempt)
             && target.TryGetProperty("observation", out JsonElement kind) && kind.GetString() == "pull-request"
             && target.TryGetProperty("state", out JsonElement state) && state.GetString() == "merged");
         Assert.Equal(ChangesFlowTests.Head, landing.Body.GetProperty("target").GetProperty("observedHead").GetString());
