@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Reflection;
+using System.Text.Json;
+using Vericairn.Protocol;
+using Vericairn.Records.Model;
+using Vericairn.Runtime.Policies;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
+
+namespace Vericairn.Workbench.Tests;
+
+public partial class ReleaseJourneyTests
+{
+    private const string DestinationVersion = "1.0.0";
+    private const string AlphaDestination = "Example/alpha";
+    private const string BetaDestination = "Example/beta";
+    private const string GammaDestination = "Example/gamma";
+    private static readonly string[] EditionDecisionEffects = ["Retire version 1 and activate version 2."];
+    private static readonly string[] EditionCarrierScope = ["Prepare drafts at both destinations."];
+    private static readonly string[] EditionCarrierDeliverables = ["Draft artifacts"];
+
+    [Fact]
+    public async Task DestinationRowsShowPublicationOnlyForTheirOwnProductAndDestination()
+    {
+        (string root, _, _, _, _) = PrepareDestinationRows(publishAlpha: true);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(DestinationTemp("prefs-destinations")));
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(root, cancellationToken);
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
+            string[] expected =
+            [
+                $"{AlphaDestination}: published, observed",
+                $"{BetaDestination}: no candidate recorded",
+                $"{GammaDestination}: no candidate recorded",
+            ];
+            string[] actual = page.Destinations.OrderBy(row => row.Repository, StringComparer.Ordinal)
+                .Select(row => $"{row.Repository}: {row.Availability}").ToArray();
+            Assert.True(expected.SequenceEqual(actual), "Actual destination rows: " + string.Join(" | ", actual));
+        });
+    }
+
+    [Fact]
+    public async Task ObservingADestinationWithoutAPublicationCommandClearsThePriorDestinationsCommand()
+    {
+        (string root, _, string builder, _, FakeReleaseProvider provider) = PrepareDestinationRows(publishAlpha: false);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var shell = new ShellViewModel(r =>
+        {
+            var connection = new ServiceConnection(r);
+            SetDestinationProvider(connection.Service!, provider);
+            return connection;
+        }, new FakeRuntimeManager(), new Preferences(DestinationTemp("prefs-command")));
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(root, cancellationToken);
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
+            page.Selected = page.Destinations.Single(row => row.Repository == AlphaDestination);
+            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            Assert.Equal("candidate", page.LastResponse?.Status);
+            Assert.Contains(AlphaDestination, page.Publish, StringComparison.Ordinal);
+
+            page.Selected = page.Destinations.Single(row => row.Repository == BetaDestination);
+            Assert.Empty(page.Publish);
+            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            Assert.Equal("dispatched", page.LastResponse?.Status);
+            Assert.Null(page.LastResponse?.Publish);
+            Assert.True(page.Publish.Length == 0, $"Beta response has no publication command. Workbench retained: {page.Publish}");
+        });
+    }
+
+    [Fact]
+    public async Task AnOlderFormatThreeRuntimeCannotSupplyOrObserveDestinationEvidence()
+    {
+        (string root, _, string builder, _, FakeReleaseProvider provider) = PrepareDestinationRows(publishAlpha: true);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
+            new Preferences(DestinationTemp("prefs-older-runtime")));
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(root, cancellationToken);
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
+            DestinationRow beta = page.Destinations.Single(row => row.Repository == BetaDestination);
+            page.Selected = beta;
+            Assert.Equal("destination evidence unavailable", beta.Availability);
+            Assert.Null(beta.ReleaseId);
+
+            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            Assert.Contains("did not supply the destination evidence", page.Status, StringComparison.Ordinal);
+            Assert.Null(page.LastResponse);
+            Assert.DoesNotContain(((OlderReleaseApi)shell.Api!).Calls, call => call.Name == "ReleaseObserve");
+        });
+    }
+
+    [Fact]
+    public async Task DestinationRowsKeepTheEarlierEditionHistoricalAlongsideTheAuthorizedEdition()
+    {
+        const string successor = "2.0.0";
+        (string root, string op, string builder, string product, FakeReleaseProvider provider) = PrepareDestinationRows(publishAlpha: false);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var shell = new ShellViewModel(r =>
+        {
+            var connection = new ServiceConnection(r);
+            SetDestinationProvider(connection.Service!, provider);
+            return connection;
+        }, new FakeRuntimeManager(), new Preferences(DestinationTemp("prefs-retirement")));
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(root, cancellationToken);
+            EstateService service = Assert.IsType<EstateService>(shell.Api);
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
+            page.Selected = Row(DestinationVersion, AlphaDestination);
+            await page.ObserveAsync(service, builder, cancellationToken);
+            Assert.Contains(AlphaDestination, page.Publish, StringComparison.Ordinal);
+
+            string betaRun = Assert.IsType<string>(Row(DestinationVersion, BetaDestination).Run);
+            provider.CompleteRun(BetaDestination, betaRun, true, DestinationVersion, ["old-beta-linux-x64.zip"]);
+            Assert.True(Observe(DestinationVersion, BetaDestination).Ok);
+            RetireEdition(service, op, product, successor);
+            PrepareSuccessor(AlphaDestination, "new-alpha-linux-x64.zip");
+            PrepareSuccessor(BetaDestination, "new-beta-linux-x64.zip");
+            RecordWritten candidate = Assert.IsType<RecordWritten>(Observe(successor, AlphaDestination).Candidate);
+            AcceptDestinationCandidate(service, op, candidate);
+            Assert.True(Observe(successor, BetaDestination).Ok);
+            provider.Publish(AlphaDestination, "v" + successor);
+            Assert.Equal("published", Observe(successor, AlphaDestination).Status);
+            await shell.RefreshAsync(cancellationToken: cancellationToken);
+
+            Assert.Same(Row(successor, AlphaDestination), page.Selected);
+            Assert.Empty(page.Publish);
+            foreach (string destination in new[] { AlphaDestination, BetaDestination })
+            {
+                DestinationRow historical = Row(DestinationVersion, destination);
+                Assert.Contains("historical edition", historical.Heading, StringComparison.Ordinal);
+                Assert.Contains("Authorized edition: " + successor, historical.Detail, StringComparison.Ordinal);
+                Assert.Contains("Draft release v" + DestinationVersion, historical.Detail, StringComparison.Ordinal);
+                Assert.Contains("authorized edition", Row(successor, destination).Heading, StringComparison.Ordinal);
+            }
+            DestinationRow alpha = Row(successor, AlphaDestination);
+            Assert.Equal("published, observed", alpha.Availability);
+            Assert.Contains("Last provider observation: Publication observed", alpha.Detail, StringComparison.Ordinal);
+            DestinationRow beta = Row(successor, BetaDestination);
+            Assert.Equal("no candidate recorded", beta.Availability);
+            Assert.Contains("Draft release v" + successor, beta.Detail, StringComparison.Ordinal);
+            page.Selected = Row(DestinationVersion, AlphaDestination);
+            Assert.Empty(page.Publish);
+
+            DestinationRow Row(string version, string destination) => page.Destinations.Single(row => row.Version == version && row.Repository == destination);
+            ReleaseResponse Observe(string version, string destination) =>
+                service.ReleaseObserve(new ReleaseObserveRequest(version, destination, builder, Product: product, Provider: provider.Provider));
+            void PrepareSuccessor(string destination, string artifact)
+            {
+                string run = SubmitDestination(service, provider, product, op, successor, destination);
+                provider.CompleteRun(destination, run, true, successor, [artifact]);
+            }
+        });
+    }
+
+    private static void RetireEdition(EstateService service, string op, string product, string successor)
+    {
+        RecordWritten earlier = Carrier("REL-1", DestinationVersion);
+        RecordWritten next = Carrier("REL-2", successor);
+        RecordWritten decision = Write(new NewRecordRequest("decision", op, JsonSerializer.SerializeToElement(new
+        {
+            title = "Select the first public edition",
+            statement = "Retire version 1 and select version 2 as the first public edition.",
+            summary = "Version 2 is the first public edition.",
+            synthesis = "The earlier draft observations stay in history.",
+            effects = EditionDecisionEffects,
+            affects = new[] { earlier.Id, next.Id },
+            decidedBy = op,
+            decidedAt = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
+            stake = "low",
+            notAuthorized = Array.Empty<string>(),
+        })));
+        Status(earlier, "retired");
+        Status(next, "active");
+
+        RecordWritten Carrier(string key, string version)
+        {
+            JsonElement body = JsonSerializer.SerializeToElement(new
+            {
+                key, kind = "ordinary", title = "Prepare release " + version, intent = "Prepare an edition for publication.",
+                scope = EditionCarrierScope, exitQuestion = "Is the edition ready?",
+                deliverables = EditionCarrierDeliverables, inputs = Array.Empty<object>(), releasePlan = new { product, version },
+            });
+            return Write(new NewRecordRequest("work-order", op, body, Expected: PolicyBasis.Hash(body)));
+        }
+        void Status(RecordWritten carrier, string status) => Write(new NewRecordRequest("work-status", op,
+            JsonSerializer.SerializeToElement(new { status, note = "Implements the operator's decision " + decision.Id + "." }),
+            $"work-order:{carrier.Id}:{carrier.Hash}"));
+        RecordWritten Write(NewRecordRequest request)
+        {
+            WriteOutcome outcome = service.NewRecord(request);
+            Assert.True(outcome.Ok, outcome.Problem?.Message);
+            return Assert.IsType<RecordWritten>(outcome.Written);
+        }
+    }
+
+    private static (string Root, string Operator, string Builder, string Product, FakeReleaseProvider Provider) PrepareDestinationRows(bool publishAlpha)
+    {
+        string root = DestinationTemp("estate");
+        string scratch = DestinationTemp("estate-inputs");
+        string op = Seed.Init(root);
+        string builder = Seed.Admit(root, op, scratch, "Builder", "agent", "builder");
+        string decision = Seed.Id(Seed.Cli("--estate", root, "--json", "records", "new", "decision", "--by", op, "--body", Seed.Write(scratch, "decision.json", $$"""
+            {"title":"Delegate","stake":"low","notAuthorized":[],"statement":"Engineer.","summary":"Delegation.","synthesis":"Standing delegation.","effects":["builder engineers"],"affects":[],"decidedBy":"{{op}}","decidedAt":"2026-10-13T12:00:00Z"}
+            """)));
+        Seed.Cli("--estate", root, "--json", "records", "new", "authority", "--by", op, "--body", Seed.Write(scratch, "authority.json", $$"""
+            {"grantee":"{{builder}}","scope":["local-engineering"],"reserved":["publication"],"conditions":["label self-review"],"basis":"{{decision}}"}
+            """));
+        string widget = Seed.Id(Seed.Cli("--estate", root, "--json", "records", "new", "product", "--by", op, "--body", Seed.Write(scratch, "widget.json", Product)));
+        string gadget = Seed.Id(Seed.Cli("--estate", root, "--json", "records", "new", "product", "--by", op, "--body", Seed.Write(scratch, "gadget.json", """
+            {"name":"Gadget","slug":"gadget","summary":"A gadget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"The command line."}]}
+            """)));
+        foreach (string principal in new[] { op, builder })
+        {
+            string device = Seed.Id(Seed.Cli("--estate", root, "--json", "devices", "create", "--principal", principal, "--name", "Release device", "--custody", "file"));
+            Seed.Cli("--estate", root, "--json", "devices", "admit", device, "--by", op, "--note", "Admitted for the destination rows.");
+        }
+
+        var provider = new FakeReleaseProvider();
+        using var setup = new ServiceConnection(root);
+        EstateService service = setup.Service!;
+        Assert.Equal(3, service.Health().RecordFormat);
+        SetDestinationProvider(service, provider);
+        string run = SubmitDestination(service, provider, widget, op, DestinationVersion, AlphaDestination);
+        SubmitDestination(service, provider, widget, op, DestinationVersion, BetaDestination);
+        SubmitDestination(service, provider, gadget, op, DestinationVersion, GammaDestination);
+
+        provider.CompleteRun(AlphaDestination, run, true, DestinationVersion, ["old-alpha-linux-x64.zip"]);
+        var observation = new ReleaseObserveRequest(DestinationVersion, AlphaDestination, builder, Product: widget, Provider: provider.Provider);
+        ReleaseResponse prepared = service.ReleaseObserve(observation);
+        Assert.True(prepared.Ok, prepared.Message);
+        RecordWritten candidate = Assert.IsType<RecordWritten>(prepared.Candidate);
+        AcceptDestinationCandidate(service, op, candidate);
+        if (publishAlpha)
+        {
+            provider.Publish(AlphaDestination, "v" + DestinationVersion);
+            ReleaseResponse published = service.ReleaseObserve(observation);
+            Assert.True(published.Status == "published", published.Message);
+        }
+        return (root, op, builder, widget, provider);
+    }
+
+    private static string SubmitDestination(EstateService service, FakeReleaseProvider provider, string product, string op, string version, string destination)
+    {
+        ReleaseGateSource.Prepare(service, destination, provider.HeadSha);
+        ReleaseResponse response = service.ReleaseSubmit(new ReleaseSubmitRequest(product, version, destination, op, Provider: provider.Provider,
+            Commit: provider.HeadSha, Expected: service.Record(product)!.Hash) { ClientBuild = EstateService.Version });
+        Assert.True(response.Status == "dispatched", response.Message);
+        return Assert.IsType<string>(response.Run);
+    }
+
+    private static void AcceptDestinationCandidate(EstateService service, string op, RecordWritten candidate)
+    {
+        WriteOutcome accepted = service.NewRecord(new NewRecordRequest("acceptance", op,
+            Seed.Json("""{"statement":"Accept the Alpha candidate.","basis":[],"self":false}"""), $"release:{candidate.Id}:{candidate.Hash}"));
+        Assert.True(accepted.Ok, accepted.Problem?.Message);
+    }
+
+    private static string DestinationTemp(string purpose) => Directory.CreateDirectory(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "fix201-" + purpose + "-" + Guid.NewGuid().ToString("N"))).FullName;
+
+    private static void SetDestinationProvider(EstateService service, FakeReleaseProvider provider)
+    {
+        service.Providers = new ProviderRegistry();
+        service.Providers.Register(provider);
+        Vericairn.Cli.Composition.Register(service.Providers);
+    }
+
+    private sealed class OlderReleaseConnection : IEstateConnection
+    {
+        private readonly ServiceConnection service;
+
+        public OlderReleaseConnection(string root, FakeReleaseProvider provider)
+        {
+            service = new(root);
+            SetDestinationProvider(service.Service!, provider);
+            Api = DispatchProxy.Create<IEstateApi, OlderReleaseApi>();
+            ((OlderReleaseApi)Api).Target = service.Api!;
+        }
+
+        public IEstateApi Api { get; }
+        public string Root => service.Root;
+        public string Mode => service.Mode;
+        public string Where => service.Where;
+        public void Refresh() => service.Refresh();
+        public void Dispose() => service.Dispose();
+    }
+
+    public class OlderReleaseApi : FirstLaunchTests.ApiMeter
+    {
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
+            targetMethod?.Name == nameof(IEstateApi.RecordsAsync) && args is ["operation", CancellationToken cancellationToken]
+                ? OperationsWithoutProjection(cancellationToken) : base.Invoke(targetMethod, args);
+
+        private async Task<IReadOnlyList<RecordResponse>> OperationsWithoutProjection(CancellationToken cancellationToken)
+        {
+            IReadOnlyList<RecordResponse> records = await Target.RecordsAsync("operation", cancellationToken).ConfigureAwait(false);
+            return records.Select(record => new RecordResponse(record.Path, record.Id, record.Type, record.Hash, record.Current, record.Envelope)).ToArray();
+        }
+    }
+}

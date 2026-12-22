@@ -21,7 +21,8 @@ public sealed class ReleaseType : IRecordType
 
     /// <summary>
     /// True when <paramref name="latest"/> is the publication of the release candidate <paramref name="candidate"/>: it supersedes it
-    /// directly and differs only in status, publishedAt and url. An acceptance of the candidate then applies to it by design.
+    /// directly and keeps the candidate's contents apart from publication facts. An acceptance of the candidate then applies to it.
+    /// A candidate with a build-operation pin also keeps its product subject and binds the publication facts to that exact operation.
     /// </summary>
     public static bool IsPublicationOf(RecordEnvelope candidate, RecordEnvelope latest)
     {
@@ -32,19 +33,49 @@ public sealed class ReleaseType : IRecordType
             return false;
         }
 
+        if (latest.Format >= 3 && (EstateModel.BodyString(candidate, "status") != "candidate"
+            || candidate.Subject is not { Type: "product" } || latest.Subject?.Type != "product" || candidate.Subject.Id != latest.Subject.Id))
+            return false;
+
+        var build = ReleaseDestinationBinding.BuildEvidence(candidate).Take(2).ToArray();
+        var publication = ReleaseDestinationBinding.PublicationEvidence(latest).Take(2).ToArray();
+        bool bound = build.Length > 0 || publication.Length > 0 || ReleaseDestinationBinding.BuildEvidence(latest).Any();
+        if (bound && (candidate.Subject != latest.Subject || build.Length != 1 || publication.Length != 1 || !PublicationEvidenceMatches(candidate, latest, build[0], publication[0])))
+        {
+            return false;
+        }
+
+        bool FixedField(string name) => Array.IndexOf(PublicationKeys, name) < 0 && (!bound || name != "evidence");
         var left = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var right = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        foreach (System.Text.Json.JsonProperty property in candidate.Body.EnumerateObject().Where(p => Array.IndexOf(PublicationKeys, p.Name) < 0))
+        foreach (System.Text.Json.JsonProperty property in candidate.Body.EnumerateObject().Where(p => FixedField(p.Name)))
         {
             left[property.Name] = property.Value.GetRawText();
         }
 
-        foreach (System.Text.Json.JsonProperty property in latest.Body.EnumerateObject().Where(p => Array.IndexOf(PublicationKeys, p.Name) < 0))
+        foreach (System.Text.Json.JsonProperty property in latest.Body.EnumerateObject().Where(p => FixedField(p.Name)))
         {
             right[property.Name] = property.Value.GetRawText();
         }
 
         return left.Count == right.Count && left.All(pair => right.TryGetValue(pair.Key, out string? value) && value == pair.Value);
+    }
+
+    private static bool PublicationEvidenceMatches(RecordEnvelope candidate, RecordEnvelope latest,
+        System.Text.Json.JsonElement build, System.Text.Json.JsonElement publication)
+    {
+        string operation = PolicyRecords.Text(build, "location")![ReleaseDestinationBinding.EvidenceLocation.Length..];
+        string? hash = PolicyRecords.Text(build, "hash");
+        string? url = EstateModel.BodyString(latest, "url"), at = EstateModel.BodyString(latest, "publishedAt");
+        if (hash is null || url is null || at is null || PolicyRecords.Text(publication, "hash") != hash
+            || PolicyRecords.Text(publication, "location") != ReleaseDestinationBinding.PublicationLocation + operation
+            || PolicyRecords.Text(publication, "summary") != ReleaseDestinationBinding.PublicationSummary(url, at))
+            return false;
+
+        var earlierEvidence = PolicyRecords.Items(PolicyRecords.Property(candidate.Body, "evidence")).ToArray();
+        var latestEvidence = PolicyRecords.Items(PolicyRecords.Property(latest.Body, "evidence")).ToArray();
+        return latestEvidence.Length == earlierEvidence.Length + 1 && PolicyRecords.Equal(latestEvidence[^1], publication)
+            && earlierEvidence.Zip(latestEvidence, PolicyRecords.Equal).All(equal => equal);
     }
 
     /// <summary>
@@ -149,6 +180,14 @@ public sealed class ReleaseType : IRecordType
         string? publishedAt = body.Timestamp("publishedAt", status == "published");
         body.Text("url", status == "published", 500);
         ReleaseLines.ValidateRelease(context, publishedAt);
+        var buildPins = ReleaseDestinationBinding.BuildEvidence(context.Record).ToArray();
+        if (buildPins.Length > 1 || (buildPins.Length == 1
+            && (ReleaseDestinationBinding.Resolve(context.Model, buildPins[0]) is not { } operation
+                || operation.AtTime > context.Record.AtTime || ReleaseDestinationBinding.FromOperation(operation) is not { } binding
+                || !binding.MatchesRelease(context.Model, context.Record))))
+        {
+            context.BodyError("release.build-operation", "Pin the exact successful build operation of this product, version and destination.");
+        }
         body.NoOtherKeys();
         if (context.Principal(context.Record.By) is null)
         {
@@ -166,6 +205,10 @@ public sealed class ReleaseType : IRecordType
             context.BodyError("release.artifacts", "A published or withdrawn release names its artifacts.");
         }
 
+        bool publicationPin = ReleaseDestinationBinding.PublicationEvidence(context.Record).Any();
+        if (publicationPin && status != "published")
+            context.BodyError("release.publication-operation", "Publication evidence belongs on the published revision.");
+
         if (status == "published")
         {
             RecordEnvelope? candidate = context.Record.Supersedes is null ? null : context.Find(context.Record.Supersedes);
@@ -173,6 +216,12 @@ public sealed class ReleaseType : IRecordType
             {
                 context.Error("release.candidate", "A published release supersedes the candidate record that was accepted.");
                 return;
+            }
+
+            if ((ReleaseDestinationBinding.BuildEvidence(candidate).Any() || buildPins.Length > 0 || publicationPin)
+                && !IsPublicationOf(candidate, context.Record))
+            {
+                context.Error("release.build-operation", "Publication keeps the accepted candidate and its exact build operation.");
             }
 
             bool accepted = context.Model.OfType("acceptance").Any(a => a.Subject?.Id == candidate.Id && a.Subject.Hash == candidate.ComputedHash && context.Model.HasRoleAt(a.By, Roles.Operator, a));

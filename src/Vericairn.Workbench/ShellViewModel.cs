@@ -1059,19 +1059,24 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     private async Task FillReleaseAsync(ReleaseWorkspace page, CancellationToken cancellationToken = default)
     {
         var rows = new List<DestinationRow>();
-        foreach (RecordResponse operation in (await TryAsync(async () => connection?.Api is IEstateApi current ? (await current.RecordsAsync("operation", cancellationToken).ConfigureAwait(true)) : []).ConfigureAwait(true)) ?? [])
+        IEstateApi? api = connection?.Api;
+        IReadOnlyList<RecordResponse> operations = api is null ? []
+            : (await TryAsync(() => api.RecordsAsync("operation", cancellationToken)).ConfigureAwait(true)) ?? [];
+        var releaseOperations = operations
+            .Select(record => (Record: record, Body: record.Envelope.TryGetProperty("body", out JsonElement body) ? body : default))
+            .Where(operation => Str(operation.Body, "action") == "dispatch-release-workflow").ToList();
+        bool legacy = api is not null && releaseOperations.Any(operation => operation.Record.ReleaseDestination is null)
+            && (await TryAsync(() => api.HealthAsync(cancellationToken)).ConfigureAwait(true))?.RecordFormat is < 3;
+        foreach ((RecordResponse operation, JsonElement body) in releaseOperations)
         {
-            JsonElement body = operation.Envelope.TryGetProperty("body", out JsonElement b) ? b : default;
-            if (Str(body, "action") != "dispatch-release-workflow")
-            {
-                continue;
-            }
-
             JsonElement target = body.TryGetProperty("target", out JsonElement tg) ? tg : default;
             string status = Str(body, "status") ?? "?";
             string version = Str(target, "version") ?? "?";
             string? run = Str(target, "run");
-            ReleaseRowView? release = Releases.FirstOrDefault(r => r.Version == version);
+            ReleaseDestinationStatus? evidence = operation.ReleaseDestination;
+            bool evidenceUnavailable = evidence is null && !legacy;
+            ReleaseRowView? legacyRelease = evidence is null && legacy ? Releases.FirstOrDefault(r => r.Version == version) : null;
+            string? releaseStatus = evidence?.ReleaseStatus ?? legacyRelease?.Status;
             string submission = status switch
             {
                 "not-started" => "not dispatched",
@@ -1081,31 +1086,48 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             };
             string review = status switch
             {
+                "observed-success" when evidence is { ReleaseId: null } => "run succeeded and the provider release was observed",
                 "observed-success" => "run succeeded and the draft was observed",
                 "known-failure" => "known failure",
                 "dispatched" => "run outcome not yet observed",
                 "uncertain" => "unknown until reconciled",
                 _ => "none",
             };
-            string availability = release?.Status switch
+            string availability = releaseStatus switch
             {
+                null when evidenceUnavailable => "destination evidence unavailable",
                 null => "no candidate recorded",
                 "candidate" => "draft observed; candidate recorded, not published",
                 "published" => "published, observed",
-                _ => StateLanguage.Label("release", release.Status),
+                _ => StateLanguage.Label("release", releaseStatus),
             };
             string identity = Str(body, "identity") ?? operation.Id;
             string provider = Str(body, "provider") ?? "?";
             int first = identity.IndexOf(':', StringComparison.Ordinal);
             int last = identity.LastIndexOf(":v", StringComparison.Ordinal);
-            string destination = first >= 0 && last > first ? identity[(first + 1)..last] : Str(target, "repository") ?? "?";
-            rows.Add(new DestinationRow(identity, version, destination, operation.Id, status, run, release?.Id, release?.Status, "intent recorded", submission, review, availability, provider, Str(target, "product")));
+            string destination = evidence?.Destination
+                ?? (first >= 0 && last > first ? identity[(first + 1)..last] : Str(target, "repository") ?? "?");
+            rows.Add(new DestinationRow(identity, version, destination, operation.Id, status, run, evidence?.ReleaseId ?? legacyRelease?.Id,
+                releaseStatus, "intent recorded", submission, review, availability, provider, Str(target, "product"))
+            {
+                Evidence = evidence,
+                EvidenceUnavailable = evidenceUnavailable,
+            });
         }
 
-        string? selectedIdentity = page.Selected?.Identity;
+        DestinationRow? before = page.Selected;
+        DestinationRow? selected = rows.FirstOrDefault(row => row.Identity == before?.Identity
+            && (row.Evidence is null || row.Product == before?.Product));
+        if (selected is { IsHistorical: true } historical && before is { IsHistorical: false })
+        {
+            selected = rows.LastOrDefault(row => row.Product == historical.Product && row.Evidence?.EditionStatus == "active"
+                && row.Provider == historical.Provider && row.Repository == historical.Repository);
+        }
+
         Replace(page.Destinations, rows);
         Replace(page.Releases, Releases.ToList());
-        page.Selected = rows.FirstOrDefault(r => r.Identity == selectedIdentity) ?? rows.LastOrDefault();
+        page.Selected = selected ?? rows.LastOrDefault(row => row.Evidence?.EditionStatus == "active")
+            ?? rows.LastOrDefault(row => !row.IsHistorical) ?? rows.LastOrDefault();
     }
 
     private async Task<List<ProductRow>> ProductRowsAsync(CancellationToken cancellationToken = default)
