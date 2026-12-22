@@ -1743,6 +1743,7 @@ public sealed class ChangesFlowTests
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded) =>
             adapter.Push(directory, remote, plan, scan, recorded);
         public string? Observe(string directory, string remote, string branch) => adapter.Observe(directory, remote, branch);
+        public IReadOnlyList<PushedCommit>? CommitMessages(string directory, PushPlan plan) => adapter.CommitMessages(directory, plan);
         public string ObserveDefaultTarget(string directory, string remote) => adapter.ObserveDefaultTarget(directory, remote);
         public GuardPreparation PrepareGuard(string directory, string remote, GuardUpdate update, string target,
             Func<IReadOnlyList<string>> recorded, GuardRules rules) =>
