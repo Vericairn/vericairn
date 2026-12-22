@@ -242,7 +242,7 @@ internal static partial class WorkflowPolicy
             }
             catch (InvalidOperationException error)
             {
-                // YamlDotNet 16.3.0's scanner can throw this on an unterminated flow sequence.
+                // YamlDotNet 18.1.2's scanner can throw this on an unterminated flow sequence.
                 throw new YamlException("The YAML scanner could not read the document.", error);
             }
         }

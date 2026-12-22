@@ -146,6 +146,31 @@ public sealed class WorkflowPolicyCheckoutTests
         Assert.NotNull(repo.Push(0, 1));
     }
 
+    // GHSA-r5w3-c3gf-w53h: hashing YAML nodes recursively can exhaust the stack on a deeply nested or aliased key. The policy
+    // reads parser events with bounded nesting and plain-text keys, so either shape gets the ordinary YAML refusal.
+    [Fact]
+    public void ADeeplyNestedOrAliasedKeyGetsTheOrdinaryYamlRefusal()
+    {
+        const string refusal = "A committed workflow or action contains invalid or unsupported YAML.";
+        static string Workflow(string anchors, string key) => $"on: push\npermissions: {{}}\n{anchors}jobs:\n  ? {key}\n  : {{}}\n";
+        string nested = new string('[', 100_000) + new string(']', 100_000);
+        // Each anchor nests the one before it 60 levels down, within the policy's nesting bound and its 1 MiB file limit.
+        string anchors = "a0: &a0 [step]\n" + string.Concat(Enumerable.Range(1, 6_000).Select(anchor =>
+            $"a{anchor}: &a{anchor} {new string('[', 60)}*a{anchor - 1}{new string(']', 60)}\n"));
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Valid workflow", Blob(AllowList, ""), Blob(WorkflowFile, ValidWorkflow));
+            history.Commit("Key nested 100,000 levels", Blob(WorkflowFile, Workflow("", nested)));
+            history.Commit("Key aliased 360,000 levels", Blob(WorkflowFile, Workflow(anchors, "*a6000")));
+        });
+        Assert.Null(repo.Tree(0));
+        Assert.Multiple(
+            () => Assert.Equal(refusal, repo.Push(0, 1)),
+            () => Assert.Equal(refusal, repo.Tree(1)),
+            () => Assert.Equal(refusal, repo.Push(1, 2)),
+            () => Assert.Equal(refusal, repo.Tree(2)));
+    }
+
     [Fact]
     public void AliasedValuesReceiveTheSameCheckAndScriptTextIsIgnored()
     {

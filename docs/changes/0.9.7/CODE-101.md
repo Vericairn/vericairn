@@ -15,6 +15,9 @@
 > workflow permissions, and refuses `write-all`, `pull_request_target` and
 > `workflow_run`.
 >
+> The check reads workflow and action YAML with its pinned reader, YamlDotNet
+> 18.1.2. The pin moved from 16.3.0 because of advisory GHSA-r5w3-c3gf-w53h.
+>
 > A head with workflows needs `.github/workflows/actions.allow` or the path
 > selected by the repository's `settings.workflows.allowList`. Setting
 > To use `workflows: none`, the operator signs the reader-marked product revision
