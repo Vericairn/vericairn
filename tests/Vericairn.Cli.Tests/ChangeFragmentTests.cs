@@ -27,6 +27,19 @@ public sealed partial class ChangeFragmentTests
     }
 
     [Fact]
+    public void TargetAuditGuidanceNamesTheFullRangeQueueOwnershipAndBetweenAuditLimit()
+    {
+        string root = RepositoryRoot();
+        string fragment = Path.Combine(root, "docs", "changes", "0.9.7", "CODE-103.md");
+        string guidance = File.Exists(fragment) ? File.ReadAllText(fragment)
+            : File.ReadAllText(Path.Combine(root, "docs", "releases", "0.9.7", "operator-guide.md"));
+        guidance = guidance.ReplaceLineEndings(" ").Replace("> ", "", StringComparison.Ordinal);
+        Assert.Contains("the whole newly reachable range", guidance, StringComparison.Ordinal);
+        Assert.Contains("the checked merge of the pull request it lands", guidance, StringComparison.Ordinal);
+        Assert.Contains("A landing erased between two audits is outside the audit", guidance, StringComparison.Ordinal);
+    }
+
+    [Fact]
     [Trait("Journey", "D07-A")]
     public void StandingProposalPreviewBelongsToTheFeatureRelease()
     {

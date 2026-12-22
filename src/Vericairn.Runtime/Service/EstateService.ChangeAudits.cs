@@ -100,7 +100,7 @@ public sealed partial class EstateService
     {
         ChangeConfiguration configuration = audit.Configuration;
         ChangeAuditScope scope = AuditScope(configuration);
-        IReadOnlySet<string> covered;
+        ILookup<string, string?> covered;
         lock (gate) covered = AuditProfile.CoveredLandings(session.Load(), scope);
         using CancellationTokenSource cooperating = ClientOperationActivity.Cooperating(CancellationToken.None);
         ClientOperationActivity.Report("auditing the declared target");
@@ -131,14 +131,19 @@ public sealed partial class EstateService
             RecordEnvelope receipt = AuditProfile.IsReceipt(named) ? named : model.Latest(named);
             if (!model.Counts(named) || !model.Counts(receipt))
                 return ChangeProblem("The named audit record does not count as evidence.");
-            if (ValidAuditReceipt(model, receipt)) return RecoverAuditAsk(request.By, receipt);
+            if (ClientOperationActivity.StopRequested) return ExactAuditDeadlineStop(request.By, receipt);
+            if (ValidAuditReceipt(model, receipt)) return RecoverAuditAsk(request.By, receipt, exactObservation: true);
             string retry = ChangeAuditProfile.Fact(receipt, "operation") is { } merge
                 ? "Run changes observe --operation " + merge + " --by <principal>." : "Run changes audit again.";
             return ChangeProblem("The audit did not finish recording its observation. " + retry);
         }
     }
 
-    private ChangeResponse RecoverAuditAsk(string by, RecordEnvelope receipt)
+    private static ChangeResponse ExactAuditDeadlineStop(string by, RecordEnvelope receipt) =>
+        ChangeProblem(DeadlineStopCode, $"The command's deadline passed before it recovered the target audit. "
+            + $"Run changes observe --operation {receipt.Id} --by {by} to recover it.");
+
+    private ChangeResponse RecoverAuditAsk(string by, RecordEnvelope receipt, bool exactObservation = false)
     {
         string message = receipt.Body.TryGetProperty("observed", out JsonElement observed)
             ? ChangeText(observed, "summary") ?? "The target audit is recorded." : "The target audit is recorded.";
@@ -147,7 +152,10 @@ public sealed partial class EstateService
         string status = EstateModel.BodyString(receipt, "status")!;
         try
         {
-            RecordWritten? ask = ChangeAuditProfile.NeedsAsk(receipt) ? RaiseAuditAsk(by, receipt) : null;
+            if (!ChangeAuditProfile.NeedsAsk(receipt))
+                return new(identity, status, message, status == "observed-success", Observation: written);
+            RecordWritten? ask = RaiseAuditAsk(by, receipt, exactObservation);
+            if (ask is null) return ExactAuditDeadlineStop(by, receipt);
             return new(identity, status, message, status == "observed-success", Observation: written, Ask: ask);
         }
         catch (Exception exception) when (AuditWriteInterrupted(exception))
@@ -206,9 +214,11 @@ public sealed partial class EstateService
                 RecordEnvelope? endpoint = response.Observation is { } observed
                     && model.ById.TryGetValue(observed.Id, out RecordEnvelope? candidate) && candidate.ComputedHash == observed.Hash ? candidate : null;
                 range = AuditProfile.Range(model, AuditScope(merge.Configuration), model.ById[merge.Written.Id], endpoint);
-                if (recorded is not null && range?.EndpointReceipt is not null && range.Through != ChangeAuditProfile.Fact(recorded, "through"))
+                if (recorded is not null && range is not null
+                    && (range.EndpointReceipt is not null && range.Through != ChangeAuditProfile.Fact(recorded, "through")
+                        || range.Through == ChangeAuditProfile.Fact(recorded, "through") && ChangeAuditProfile.Fact(recorded, "complete") == "false"))
                 {
-                    // Recover the earlier audit before extending it to the newly proven endpoint.
+                    // Settle the earlier exact ask before attempting new coverage.
                     ChangeResponse earlier = RecoverAuditAsk(merge.By, recorded);
                     if (ChangeAuditProfile.NeedsAsk(recorded) && earlier.Ask is null)
                         return response with { Audit = earlier.Observation, Message = response.Message + " " + earlier.Message };
@@ -238,12 +248,14 @@ public sealed partial class EstateService
         Message = response.Message + $" The target audit is pending. Run changes observe --operation {merge} --by <principal> to recover it.",
     };
 
-    private RecordWritten RaiseAuditAsk(string by, RecordEnvelope receipt)
+    private RecordWritten? RaiseAuditAsk(string by, RecordEnvelope receipt, bool exactObservation)
     {
         lock (gate)
         {
-            return UnderWriteLock(() =>
+            if (exactObservation && ClientOperationActivity.StopRequested) return null;
+            return UnderWriteLock<RecordWritten?>(() =>
             {
+                if (exactObservation && ClientOperationActivity.StopRequested) return null;
                 EstateModel model = session.Load();
                 if (AuditProfile.Ask(model, receipt) is { } existing) return AuditWritten(existing);
                 ExpectPresence(by, [new("ask", "operation " + receipt.Id, "records a question that waits on its principal")],
@@ -253,7 +265,8 @@ public sealed partial class EstateService
                     ["to"] = model.RootOperator!, ["state"] = "open", ["question"] = AuditProfile.Question(receipt),
                     ["recommendation"] = AuditProfile.Recommendation, ["consequence"] = "The target audit findings remain unresolved.",
                 };
-                WriteOutcome result = NewRecord(new("ask", by, EstateServiceValues.Element(body), $"operation:{receipt.Id}:{receipt.ComputedHash}"));
+                if (exactObservation && ClientOperationActivity.StopRequested) return null;
+                WriteOutcome result = WriteLocked(new("ask", by, EstateServiceValues.Element(body), receipt.Reference), model);
                 if (!result.Ok) throw new ChangeWriteException(result.Problem!);
                 return result.Written!;
             }, problem => throw new ChangeWriteException(problem));

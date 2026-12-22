@@ -21,7 +21,7 @@ internal abstract partial class ChangeAuditProfile
     internal abstract ChangeAuditRange? Range(EstateModel model, ChangeAuditScope scope,
         RecordEnvelope? merge = null, RecordEnvelope? endpointReceipt = null, RecordEnvelope? before = null);
     internal abstract void Validate(ValidationContext context, JsonElement target);
-    internal abstract IReadOnlySet<string> CoveredLandings(EstateModel model, ChangeAuditScope scope);
+    internal abstract ILookup<string, string?> CoveredLandings(EstateModel model, ChangeAuditScope scope);
     internal abstract bool AllowsBaseline(EstateModel model, string by, string baseline);
     internal abstract ChangeAuditRead Unavailable(ChangeAuditRange range, RecordEnvelope resource);
     internal abstract string Question(RecordEnvelope receipt);

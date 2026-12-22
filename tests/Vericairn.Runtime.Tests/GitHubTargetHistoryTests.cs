@@ -37,21 +37,52 @@ public sealed class GitHubTargetHistoryTests
     }
 
     [Fact]
-    public void ReadsThePinnedFirstParentLinksAndDetectsLandedWorkflowChanges()
+    public void ReadsTheSideCommitAndKeepsThePinnedFirstParentLinkAndWorkflowChange()
     {
         List<string> requests = [];
-        GitHubPullRequestProvider provider = HistoryHost(requests);
+        GitHubPullRequestProvider provider = FourCommitHistoryHost(Baseline, Older, Side, Head, requests, workflowChanged: true);
 
-        TargetHistoryObservation observed = provider.ObserveTargetHistory(Repository, "main", Baseline,
+        TargetHistoryObservation observed = provider.ObserveTargetHistory(Repository, "main", Older,
             cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.True(observed.Complete);
         Assert.Equal(Head, observed.Head);
-        Assert.Collection(observed.Commits,
-            commit => Assert.Equal(new TargetHistoryCommit(Older, false, Baseline), commit),
-            commit => Assert.Equal(new TargetHistoryCommit(Head, true, Older), commit));
-        Assert.DoesNotContain(CommitRoute(Side), requests);
+        Assert.Equal(new TargetHistoryCommit(Head, true, Older), Assert.Single(observed.Commits));
+        AssertSideCommit(observed);
+        Assert.Contains(CompareRoute(Older, Head), requests);
+        Assert.Contains(CommitRoute(Side), requests);
         Assert.Single(requests, route => route == TreeRoute(OldRoot));
+    }
+
+    [Fact]
+    public void AnUnreadableSideCommitLeavesCoverageIncompleteAndKeepsTheLanding()
+    {
+        List<string> requests = [];
+        GitHubPullRequestProvider provider = HistoryHost(requests, route => route == CommitRoute(Side) ? Unavailable : null);
+
+        TargetHistoryObservation observed = provider.ObserveTargetHistory(Repository, "main", Older,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(observed.Complete);
+        Assert.Equal(Head, observed.Head);
+        Assert.Equal(new TargetHistoryCommit(Head, true, Older), Assert.Single(observed.Commits));
+        Assert.Empty(observed.AdditionalCommits);
+        Assert.Contains(CommitRoute(Side), requests);
+    }
+
+    [Fact]
+    public void AMissingComparisonPageLeavesCoverageIncompleteAndKeepsTheLanding()
+    {
+        GitHubPullRequestProvider provider = HistoryHost([], route => route == CompareRoute(Older, Head)
+            ? Compare(2, Head) : null);
+
+        TargetHistoryObservation observed = provider.ObserveTargetHistory(Repository, "main", Older,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(observed.Complete);
+        Assert.Equal(Head, observed.Head);
+        Assert.Equal(new TargetHistoryCommit(Head, true, Older), Assert.Single(observed.Commits));
+        Assert.Empty(observed.AdditionalCommits);
     }
 
     [Fact]
@@ -67,6 +98,7 @@ public sealed class GitHubTargetHistoryTests
         Assert.True(observed.Complete);
         Assert.Equal(Older, observed.Head);
         Assert.Equal(new TargetHistoryCommit(Older, false, Baseline), Assert.Single(observed.Commits));
+        Assert.Empty(observed.AdditionalCommits);
         Assert.False(outside.Complete);
         Assert.Null(outside.Head);
         Assert.Empty(outside.Commits);
@@ -85,7 +117,26 @@ public sealed class GitHubTargetHistoryTests
         Assert.True(observed.BaselineMissing);
         Assert.Equal(Head, observed.Head);
         Assert.Equal(new TargetHistoryCommit(Head, true, Older), Assert.Single(observed.Commits));
+        AssertSideCommit(observed);
         Assert.Equal("The audit baseline is absent from the target's first-parent history.", observed.Reason);
+    }
+
+    [Fact]
+    public void ARewriteKeepsFirstParentEvidenceForACommitAlreadyReachableFromTheOldBaseline()
+    {
+        GitHubPullRequestProvider provider = HistoryHost([], route => route == CommitRoute(PriorTip)
+            ? GitCommit(PriorTip, OldRoot, Baseline, Older) : null);
+
+        TargetHistoryObservation observed = provider.ObserveTargetHistory(Repository, "main", PriorTip,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(observed.Complete);
+        Assert.True(observed.BaselineMissing);
+        Assert.Equal(Head, observed.Head);
+        Assert.Collection(observed.Commits,
+            commit => Assert.Equal(new TargetHistoryCommit(Older, false, Baseline) { PreviouslyReachable = true }, commit),
+            commit => Assert.Equal(new TargetHistoryCommit(Head, true, Older), commit));
+        AssertSideCommit(observed);
     }
 
     [Fact]
@@ -151,10 +202,25 @@ public sealed class GitHubTargetHistoryTests
         Assert.Equal(new[] { BranchRoute, CommitRoute(Head), CommitRoute(Older) }, requests);
     }
 
+    internal static GitHubPullRequestProvider FourCommitHistoryHost(string commonParent, string baseline, string side, string merge,
+        List<string>? requests = null, bool workflowChanged = false) => HistoryHost(requests ?? [], route => route switch
+    {
+        BranchRoute => Reply(new { name = "main", commit = new { sha = merge } }),
+        _ when route == CommitRoute(merge) => GitCommit(merge, workflowChanged ? NewRoot : OldRoot, baseline, side),
+        _ when route == CommitRoute(baseline) => GitCommit(baseline, OldRoot, commonParent),
+        _ when route == CommitRoute(side) => GitCommit(side, OldRoot, commonParent),
+        _ when route == CommitRoute(commonParent) => GitCommit(commonParent, OldRoot),
+        _ when route == CompareRoute(baseline, merge) => Compare(2, side, merge),
+        _ => null,
+    });
+
     private static GitHubPullRequestProvider HistoryHost(List<string> requests, Func<string, ProcessResult?>? response = null) => new(info =>
     {
         string route = info.ArgumentList[1];
-        Assert.Equal(new[] { "api", route, "--hostname", "github.com" }, info.ArgumentList);
+        string[] arguments = route.StartsWith(Route + "/compare/", StringComparison.Ordinal)
+            ? ["api", route, "--paginate", "--jq", "[.total_commits, (.commits[].sha)] | @tsv", "--hostname", "github.com"]
+            : ["api", route, "--hostname", "github.com"];
+        Assert.Equal(arguments, info.ArgumentList);
         requests.Add(route);
         return response?.Invoke(route) ?? HistoryReply(route);
     });
@@ -164,8 +230,12 @@ public sealed class GitHubTargetHistoryTests
         BranchRoute => Reply(new { name = "main", commit = new { sha = Head } }),
         _ when route == CommitRoute(Head) => GitCommit(Head, NewRoot, Older, Side),
         _ when route == CommitRoute(Older) => GitCommit(Older, OldRoot, Baseline),
+        _ when route == CommitRoute(Side) => GitCommit(Side, OldRoot, Baseline),
         _ when route == CommitRoute(Baseline) => GitCommit(Baseline, OldRoot),
         _ when route == CommitRoute(PriorTip) => GitCommit(PriorTip, OldRoot, Older),
+        _ when route == CompareRoute(Baseline, Head) => Compare(3, Older, Side, Head),
+        _ when route == CompareRoute(Older, Head) => Compare(2, Side, Head),
+        _ when route == CompareRoute(PriorTip, Head) => Compare(2, Side, Head),
         _ when route == TreeRoute(OldRoot) => Tree(OldRoot, ".github", "tree", OldGitHub),
         _ when route == TreeRoute(NewRoot) => Tree(NewRoot, ".github", "tree", NewGitHub),
         _ when route == TreeRoute(OldGitHub) => Tree(OldGitHub, "workflows", "tree", OldWorkflows),
@@ -177,10 +247,16 @@ public sealed class GitHubTargetHistoryTests
 
     private static string CommitRoute(string sha) => Route + "/git/commits/" + sha;
 
+    private static string CompareRoute(string baseline, string head) => Route + $"/compare/{baseline}...{head}?per_page=100";
+
     private static string TreeRoute(string sha) => Route + "/git/trees/" + sha;
 
     private static ProcessResult GitCommit(string sha, string tree, params string[] parents) =>
         Reply(new { sha, tree = new { sha = tree }, parents = parents.Select(parent => new { sha = parent }) });
+
+    private static ProcessResult Compare(int total, params string[] commits) =>
+        new(ProcessOutcome.Exited, true, 0,
+            string.Join('\n', commits.Select(sha => FormattableString.Invariant($"{total}\t{sha}"))), string.Empty);
 
     private static ProcessResult Tree(string sha, string path, string type, string entrySha, bool truncated = false) =>
         Reply(new { sha, truncated, tree = new[] { new { path, type, sha = entrySha, mode = type == "tree" ? "040000" : "100644" } } });
@@ -188,4 +264,12 @@ public sealed class GitHubTargetHistoryTests
     private static ProcessResult Unavailable => new(ProcessOutcome.Exited, true, 1, string.Empty, string.Empty);
 
     private static ProcessResult Reply<T>(T body) => new(ProcessOutcome.Exited, true, 0, JsonSerializer.Serialize(body), string.Empty);
+
+    private static void AssertSideCommit(TargetHistoryObservation observation)
+    {
+        TargetHistoryAddition addition = Assert.Single(observation.AdditionalCommits);
+        Assert.Equal(Side, addition.Commit);
+        Assert.Equal(Head, addition.Landing);
+        Assert.Equal(Baseline, Assert.Single(addition.Parents));
+    }
 }

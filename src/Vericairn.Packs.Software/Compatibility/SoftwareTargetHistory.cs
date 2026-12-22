@@ -104,14 +104,37 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         return Fact(run, "queueGroup");
     }
 
-    internal static HashSet<string> CheckedLandings(EstateModel model, ChangeAuditScope scope, RecordEnvelope? before = null)
+    private static ILookup<string, string?> CheckedLandings(EstateModel model, ChangeAuditScope scope, RecordEnvelope? before = null) =>
+        Merges(model, scope, before).ToLookup(merge => Fact(merge, "mergeCommit")!, merge => Fact(merge, "head"), StringComparer.Ordinal);
+
+    private static HashSet<string> LegacyQueueLandings(EstateModel model, ChangeAuditScope scope, RecordEnvelope before)
     {
         var merges = Merges(model, scope, before).ToDictionary(merge => merge.Id, StringComparer.Ordinal);
-        var landings = new HashSet<string>(merges.Values.Select(merge => Fact(merge, "mergeCommit")!), StringComparer.Ordinal);
+        var landings = new HashSet<string>(StringComparer.Ordinal);
         foreach (RecordEnvelope run in model.OfType("operation"))
-            if ((before is null || GoalRules.Before(run, before)) && Fact(run, "operation") is { } id
+            if (GoalRules.Before(run, before) && Fact(run, "operation") is { } id
                 && merges.TryGetValue(id, out RecordEnvelope? merge) && QueueGroup(model, merge, run) is { } group) landings.Add(group);
         return landings;
+    }
+
+    internal sealed record Addition(string Commit, string Landing, IReadOnlyList<string> Parents);
+
+    private static HashSet<string> CoveredAdditions(ILookup<string, string?> checkedMerges, IReadOnlyDictionary<string, Addition> additions)
+    {
+        var covered = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Addition addition in additions.Values)
+        {
+            if (!checkedMerges[addition.Landing].Contains(addition.Commit, StringComparer.Ordinal)) continue;
+            var pending = new Stack<string>();
+            pending.Push(addition.Commit);
+            while (pending.TryPop(out string? sha))
+            {
+                if (!additions.TryGetValue(sha, out Addition? parent) || parent.Landing != addition.Landing || !covered.Add(sha)) continue;
+                foreach (string ancestor in parent.Parents) pending.Push(ancestor);
+            }
+        }
+        covered.UnionWith(additions.Keys.Where(checkedMerges.Contains));
+        return covered;
     }
 
     internal static string Unmatched(string commit) => $"Target commit `{commit}` has no recorded checked merge.";
@@ -120,22 +143,26 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         $"The host reports {host} visibility. The repository resource records {recorded ?? "no visibility"}.";
     internal const string Drift = "The host target rules differ from the declaration on the merge route or required checked-push check.";
 
-    internal override IReadOnlySet<string> CoveredLandings(EstateModel model, ChangeAuditScope scope) =>
+    internal override ILookup<string, string?> CoveredLandings(EstateModel model, ChangeAuditScope scope) =>
         CheckedLandings(model, scope);
 
     internal override bool AllowsBaseline(EstateModel model, string by, string baseline) =>
         Commit(baseline) && model.HasRole(by, Roles.Operator);
 
     internal override ChangeAuditRead Unavailable(ChangeAuditRange range, RecordEnvelope resource) =>
-        Receipt(range, null, [], new HashSet<string>(StringComparer.Ordinal), null, EstateModel.BodyString(resource, "visibility"), false, false,
+        Receipt(range, null, [], [], Array.Empty<string>().ToLookup(commit => commit, _ => (string?)null), null,
+            EstateModel.BodyString(resource, "visibility"), false, false,
             "The provider has no target history and visibility capability.");
 
-    internal static ChangeAuditRead Receipt(ChangeAuditRange range, string? head, IReadOnlyList<(string Commit, string? Parent, bool Workflow)> rows,
-        IReadOnlySet<string> covered, string? host, string? recorded, bool drift, bool rewrite, string? gap, bool historyComplete = false)
+    internal static ChangeAuditRead Receipt(ChangeAuditRange range, string? head,
+        IReadOnlyList<(string Commit, string? Parent, bool Workflow, bool Prior)> rows,
+        IReadOnlyList<Addition> additions,
+        ILookup<string, string?> covered, string? host, string? recorded, bool drift, bool rewrite, string? gap, bool historyComplete = false)
     {
         var facts = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["historyComplete"] = historyComplete ? "true" : "false",
+            ["historyVersion"] = "2",
             ["complete"] = gap is null ? "true" : "false",
             ["showEvidenceInAsk"] = "true",
             ["rulesDrift"] = drift ? "true" : "false",
@@ -149,15 +176,25 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         var workflows = new List<string>();
         for (int index = 0; index < rows.Count; index++)
         {
-            (string commit, string? parent, bool workflow) = rows[index];
+            (string commit, string? parent, bool workflow, bool prior) = rows[index];
             bool matched = covered.Contains(commit);
             facts[$"history-{index.ToString(CultureInfo.InvariantCulture)}"] =
-                $"{commit} {parent ?? "-"} {(matched ? "checked" : "unmatched")} {(workflow ? "changed" : "same")}";
-            if (!matched) unmatched.Add(Unmatched(commit));
+                $"{commit} {parent ?? "-"} {(prior ? "prior" : matched ? "checked" : "unmatched")} {(workflow ? "changed" : "same")}";
+            if (!prior && !matched) unmatched.Add(Unmatched(commit));
             if (workflow) workflows.Add(Workflow(commit));
         }
-        facts["commits"] = rows.Count.ToString(CultureInfo.InvariantCulture);
-        facts["matched"] = (rows.Count - unmatched.Count).ToString(CultureInfo.InvariantCulture);
+        HashSet<string> coveredAdditions = CoveredAdditions(covered, additions.ToDictionary(addition => addition.Commit, StringComparer.Ordinal));
+        for (int index = 0; index < additions.Count; index++)
+        {
+            (string commit, string landing, IReadOnlyList<string> parents) = additions[index];
+            bool matched = coveredAdditions.Contains(commit);
+            facts[$"addition-{index.ToString(CultureInfo.InvariantCulture)}"] =
+                $"{commit} {landing} {(matched ? "checked" : "unmatched")}" + (parents.Count == 0 ? "" : " " + string.Join(' ', parents));
+            if (!matched) unmatched.Add(Unmatched(commit));
+        }
+        int newlyReachable = rows.Count(row => !row.Prior) + additions.Count;
+        facts["commits"] = newlyReachable.ToString(CultureInfo.InvariantCulture);
+        facts["matched"] = (newlyReachable - unmatched.Count).ToString(CultureInfo.InvariantCulture);
         facts["unmatched"] = unmatched.Count.ToString(CultureInfo.InvariantCulture);
         facts["queueWorkflowChanges"] = workflows.Count.ToString(CultureInfo.InvariantCulture);
         var findings = new List<string>(unmatched);
@@ -167,7 +204,7 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         facts["attention"] = findings.Count > 0 || rewrite ? "true" : "false";
         if (gap is not null) findings.Add(gap);
         string target = range.Through is null ? "" : $" at {range.Through}";
-        string summary = $"Target audit{target} recorded {rows.Count} commits, {unmatched.Count} without a recorded checked merge, and {workflows.Count} queue workflow changes.";
+        string summary = $"Target audit{target} recorded {newlyReachable} commits, {unmatched.Count} without a recorded checked merge, and {workflows.Count} queue workflow changes.";
         if (gap is not null) summary += " Coverage is incomplete. " + gap;
         return new(facts, findings, summary);
     }
@@ -280,36 +317,64 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         string? gap = Fact(receipt, "gap");
         bool drift = Fact(receipt, "rulesDrift") == "true";
         bool linked = Fact(receipt, "historyComplete") == "true";
+        bool rewrite = Fact(receipt, "rewrite") == "true";
+        string? version = Fact(receipt, "historyVersion");
         if (!Count("commits", out int total) || !Count("matched", out int matched) || !Count("unmatched", out int unmatched)
-            || !Count("queueWorkflowChanges", out int workflowCount) || total - matched != unmatched || workflowCount > total) return false;
+            || !Count("queueWorkflowChanges", out int workflowCount) || total - matched != unmatched
+            || version is not (null or "2")) return false;
         int rowCount = target.EnumerateObject().Count(fact => fact.Name.StartsWith("history-", StringComparison.Ordinal));
-        if (total != rowCount) return false;
+        int additionCount = target.EnumerateObject().Count(fact => fact.Name.StartsWith("addition-", StringComparison.Ordinal));
+        if (workflowCount > rowCount || version is null && additionCount != 0) return false;
         var uncheckedCommits = new List<string>();
         var workflows = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        HashSet<string> checkedCommits = checkingBody ? [] : CheckedLandings(model, scope, receipt);
+        ILookup<string, string?>? checkedCommits = checkingBody ? null : CheckedLandings(model, scope, receipt);
+        // Older receipts retain their exact attribution so their signed asks remain recoverable.
+        HashSet<string>? legacyGroups = !checkingBody && version is null ? LegacyQueueLandings(model, scope, receipt) : null;
+        int priorCount = 0;
         string? prior = linked ? baseline : null;
-        for (int i = 0; i < total; i++)
+        for (int i = 0; i < rowCount; i++)
         {
             string? row = Text(target, $"history-{i.ToString(CultureInfo.InvariantCulture)}");
             string[] parts = row?.Split(' ') ?? [];
             if (parts.Length != 4 || !Commit(parts[0]) || parts[0] == baseline || !seen.Add(parts[0])
                 || parts[1] != "-" && !Commit(parts[1]) || (prior is not null && prior != parts[1])
-                || parts[2] is not ("checked" or "unmatched") || parts[3] is not ("changed" or "same")
-                || !checkingBody && (parts[2] == "checked") != checkedCommits.Contains(parts[0])) return false;
+                || parts[3] is not ("changed" or "same")) return false;
+            if (parts[2] == "prior" && version == "2" && rewrite) priorCount++;
+            else if (parts[2] is not ("checked" or "unmatched")
+                || checkedCommits is not null && (parts[2] == "checked") != (checkedCommits.Contains(parts[0])
+                    || legacyGroups?.Contains(parts[0]) == true)) return false;
             if (parts[2] == "unmatched") uncheckedCommits.Add(Unmatched(parts[0]));
             if (parts[3] == "changed") workflows.Add(Workflow(parts[0]));
             prior = parts[0];
         }
-        if ((total > 0 || linked) && (head is null || head != prior) || uncheckedCommits.Count != unmatched || workflows.Count != workflowCount)
+        if ((rowCount > 0 || linked) && (head is null || head != prior) || total != rowCount - priorCount + additionCount
+            || workflows.Count != workflowCount)
             return false;
+        var landings = new HashSet<string>(seen, StringComparer.Ordinal);
+        var additions = new Dictionary<string, Addition>(StringComparer.Ordinal);
+        var claimed = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < additionCount; i++)
+        {
+            string? row = Text(target, $"addition-{i.ToString(CultureInfo.InvariantCulture)}");
+            string[] parts = row?.Split(' ') ?? [];
+            if (parts.Length < 3 || !Commit(parts[0]) || parts[0] == baseline || !seen.Add(parts[0]) || !landings.Contains(parts[1])
+                || parts[2] is not ("checked" or "unmatched")) return false;
+            string[] parents = parts[3..];
+            if (parents.Any(parent => parent == parts[0] || !Commit(parent)) || parents.Distinct(StringComparer.Ordinal).Count() != parents.Length)
+                return false;
+            additions.Add(parts[0], new(parts[0], parts[1], parents));
+            if (parts[2] == "unmatched") uncheckedCommits.Add(Unmatched(parts[0]));
+            else claimed.Add(parts[0]);
+        }
+        if (uncheckedCommits.Count != unmatched || checkedCommits is not null && !CoveredAdditions(checkedCommits, additions).SetEquals(claimed)) return false;
         var findings = new List<string>(uncheckedCommits);
         findings.AddRange(workflows);
         if (host is not null && host != recorded) findings.Add(Visibility(host, recorded));
         if (drift) findings.Add(Drift);
         if (gap is not null) findings.Add(gap);
         bool attention = uncheckedCommits.Count != 0 || workflows.Count != 0 || host is not null && host != recorded || drift
-            || Fact(receipt, "rewrite") == "true";
+            || rewrite;
         return Fact(receipt, "attention") == (attention ? "true" : "false") && findings.SequenceEqual(Findings(receipt), StringComparer.Ordinal);
 
         bool Count(string name, out int value) => int.TryParse(Text(target, name), NumberStyles.None, CultureInfo.InvariantCulture, out value);

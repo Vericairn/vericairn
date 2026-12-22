@@ -19,7 +19,11 @@
 >
 > From 0.9.7, `changes audit --product <id> --repository <key> --by <principal>`
 > compares the declared target's first-parent history with checked merge
-> records. The operator may select an exact starting commit with `--from`.
+> records. It reads the whole newly reachable range and names every commit
+> without a checked merge while preserving the first-parent landing evidence.
+> A queue commit is credited only to the checked merge of the pull request it lands.
+> A landing erased between two audits is outside the audit.
+> The operator may select an exact starting commit with `--from`.
 > Each checked merge attempts an audit of its target. A gap records which
 > target could not be covered and why, and the confirmed merge stands.
 > Findings can include unmatched commits, landed queue workflow changes, and
@@ -73,7 +77,7 @@
 > `ChangesAudit` and its cancellable counterpart, and optional `audit` and
 > `auditAsk` receipt fields on `ChangeResponse`. Providers can implement the
 > Software Domain Pack's `ITargetHistoryProvider` to supply first-parent
-> history and repository visibility. Existing providers remain compatible
+> links, newly reachable commits, and repository visibility. Existing providers remain compatible
 > and report incomplete audit coverage when they lack that capability.
 > Operator ask responses can include the optional `subjectEvidence` list.
 > The SDK has 182 synchronous operations, each with a cancellable counterpart.

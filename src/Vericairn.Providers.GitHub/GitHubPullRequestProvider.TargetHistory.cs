@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Globalization;
 using System.Text.Json;
 using Vericairn.Packs.Software;
+using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Providers.GitHub;
 
@@ -36,7 +38,10 @@ public sealed partial class GitHubPullRequestProvider
         string? head = null;
         string? reason = null;
         bool baselineMissing = false;
+        bool reachedCommonParent = false;
         List<PinnedHistoryCommit> newestFirst = [];
+        IReadOnlyList<TargetHistoryAddition> additions = [];
+        HashSet<string>? reachable = null;
         try
         {
             using JsonDocument document = ReadBranch(destination, branch, cancellationToken);
@@ -61,7 +66,6 @@ public sealed partial class GitHubPullRequestProvider
             {
                 baselineMissing = true;
                 reason = "The audit baseline is absent from the target's first-parent history.";
-                bool reachedCommonParent;
                 try { reachedCommonParent = TrimToCommonFirstParent(destination, baseline, newestFirst, cancellationToken); }
                 catch (Exception exception) when (IncompleteCheckedPushRead(exception) || exception is OperationCanceledException)
                 {
@@ -74,6 +78,24 @@ public sealed partial class GitHubPullRequestProvider
                 reason = "The host reported a cycle in the target's first-parent history.";
                 newestFirst.Clear();
             }
+
+            if (head is not null && (cursor == baseline && newestFirst.Any(commit => commit.Parents.Length > 1)
+                || reachedCommonParent && newestFirst.Count != 0))
+            {
+                try
+                {
+                    HashSet<string> range = ReadReachableRange(destination, baseline, head, cancellationToken);
+                    if (!baselineMissing && newestFirst.Any(commit => !range.Contains(commit.Sha)))
+                        throw new ProviderRefusedException("The newly reachable range omitted a first-parent landing.");
+                    additions = ReadAdditionalCommits(destination, newestFirst, range, cancellationToken);
+                    reachable = range;
+                }
+                catch (Exception exception) when (IncompleteCheckedPushRead(exception) || exception is OperationCanceledException)
+                {
+                    const string gap = "The target's pinned newly reachable range could not be read completely.";
+                    reason = reason is null ? gap : reason + " " + gap;
+                }
+            }
         }
         catch (OperationCanceledException)
         {
@@ -85,21 +107,75 @@ public sealed partial class GitHubPullRequestProvider
                 : "The target's pinned first-parent history could not be read completely.";
         }
 
-        List<TargetHistoryCommit> commits = CompareTargetWorkflows(destination, newestFirst, cancellationToken, out bool workflowsComplete);
+        List<TargetHistoryCommit> commits = CompareTargetWorkflows(destination, newestFirst, reachable, cancellationToken, out bool workflowsComplete);
         if (!workflowsComplete) reason ??= "The queue workflow could not be read at every pinned target commit.";
-        return new(head, commits, Complete: reason is null, Reason: reason, BaselineMissing: baselineMissing);
+        return new(head, commits, Complete: reason is null, Reason: reason, BaselineMissing: baselineMissing) { AdditionalCommits = additions };
     }
 
-    private sealed record PinnedHistoryCommit(string Sha, string Tree, string? FirstParent);
+    private sealed record PinnedHistoryCommit(string Sha, string Tree, string[] Parents)
+    {
+        public string? FirstParent => Parents.FirstOrDefault();
+    }
 
     private PinnedHistoryCommit ReadHistoryCommit(string destination, string sha, CancellationToken cancellationToken)
     {
         using JsonDocument document = ReadPinnedCommit(destination, sha, cancellationToken);
         JsonElement commit = document.RootElement;
-        JsonElement parents = commit.GetProperty("parents");
-        string? firstParent = parents.GetArrayLength() > 0 ? Text(parents[0], "sha") : null;
-        if (firstParent is not null) Commit(firstParent);
-        return new(sha, PinnedTree(commit), firstParent);
+        string[] parents = [.. commit.GetProperty("parents").EnumerateArray().Select(parent => Text(parent, "sha"))];
+        foreach (string parent in parents) Commit(parent);
+        return new(sha, PinnedTree(commit), parents);
+    }
+
+    private HashSet<string> ReadReachableRange(string destination, string baseline, string head, CancellationToken cancellationToken)
+    {
+        // Keep only immutable commit IDs and the total from each page within the process output bound.
+        ProcessResult result = Invoke(["api", $"repos/{destination}/compare/{baseline}...{head}?per_page=100", "--paginate",
+            "--jq", "[.total_commits, (.commits[].sha)] | @tsv"], cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (result.Outcome != ProcessOutcome.Exited || result.ExitCode != 0)
+            throw new ProviderRefusedException("The host's pinned comparison is incomplete.");
+
+        int? expected = null;
+        var range = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string line in result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            string[] page = line.TrimEnd('\r').Split('\t');
+            if (!int.TryParse(page[0], NumberStyles.None, CultureInfo.InvariantCulture, out int count)
+                || expected is not null && expected != count)
+                throw new ProviderRefusedException("The host's pinned comparison changed across pages.");
+            expected = count;
+            foreach (string sha in page.Skip(1))
+            {
+                Commit(sha);
+                if (sha == baseline || !range.Add(sha)) throw new ProviderRefusedException("The host's pinned comparison repeated a commit.");
+            }
+        }
+        if (range.Count != expected) throw new ProviderRefusedException("The host's pinned comparison omitted commits.");
+        return range;
+    }
+
+    private IReadOnlyList<TargetHistoryAddition> ReadAdditionalCommits(string destination, List<PinnedHistoryCommit> newestFirst,
+        HashSet<string> reachable, CancellationToken cancellationToken)
+    {
+        var firstParents = new HashSet<string>(newestFirst.Select(commit => commit.Sha), StringComparer.Ordinal);
+        var additions = new Dictionary<string, TargetHistoryAddition>(StringComparer.Ordinal);
+        for (int index = newestFirst.Count - 1; index >= 0; index--)
+        {
+            PinnedHistoryCommit landing = newestFirst[index];
+            var pending = new Stack<string>(landing.Parents.Skip(1));
+            while (pending.TryPop(out string? sha))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!reachable.Contains(sha) || firstParents.Contains(sha) || additions.ContainsKey(sha)) continue;
+                // The oldest landing that made this commit reachable owns its attribution.
+                PinnedHistoryCommit commit = ReadHistoryCommit(destination, sha, cancellationToken);
+                additions.Add(sha, new(sha, landing.Sha, commit.Parents));
+                foreach (string parent in commit.Parents) pending.Push(parent);
+            }
+        }
+        if (reachable.Any(sha => !firstParents.Contains(sha) && !additions.ContainsKey(sha)))
+            throw new ProviderRefusedException("The host's comparison contained commits beyond the pinned target history.");
+        return [.. additions.Values.OrderBy(addition => addition.Commit, StringComparer.Ordinal)];
     }
 
     private bool TrimToCommonFirstParent(string destination, string baseline, List<PinnedHistoryCommit> newestFirst,
@@ -121,7 +197,7 @@ public sealed partial class GitHubPullRequestProvider
         return false;
     }
 
-    private List<TargetHistoryCommit> CompareTargetWorkflows(string destination, List<PinnedHistoryCommit> newestFirst,
+    private List<TargetHistoryCommit> CompareTargetWorkflows(string destination, List<PinnedHistoryCommit> newestFirst, HashSet<string>? reachable,
         CancellationToken cancellationToken, out bool complete)
     {
         var entries = new Dictionary<(string Tree, string Path), TreeEntry?>();
@@ -144,7 +220,7 @@ public sealed partial class GitHubPullRequestProvider
             {
                 complete = false;
             }
-            commits.Add(new(commit.Sha, changed, commit.FirstParent));
+            commits.Add(new(commit.Sha, changed, commit.FirstParent) { PreviouslyReachable = reachable is not null && !reachable.Contains(commit.Sha) });
         }
         return commits;
     }
