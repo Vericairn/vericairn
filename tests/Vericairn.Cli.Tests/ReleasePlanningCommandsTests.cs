@@ -63,6 +63,50 @@ public sealed class ReleasePlanningCommandsTests
         Assert.Equal(before, f.Model.Records.Count);
     }
 
+    [Fact]
+    public void ARefusedMovePrintsThePlacementErrorsAndTheMovedRecordsAdvisory()
+    {
+        CliHarness.Ok("work", "--help");
+        using var f = new ReleasePlanningFixture();
+        JsonObject body = PolicyFixture.Body(f.First);
+        body["title"] = "Finish by October13";
+        RecordEnvelope revised = f.Records.Add("work-order", body, supersedes: f.First.Id);
+        f.Records.Add("work-status", new() { ["status"] = "retired", ["note"] = "Retired destination." }, subject: f.Target.Reference);
+        var expected = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [revised.Id] = revised.ComputedHash,
+            [f.Second.Id] = f.Second.ComputedHash,
+        };
+        string file = Path.Combine(f.Records.Estate.Root, "prepared-work.json");
+        File.WriteAllText(file, JsonSerializer.Serialize(expected, ProtocolJson.Options));
+        int before = f.Model.Records.Count;
+        string[] args = ["--estate", f.Records.Estate.Root, "work", "move-plan", "PLAN-1",
+            "--expected", f.Source.ComputedHash, "--expected-work", file, "--to", "PLAN-2", "--expected-target", f.Target.ComputedHash, "--by", f.Operator];
+
+        CliHarness.Outcome json = CliHarness.RunWithApi(f.Api, null, [.. args, "--json"]);
+        Assert.Equal(CommandContext.HasErrors, json.Code);
+        WorkMovePlanResponse refused = json.Json.Deserialize<WorkMovePlanResponse>(ProtocolJson.Options)!;
+        Assert.Empty(refused.Written);
+        Assert.Equal("rejected", refused.Problem!.Code);
+        Assert.Equal("The server rejected the proposed policy change after re-evaluating its sources.", refused.Problem.Message);
+        FindingDto[] placement = refused.Problem.Findings.Where(finding => finding.Code == "policy.placement").ToArray();
+        Assert.Equal(2, placement.Length);
+        FindingDto advisory = Assert.Single(refused.Problem.Findings, finding => finding.Code == "writing.spacing");
+        Assert.Equal("warning", advisory.Severity);
+        Assert.Contains("October13", advisory.Message, StringComparison.Ordinal);
+        Assert.StartsWith("records/work-order/", advisory.Location, StringComparison.Ordinal);
+        Assert.Contains(placement, finding => advisory.Location == finding.Location + "#body.title:1");
+
+        CliHarness.Outcome text = CliHarness.RunWithApi(f.Api, null, args);
+        Assert.Equal(json.Code, text.Code);
+        Assert.Contains(refused.Problem.Message, CliHarness.Unfold(text.Err), StringComparison.Ordinal);
+        string details = CliHarness.Unfold(text.Out);
+        Assert.Contains("WARNING writing.spacing records/work-order/", details, StringComparison.Ordinal);
+        Assert.Contains(advisory.Message, details, StringComparison.Ordinal);
+        Assert.Equal(2, details.Split("ERROR policy.placement records/work-order/", StringSplitOptions.None).Length - 1);
+        Assert.Equal(before, f.Model.Records.Count);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

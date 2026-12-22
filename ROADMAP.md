@@ -163,22 +163,22 @@ in the practices they choose, such as Kanban, Scrum or Stage-Gate, on the same r
 
 Community stays free and open source, and no Community feature will move behind payment. Standard is
 planned to license the coordinated production features for one person and Pro the same features for teams
-and organizations; there are no offers or prices yet. Every paid service Vericairn plans, such as hosting,
-a relay for Remote, backups, managed workers or first-tier support by agents, is planned as the same
-software you can run yourself at the edition that sells it. You will never be locked in:
+and organizations; there are no offers or prices yet. Everything a paid edition includes, such as a relay
+for Remote, backups or first-tier support by agents, is planned as software you can run yourself at the
+edition that sells it. You will never be locked in:
 
-1. Every paid service has a self-hosted path at the edition that sells it.
-2. No access to your estate requires a Vericairn account; an account only pays for and manages hosted services.
-3. An estate moves between Vericairn's hosting and your own in either direction without loss.
+1. Everything an edition sells is software you can run yourself.
+2. No access to your estate requires a Vericairn account; an account only buys and manages paid rights.
+3. An estate moves between your own machines and a hosting provider you choose in either direction without loss.
 4. Paid rights are verified offline, without contacting Vericairn, and outlive its servers.
-5. Ending a subscription ends only Vericairn's operation of a service, never self-hosting of covered releases or any Community right.
+5. Ending a subscription never ends self-hosting of covered releases or any Community right.
 
 ## Later milestone: paid editions — planned
 
 Once offers are decided, Standard brings coordination of one person's work across machines and Pro the same
-across a team, with sign-in through an organization's directory, and support by agents comes with both. Hosting
-of an estate's runtime, by Vericairn or a provider you choose, is offered to every edition. Each is software you
-can run yourself at the edition that sells it, under the five rules of the Editions section, and no Community
+across a team, with sign-in through an organization's directory, and support by agents comes with both. At every
+edition, you can run an estate's runtime on your own machines or with a hosting provider you choose. Each is
+software you can run yourself at the edition that sells it, under the five rules of the Editions section, and no Community
 feature moves behind payment.
 
 ## Later milestone: specialist workflows — planned

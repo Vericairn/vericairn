@@ -17,7 +17,8 @@
 >
 > A head with workflows needs `.github/workflows/actions.allow` or the path
 > selected by the repository's `settings.workflows.allowList`. Setting
-> `workflows: none` requires a recorded reason and decision. The checked send
+> To use `workflows: none`, the operator signs the reader-marked product revision
+> with a recorded reason and decision. The checked send
 > reports a policy refusal as `change.workflow-policy`. The guard reports
 > `guard.workflow`.
 >

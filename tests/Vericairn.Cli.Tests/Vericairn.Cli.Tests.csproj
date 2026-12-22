@@ -18,6 +18,7 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <Using Include="Vericairn.TestSupport" />
+    <Compile Include="../TestSupport/DocumentationLinkCases.cs" Link="TestSupport/DocumentationLinkCases.cs" />
     <Compile Include="../TestSupport/ReleaseGateSource.cs" Link="TestSupport/ReleaseGateSource.cs" />
     <Compile Include="../TestSupport/FakeReleaseProvider.cs" Link="TestSupport/FakeReleaseProvider.cs" />
     <Compile Include="../TestSupport/SecurityReportFixtures.cs" Link="TestSupport/SecurityReportFixtures.cs" />
@@ -28,6 +29,7 @@
     <Compile Include="../TestSupport/CompanionWriteFixture.cs" Link="TestSupport/CompanionWriteFixture.cs" />
     <Compile Include="../TestSupport/PresenceHelperStandIn.cs" Link="TestSupport/PresenceHelperStandIn.cs" />
     <Compile Include="../TestSupport/EnclaveHelperStandIn.cs" Link="TestSupport/EnclaveHelperStandIn.cs" />
+    <Compile Include="../TestSupport/LaunchedDaemons.cs" Link="TestSupport/LaunchedDaemons.cs" />
   </ItemGroup>
 
   <ItemGroup>

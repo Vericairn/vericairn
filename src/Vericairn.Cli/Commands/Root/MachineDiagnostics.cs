@@ -185,7 +185,7 @@ internal sealed class MachineDiagnostics(CommandContext context)
                 : GitPushGuardHooks.Probe(path, root, repository, command, inventory is not null, identities[0]);
             string? off = declarations?[repository].Select(GuardOffReason).OfType<string>().FirstOrDefault();
             string detail = off is null ? finding.Detail
-                : $"guard.state is declared off ({SecretShapes.RedactOutput(off)}). The hook is {finding.State} ({finding.Detail}). The declaration takes effect with CODE-99.";
+                : $"guard.state is declared off ({SecretShapes.RedactOutput(off)}). The hook is {finding.State} ({finding.Detail}).";
             if (repair && model is not null && inventory is null && finding.State != "present")
                 detail += " Repair could not acquire the clone inventory lock.";
             guards.Add(new(repository, path, registered, off is null ? finding.State : "off", detail));
@@ -253,14 +253,8 @@ internal sealed class MachineDiagnostics(CommandContext context)
 
     private static string? GuardOffReason(ProductChangeDeclaration declaration)
     {
-        if (!declaration.Entry.TryGetProperty("settings", out JsonElement settings)
-            || !settings.TryGetProperty("guard", out JsonElement guard)
-            || !guard.TryGetProperty("state", out JsonElement state) || state.GetString() != "off"
-            || !declaration.Entry.TryGetProperty("relaxations", out JsonElement relaxations)) return null;
-        foreach (JsonElement relaxation in relaxations.EnumerateArray())
-            if (relaxation.GetProperty("setting").GetString() == "guard.state")
-                return relaxation.GetProperty("reason").GetString();
-        return null;
+        string? setting = ProviderRegistry.Current.CheckedChangeGuardRules?.Invoke(declaration.Settings).OptionalChecksExemption;
+        return setting is null ? null : declaration.Settings.Relaxations.FirstOrDefault(approval => approval.Setting == setting)?.Reason;
     }
 
     private static Probe ClaudeVersion(string root, bool estate, IReadOnlyDictionary<string, string> settings)

@@ -38,9 +38,10 @@ public static class BlockedTerms
     /// The lists behind <see cref="In"/>: each current policy that has started and declares terms, with its normalized terms in a stable
     /// order, so that a check can name the list a term came from without repeating the term (CODE-81).
     /// </summary>
-    internal static IEnumerable<(RecordEnvelope Policy, ImmutableArray<string> Terms)> Lists(EstateModel model, DateTimeOffset now)
+    internal static IEnumerable<(RecordEnvelope Policy, ImmutableArray<string> Terms)> Lists(EstateModel model, DateTimeOffset now,
+        IEnumerable<RecordEnvelope>? policySnapshot = null)
     {
-        foreach (RecordEnvelope policy in model.Current("estate-policy").OrderBy(p => p.Id, StringComparer.Ordinal))
+        foreach (RecordEnvelope policy in (policySnapshot ?? model.Current("estate-policy")).OrderBy(p => p.Id, StringComparer.Ordinal))
         {
             if (EstateModel.BodyString(policy, "startsAt") is string starts
                 && DateTimeOffset.TryParse(starts, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset start) && start > now) continue;

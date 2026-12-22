@@ -724,7 +724,8 @@ public static class FlowRuns
     {
         ArgumentNullException.ThrowIfNull(bindings);
         JsonNode node = JsonNode.Parse(predicate.GetRawText())!;
-        foreach (string name in new[] { "subject", "product" })
+        bool suppliedValues = TJson.Text(predicate, "bindings") is not null;
+        foreach (string name in new[] { "subject", "subjectHash", "product" })
         {
             if (node[name] is JsonValue value && value.TryGetValue(out string? text))
             {
@@ -746,7 +747,7 @@ public static class FlowRuns
         return JsonSerializer.SerializeToElement(node);
 
         string Value(string text) =>
-            FlowContract.Binding().Match(text) is { Success: true } match ? bindings.GetValueOrDefault(match.Groups["name"].Value) ?? "{unbound " + match.Groups["name"].Value + "}" : text;
+            FlowContract.PredicateBinding(text, suppliedValues) is { Success: true } match ? bindings.GetValueOrDefault(match.Groups["name"].Value) ?? "{unbound " + match.Groups["name"].Value + "}" : text;
     }
 
     /// <summary>

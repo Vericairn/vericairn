@@ -22,8 +22,8 @@ public sealed partial class LocalPushTests
     public void GuardUsesTheCheckedPushRangeWithoutRequiringTheBranchCheckedOut()
     {
         (string basis, string first, string second) = GuardHistory();
-        IPushGuardAdapter adapter = Adapter();
-        GuardUpdate update = RefUpdate("refs/heads/topic", second, first);
+        GitPushAdapter adapter = Adapter();
+        GitGuardUpdate update = RefUpdate("refs/heads/topic", second, first);
 
         Assert.Equal("main", Git(repository, "branch", "--show-current"));
         PushPlan continued = Assert.IsType<PushPlan>(adapter.PrepareGuard(repository, remote, update, "main", [first]));
@@ -46,7 +46,7 @@ public sealed partial class LocalPushTests
     public void GuardHonorsOnlyCompleteRecordedHeadsStillHeldByTheRemoteBranch()
     {
         (string basis, string first, string second) = GuardHistory();
-        IPushGuardAdapter adapter = Adapter();
+        GitPushAdapter adapter = Adapter();
 
         PushPlan plan = Assert.IsType<PushPlan>(adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", second, first),
             "main", [UnavailableCommit, second]));
@@ -58,7 +58,7 @@ public sealed partial class LocalPushTests
     {
         (string basis, string first, string second) = GuardHistory();
         Git(remote, "symbolic-ref", "HEAD", "refs/heads/topic");
-        IPushGuardAdapter adapter = Adapter();
+        GitPushAdapter adapter = Adapter();
         string target = adapter.ObserveDefaultBranch(repository, remote);
 
         Assert.Equal("topic", target);
@@ -74,7 +74,7 @@ public sealed partial class LocalPushTests
     public void GuardRefusesAChangedRemoteHeadOrUnavailableRemoteAndRange()
     {
         (_, string first, string second) = GuardHistory();
-        IPushGuardAdapter adapter = Adapter();
+        GitPushAdapter adapter = Adapter();
 
         Assert.Equal("guard.unavailable", Assert.Throws<GuardRefusedException>(
             () => adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", second, UnavailableCommit), "main", [])).Code);
@@ -97,7 +97,7 @@ public sealed partial class LocalPushTests
     public void GuardRefusesAProposedNonFastForwardAndAnInvalidDestination()
     {
         (string basis, string first, string second) = GuardHistory();
-        IPushGuardAdapter adapter = Adapter();
+        GitPushAdapter adapter = Adapter();
 
         GuardRefusedException refusal = Assert.Throws<GuardRefusedException>(
             () => adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", basis, first), "main", []));
@@ -105,6 +105,101 @@ public sealed partial class LocalPushTests
         Assert.Contains(basis, refusal.Message, StringComparison.Ordinal);
         Assert.Equal("guard.ref", Assert.Throws<GuardRefusedException>(
             () => adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic..later", second, null), "main", [])).Code);
+    }
+
+    [Fact]
+    public void GuardReportsTheFastForwardExemptionOnlyWhenTheObservedBranchNeedsIt()
+    {
+        (string basis, string first, string second) = GuardHistory();
+        GitPushAdapter adapter = Adapter();
+        Git(repository, "checkout", "-b", "independent");
+        Git(repository, "commit", "--allow-empty", "-m", "Independent change");
+        string head = Git(repository, "rev-parse", "HEAD");
+
+        var (range, used) = adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", head, first),
+            "main", [first], allowNonFastForward: true);
+
+        Assert.True(used);
+        PushPlan proved = Assert.IsType<PushPlan>(range);
+        Assert.Equal(basis, proved.Base);
+        Assert.Equal(head, Assert.Single(adapter.CommitMessages(repository, proved)!).Commit);
+        Assert.False(adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", second, first),
+            "main", [first], allowNonFastForward: true).ExemptionUsed);
+        Assert.Equal("guard.target", Assert.Throws<GuardRefusedException>(() =>
+            adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/main", head, basis),
+                "main", [], allowNonFastForward: true)).Code);
+    }
+
+    [Fact]
+    public void GuardCannotExemptAnObservedBranchWithoutLocalAncestry()
+    {
+        (_, string first, string second) = GuardHistory();
+        GitPushAdapter adapter = Adapter();
+        string tree = Git(remote, "rev-parse", first + "^{tree}");
+        string remoteOnly = Git(remote, "commit-tree", tree, "-p", first, "-m", "Remote change");
+        Git(remote, "update-ref", "refs/heads/topic", remoteOnly, first);
+
+        Assert.Equal("guard.unavailable", Assert.Throws<GuardRefusedException>(() =>
+            adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", second, remoteOnly),
+                "main", [first], allowNonFastForward: true)).Code);
+        Assert.Equal("guard.unavailable", Assert.Throws<GuardRefusedException>(() =>
+            adapter.PrepareGuard(repository, remote, RefUpdate("refs/heads/topic", second, first),
+                "main", [first], allowNonFastForward: true)).Code);
+    }
+
+    [Fact]
+    public void GuardUsesFullTargetCoverageAndTheExactRemoteObjectForAnAllowedTag()
+    {
+        (string basis, string first, string second) = GuardHistory();
+        GitPushAdapter adapter = Adapter();
+        Git(remote, "update-ref", "refs/tags/main", first);
+        GitGuardUpdate update = RefUpdate("refs/tags/main", second, first, allowTags: true);
+
+        IPushGuardAdapter guard = adapter;
+        GuardRules rules = new("fixture.guard-off", kind => kind == "refs/tags/" ? "fixture.allow-tags" : null);
+        guard.RequireSupportedUpdates([update], rules);
+        GuardPreparation prepared = guard.PrepareGuard(repository, remote, update, "main",
+            () => throw new InvalidOperationException("A tag must not read a branch's recorded heads."), rules);
+
+        Assert.True(update.IsTag);
+        Assert.Equal("main", update.Destination);
+        Assert.Equal("refs/tags/main", prepared.PublishedName);
+        Assert.Equal("fixture.allow-tags", Assert.Single(prepared.AppliedRelaxations));
+        PushPlan proved = Assert.IsType<PushPlan>(prepared.Plan);
+        Assert.Equal(first, proved.RemoteHead);
+        Assert.Equal(basis, proved.Base);
+        Assert.Equal(new[] { first, second }.Order(StringComparer.Ordinal),
+            adapter.CommitMessages(repository, proved)!.Select(message => message.Commit).Order(StringComparer.Ordinal));
+        Assert.Null(adapter.PrepareGuard(repository, remote, RefUpdate("refs/tags/main", null, first, allowTags: true), "main", []));
+        Assert.Equal("guard.unavailable", Assert.Throws<GuardRefusedException>(() => adapter.PrepareGuard(repository, remote,
+            RefUpdate("refs/tags/main", null, second, allowTags: true), "main", [])).Code);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GuardRefusesAllowedTagsWhoseObjectsAreOutsideTheCommitScanner(bool annotated)
+    {
+        (string basis, _, string second) = GuardHistory();
+        GitPushAdapter adapter = Adapter();
+        string proposed;
+        if (annotated)
+        {
+            Git(repository, "-c", "tag.gpgSign=false", "tag", "-a", "-m", "Release description", "candidate", second);
+            proposed = Git(repository, "rev-parse", "refs/tags/candidate");
+        }
+        else
+        {
+            proposed = Git(repository, "rev-parse", basis + "^{tree}");
+        }
+
+        var refused = Assert.Throws<GuardRefusedException>(() => adapter.PrepareGuard(repository, remote,
+            RefUpdate("refs/tags/candidate", proposed, null, allowTags: true), "main", []));
+
+        Assert.Equal("guard.tag", refused.Code);
+        Assert.Contains(proposed, refused.Message, StringComparison.Ordinal);
+        Assert.Contains("lightweight tag", refused.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("Release description", refused.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -147,7 +242,7 @@ public sealed partial class LocalPushTests
     {
         const string address = "git@github.com:Example/widget.git";
         ProcessStartInfo? observed = null;
-        IPushGuardAdapter adapter = new GitPushAdapter(info =>
+        GitPushAdapter adapter = new GitPushAdapter(info =>
         {
             if (info.ArgumentList.Contains("config")) return new(ProcessOutcome.Exited, true, 1, "", "");
             if (info.ArgumentList.Contains("check-ref-format")) return new(ProcessOutcome.Exited, true, 0, "", "");
@@ -471,11 +566,11 @@ public sealed partial class LocalPushTests
         return (basis, first, second);
     }
 
-    private static GuardUpdate RefUpdate(string reference, string? head, string? remoteHead)
+    private static GitGuardUpdate RefUpdate(string reference, string? head, string? remoteHead, bool allowTags = false)
     {
         string local = head is null ? "(delete)" : "HEAD";
         using var input = new StringReader($"{local} {head ?? UnsentObject} {reference} {remoteHead ?? UnsentObject}\n");
-        return Assert.Single(GitPrePushUpdates.Read(input));
+        return Assert.Single(GitPrePushUpdates.Read(input, includeTags: allowTags));
     }
 
     private void InstallRegisteredGuard(ChangesFlowTests.Fixture fixture) => RegisterGuardFixture(fixture, install: true);

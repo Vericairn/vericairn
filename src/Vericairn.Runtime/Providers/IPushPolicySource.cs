@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.Text.Json;
+using Vericairn.Records.Types;
 
 namespace Vericairn.Runtime.Providers;
 
@@ -19,7 +19,10 @@ public sealed record PushPolicyCheck(string Stage, string CheckedRefusalCode, st
 /// <summary>An optional policy capability on a registered push adapter.</summary>
 public interface IPushPolicySource
 {
-    /// <summary>Selects the policy using the resolved destination and the declaration, which may be undefined for a guard.
+    /// <summary>Selects the policy using the resolved destination and the validated declaration, which may be absent for a guard.
     /// Returns null when no policy applies. Evidence reads belong in <see cref="PushPolicyCheck.ReadAndCheck"/>.</summary>
-    PushPolicyCheck? PolicyForPush(string destination, JsonElement declaration);
+    /// <param name="destination">The resolved destination of the push.</param>
+    /// <param name="declaration">The selected checked-change declaration, if any.</param>
+    /// <param name="appliedRelaxation">The approved setting that exempts this push from the policy, if any.</param>
+    PushPolicyCheck? PolicyForPush(string destination, ProductChangeDeclaration? declaration, out string? appliedRelaxation);
 }

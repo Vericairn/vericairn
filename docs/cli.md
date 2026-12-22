@@ -646,6 +646,18 @@ vericairn goal step <goal> --by <operator> --repository <repository id> --wall-m
 `goal show` adds the run's position, `goal next` routes its ready work and review steps, and `goal step` takes one of them
 per command. `--subject`, `--flow-option` and `--until` without `--flow` are refused.
 
+From 0.9.7 (FIX-222), `goal next` lists waiting placed work under each unmet step in a live run. Each row gives
+the order's key, title, evaluated state, an action that can help meet the predicate, and the next actor when
+authorized at the time of the read. If a signed-history closing refuses the root operator's proposed acceptance,
+the actor is unknown. Current acceptances still count toward the predicate and always stay out of the waiting
+list. An acceptance of an earlier revision can appear as `accepted (earlier revision)`. A row for a
+minimum in that state names the earlier work-order revision or superseded result to accept. A retired order can
+appear when it exceeds a maximum or can enter the state needed by a minimum. In `--json`, the first entry for
+a step instance carries any waiting rows. Every review route remains visible, and later entries for the same step
+instance have `"waitingWork": []`. An unmet predicate can have an empty list, for example when the carrier needs
+another placement or when current acceptances exceed a maximum. The CLI omits rows once the step settles or
+switches off, or the run ends.
+
 From 0.9.5 (GOAL-15), add `--check` to `goal propose` to inspect the draft's input exposure and
 reachable step routes, assignment briefs, exposure facts, reviewed hand-offs and verdicts. With
 `--repository <resource>`, the check inspects the registered clone for an agent step. Use

@@ -46,6 +46,12 @@ internal interface ISourceRepositoryIdentity
     RepositoryIdentityObservation InspectIdentity(string path);
 }
 
+// A consumer that judges every regular file needs exact names, including nonportable names it will never materialize.
+internal interface IPreservedSourceTree
+{
+    IReadOnlyList<SourceFile>? ReadPreservedTreeAtCommit(string root, string commit, IReadOnlyList<string> directories);
+}
+
 /// <summary>A local observation used by release admission, never proof of a remote's current state.</summary>
 /// <param name="Clean">Whether staged, tracked and untracked changes are absent.</param>
 /// <param name="DefaultBranch">Default branch named by the clone's origin HEAD, or null when unknown.</param>

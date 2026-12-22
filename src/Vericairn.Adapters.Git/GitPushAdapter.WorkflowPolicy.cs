@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text;
-using System.Text.Json;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 
@@ -15,8 +14,9 @@ public sealed partial class GitPushAdapter
     private const int MaximumPolicyBytes = 16 * MaximumPolicyFileBytes;
     private static readonly UTF8Encoding WorkflowEncoding = new(false, true);
 
-    PushPolicyCheck? IPushPolicySource.PolicyForPush(string destination, JsonElement declaration) =>
-        WorkflowPolicy.AllowList(declaration) is string allowList
+    PushPolicyCheck? IPushPolicySource.PolicyForPush(
+        string destination, ProductChangeDeclaration? declaration, out string? appliedRelaxation) =>
+        WorkflowPolicy.AllowList(declaration, out appliedRelaxation) is string allowList
             ? new("checking the push's workflow policy", "change.workflow-policy", "guard.workflow",
                 "The workflow policy did not pass. Nothing was pushed.",
                 "The push policy could not read the exact push range and committed head.",

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using Vericairn.Records.Types;
 using YamlDotNet.Core;
@@ -21,14 +20,11 @@ internal static partial class WorkflowPolicy
     private const string ProductRepository = "/Vericairn/vericairn";
     internal const string ProductDestination = "https://" + ProductHost + ProductRepository;
 
-    // The declaration validator requires a reason and decision for the explicit opt-out.
-    internal static string? AllowList(JsonElement declaration)
+    internal static string? AllowList(ProductChangeDeclaration? declaration, out string? appliedRelaxation)
     {
-        if (declaration.ValueKind == JsonValueKind.Undefined || !declaration.TryGetProperty("settings", out JsonElement settings)
-            || !settings.TryGetProperty("workflows", out JsonElement workflows))
-            return DefaultAllowList;
-        if (workflows.ValueKind == JsonValueKind.String && workflows.ValueEquals("none")) return null;
-        return workflows.GetProperty("allowList").GetString()!;
+        var (allowList, optedOut) = CheckedChangeSettingProfile.WorkflowSettings(declaration?.Settings ?? CheckedChangeSettings.Default);
+        appliedRelaxation = optedOut ? CheckedChangeSettingProfile.WorkflowsSetting : null;
+        return optedOut ? null : allowList ?? DefaultAllowList;
     }
 
     internal static bool IsWorkflow(string path) => path.StartsWith(Workflows + "/", StringComparison.Ordinal)

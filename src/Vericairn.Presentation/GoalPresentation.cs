@@ -33,11 +33,38 @@ public sealed record ConditionRow(int Index, string Description, string Verdict,
 /// </summary>
 public sealed record StepRow(string Key, string Title, string Status, string Role, string? Route, string? Principal, string Detail, string? Settled = null)
 {
+    /// <summary>The placed work the runtime reports this step waits on, in runtime order.</summary>
+    public IReadOnlyList<WaitingWorkRow> WaitingWork { get; init; } = [];
+
     /// <summary>The step's route when it is eligible, or the work order's state.</summary>
     public string State => Route is null ? StateLanguage.Label("work-order", Status) : StateLanguage.Label("step-route", Route);
 
     /// <summary>The step, its role, its state and whom it reaches.</summary>
     public string Heading => $"{Key}  {Title} ({Role}): {State}{(Principal is null ? string.Empty : ", " + Principal)}";
+}
+
+/// <summary>A placed work order a step waits on, as the runtime gives it.</summary>
+public sealed record WaitingWorkRow(string Key, string Title, string State, string? WaitsOn, string? WaitsOnName)
+{
+    /// <summary>A change that would help the placed order clear the unmet predicate, when the runtime supplies one.</summary>
+    public string? Action { get; init; }
+
+    /// <summary>The work order, its state, whom it waits on and how it can clear the predicate, in words.</summary>
+    public string Heading => $"{Key}  {Title.ReplaceLineEndings(" ")} [{State}]; waits on {(WaitsOnName ?? WaitsOn ?? "a principal the records do not name").ReplaceLineEndings(" ")}"
+        + (Action is null ? string.Empty : $"; {Action.ReplaceLineEndings(" ")}");
+
+    /// <summary>The step's waiting work, from either the goal-next response or canonical status.</summary>
+    public static IReadOnlyList<WaitingWorkRow> From(JsonElement step) =>
+        step.ValueKind == JsonValueKind.Object && step.TryGetProperty("waitingWork", out JsonElement work) && work.ValueKind == JsonValueKind.Array
+            ? work.EnumerateArray().Where(order => order.ValueKind == JsonValueKind.Object)
+                .Select(order => new WaitingWorkRow(Str(order, "key") ?? "?", Str(order, "title") ?? "?", Str(order, "state") ?? "?", Str(order, "waitsOn"), Str(order, "waitsOnName"))
+                {
+                    Action = Str(order, "action"),
+                }).ToList()
+            : [];
+
+    private static string? Str(JsonElement element, string name) =>
+        element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }
 
 /// <summary>
@@ -291,7 +318,10 @@ public sealed class GoalPresentation
                     ? "Held: " + string.Join("; ", Items(s, "holds").Select(h => $"{Str(h, "relation")} {Str(h, "key") ?? Str(h, "type") + " " + Str(h, "id")}: {Str(h, "state")}")) + "."
                     : assignment.ValueKind == JsonValueKind.Object ? $"Assigned to {Str(assignment, "contributorName")} by assignment {Str(assignment, "id")}." : StateLanguage.Label("work-order", Str(s, "status"));
             return new StepRow(Str(s, "key") ?? "?", Str(s, "title") ?? "?", Str(s, "status") ?? "?", Str(s, "role") ?? "builder", Str(route, "state"), principal, detail,
-                settled.GetValueOrDefault(StepName(s)));
+                settled.GetValueOrDefault(StepName(s)))
+            {
+                WaitingWork = WaitingWorkRow.From(s),
+            };
         }).ToList();
         string? nextKey = Str(next, "next");
         view.Next = nextKey is null ? "Next: nothing to dispatch; every eligible step is held, or none is eligible." : $"Next: {nextKey}, taken by vericairn goal step.";

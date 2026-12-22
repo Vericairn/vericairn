@@ -42,7 +42,7 @@ public class PolicyCanonicalVectorTests
         PolicyEvaluation evaluation = PolicyEvaluator.Evaluate(basis, Kinds);
         Assert.Equal(10, evaluation.Findings.Length);
         Assert.Equal(2, WritingEvaluation.Evaluate(basis).WarningCount);
-        Check(basis, "sha256:ad24784787cbc845a1a30ceecddd8d6222bacdacdd8e4af7400019af06ac0b1d", writing: true);
+        Check(basis, "sha256:48dff99f92ae3a89cd76b240637f8b99e34833c02bc5e28e1d16efc7892fddbc", writing: true);
     }
 
     [Fact]
@@ -60,7 +60,7 @@ public class PolicyCanonicalVectorTests
         Assert.True(evaluation.Complete);
         Assert.Equal(4, evaluation.Findings.Length);
         Assert.Equal(2, evaluation.Holds);
-        Check(basis, "sha256:c380769ad8e290ee1c3917ca765abfab26e527156ae8dda492d62c8e29aa064f", writing: false);
+        Check(basis, "sha256:d12dd87facfa4b4a7a73a0dc8577d220729858e8f2f106dc9d8921610898a35c", writing: false);
     }
 
     private static void Check(PolicyBasis basis, string expected, bool writing)

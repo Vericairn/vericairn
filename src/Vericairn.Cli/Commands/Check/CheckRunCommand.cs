@@ -12,7 +12,7 @@ internal sealed class CheckRunCommand : Command
     {
         var operations = new VerificationOperations(context);
         var byOption = new Option<string>("--by") { Description = "Authoring principal id (ULID).", Required = true };
-        var resourceOption = new Option<string>("--resource") { Description = "Resource record id of the repository checked.", Required = true };
+        var resourceOption = new Option<string>("--resource") { Description = "Current resource record ID of the repository checked.", Required = true };
         var inOption = new Option<string>("--in") { Description = "Working tree the command runs in.", DefaultValueFactory = _ => Directory.GetCurrentDirectory() };
         var roleOption = new Option<string>("--role") { Description = "self, independent-agent, operator or automation.", DefaultValueFactory = _ => "self" };
         var summaryOption = new Option<string?>("--summary") { Description = "What the check establishes, in your words; the observed exit and duration are recorded regardless." };

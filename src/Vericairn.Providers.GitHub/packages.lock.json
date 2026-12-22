@@ -37,6 +37,13 @@
           "SQLitePCLRaw.core": "2.1.13"
         }
       },
+      "vericairn.packs.software": {
+        "type": "Project",
+        "dependencies": {
+          "Vericairn.Records": "[0.9.3-dev, )",
+          "Vericairn.Runtime": "[0.9.3-dev, )"
+        }
+      },
       "vericairn.protocol": {
         "type": "Project"
       },

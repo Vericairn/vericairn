@@ -119,7 +119,7 @@ module WorkflowActions
     uses.compact.uniq.each do |key, value|
       action = value.is_a?(Psych::Nodes::Scalar) ? value.value : nil
       line = key.start_line + 1
-      observe&.call(file, line, action) if action
+      observe&.call(file, line, action, value) if action
       workflow = action && LOCAL_WORKFLOW.match(action)
       # The committed-tree policy checks local action manifests. The companion captures the workflow's reference.
       local_action = action && LOCAL_ACTION.match?(action) && action.split('/').drop(1).none? { |part| part == '.' || part == '..' }

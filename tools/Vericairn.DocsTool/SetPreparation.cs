@@ -7,6 +7,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Vericairn.Cli;
+using Vericairn.Packs.Software;
+using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 
@@ -87,7 +89,7 @@ internal static partial class ReferenceSet
             // From 0.9.7 (FIX-208): the overview's build sentence names the build the references are generated from, or kept at, before
             // anything is written; when the build commit changes, the overview that named the earlier one is refused, never rewritten.
             if ((keepReferences ? RetainedCommit(set.Set) : Commit) is string build && (hadOverview || taken is not null))
-                RefuseContradictedBuild(hadOverview ? File.ReadAllText(readme) : Encoding.UTF8.GetString(taken!), hadOverview ? "The set's overview, README.md," : "The overview " + overview + ",",
+                RefuseContradictedBuild(DocumentationCommits.DecodeText(hadOverview ? File.ReadAllBytes(readme) : taken!), hadOverview ? "The set's overview, README.md," : "The overview " + overview + ",",
                     build, "assemble");
 
             if (keepReferences) KeptReferences(set, documents);
@@ -120,6 +122,10 @@ internal static partial class ReferenceSet
             }
 
             return Commands.Clean;
+        }
+        catch (DecoderFallbackException)
+        {
+            return Commands.Fail("The overview could not be decoded, so its build sentence cannot be judged.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
@@ -185,7 +191,7 @@ internal static partial class ReferenceSet
         {
             SetPaths set = Locate(directory);
             RefuseIndexed(set);
-            using JsonDocument manifest = JsonDocument.Parse(ReadBytes(set.Set, "manifest.json"));
+            using JsonDocument manifest = DocumentationCommits.ReadManifest(ReadBytes(set.Set, "manifest.json"));
             List<string> declared = Strings(manifest.RootElement, "documents");
             bool written = false;
             if (declared.Contains(Docs.LlmsIndex) || declared.Contains(Docs.LlmsFull))
@@ -223,7 +229,7 @@ internal static partial class ReferenceSet
             if (Path.GetFileName(releases) != "releases" || Path.GetFileName(docs) != "docs" || Path.GetDirectoryName(docs) is not { } root)
                 return Report("not under docs/releases, so no root file is written", written: false);
             if (ReadIndex(set)["sets"]![set.Version] is null) throw new InvalidOperationException($"{set.Version} is not frozen; the root points only at a frozen set.");
-            using (JsonDocument manifest = JsonDocument.Parse(ReadBytes(set.Set, "manifest.json")))
+            using (JsonDocument manifest = DocumentationCommits.ReadManifest(ReadBytes(set.Set, "manifest.json")))
                 if (!Strings(manifest.RootElement, "documents").Contains(Docs.LlmsIndex))
                     return Report($"declares no {Docs.LlmsIndex}, so the root is left as it is", written: false);
             string path = Path.Combine(root, RootIndex);
@@ -253,6 +259,10 @@ internal static partial class ReferenceSet
                 else Console.Out.WriteLine($"{set.Version}: {what}");
                 return Commands.Clean;
             }
+        }
+        catch (DecoderFallbackException)
+        {
+            return Commands.Fail("manifest.json could not be decoded, so the root pointer cannot be checked.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
@@ -313,13 +323,13 @@ internal static partial class ReferenceSet
                     return check;
                 }
 
-                using (JsonDocument manifest = JsonDocument.Parse(ReadBytes(set.Set, "manifest.json")))
+                using (JsonDocument manifest = DocumentationCommits.ReadManifest(ReadBytes(set.Set, "manifest.json")))
                 {
                     if (Str(manifest.RootElement, "version") != set.Version)
                         throw new InvalidOperationException($"The set's manifest documents {Str(manifest.RootElement, "version")}, not {set.Version}, the version its directory names.");
                     // From 0.9.7 (FIX-208): the overview never names another build than the manifest records.
-                    if (Str(manifest.RootElement, "commit") is string build && File.Exists(Path.Combine(set.Set, Overview)))
-                        RefuseContradictedBuild(File.ReadAllText(Path.Combine(set.Set, Overview)), "The set's overview, README.md,", build, "freeze");
+                    if (DocumentationCommits.BuildPin(manifest.RootElement) is string build && File.Exists(Path.Combine(set.Set, Overview)))
+                        RefuseContradictedBuild(DocumentationCommits.DecodeText(ReadBytes(set.Set, Overview)), "The set's overview, README.md,", build, "freeze");
                 }
                 List<string> unexpected = Unexpected(set, hashes.Keys);
                 if (unexpected.Count > 0)
@@ -334,6 +344,10 @@ internal static partial class ReferenceSet
                 ? $"{set.Version}: frozen, {hashes.Count} files indexed by SHA-256 in {ChecksumIndex}"
                 : $"{set.Version}: already frozen; its {hashes.Count} files match {ChecksumIndex}");
             return Commands.Clean;
+        }
+        catch (DecoderFallbackException)
+        {
+            return Commands.Fail("A file needed for the first freeze could not be decoded.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
@@ -396,8 +410,8 @@ internal static partial class ReferenceSet
 
     /// <summary>
     /// Prepares a set for a version in one command: assemble, the notes from the estate's records when the set has none, the
-    /// approved section, the comparison with this build, the freeze and the release index's paragraph. A frozen set is only
-    /// confirmed against its index and described; a step that refuses stops the rest.
+    /// approved section, the comparison with this build, the freeze and the release index's paragraph. A frozen set's checksums and
+    /// commit references are checked before it is described. A step that refuses stops the rest.
     /// </summary>
     public static int Prepare(string output, string declaration, bool json, string? estate = null, string? from = null, string? since = null, string? overview = null,
         string? security = null, string? securityHash = null, string? paragraph = null, string? guides = null, bool keepReferences = false, IReadOnlyList<string>? also = null)
@@ -416,21 +430,49 @@ internal static partial class ReferenceSet
             return Commands.Fail(exception.Message);
         }
 
-        // From 0.9.7 (FIX-208): before any file is written, the set's build commit, this build's or the one a kept or frozen set retains,
-        // must be one a remote-tracking branch or tag reaches.
+        // From 0.9.7 (FIX-208): require a published build pin before any writes. The file scan warns about an earlier frozen
+        // set's unreachable pin using the primary repository's history.
+        bool earlierFrozen = frozen && Docs.Earlier(set.Version, ReleaseVersion);
         string? build;
-        try { build = frozen || keepReferences ? RetainedCommit(set.Set) : Commit; }
+        try { build = earlierFrozen ? null : frozen || keepReferences ? RetainedCommit(set.Set) : Commit; }
+        catch (Exception exception) when (exception is JsonException or DecoderFallbackException)
+        {
+            return Commands.Fail("manifest.json could not be decoded as a JSON manifest, so its build commit cannot be judged.");
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
             return Commands.Fail(exception.Message);
         }
 
-        if (build is not null && UnpublishedBuild(build) is string unpublished) return Commands.Fail(unpublished);
+        if (!earlierFrozen && build is not null && UnpublishedBuild(build) is string unpublished)
+            return Commands.Fail(unpublished);
 
         if (frozen)
         {
             int confirmed = Freeze(set.Set, json, declaration);
             if (confirmed != Commands.Clean) return confirmed;
+            try
+            {
+                bool publishedBuild = set.Version == ReleaseVersion && build is not null;
+                var findings = new List<FindingDto>();
+                Func<string, byte[], DocumentationCommits.Occurrence, bool>? verifiedWorkflowAction = null;
+                if (publishedBuild)
+                {
+                    using JsonDocument manifest = DocumentationCommits.ReadManifest(ReadBytes(set.Set, "manifest.json"));
+                    findings.AddRange(VerifyReleaseWorkflowEvidence(set.Set, manifest.RootElement, out verifiedWorkflowAction));
+                }
+                findings.AddRange(SetCommitFindings(set.Set, others, earlierFrozen, publishedBuild, verifiedWorkflowAction));
+                if (findings.Count > 0)
+                {
+                    int errors = findings.Count(f => f.Severity == "error");
+                    int check = Commands.ReportFindings(new FindingsResponse($"{set.Set}: frozen set commit references", errors, findings.Count - errors, findings), json);
+                    if (check != Commands.Clean) return check;
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                return Commands.Fail(exception.Message);
+            }
         }
         else
         {
@@ -456,7 +498,7 @@ internal static partial class ReferenceSet
 
             code = Llms(set.Set, json);
             if (code != Commands.Clean) return code;
-            code = CompareWithBuild(set.Set, json);
+            code = CompareWithBuild(set.Set, json, also: others);
             if (code != Commands.Clean) return code;
             code = Freeze(set.Set, json, declaration, others);
             if (code != Commands.Clean) return code;
@@ -504,7 +546,7 @@ internal static partial class ReferenceSet
     {
         string path = Path.Combine(set.Set, "manifest.json");
         if (!File.Exists(path)) throw new InvalidOperationException($"The set {set.Version} holds no generated references to keep; assemble it without --keep-references.");
-        using JsonDocument manifest = JsonDocument.Parse(ReadBytes(set.Set, "manifest.json"));
+        using JsonDocument manifest = DocumentationCommits.ReadManifest(ReadBytes(set.Set, "manifest.json"));
         if (Str(manifest.RootElement, "version") != set.Version)
             throw new InvalidOperationException($"The kept manifest documents {Str(manifest.RootElement, "version")}, not {set.Version}.");
         if (!Strings(manifest.RootElement, "documents").ToHashSet(StringComparer.Ordinal).SetEquals(documents))
@@ -515,7 +557,7 @@ internal static partial class ReferenceSet
     {
         string manifest = Path.Combine(set.Set, "manifest.json");
         if (!File.Exists(Path.Combine(set.Set, Notes)) || !File.Exists(manifest)) return false;
-        using JsonDocument document = JsonDocument.Parse(ReadBytes(set.Set, "manifest.json"));
+        using JsonDocument document = DocumentationCommits.ReadManifest(ReadBytes(set.Set, "manifest.json"));
         return document.RootElement.TryGetProperty("notes", out JsonElement window) && window.ValueKind == JsonValueKind.Object;
     }
 
@@ -531,8 +573,11 @@ internal static partial class ReferenceSet
     {
         string path = Path.Combine(directory, "manifest.json");
         if (!File.Exists(path)) return null;
-        using JsonDocument manifest = JsonDocument.Parse(ReadBytes(directory, "manifest.json"));
-        return Str(manifest.RootElement, "commit");
+        using JsonDocument manifest = DocumentationCommits.ReadManifest(ReadBytes(directory, "manifest.json"));
+        JsonElement root = manifest.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) throw new JsonException();
+        if (!root.TryGetProperty("commit", out JsonElement commit) || commit.ValueKind == JsonValueKind.Null) return null;
+        return DocumentationCommits.BuildPin(root) ?? throw new InvalidOperationException("manifest.json does not name a full build commit.");
     }
 
     private static bool WriteIfChanged(string directory, string name, byte[] bytes)
@@ -602,7 +647,7 @@ internal static partial class ReferenceSet
     {
         var hashes = new SortedDictionary<string, string>(StringComparer.Ordinal);
         foreach (string path in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
-            hashes.Add(Path.GetRelativePath(directory, path).Replace('\\', '/'), ContentHash.Sha256File(path));
+            hashes.Add(DocumentationCommits.RelativePath(directory, path), ContentHash.Sha256File(path));
         return hashes;
     }
 
@@ -622,7 +667,7 @@ internal static partial class ReferenceSet
     // A set holds its declared documents and what the build tooling generated, as its manifest names them, and nothing else.
     private static List<string> Unexpected(SetPaths set, IEnumerable<string> files)
     {
-        using JsonDocument document = JsonDocument.Parse(ReadBytes(set.Set, "manifest.json"));
+        using JsonDocument document = DocumentationCommits.ReadManifest(ReadBytes(set.Set, "manifest.json"));
         JsonElement manifest = document.RootElement;
         var members = new HashSet<string>(Strings(manifest, "documents"), StringComparer.Ordinal) { "manifest.json" };
         if (Str(manifest, "referenceInventory") is { } inventory) members.Add(inventory);
@@ -640,7 +685,7 @@ internal static partial class ReferenceSet
     {
         foreach (FileSystemInfo entry in new DirectoryInfo(directory).EnumerateFileSystemInfos("*", SearchOption.AllDirectories))
             if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidOperationException($"{Path.GetRelativePath(directory, entry.FullName).Replace('\\', '/')} is a symbolic link; a set holds its own files.");
+                throw new InvalidOperationException($"{DocumentationCommits.RelativePath(directory, entry.FullName)} is a symbolic link; a set holds its own files.");
     }
 
     private static void RefuseLink(string path)

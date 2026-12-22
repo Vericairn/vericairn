@@ -27,6 +27,14 @@ public sealed partial class EstateService
             || !OutwardExposure.IsStop(target) && !ExposedForJudgment(origins, target);
     }
 
+    // The writer has already observed the exact rendering on the signing device. It checks it again before
+    // publication and retains it by exact record reference in the write receipt.
+    private bool ProposedCutCounts(EstateModel model, RecordEnvelope judgment, RecordEnvelope? subject) =>
+        Vericairn.Records.Estate.OperatorRequests.IsClosure(judgment) && subject is { Type: "operator-request" }
+        && EstateModel.BodyString(judgment, CutRendering.Field) is string hash
+            ? judgment.Subject == subject.Reference && renderedCuts.TryGetValue(judgment, out RenderedCut? reviewed) && reviewed.Hash == hash
+            : RecordedCutCounts(model, judgment, subject);
+
     private static bool ExposedForJudgment(ExposureOrigins origins, RecordEnvelope record) => RunExposure.OutsideOriginal(record)
         || origins.Of(record).Any(origin => origin.Reads && (origin.Run is not null
             || origin.Source.StartsWith("unlaunched session ", StringComparison.Ordinal)));
@@ -45,22 +53,22 @@ public sealed partial class EstateService
         return cuts.Length == 0 ? null : cuts;
     }
 
-    private Problem? CutBasisProblem(EstateModel model, RecordEnvelope proposed)
+    private Problem? CutBasisProblem(EstateModel model, RecordEnvelope proposed, bool checkInstructions = true)
     {
         if (proposed.Format < 3) return null;
-        if ((proposed.Type == "operator-request-close" || proposed.Type == "observation" && EstateModel.BodyString(proposed, "kind") == "operator-request")
+        if (Vericairn.Records.Estate.OperatorRequests.IsClosure(proposed)
             && proposed.Subject is { Type: "operator-request" } requestPin
             && model.ById.GetValueOrDefault(requestPin.Id) is { } request && request.Reference == requestPin
             && EstateModel.BodyString(proposed, CutRendering.Field) is null && !RecordedCutCounts(model, proposed, request))
         {
-            if (InstructionClosureProblem(model, proposed) is string instructions)
+            if (checkInstructions && InstructionClosureProblem(model, proposed) is string instructions)
                 return new("rejected", instructions, [new("error", "operator-request.instructions", proposed.ExpectedPath, instructions)]);
             const string reason = "Closing this exposure request requires the exact rendering and verified presence from its signing device.";
             return new("presence-required", reason, [new("error", "operator-request.cut-required", proposed.ExpectedPath, reason)]);
         }
 
         if (proposed.Type == "acceptance" && proposed.Subject is { } subject
-            && model.ById.GetValueOrDefault(subject.Id) is { } target
+            && model.ById.GetValueOrDefault(subject.Id) is { } target && target.Reference == subject
             && proposed.Body.TryGetProperty("basis", out JsonElement basis) && basis.ValueKind == JsonValueKind.Array)
         {
             if (AcceptanceType.BasisOutcomeFinding(model, proposed, proposed.ExpectedPath) is { } outcome)

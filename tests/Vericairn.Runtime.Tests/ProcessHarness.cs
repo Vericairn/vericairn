@@ -4,6 +4,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using Vericairn.Protocol;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -75,6 +77,11 @@ internal static class ProcessHarness
         }
     }
 
+    internal sealed record RecordedRunStart(RunObservedState State, long LegacyUtcTicks);
+
+    internal sealed record LegacyPidViewReport(string? PidNamespace, bool SupervisorAbsent, bool HarnessAbsent, bool GroupAbsent,
+        ProcessJudgment Supervisor, ProcessJudgment Boundary, bool CustodyHeld);
+
     internal static void Intercept()
     {
         string[] arguments = Environment.GetCommandLineArgs();
@@ -85,6 +92,38 @@ internal static class ProcessHarness
         }
 
         string scenario = arguments[at + 1];
+        if (scenario == "record-run-start")
+        {
+            int pid = int.Parse(arguments[at + 2], CultureInfo.InvariantCulture);
+            using Process harness = Process.GetProcessById(pid);
+            var state = new RunObservedState { Supervisor = Environment.ProcessId, ProcessId = pid };
+            RunProcesses.ReadStarts(state);
+            var observation = new RecordedRunStart(state, harness.StartTime.ToUniversalTime().Ticks);
+            Console.WriteLine(JsonSerializer.Serialize(observation, ProtocolJson.Options));
+            Console.Out.Flush();
+            Environment.Exit(0);
+        }
+
+        if (scenario == "observe-legacy-pid-view")
+        {
+            string home = arguments[at + 2];
+            var state = JsonSerializer.Deserialize<RunObservedState>(File.ReadAllText(arguments[at + 3]), ProtocolJson.Options)!;
+            DateTimeOffset launched = DateTimeOffset.Parse(state.LaunchedAt!, CultureInfo.InvariantCulture);
+            int pid = state.ProcessId!.Value;
+            var reader = new RunObservedState { Supervisor = Environment.ProcessId };
+            RunProcesses.ReadStarts(reader);
+            var report = new LegacyPidViewReport(reader.LinuxView?.PidNamespace,
+                AbsentInProcfs(state.Supervisor), AbsentInProcfs(pid), ContainedProcess.UnixGroupGone(pid),
+                RunProcesses.Supervisor(state, launched).Judgment,
+                RunProcesses.Boundary(state, launched), CustodyGuard.UnsettledAgentRuns(home));
+            Console.WriteLine(JsonSerializer.Serialize(report, ProtocolJson.Options));
+            Console.Out.Flush();
+            Environment.Exit(0);
+
+            static bool AbsentInProcfs(int target) => !File.Exists(FormattableString.Invariant($"/proc/{target}/stat"))
+                && ContainedProcess.UnixProcessGone(target);
+        }
+
         string? owner = Environment.GetEnvironmentVariable(OwnerVariable);
         if (scenario == "hold-stream")
         {

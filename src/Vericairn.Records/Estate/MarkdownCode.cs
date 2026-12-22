@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.RegularExpressions;
+
 namespace Vericairn.Records.Estate;
 
 /// <summary>
@@ -23,17 +25,41 @@ internal static class MarkdownCode
         return code;
     }
 
+    /// <summary>
+    /// One flag per source character, set where an inline construct cannot continue into the next character.
+    /// <paramref name="literal"/> also marks fenced and indented code and raw HTML blocks, which have no inline Markdown.
+    /// </summary>
+    internal static bool[] InlineBlockBarriers(string text, out bool[] literal)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        // Keep source offsets when treating a bare CR as a line ending.
+        string lines = text.Contains('\r') ? string.Create(text.Length, text, (copy, original) =>
+        {
+            for (int i = 0; i < copy.Length; i++)
+            {
+                bool bareCarriageReturn = original[i] == '\r' && (i + 1 == copy.Length || original[i + 1] != '\n');
+                copy[i] = bareCarriageReturn ? '\n' : original[i];
+            }
+        }) : text;
+        var barriers = new bool[text.Length];
+        literal = new bool[text.Length];
+        MarkBlocks(lines, literal, barriers, completeBarriers: true);
+        return barriers;
+    }
+
     // One line as its containers leave it: how many block-quote markers it opens with, the column where their content starts, and its
     // first character that is not a space or tab, with that character's column. Columns count a tab to the next multiple of four.
     private readonly record struct Line(int Depth, int ContentColumn, int First, int FirstColumn, bool Blank);
 
-    private static void MarkBlocks(string text, bool[] code, bool[] barrier)
+    private static void MarkBlocks(string text, bool[] code, bool[] barrier, bool completeBarriers = false)
     {
         // The content column of each open list item, innermost last.
         var lists = new List<int>();
         // An open fence: its marker, its length, and the quote depth and content column of the container it opened in.
         char fence = '\0';
         int fenceLength = 0, fenceDepth = 0, fenceBase = 0;
+        string? htmlEnd = null;
+        int htmlDepth = 0, htmlBase = 0;
         bool paragraph = false, blank = true;
         int previousDepth = 0;
         int start = 0;
@@ -52,7 +78,12 @@ internal static class MarkdownCode
                 {
                     Mark(code, start, end);
                     int run = Run(text, inside.First, to, fence);
-                    if (inside.FirstColumn - fenceBase <= 3 && run >= fenceLength && IsBlank(text, inside.First + run, to)) fenceLength = 0;
+                    if (inside.FirstColumn - fenceBase <= 3 && run >= fenceLength && IsBlank(text, inside.First + run, to))
+                    {
+                        fenceLength = 0;
+                        if (completeBarriers && end < text.Length) barrier[end] = true;
+                    }
+                    if (completeBarriers && inside.Blank) Barrier(barrier, start);
                     paragraph = false;
                     blank = false;
                     previousDepth = inside.Depth;
@@ -65,7 +96,31 @@ internal static class MarkdownCode
             }
 
             Line line = Read(text, start, to, int.MaxValue);
-            bool block = line.Depth != previousDepth, single = false;
+            if (htmlEnd is not null)
+            {
+                Line inside = Read(text, start, to, htmlDepth);
+                if (inside.Depth == htmlDepth && (inside.Blank ? htmlEnd.Length > 0 : inside.FirstColumn >= htmlBase))
+                {
+                    Mark(code, start, end);
+                    if (inside.Blank) Barrier(barrier, start);
+                    if (EndsHtmlBlock(text.AsSpan(inside.First, to - inside.First), htmlEnd))
+                    {
+                        htmlEnd = null;
+                        if (end < text.Length) barrier[end] = true;
+                    }
+                    previousDepth = inside.Depth;
+                    start = end + 1;
+                    continue;
+                }
+
+                htmlEnd = null;
+                Barrier(barrier, start);
+            }
+
+            int quoteDepth = line.Depth;
+            // A missing quote marker can lazily continue a paragraph, but not a different block.
+            bool block = line.Depth != previousDepth && (!completeBarriers || !paragraph || line.Depth > previousDepth);
+            bool newParagraph = !paragraph || block, single = false;
 
             // The list items whose content this line stands left of. It leaves them, unless it only continues their paragraph lazily:
             // after a blank line or another block it leaves them at once, and a line that opens a block of its own leaves them too.
@@ -101,12 +156,23 @@ internal static class MarkdownCode
             {
                 // An indented code block never interrupts a paragraph, and inside a list item it is indented past the item's content.
                 Mark(code, start, end);
+                if (completeBarriers && end < text.Length) barrier[end] = true;
                 blank = false;
                 block = true;
             }
+            else if (completeBarriers && outerIndent <= 3 && HtmlBlockEnd(text.AsSpan(line.First, to - line.First), newParagraph) is string closing)
+            {
+                lists.RemoveRange(keep, lists.Count - keep);
+                OpenHtml(closing, line.First, outerColumn);
+                block = true;
+            }
+            else if (completeBarriers && outerIndent <= 3 && newParagraph && TryMarkReference(line.First, outerColumn))
+            {
+                blank = false;
+            }
             else
             {
-                if (indent <= 3 && paragraph && IsSetextUnderline(text, line.First, to))
+                if (indent <= 3 && paragraph && (!completeBarriers || line.Depth == previousDepth) && IsSetextUnderline(text, line.First, to))
                 {
                     paragraph = false;
                     single = true;
@@ -122,11 +188,23 @@ internal static class MarkdownCode
                 else
                 {
                     paragraph = true;
-                    if (indent <= 3 && ListItem(text, line.First, line.FirstColumn, to) is (int content, int item))
+                    if (indent <= 3 && ListItem(text, line.First, line.FirstColumn, to) is (int content, int item)
+                        && (!completeBarriers || newParagraph || keep < lists.Count || CanInterruptParagraph(text, line.First, item, to)))
                     {
                         lists.RemoveRange(keep, lists.Count - keep);
                         lists.Add(content);
                         block = true;
+
+                        while (completeBarriers && item < to)
+                        {
+                            Line inside = Read(text, item, to, int.MaxValue, content);
+                            quoteDepth += inside.Depth;
+                            (content, item) = (inside.FirstColumn, inside.First);
+                            if (inside.Blank || IsThematicBreak(text, item, to)
+                                || ListItem(text, item, content, to) is not (int nestedContent, int nestedItem)) break;
+                            (content, item) = (nestedContent, nestedItem);
+                            lists.Add(content);
+                        }
 
                         // An item whose content opens with a fence, such as "1. ```sh", holds that fence.
                         if (item < to && text[item] is '`' or '~' && Run(text, item, to, text[item]) is >= 3 and int run
@@ -134,10 +212,23 @@ internal static class MarkdownCode
                         {
                             fence = text[item];
                             fenceLength = run;
-                            fenceDepth = line.Depth;
+                            fenceDepth = quoteDepth;
                             fenceBase = content;
                             Mark(code, start, end);
                             paragraph = false;
+                        }
+                        else if (completeBarriers && HtmlBlockEnd(text.AsSpan(item, to - item), newParagraph: true) is string itemClosing)
+                        {
+                            OpenHtml(itemClosing, item, content);
+                        }
+                        else if (completeBarriers && item < to && (IsHeading(text, item, to) || IsThematicBreak(text, item, to)))
+                        {
+                            paragraph = false;
+                            single = true;
+                        }
+                        else if (completeBarriers)
+                        {
+                            TryMarkReference(item, content);
                         }
                     }
                 }
@@ -147,16 +238,233 @@ internal static class MarkdownCode
 
             if (block || single) Barrier(barrier, start);
             if (single && end < text.Length) barrier[end] = true;
-            previousDepth = line.Depth;
+            previousDepth = completeBarriers && paragraph && !block ? Math.Max(quoteDepth, previousDepth) : quoteDepth;
+
+            void OpenHtml(string closing, int first, int column)
+            {
+                Mark(code, start, end);
+                if (!EndsHtmlBlock(text.AsSpan(first, to - first), closing))
+                {
+                    (htmlEnd, htmlDepth, htmlBase) = (closing, quoteDepth, column);
+                }
+                else if (end < text.Length) barrier[end] = true;
+                paragraph = false;
+                blank = false;
+            }
+
+            bool TryMarkReference(int first, int column)
+            {
+                if (ReferenceEnd(text, first, to, end, quoteDepth, column) is not int last) return false;
+                end = last;
+                Mark(code, start, end);
+                paragraph = false;
+                single = true;
+                return true;
+            }
+
             start = end + 1;
         }
     }
 
+    // CommonMark 0.31.2 § 4.6. An empty end marker means a blank line ends the block.
+    private static string? HtmlBlockEnd(ReadOnlySpan<char> text, bool newParagraph)
+    {
+        if (text.Length < 2 || text[0] != '<') return null;
+        if (text.StartsWith("<!--", StringComparison.Ordinal)) return "-->";
+        if (text.StartsWith("<?", StringComparison.Ordinal)) return "?>";
+        if (text.StartsWith("<![CDATA[", StringComparison.Ordinal)) return "]]>";
+        if (text.Length >= 3 && text[1] == '!' && char.IsAsciiLetter(text[2])) return ">";
+
+        int start = text[1] == '/' ? 2 : 1, end = start;
+        while (end < text.Length && (char.IsAsciiLetterOrDigit(text[end]) || text[end] == '-')) end++;
+        if (end == start) return null;
+        ReadOnlySpan<char> tail = text[end..];
+        bool separated = tail.IsEmpty || tail[0] is ' ' or '\t' or '>';
+        if (!separated && !tail.StartsWith("/>", StringComparison.Ordinal)) return null;
+        string tag = text[start..end].ToString().ToLowerInvariant();
+        if (start == 1 && tag is "pre" or "script" or "style" or "textarea") return separated ? RawHtmlEnd : null;
+        return HtmlBlockTags.Contains(tag) || (newParagraph && StandaloneHtmlTag.IsMatch(text)) ? "" : null;
+    }
+
+    // A type-7 block begins with one complete tag on a line of its own. Attribute values may contain a quoted '>'.
+    private static readonly Regex StandaloneHtmlTag = new(
+        """\A(?:</[A-Za-z][A-Za-z0-9-]*[ \t]*>|<[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:[^ \t\r\n\f"'=<>`]+|"[^"]*"|'[^']*'))?)*[ \t]*/?>)[ \t]*\z""",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    // CommonMark 0.31.2 § 4.7. Only a complete definition has no inline Markdown. Leave an invalid title
+    // in prose if it starts after the destination line, or leave the whole candidate in prose if it starts there.
+    private static int? ReferenceEnd(string text, int first, int to, int end, int quoteDepth, int column)
+    {
+        ReadOnlySpan<char> line = text.AsSpan(first, to - first);
+        if (line.IsEmpty || line[0] != '[') return null;
+        if (CompleteLinkReference.IsMatch(line))
+        {
+            if (!ReferenceWithoutTitle.IsMatch(line)
+                || !ReadReferenceLine(text, end, quoteDepth, column, out int next, out int nextTo, out int nextEnd))
+                return end;
+            if (StandaloneLinkTitle.IsMatch(text.AsSpan(next, nextTo - next))) return nextEnd;
+
+            // Keep the existing definition if the destination or the tentative multiline title is invalid.
+            if (MultilineLabelEnd(line) is not int labelEnd) return end;
+            int destinationStart = first + labelEnd;
+            int destinationOnlyEnd = LinkDestinationEnd(text, destinationStart, to);
+            if (destinationOnlyEnd == destinationStart || !IsBlank(text, destinationOnlyEnd, to)) return end;
+            return ReferenceTitleEnd(text, next, nextTo, nextEnd, quoteDepth, column) ?? end;
+        }
+
+        if (MultilineLabelEnd(line) is not int prefixLength) return null;
+        first += prefixLength;
+        int labelLineEnd = end;
+        bool splitDestination = first == to;
+        if (splitDestination && !ReadReferenceLine(text, end, quoteDepth, column, out first, out to, out end))
+            return null;
+
+        int destinationEnd = LinkDestinationEnd(text, first, to);
+        if (destinationEnd == first) return null;
+        if (IsBlank(text, destinationEnd, to))
+        {
+            if (ReadReferenceLine(text, end, quoteDepth, column, out int next, out int nextTo, out int nextEnd)
+                && ReferenceTitleEnd(text, next, nextTo, nextEnd, quoteDepth, column) is int titleEnd
+                && (splitDestination || titleEnd > nextEnd))
+                return titleEnd;
+            return splitDestination ? end : null;
+        }
+
+        if (text[destinationEnd] is not (' ' or '\t')) return null;
+        while (text[destinationEnd] is ' ' or '\t') destinationEnd++;
+        int? last = ReferenceTitleEnd(text, destinationEnd, to, end, quoteDepth, column);
+        return last > labelLineEnd ? last : null;
+    }
+
+    private static int? MultilineLabelEnd(ReadOnlySpan<char> line)
+    {
+        var matches = MultilineLabelPrefix.EnumerateMatches(line);
+        if (!matches.MoveNext()) return null;
+        int end = matches.Current.Length;
+        ReadOnlySpan<char> label = line[..end].TrimEnd(" \t")[1..^2];
+        if (label.IndexOfAnyExcept(' ', '\t') < 0) return null;
+        if (label.Length > 999)
+        {
+            int characters = 0;
+            foreach (var rune in label.EnumerateRunes())
+                if (++characters > 999) return null;
+        }
+        return end;
+    }
+
+    private static int LinkDestinationEnd(string text, int first, int to)
+    {
+        if (text[first] == '<')
+        {
+            for (int i = first + 1; i < to; i++)
+            {
+                if (text[i] == '\\' && i + 1 < to && IsAsciiPunctuation(text[i + 1])) i++;
+                else if (text[i] == '>') return i + 1;
+                else if (text[i] == '<') break;
+            }
+            return first;
+        }
+
+        int end = first, depth = 0;
+        while (end < to && text[end] is not (<= ' ' or '\x7f'))
+        {
+            char ch = text[end++];
+            if (ch == '\\' && end < to && IsAsciiPunctuation(text[end])) end++;
+            else if (ch == '(') depth++;
+            else if (ch == ')' && --depth < 0) return first;
+        }
+        return depth == 0 ? end : first;
+    }
+
+    private static int? ReferenceTitleEnd(string text, int first, int to, int end, int quoteDepth, int column)
+    {
+        char opening = text[first];
+        if (opening is not ('"' or '\'' or '(')) return null;
+        char closing = opening == '(' ? ')' : opening;
+        first++;
+        while (true)
+        {
+            for (int i = first; i < to; i++)
+            {
+                char ch = text[i];
+                if (ch == '\\' && i + 1 < to && IsAsciiPunctuation(text[i + 1])) i++;
+                else if (ch == closing) return IsBlank(text, i + 1, to) ? end : null;
+                else if (opening == '(' && ch == '(') return null;
+            }
+
+            if (!ReadReferenceLine(text, end, quoteDepth, column, out first, out to, out end)) return null;
+        }
+    }
+
+    private static bool ReadReferenceLine(string text, int after, int quoteDepth, int column,
+        out int first, out int to, out int end)
+    {
+        first = to = end = after;
+        if (after >= text.Length) return false;
+        int start = after + 1;
+        end = text.IndexOf('\n', start);
+        if (end < 0) end = text.Length;
+        to = end > start && text[end - 1] == '\r' ? end - 1 : end;
+        Line line = Read(text, start, to, quoteDepth);
+        first = line.First;
+        if (line.Blank || line.Depth != quoteDepth || line.FirstColumn < column) return false;
+        if (line.FirstColumn - Math.Max(column, line.ContentColumn) >= 4) return true;
+
+        // A definition is read from one block's paragraph content. An interrupt starts another block.
+        char ch = text[first];
+        return ch != '>' && !IsHeading(text, first, to) && !IsSetextUnderline(text, first, to)
+            && !IsThematicBreak(text, first, to) && HtmlBlockEnd(text.AsSpan(first, to - first), newParagraph: false) is null
+            && !(ch is '`' or '~' && Run(text, first, to, ch) is >= 3 and int run
+                && (ch == '~' || text.AsSpan(first + run, to - first - run).IndexOf('`') < 0))
+            && !(ListItem(text, first, line.FirstColumn, to) is (_, int item) && CanInterruptParagraph(text, first, item, to));
+    }
+
+    private const string ReferenceLabel = """\A\[(?:\\[\[\]]|[^\[\]\r\n])+\]:[ \t]*""";
+    private const string ReferenceDestination = ReferenceLabel + """(?:<(?:\\[<>]|[^<>\r\n])*>|[^\x00-\x20\x7f<>]+)""";
+    private const string LinkTitle = """(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))""";
+    private static readonly Regex MultilineLabelPrefix = new("""\A\[(?:\\[^\r\n]|[^\\\[\]\r\n])+\]:[ \t]*""",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex CompleteLinkReference = new(ReferenceDestination + """(?:[ \t]+""" + LinkTitle + """)?[ \t]*\z""",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex ReferenceWithoutTitle = new(ReferenceDestination + """[ \t]*\z""",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex StandaloneLinkTitle = new("""\A""" + LinkTitle + """[ \t]*\z""",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    private static bool CanInterruptParagraph(string text, int marker, int item, int end)
+    {
+        if (item == end) return false;
+        if (!char.IsAsciiDigit(text[marker])) return true;
+        while (text[marker] == '0') marker++;
+        return text[marker] == '1' && !char.IsAsciiDigit(text[marker + 1]);
+    }
+
+    private const string RawHtmlEnd = "raw element";
+
+    private static bool EndsHtmlBlock(ReadOnlySpan<char> text, string marker) => marker switch
+    {
+        "" => false,
+        RawHtmlEnd => text.Contains("</pre>", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("</script>", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("</style>", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("</textarea>", StringComparison.OrdinalIgnoreCase),
+        _ => text.Contains(marker, StringComparison.Ordinal),
+    };
+
+    private static readonly HashSet<string> HtmlBlockTags = new(StringComparer.Ordinal)
+    {
+        "address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col", "colgroup", "dd",
+        "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset",
+        "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu",
+        "menuitem", "nav", "noframes", "ol", "optgroup", "option", "p", "param", "search", "section", "summary", "table", "tbody",
+        "td", "tfoot", "th", "thead", "title", "tr", "track", "ul",
+    };
+
     // Reads a line's block-quote markers, at most the given number, then its first other character. A tab after a marker counts one
     // column as the marker's space; the rest of the tab is indentation of the quote's content.
-    private static Line Read(string text, int start, int to, int markers)
+    private static Line Read(string text, int start, int to, int markers, int column = 0)
     {
-        int at = start, column = 0, depth = 0, contentColumn = 0;
+        int at = start, depth = 0, contentColumn = column;
         while (depth < markers)
         {
             int probe = at, probeColumn = column, spaces = 0;

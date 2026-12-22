@@ -592,7 +592,7 @@ public sealed class WorkflowPolicyCheckoutTests
 
         internal string? PushTo(int start, int head, string destination)
         {
-            PushPolicyCheck? policy = ((IPushPolicySource)adapter).PolicyForPush(destination, default);
+            PushPolicyCheck? policy = ((IPushPolicySource)adapter).PolicyForPush(destination, null, out _);
             Assert.NotNull(policy);
             return policy.ReadAndCheck(Root, Plan(start, head));
         }

@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
@@ -13,6 +14,7 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Store;
@@ -396,59 +398,151 @@ public sealed class OperatorRecordGitTests : IDisposable
         Assert.Equal(0, service.Validate().Errors);
     }
 
-    // CODE-81: operator record's commit ends with the trailer lines the estate requires on every pushed commit, so its checked push finds
-    // them, and its push meets the same blocked-term matcher as every checked change.
+    // Judge the generated commit at preparation and again when resuming a retained commit.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AnOperatorActionsCommitCarriesTheRequiredTrailerAndMeetsTheSameMatcher(bool blocked)
+    [InlineData("legacy")]
+    [InlineData("blocked subject")]
+    [InlineData("next alternative")]
+    [InlineData("all alternatives blocked")]
+    [InlineData("retained commit")]
+    [InlineData("confirmed push")]
+    [InlineData("unconfirmed push")]
+    public void AnOperatorActionsCommitCarriesTheRequiredTrailerAndMeetsTheSameMatcher(string scenario)
     {
         const string trailer = "Signed-off-by: Estate Operator <operator@example.invalid>";
+        const string alternative = "Signed-off-by: Estate Reviewer <reviewer@example.invalid>";
+        bool recoverPush = scenario is "confirmed push" or "unconfirmed push";
+        bool alternatives = recoverPush || scenario is "next alternative" or "all alternatives blocked" or "retained commit";
         using var estate = new TestEstate(3);
+        using var signing = new CommitMessageTests.Signing(estate);
         RecordEnvelope repository = estate.Add("resource", estate.OperatorId, """{"kind":"repository","name":"Estate","role":"Estate","location":{"github":"Example/estate"},"visibility":"private"}""");
-        estate.Add("product", estate.OperatorId, $$"""
-            {"name":"Estate","slug":"estate","summary":"Test estate.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
-             "changes":{"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":["tests"]} }
-            """);
+        JsonObject entry = JsonNode.Parse($$"""
+            {"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":["tests"]}
+            """)!.AsObject();
+        JsonObject product = JsonNode.Parse("""
+            {"name":"Estate","slug":"estate","summary":"Test estate.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}]}
+            """)!.AsObject();
+        if (alternatives)
+        {
+            entry["key"] = "estate";
+            entry["role"] = "estate";
+            entry["requiredChecks"]!.AsArray().Add(CheckedPushStatus.Context);
+            product["changes"] = new JsonObject { ["repositories"] = new JsonArray(entry) };
+        }
+        else product["changes"] = entry;
+        estate.Add("product", estate.OperatorId, product.ToJsonString(), signer: signing.Signer);
         RecordEnvelope milestone = estate.Add("work-order", estate.OperatorId, """{"key":"M-1","kind":"milestone","title":"Milestone","intent":"Finish.","scope":["work"],"exitQuestion":"Done?","inputs":[],"deliverables":["result"]}""");
         estate.Add("work-status", estate.OperatorId, """{"status":"submitted","note":"Ready."}""", milestone.Reference);
-        using var signing = new CommitMessageTests.Signing(estate);
-        CommitMessageTests.Declare(estate, signing, "commit-messages", CommitMessageTests.Rule("trailer", CommitMessages.Kind, new JsonObject { ["trailer"] = trailer }));
-        // The commit's own words, "Record operator action", carry this term.
-        if (blocked) CommitMessageTests.Declare(estate, signing, "terms", CommitMessageTests.Rule("terms", BlockedTerms.Kind, new JsonObject { ["terms"] = new JsonArray("Record") }));
+        JsonObject rule = CommitMessageTests.Rule("trailer", CommitMessages.Kind,
+            new JsonObject { ["trailer"] = alternatives ? new JsonArray(trailer, alternative) : JsonValue.Create(trailer) },
+            version: alternatives ? 2 : 1);
+        if (alternatives) rule["requiresReader"] = true;
+        CommitMessageTests.Declare(estate, signing, "commit-messages", rule);
+        if (scenario == "blocked subject") Block("Record");
+        if (scenario == "next alternative") Block("operator@example.invalid");
+        if (scenario == "all alternatives blocked") Block("operator@example.invalid", "reviewer@example.invalid");
+        estate.AdmitFileSigner(issuer: Assert.IsType<StoreSigner>(signing.Signer));
         foreach (string file in Directory.EnumerateFiles(estate.Root, "*", SearchOption.AllDirectories))
             Write(Path.GetRelativePath(estate.Root, file), File.ReadAllText(file));
         RepositoryClones.Register(estate.Estate.Id, repository.Id, root);
         using EstateService service = EstateService.Open(root);
-        string device = service.DeviceCreate(new(estate.OperatorId, "Operator device", "file")).Written!.Id;
-        // The policies' signing device, already admitted, admits the device this runtime signs with.
-        estate.SetClock(service.Session.Load().ById[device].AtTime.AddSeconds(-1));
-        RecordEnvelope admission = estate.Add("admission", estate.OperatorId, $$"""{"principal":"{{estate.OperatorId}}","status":"admitted","note":"Admit the operator's runtime device."}""",
-            subject: service.Session.Load().ById[device].Reference, signer: signing.Signer);
-        Write(admission.ExpectedPath, File.ReadAllText(Path.Combine(estate.Root, admission.ExpectedPath.Replace('/', Path.DirectorySeparatorChar))));
         Assert.Equal(0, service.Validate().Errors);
         Git("add", ".");
         Git("commit", "-m", "Prepare the test estate");
         string prepared = Git("rev-parse", "HEAD");
-        var remote = new RecordedRemote(() => Git("rev-parse", "refs/heads/main")) { ScanPasses = true };
+        int preparedCommits = commits;
+        var remote = new RecordedRemote(() => Git("rev-parse", "refs/heads/main"))
+        {
+            ScanPasses = scenario != "retained commit",
+            PullChecksPending = scenario == "confirmed push",
+            PushObservationUnavailable = scenario == "unconfirmed push",
+        };
         service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
-        service.Providers.Register(remote.Memory);
+        service.Providers.Register(alternatives ? (IPullRequestProvider)remote : remote.Memory);
         var request = new OperatorRecordRequest("acceptance", estate.OperatorId,
             JsonSerializer.SerializeToElement(new { statement = "I accept this milestone.", basis = Array.Empty<string>(), self = true }),
             $"work-order:{milestone.Id}:{milestone.ComputedHash}", WaitSeconds: 0);
         OperatorRecordResponse response = service.OperatorRecord(request, TestContext.Current.CancellationToken);
-        Assert.True(response.Head is not null && response.Head != prepared, response.Status + ": " + response.Message + " " + string.Join(" | ", response.Problem?.Findings.Select(f => f.ToString()) ?? []));
-        string message = Git("log", "-1", "--format=%B", response.Head!);
-        Assert.EndsWith("\n\n" + trailer, message, StringComparison.Ordinal);
-        Assert.StartsWith("Record operator action ", message, StringComparison.Ordinal);
-        Assert.Equal(blocked ? 0 : 1, remote.Pushes);
-        Assert.Equal(!blocked, response.Ok);
-        if (blocked)
+        if (scenario is "blocked subject" or "all alternatives blocked")
         {
-            Assert.Equal("known-failure", response.Change!.Status);
-            Assert.Contains(response.Head!, response.Message, StringComparison.Ordinal);
+            Assert.False(response.Ok);
+            Assert.Null(response.Record);
+            Assert.Null(response.Head);
+            Assert.Null(response.Branch);
+            Assert.Equal("main", Git("branch", "--show-current"));
+            Assert.Equal(prepared, Git("rev-parse", "HEAD"));
+            Assert.Empty(service.Session.Load().OfType("acceptance"));
+            Assert.Equal(0, remote.Pushes);
             Assert.Contains("carries a term of the estate's blocked terms", response.Message, StringComparison.Ordinal);
+            return;
         }
+
+        Assert.True(response.Head is not null && response.Head != prepared, response.Message);
+        string message = Git("log", "-1", "--format=%B", response.Head!);
+        Assert.EndsWith("\n\n" + (scenario == "next alternative" ? alternative : trailer), message, StringComparison.Ordinal);
+        Assert.StartsWith("Record operator action ", message, StringComparison.Ordinal);
+        if (scenario == "retained commit" || recoverPush)
+        {
+            Assert.Equal(recoverPush ? 1 : 0, remote.Pushes);
+            Assert.NotNull(response.Record);
+            if (scenario == "confirmed push")
+            {
+                Assert.Equal("waiting", response.Status);
+                Assert.NotNull(response.Change?.Observation);
+                Assert.Equal(1, remote.Memory.Effects);
+            }
+            if (scenario == "unconfirmed push")
+            {
+                Assert.Equal("uncertain", response.Change?.Status);
+                Assert.Equal(0, remote.Memory.Effects);
+            }
+            RecordEnvelope terms = Block("operator@example.invalid");
+            RecordEnvelope approval = estate.Load().ById[terms.Body.GetProperty("basis")[0].GetProperty("decision").GetProperty("id").GetString()!];
+            foreach (RecordEnvelope record in new[] { approval, terms })
+            {
+                // Simulate a new estate policy visible to the record reader without disturbing the retained Git checkout.
+                File.AppendAllText(Path.Combine(root, ".git", "info", "exclude"), "/" + record.ExpectedPath + "\n");
+                Write(record.ExpectedPath, File.ReadAllText(Path.Combine(estate.Root, record.ExpectedPath)));
+            }
+            remote.ScanPasses = true;
+            if (recoverPush)
+            {
+                remote.PushObservationUnavailable = false;
+                remote.Memory.Checks = [new("tests", response.Head!, "completed", "success")];
+                if (scenario == "confirmed push")
+                {
+                    PullRequestObservation pull = Assert.IsType<PullRequestObservation>(remote.Memory.Observe("Example/estate", response.Branch!));
+                    remote.Memory.Set("Example/estate", pull with { Checks = remote.Memory.Checks });
+                }
+                OperatorRecordResponse resumed = service.OperatorRecord(request, TestContext.Current.CancellationToken);
+                Assert.True(resumed.Ok, resumed.Message);
+                Assert.Equal("completed", resumed.Status);
+                Assert.Equal(response.Record, resumed.Record);
+                Assert.Equal(response.Head, resumed.Head);
+                Assert.Equal(response.Head, Git("rev-parse", "HEAD"));
+                Assert.Equal(preparedCommits + 1, commits);
+                Assert.Equal(1, remote.Pushes);
+                Assert.Equal(2, remote.Memory.Effects);
+                return;
+            }
+            OperatorRecordResponse retried = service.OperatorRecord(request with { Reconciliation = "The earlier scan stopped before dispatch." }, TestContext.Current.CancellationToken);
+            Assert.False(retried.Ok);
+            Assert.Equal(response.Record, retried.Record);
+            Assert.Equal(response.Head, retried.Head);
+            Assert.Equal(response.Head, Git("rev-parse", "HEAD"));
+            Assert.Contains("retained commit", retried.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("reconcile", retried.NextStep, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(0, remote.Pushes);
+            return;
+        }
+        Assert.Equal(1, remote.Pushes);
+        Assert.True(response.Ok, response.Message);
+
+        RecordEnvelope Block(params string[] terms) => CommitMessageTests.Declare(estate, signing, "terms",
+            CommitMessageTests.Rule("terms", BlockedTerms.Kind, new JsonObject
+            {
+                ["terms"] = new JsonArray(terms.Select(term => (JsonNode?)JsonValue.Create(term)).ToArray()),
+            }));
     }
 
     [Fact]
@@ -791,6 +885,7 @@ public sealed class OperatorRecordGitTests : IDisposable
     [InlineData("register source")]
     [InlineData("register declaration")]
     [InlineData("trailer policy")]
+    [InlineData("repository trailer")]
     public void OperatorRecordRequiresCleanExactContentAtMergeDispatch(string input)
     {
         const string trailer = "Signed-off-by: Estate Operator <operator@example.invalid>";
@@ -798,11 +893,29 @@ public sealed class OperatorRecordGitTests : IDisposable
         RecordEnvelope repository = estate.Add("resource", estate.OperatorId, $$"""
             {"kind":"repository","name":"Estate","role":"Estate","location":{"github":"Example/estate","rootCommit":"{{basis.Head}}"},"visibility":"public"}
             """);
-        estate.Add("product", estate.OperatorId, $$"""
-            {"name":"Estate","slug":"estate","summary":"Test estate.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
-             "changes":{"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":["tests"]} }
-            """);
+        JsonObject entry = JsonNode.Parse($$"""
+            {"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":["tests"]}
+            """)!.AsObject();
+        JsonObject productBody = JsonNode.Parse("""
+            {"name":"Estate","slug":"estate","summary":"Test estate.","editions":[{"name":"Community","slug":"community","summary":"Free."}],
+             "surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}]}
+            """)!.AsObject();
+        if (input == "repository trailer")
+        {
+            entry["key"] = "estate";
+            entry["role"] = "estate";
+            entry["requiredChecks"]!.AsArray().Add(CheckedPushStatus.Context);
+            entry["settings"] = new JsonObject
+            {
+                ["messages"] = new JsonObject { ["trailer"] = trailer },
+                ["requiresReader"] = true,
+            };
+            productBody["changes"] = new JsonObject { ["repositories"] = new JsonArray(entry) };
+        }
+        else productBody["changes"] = entry;
         using var policySigning = new CommitMessageTests.Signing(estate);
+        RecordEnvelope product = estate.Add("product", estate.OperatorId, productBody.ToJsonString(),
+            signer: input == "repository trailer" ? policySigning.Signer : null);
         RecordEnvelope policy = CommitMessageTests.Declare(estate, policySigning, "commit-messages",
             CommitMessageTests.Rule("trailer", CommitMessages.Kind, new JsonObject { ["trailer"] = trailer }));
         StoreSigner signer = estate.AdmitFileSigner(issuer: Assert.IsType<StoreSigner>(policySigning.Signer));
@@ -854,6 +967,7 @@ public sealed class OperatorRecordGitTests : IDisposable
                 "register source" => model.ById[previous.Written!.Id],
                 "register declaration" => model.ById[declaration.Written!.Id],
                 "trailer policy" => model.ById[policy.Id],
+                "repository trailer" => model.ById[product.Id],
                 _ => signed,
             };
             // Model a read-only provenance receipt arriving before merge dispatch. On the public estate it adds no holds,
@@ -1096,16 +1210,18 @@ public sealed class OperatorRecordGitTests : IDisposable
         return result.StandardOutput;
     }
 
-    private sealed class RecordedRemote(Func<string> targetTip) : IPushAdapter, ISecretScanner, IPullRequestProvider, IPushPolicySource
+    private sealed class RecordedRemote(Func<string> targetTip) : IPushAdapter, ISecretScanner, ICheckedPushProvider, IPushPolicySource
     {
         internal MemoryPullRequestProvider Memory { get; } = new();
         private readonly GitPushAdapter git = new();
         internal bool ScanPasses { get; set; }
         internal bool PullChecksPending { get; set; }
+        internal bool PushObservationUnavailable { get; set; }
         internal bool TargetPending { get; set; }
         internal Action? BeforeMergeObservation { get; set; }
         internal int Pushes { get; private set; }
         private string? pushed;
+        private string? statusHead;
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded)
@@ -1121,9 +1237,9 @@ public sealed class OperatorRecordGitTests : IDisposable
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan) =>
             throw new InvalidOperationException("The runtime pushes with the records' heads.");
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded) { Assert.True(scan.Passed(plan)); pushed = plan.Head; Pushes++; }
-        public string? Observe(string directory, string remote, string branch) => pushed;
-        public PushPolicyCheck? PolicyForPush(string destination, JsonElement declaration) =>
-            ((IPushPolicySource)git).PolicyForPush(destination, declaration);
+        public string? Observe(string directory, string remote, string branch) => PushObservationUnavailable ? null : pushed;
+        public PushPolicyCheck? PolicyForPush(string destination, ProductChangeDeclaration? declaration, out string? appliedRelaxation) =>
+            ((IPushPolicySource)git).PolicyForPush(destination, declaration, out appliedRelaxation);
         // The commits' messages as git reads them from the clone, so the check reads what the record commit adapter wrote.
         public IReadOnlyList<PushedCommit>? CommitMessages(string directory, PushPlan plan) => git.CommitMessages(directory, plan);
         public IReadOnlyDictionary<string, IReadOnlyList<string>>? ChangedPaths(string directory, PushPlan plan) => git.ChangedPaths(directory, plan);
@@ -1133,7 +1249,17 @@ public sealed class OperatorRecordGitTests : IDisposable
         public ProviderDescriptor Descriptor => Memory.Descriptor;
         public string PushRemote(string destination) => Memory.PushRemote(destination);
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body) => Memory.Open(destination, branch, target, head, title, body);
-        public PullRequestObservation? Observe(string destination, string numberOrBranch) => Memory.Observe(destination, numberOrBranch);
+        public PullRequestObservation? Observe(string destination, string numberOrBranch)
+        {
+            PullRequestObservation? pull = Memory.Observe(destination, numberOrBranch);
+            return pull is not null && pull.Head == statusHead ? pull with
+            {
+                Checks = [.. pull.Checks, new ChangeCheck(CheckedPushStatus.Context, pull.Head, "completed", "success") { IsCommitStatus = true }],
+            } : pull;
+        }
+        public void SetCheckedPushStatus(string destination, string head) => statusHead = head;
+        public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) =>
+            new(true, [CheckedPushStatus.Context], false);
         public ChangeReceipt Merge(string destination, string number, string head) => Memory.Merge(destination, number, head);
         public TargetObservation ObserveTarget(string destination, string branch, string commit) => Memory.ObserveTarget(destination, branch, commit);
         public MergeQueueObservation ObserveQueue(string destination, string number)

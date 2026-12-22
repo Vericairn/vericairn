@@ -7,6 +7,7 @@ using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Service;
@@ -83,14 +84,19 @@ public sealed partial class EstateService
                 }, $"records the {OperationName(step.Action)}'s intent, dispatch and outcome", $"adds or revises the {OperationName(step.Action)} of {key} {at}"));
             }
 
-            foreach ((string observation, int count, bool atMost) in step.Observations)
+            IEnumerable<(string Observation, int Count, bool AtMost, string? Label)> observations = step.Observations
+                .Select(item => (item.Observation, item.Count, item.AtMost, (string?)null));
+            if (CheckedChangeFacade.ResolvePushObservation(Providers, pinned) is { } additional
+                && step.Action == additional.ObservedAction && step.Observations.Any(item => item.Observation == additional.AfterObservation))
+                observations = observations.Append((additional.Kind, additional.Count, true, additional.Label));
+            foreach ((string observation, int count, bool atMost, string? label) in observations)
             {
-                string what = observation switch
+                string what = label ?? (observation switch
                 {
                     "push-head" => "the pushed branch at the remote",
                     "pull-request" => "the pull request and its checks",
                     _ => "the target branch's run at the merge commit",
-                };
+                });
                 PresenceListEntry entry = new()
                 {
                     Type = "operation", Action = "change-observe", Count = count, AtMost = atMost, Statuses = AllStatuses,

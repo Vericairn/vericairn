@@ -219,6 +219,35 @@ public sealed class ReleasePlanningTests
     }
 
     [Fact]
+    public void ARefusedPlanMoveKeepsItsWorkOrderAdvisory()
+    {
+        using var f = new ReleasePlanningFixture();
+        JsonObject body = PolicyFixture.Body(f.First);
+        body["title"] = "Finish by October13";
+        RecordEnvelope revised = f.Records.Add("work-order", body, supersedes: f.First.Id);
+        f.Records.Add("work-status", new() { ["status"] = "retired", ["note"] = "Target retired." }, subject: f.Target.Reference);
+        WorkMovePlanRequest move = f.Move with
+        {
+            ExpectedWork = new Dictionary<string, string> { [revised.Id] = revised.ComputedHash, [f.Second.Id] = f.Second.ComputedHash },
+        };
+        int before = f.Model.Records.Count;
+        WorkMovePlanResponse result = f.Api.WorkMovePlan(f.Source.Id, move);
+
+        Problem problem = Assert.IsType<Problem>(result.Problem);
+        Assert.Equal("rejected", problem.Code);
+        Assert.Equal("The server rejected the proposed policy change after re-evaluating its sources.", problem.Message);
+        Assert.Equal(2, problem.Findings.Count(finding => finding.Code == "policy.placement" && finding.Severity == "error"));
+        FindingDto advisory = Assert.Single(problem.Findings, finding => finding.Code == "writing.spacing");
+        Assert.Equal("warning", advisory.Severity);
+        Assert.StartsWith("records/work-order/", advisory.Location, StringComparison.Ordinal);
+        Assert.NotEqual(revised.ExpectedPath, advisory.Location.Split('#')[0]);
+        Assert.Contains("#body.title", advisory.Location, StringComparison.Ordinal);
+        Assert.Contains("October13", advisory.Message, StringComparison.Ordinal);
+        Assert.Empty(result.Written);
+        Assert.Equal(before, f.Model.Records.Count);
+    }
+
+    [Fact]
     public void WithdrawsTheExactCandidateAndRecordsIntentWithoutCallingAProvider()
     {
         using var f = new ReleasePlanningFixture();

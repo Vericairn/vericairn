@@ -12,6 +12,10 @@ public sealed class DecisionType : IRecordType
 {
     internal const string RecordTimeCode = "decision.record-time";
 
+    internal static bool OperatorRecordedBefore(EstateModel model, RecordEnvelope decision, RecordEnvelope revision) =>
+        GoalRules.Before(decision, revision) && model.HasRoleAt(decision.By, Roles.Operator, decision)
+        && model.HasRoleAt(EstateModel.BodyString(decision, "decidedBy"), Roles.Operator, decision);
+
     /// <summary>How much rides on a decision, from record format 2.</summary>
     public static readonly ImmutableArray<string> Stakes = ["low", "medium", "high", "critical"];
 

@@ -116,8 +116,27 @@ public static class EstateLoader
         return findings;
     }
 
+    // The same non-conflict type rules supply import diagnostics and judge candidates for selection.
+    internal static FindingList ClosureSemantics(EstateModel model, RecordEnvelope record, bool historicalRequestRevision)
+    {
+        var findings = new FindingList();
+        if (FindType(record, findings) is not IRecordType type) return findings;
+        ValidateSubject(model, record, type, findings);
+        var context = new ValidationContext(model, record, findings);
+        if (type is OperatorRequestCloseType) OperatorRequestCloseType.ValidateOutcome(context, historicalRequestRevision);
+        else ObservationType.ValidateRecord(context, historicalRequestRevision);
+        return findings;
+    }
+
     private static void ValidateStoredRecord(EstateModel model, RecordEnvelope record, IRecordType type, FindingList findings)
     {
+        if (OperatorRequests.IsClosure(record))
+        {
+            OperatorRequests.ValidateClosureConflict(new ValidationContext(model, record, findings),
+                reportStoredRules: true);
+            return;
+        }
+
         ValidateSubject(model, record, type, findings);
         type.Validate(new ValidationContext(model, record, findings));
     }
@@ -142,7 +161,8 @@ public static class EstateLoader
     // and its verifications read that context's signature tables; without one, the process's tables, uncounted.
     internal static EstateModel Load(string root, IReadOnlyList<RecordFile> files, RecordParseCache? cache, byte[]? manifestBytes = null, Func<string, byte[]?>? objects = null, bool judge = true,
         bool authorityAtRecordTime = false, JudgmentContext? context = null,
-        RecordReference? projectedListMigration = null, RecordReference? projectedUpgradeDependency = null)
+        RecordReference? projectedListMigration = null, RecordReference? projectedUpgradeDependency = null,
+        Func<EstateModel, RecordEnvelope, RecordEnvelope?, bool>? verifyRecordedCut = null, IReadOnlySet<RecordReference>? proposedRecords = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentNullException.ThrowIfNull(files);
@@ -152,6 +172,10 @@ public static class EstateLoader
         var records = new List<RecordEnvelope>();
         var byId = new Dictionary<string, RecordEnvelope>(StringComparer.Ordinal);
         var read = new List<(RecordEnvelope Record, string Location)>();
+        var closureFileErrors = new Dictionary<RecordReference, Finding[]>();
+        // From 0.9.7 (FIX-220): each diagnostic about a record keeps the records it is about, so that an outcome the shared rule
+        // excludes leaves its diagnostics visible without making them block a person's close.
+        var origins = new Dictionary<Finding, RecordEnvelope[]>(ReferenceEqualityComparer.Instance);
         HashSet<string>? duplicated = null;
         if (files.Count == 0)
         {
@@ -174,6 +198,7 @@ public static class EstateLoader
                 continue;
             }
 
+            int firstFileFinding = findings.Count;
             RecordEnvelope? record;
             if (cache is null)
             {
@@ -194,6 +219,16 @@ public static class EstateLoader
                 findings.Error("record.path", location, $"This record must live at {record.ExpectedPath} (records/<type>/<yyyy-MM of at>/<id>.json).");
             }
 
+            foreach (Finding finding in Since(findings, firstFileFinding)) About(finding, record);
+            if (OperatorRequests.IsClosure(record))
+            {
+                // A stored outcome gets the content checks a proposed one gets (EstateChecks.Content), on the bytes it is stored with.
+                // Those findings stay with the repository checks, which report every stored file; here they only judge the outcome.
+                Finding[] errors = [.. Since(findings, firstFileFinding).Concat(EstateChecks.Content(location, file.Bytes))
+                    .Where(finding => finding.Severity == Severity.Error)];
+                if (errors.Length > 0) closureFileErrors[record.Reference] = errors;
+            }
+
             if (!byId.TryAdd(record.Id, record))
             {
                 (duplicated ??= new HashSet<string>(StringComparer.Ordinal)).Add(record.Id);
@@ -209,11 +244,11 @@ public static class EstateLoader
         }
         else
         {
-            unreadable = LeaveOutDuplicates(read, duplicated, records, byId, findings);
+            unreadable = LeaveOutDuplicates(read, duplicated, records, byId, findings, About);
         }
 
         var supersession = new FindingList();
-        Dictionary<string, string> supersededBy = Successors(records, byId, supersession);
+        Dictionary<string, string> supersededBy = Successors(records, byId, supersession, about: About);
         // A judgment reserves room in the signature tables for every signature it may verify, by every key its device records name,
         // before it verifies any, so the bound follows the estate (design/performance.md § 3.1); so does an identities load given a
         // context, whose caller may judge its trust itself. From 0.9.4 (FIX-159) the records left unread are judged too, in each reading
@@ -226,6 +261,8 @@ public static class EstateLoader
             ObjectReader = objects ?? FileObjects(root),
             AndroidAttestation = context?.AndroidAttestation,
             FilePaths = files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal),
+            ClosureFileErrors = closureFileErrors,
+            ProposedRecords = proposedRecords,
             AuthorityAtRecordTime = authorityAtRecordTime,
             ProjectedListMigration = projectedListMigration,
             ProjectedUpgradeDependency = projectedUpgradeDependency,
@@ -255,7 +292,7 @@ public static class EstateLoader
         // From 0.9.4 (FIX-159): while records are unread, a record counts only when every reading of them counts it, so no record counts
         // because the record that would refuse it is unread. Judged here, once, where counting is judged, so that every reading, the write
         // boundary and every acting check inherit it.
-        if (unreadable.Count > 0 && RefusedWhileUnread(model, manifest, read, unreadable, excluded, findings) is { Count: > 0 } refused)
+        if (unreadable.Count > 0 && RefusedWhileUnread(model, manifest, read, unreadable, excluded, findings, About) is { Count: > 0 } refused)
         {
             excluded = new HashSet<string>(excluded.Concat(refused), StringComparer.Ordinal);
         }
@@ -272,7 +309,7 @@ public static class EstateLoader
             // nearest record below it that counts, so its line reads one current record.
             countingSupersession = new FindingList();
             Dictionary<string, string> countingSupersededBy = Successors(records.Where(r => !excluded.Contains(r.Id)).ToList(), byId, countingSupersession,
-                r => trust.AttachedTo(r)?.Id);
+                r => trust.AttachedTo(r)?.Id, about: About);
             model.ApplyCounting(trust, excluded, countingSupersededBy);
         }
 
@@ -283,7 +320,7 @@ public static class EstateLoader
             excluded = refusedMigrations;
             countingSupersession = new FindingList();
             model.ApplyCounting(trust, excluded, Successors(records.Where(r => !excluded.Contains(r.Id)).ToList(), byId, countingSupersession,
-                r => trust.AttachedTo(r)?.Id));
+                r => trust.AttachedTo(r)?.Id, about: About));
         }
 
         var (conversionReconciliations, withdrawnProducts) = CheckedChangeUpgrade.ReconciledProducts(model);
@@ -295,7 +332,7 @@ public static class EstateLoader
             model.WithdrawnProducts = withdrawnProducts;
             countingSupersession = new FindingList();
             model.ApplyCounting(trust, excluded, Successors(records.Where(r => !excluded.Contains(r.Id)).ToList(), byId, countingSupersession,
-                r => trust.AttachedTo(r)?.Id, conversionReconciliations, withdrawnProducts));
+                r => trust.AttachedTo(r)?.Id, conversionReconciliations, withdrawnProducts, About));
         }
 
         foreach (Finding finding in supersession.Where(f => f.Code != "reconcile.successors").Concat(countingSupersession.Where(f => f.Code == "reconcile.successors"))) findings.Add(finding);
@@ -323,27 +360,33 @@ public static class EstateLoader
                 r => trust.AttachedTo(r)?.Id, conversionReconciliations, withdrawnProducts));
         }
 
+        if (verifyRecordedCut is not null) model.VerifyRecordedCut = (record, subject) => verifyRecordedCut(model, record, subject);
+
         foreach (RecordEnvelope record in records)
         {
-            if (FindType(record, findings) is not IRecordType type) continue;
-
-            if (removedBeforeHistory.TryGetValue(record.Id, out IReadOnlyList<RecordEnvelope>? losses))
+            int firstRecordFinding = findings.Count;
+            if (FindType(record, findings) is IRecordType type)
             {
-                // Its errors are the removal's: it is reported once, as counting for nothing, with whatever else its checks note.
-                var own = new FindingList();
-                ValidateStoredRecord(model, record, type, own);
-                foreach (Finding finding in own.Where(f => f.Severity != Severity.Error)) findings.Add(finding);
-                findings.Add(Types.PolicyAuthority.RemovedWarning(model, record, losses));
-                if (RecordAuthorship.Unresolved(model, record) is Finding unresolved) findings.Add(unresolved);
-                continue;
+                if (removedBeforeHistory.TryGetValue(record.Id, out IReadOnlyList<RecordEnvelope>? losses))
+                {
+                    // Its errors are the removal's: it is reported once, as counting for nothing, with whatever else its checks note.
+                    var own = new FindingList();
+                    ValidateStoredRecord(model, record, type, own);
+                    foreach (Finding finding in own.Where(f => f.Severity != Severity.Error)) findings.Add(finding);
+                    findings.Add(Types.PolicyAuthority.RemovedWarning(model, record, losses));
+                }
+                else
+                {
+                    ValidateStoredRecord(model, record, type, findings);
+                }
+                // Existing records keep their reading. The write boundary promotes this finding only for proposed records.
+                if (RecordAuthorship.Unresolved(model, record) is Finding author) findings.Add(author);
             }
 
-            ValidateStoredRecord(model, record, type, findings);
-            // Existing records keep their reading. The write boundary promotes this finding only for proposed records.
-            if (RecordAuthorship.Unresolved(model, record) is Finding author) findings.Add(author);
+            foreach (Finding finding in Since(findings, firstRecordFinding)) About(finding, record);
         }
 
-        SignatureChecks.Run(model, findings);
+        SignatureChecks.Run(model, findings, (record, finding) => About(finding, record));
         foreach (Finding finding in trust.History.Findings.Concat(trust.ClosingFindings))
         {
             findings.Add(finding);
@@ -376,7 +419,10 @@ public static class EstateLoader
                 if (pending is not null && UpgradeProgress.MovesToItsOwnFormat(model.Manifest, pending)
                     && (ReferenceEquals(record, pending) || InstructionReviewUpgrade.IsRequest(record)
                         && record.Subject == pending.Reference && record.By == pending.By && record.Format == pending.Format)) continue;
-                findings.Error("record.format-ahead", record.ExpectedPath, $"This record states record format {record.Format}, and the estate is at format {model.Manifest.RecordFormat}; `vericairn estate upgrade` to a release that writes format {record.Format} moves the estate first.");
+                var finding = new Finding(Severity.Error, "record.format-ahead", record.ExpectedPath,
+                    $"This record states record format {record.Format}, and the estate is at format {model.Manifest.RecordFormat}; `vericairn estate upgrade` to a release that writes format {record.Format} moves the estate first.");
+                findings.Add(finding);
+                About(finding, record);
             }
         }
         if (model.Manifest is not null && model.CurrentEstate is not null && model.Manifest.Estate != model.Chain(model.CurrentEstate)[0])
@@ -389,8 +435,74 @@ public static class EstateLoader
             findings.Error("estate.missing", EstateLayout.RecordsDirectory, "No current estate record exists; every estate starts with its charter.");
         }
 
+        AttributeByLocation(findings, read, origins);
+        model.FindingOrigins = origins;
+        // An unread line counts none of its outcomes. Keep the diagnostics of a mixed unread line blocking as a whole, since a record
+        // on it may establish or withhold authority. The whole-estate ambiguity finding has no record origin.
+        var mixedUnreadRecords = new HashSet<RecordEnvelope>(unreadable.Where(line => line.Any(record => !OperatorRequests.IsClosure(record)))
+            .SelectMany(line => line), ReferenceEqualityComparer.Instance);
+        var excludedClosures = new Dictionary<RecordEnvelope, bool>(ReferenceEqualityComparer.Instance);
+        foreach (Finding finding in findings)
+        {
+            if (finding.Severity == Severity.Error && origins.TryGetValue(finding, out RecordEnvelope[]? about) && about.Length > 0
+                && Array.TrueForAll(about, Excluded)) model.ExcludedClosureFindings.Add(finding);
+        }
+
         return model;
+
+        void About(Finding finding, params RecordEnvelope[] records) => origins.TryAdd(finding, records);
+
+        bool Excluded(RecordEnvelope record)
+        {
+            if (mixedUnreadRecords.Contains(record)) return false;
+            if (!excludedClosures.TryGetValue(record, out bool excludedClosure))
+                excludedClosures[record] = excludedClosure = OperatorRequests.IsExcludedImport(model, record);
+            return excludedClosure;
+        }
     }
+
+    // An outcome-only unread line can reserve only the close of the exact revision it names. Use the loader's own duplicate
+    // findings, including the actual file locations, even when another member of that line carries the duplicate identifier.
+    internal static IEnumerable<Finding> UnreadCloseDuplicates(EstateModel model, IEnumerable<RecordReference> targets)
+    {
+        if (model.UnreadableLines.Count == 0) return [];
+        var pinned = targets.ToHashSet();
+        if (pinned.Count == 0) return [];
+
+        var matching = new HashSet<RecordEnvelope>(model.UnreadableLines
+            .Where(line => line.Any(record => OperatorRequests.IsClosure(record) && record.Subject is { } pin && pinned.Contains(pin)))
+            .SelectMany(line => line), ReferenceEqualityComparer.Instance);
+        return model.Findings.Where(finding => finding.Code == "record.duplicate-id" && model.ExcludedClosureFindings.Contains(finding)
+            && model.FindingOrigins.TryGetValue(finding, out RecordEnvelope[]? about) && Array.Exists(about, matching.Contains));
+    }
+
+    // A diagnostic whose producer names a record only by its location, such as history and trust judgment, is about the record read from
+    // that file. One the loader already attributed keeps its producer's record.
+    private static void AttributeByLocation(FindingList findings, List<(RecordEnvelope Record, string Location)> read,
+        Dictionary<Finding, RecordEnvelope[]> origins)
+    {
+        var atPath = new Dictionary<string, RecordEnvelope>(StringComparer.Ordinal);
+        foreach ((RecordEnvelope record, string location) in read)
+        {
+            atPath.TryAdd(location, record);
+        }
+
+        foreach ((RecordEnvelope record, _) in read)
+        {
+            atPath.TryAdd(record.ExpectedPath, record);
+        }
+
+        foreach (Finding finding in findings)
+        {
+            if (origins.ContainsKey(finding)) continue;
+            int fragment = finding.Location.IndexOf('#', StringComparison.Ordinal);
+            string path = fragment < 0 ? finding.Location : finding.Location[..fragment];
+            if (atPath.TryGetValue(path, out RecordEnvelope? record)) origins.Add(finding, [record]);
+        }
+    }
+
+    private static IEnumerable<Finding> Since(FindingList findings, int first) =>
+        Enumerable.Range(first, findings.Count - first).Select(index => findings[index]);
 
     /// <summary>
     /// From 0.9.4 (FIX-156): an identifier more than one record file carries is unreadable, whatever their dates, paths or contents, and so
@@ -402,7 +514,7 @@ public static class EstateLoader
     /// (<see cref="EstateModel.UnreadableLines"/>). Removing all but one copy makes the line read again.
     /// </summary>
     private static List<List<RecordEnvelope>> LeaveOutDuplicates(List<(RecordEnvelope Record, string Location)> read, HashSet<string> duplicated,
-        List<RecordEnvelope> records, Dictionary<string, RecordEnvelope> byId, FindingList findings)
+        List<RecordEnvelope> records, Dictionary<string, RecordEnvelope> byId, FindingList findings, Action<Finding, RecordEnvelope[]> about)
     {
         var parent = new Dictionary<string, string>(StringComparer.Ordinal);
         string Find(string id)
@@ -457,6 +569,7 @@ public static class EstateLoader
             {
                 findings.Warning("record.duplicate-line", location, $"Not read: its line holds id {held}, which {copies[held].ToString(System.Globalization.CultureInfo.InvariantCulture)} records carry (record.duplicate-id); it is read again once all but one of them is removed.");
             }
+            about(findings[^1], [record]);
         }
 
         return order;
@@ -484,7 +597,7 @@ public static class EstateLoader
     /// warning). Only counting is judged here: the records read keep the reading that leaves the unread records out in every other respect.
     /// </summary>
     private static HashSet<string> RefusedWhileUnread(EstateModel model, EstateManifest? manifest, List<(RecordEnvelope Record, string Location)> read,
-        List<List<RecordEnvelope>> unreadable, IReadOnlySet<string> excluded, FindingList findings)
+        List<List<RecordEnvelope>> unreadable, IReadOnlySet<string> excluded, FindingList findings, Action<Finding, RecordEnvelope[]> about)
     {
         var refused = new HashSet<string>(StringComparer.Ordinal);
         var unread = new HashSet<RecordEnvelope>(unreadable.SelectMany(line => line), ReferenceEqualityComparer.Instance);
@@ -517,6 +630,7 @@ public static class EstateLoader
         {
             foreach (RecordEnvelope record in model.Records) refused.Add(record.Id);
             findings.Error("record.duplicate-unsettled", location, $"{choices.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)} identifiers are each carried by more than one record (record.duplicate-id), which can be read more than {MaxUnreadReadings.ToString(System.Globalization.CultureInfo.InvariantCulture)} ways: which records a reading of them would refuse is not established, so no record counts until all but one record carrying each identifier is removed.");
+            about(findings[^1], []);
             return refused;
         }
 
@@ -569,6 +683,7 @@ public static class EstateLoader
         {
             ObjectReader = model.ObjectReader,
             AndroidAttestation = model.AndroidAttestation,
+            ProposedRecords = model.ProposedRecords,
             FilePaths = model.FilePaths,
             AuthorityAtRecordTime = model.AuthorityAtRecordTime,
             ProjectedListMigration = model.ProjectedListMigration,
@@ -597,7 +712,7 @@ public static class EstateLoader
     /// </summary>
     private static Dictionary<string, string> Successors(IReadOnlyList<RecordEnvelope> records, Dictionary<string, RecordEnvelope> byId, FindingList findings,
         Func<RecordEnvelope, string?>? attachedTo = null, HashSet<string>? ignoredReconciliations = null,
-        HashSet<string>? withdrawnProducts = null)
+        HashSet<string>? withdrawnProducts = null, Action<Finding, RecordEnvelope[]>? about = null)
     {
         var supersededBy = new Dictionary<string, string>(StringComparer.Ordinal);
         var successors = new Dictionary<string, List<RecordEnvelope>>(StringComparer.Ordinal);
@@ -607,18 +722,21 @@ public static class EstateLoader
             if (!byId.TryGetValue(previousId, out RecordEnvelope? previous))
             {
                 findings.Error("record.supersedes", record.ExpectedPath, $"Supersedes {previousId}, which does not exist.");
+                about?.Invoke(findings[^1], [record]);
                 continue;
             }
 
             if (previous.Type != record.Type)
             {
                 findings.Error("record.supersedes", record.ExpectedPath, $"A {record.Type} cannot supersede a {previous.Type}.");
+                about?.Invoke(findings[^1], [record]);
                 continue;
             }
 
             if (record.AtTime < previous.AtTime)
             {
                 findings.Error("record.supersedes", record.ExpectedPath, "A successor cannot be older than the record it supersedes.");
+                about?.Invoke(findings[^1], [record]);
             }
 
             if (!successors.TryGetValue(previousId, out List<RecordEnvelope>? list))
@@ -661,6 +779,8 @@ public static class EstateLoader
             if (remaining.Count > 1 && !revisionSet)
             {
                 findings.Error("reconcile.successors", byId[previousId].ExpectedPath, $"Divergent revisions: {string.Join(", ", remaining.Select(s => s.Id))} all supersede {previousId}. Record a reconciliation that keeps one and withdraws the others.");
+                // The divergence is the successors': it is about each of them, not about the record they revise.
+                about?.Invoke(findings[^1], [.. remaining]);
             }
 
             supersededBy[previousId] = (remaining.Count > 0 ? remaining[0] : list.OrderBy(s => s.Id, StringComparer.Ordinal).First()).Id;
@@ -816,8 +936,7 @@ public static class EstateLoader
                     return $"ask {record.Id} records its withdrawal";
                 break;
             case "operator-request":
-                if (OperatorRequests.Closures(model, record).Where(r => SignatureChecks.IsAuthentic(model, r))
-                    .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault() is { } closure)
+                if (OperatorRequests.Closures(model, record).SingleOrDefault() is { } closure)
                     return $"{closure.Type} {closure.Id} closes this operator request";
                 break;
             case "operation" when EstateModel.BodyString(record, "action") == Types.OperationType.AgentRun:

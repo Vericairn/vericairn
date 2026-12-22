@@ -157,7 +157,7 @@ internal static partial class ReferenceSet
     {
         string path = Path.Combine(directory, "manifest.json");
         if (!File.Exists(path)) return false;
-        using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(path));
+        using JsonDocument document = DocumentationCommits.ReadManifest(File.ReadAllBytes(path));
         return document.RootElement.TryGetProperty("companions", out JsonElement companions) && SelectedRegister(companions);
     }
 
@@ -190,14 +190,16 @@ internal static partial class ReferenceSet
         return rendition;
     }
 
-    private static List<FindingDto> CompareCompanions(string directory, JsonElement manifest, string? artifacts)
+    private static List<FindingDto> CompareCompanions(string directory, JsonElement manifest, string? artifacts,
+        out Func<string, byte[], DocumentationCommits.Occurrence, bool>? verifiedWorkflowAction)
     {
+        verifiedWorkflowAction = null;
         var findings = new List<FindingDto>();
         try
         {
             RequireExactBuild();
             CompanionInput.CheckUnique(manifest);
-            string buildCommit = Str(manifest, "commit") ?? "";
+            string buildCommit = DocumentationCommits.BuildPin(manifest) ?? "";
             if (!CompatibleBuild(buildCommit) || !manifest.TryGetProperty("companions", out JsonElement declaration)
                 || Str(declaration, "format") != CompanionFormat || Str(declaration, "implementation") != SoftwareCompanions.Generators[0].Descriptor!.Implementation
                 || Str(declaration, "implementationHash") != SoftwareCompanions.Generators[0].Descriptor!.ImplementationHash || Str(declaration, "repository") != "Vericairn/vericairn")
@@ -230,13 +232,17 @@ internal static partial class ReferenceSet
             CheckOutput("reference-index", index);
             outputs.Add(Output("reference-index", ReferenceInventory.FileName, index, references.Keys, buildCommit));
             string[] artifactPaths = [];
-            if (Str(declaration, "scope") == "release") artifactPaths = CompareArtifactCompanions(directory, declaration, outputs, buildCommit, artifacts);
+            Func<string, byte[], DocumentationCommits.Occurrence, bool>? workflowAction = null;
+            if (Str(declaration, "scope") == "release")
+                artifactPaths = CompareArtifactCompanions(directory, declaration, outputs, buildCommit, artifacts, out workflowAction);
             else if (Str(declaration, "scope") != "references" || artifacts is not null) throw new InvalidOperationException("The required serialized release companion inventory is unavailable.");
             if (CanonicalJson.Serialize(JsonSerializer.SerializeToElement(outputs)) != CanonicalJson.Serialize(declaration.GetProperty("outputs")))
                 findings.Add(new("error", "docs.companion-inventory", "manifest.json", "The companion output inventory or its input digests differ from this exact build."));
             string inputDirectory = Path.Combine(directory, "inputs");
-            string[] actual = Directory.EnumerateFiles(inputDirectory, "*", SearchOption.AllDirectories).Select(p => Path.GetRelativePath(directory, p).Replace('\\', '/')).ToArray();
+            string[] actual = Directory.EnumerateFiles(inputDirectory, "*", SearchOption.AllDirectories)
+                .Select(path => DocumentationCommits.RelativePath(directory, path)).ToArray();
             if (!actual.ToHashSet(StringComparer.Ordinal).SetEquals(expected.Keys.Concat(hasRegister ? [RegisterPath] : []).Concat(artifactPaths))) findings.Add(new("error", "docs.companion-inventory", "inputs", "The retained input directory has missing or unexpected files."));
+            if (findings.Count == 0) verifiedWorkflowAction = workflowAction;
         }
         catch (Exception error) when (error is CompanionUnavailableException or IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException)
         {
@@ -325,7 +331,7 @@ internal static partial class ReferenceSet
         string manifest = Path.Combine(directory, "manifest.json");
         if (File.Exists(manifest))
         {
-            using JsonDocument existing = JsonDocument.Parse(File.ReadAllBytes(manifest));
+            using JsonDocument existing = DocumentationCommits.ReadManifest(File.ReadAllBytes(manifest));
             if (existing.RootElement.TryGetProperty("companions", out JsonElement companions) && Str(companions, "provenanceAt") is { } retained && RecordParser.IsTimestamp(retained)) return retained;
         }
         if (!Patterns.Commit.IsMatch(Commit ?? "")) throw new InvalidOperationException("The exact build commit is unavailable.");

@@ -225,6 +225,7 @@
       "vericairn.providers.github": {
         "type": "Project",
         "dependencies": {
+          "Vericairn.Packs.Software": "[0.9.7-dev, )",
           "Vericairn.Providers.GitHub.Releases": "[0.9.7-dev, )",
           "Vericairn.Records": "[0.9.7-dev, )",
           "Vericairn.Runtime": "[0.9.7-dev, )"

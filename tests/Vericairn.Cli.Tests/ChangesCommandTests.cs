@@ -20,6 +20,16 @@ public sealed class ChangesCommandTests
     private static readonly string[] Actions = ["guard", "merge", "observe", "open", "push"];
 
     [Fact]
+    public void ObserveHelpDisclosesTheRemoteStatusWrite()
+    {
+        RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
+        Command changes = root.Subcommands.Single(command => command.Name == "changes");
+        Command observe = changes.Subcommands.Single(command => command.Name == "observe");
+
+        Assert.Contains("set the checked-push commit status on the host", observe.Description, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TheWorkspaceGuardRefusesWithoutOpeningAnEstate()
     {
         CliHarness.Outcome result = CliHarness.Run("--estate", "no-estate", "--json", "changes", "guard",
