@@ -1050,7 +1050,7 @@ public static partial class FlowPosition
             complete &= !vacuous;
             bool doneMet = done.All(d => d.Verdict.Value == "met");
             // From 0.9.4 (FIX-146) the reviews and verifications that satisfy its items count too: it is done only once the last of them is.
-            DateTimeOffset? doneAt = complete ? new[] { step.Reserved is null ? result : null, review }.Concat(outputs.Select(o => o.Carrier)).Concat(done.SelectMany(d => Matches(d, admit)))
+            DateTimeOffset? doneAt = complete ? new[] { step.Reserved is null ? result : null, review }.Concat(outputs.Select(o => o.Carrier)).Concat(done.SelectMany(d => Matches(d, admit)).Select(r => PublicationObservation(step, r) ?? r))
                 .Concat(items.Where(i => i.Satisfied).SelectMany(i => i.Evidence.Prepend(i.Review)))
                 .OfType<RecordEnvelope>().Select(r => (DateTimeOffset?)r.AtTime).Max() : null;
             List<Input> inputs = Inputs(step, item, holder, complete && holder is null ? doneAt : null);
@@ -1116,7 +1116,8 @@ public static partial class FlowPosition
                     return Shaped(new StepInstance(step, item, "done", reasons, Who(holder), holder, result, review, outputs, items, inputs, done, doneAt));
                 }
 
-                List<RecordEnvelope> acts = done.SelectMany(d => Matches(d, admit)).DistinctBy(r => r.Id).ToList();
+                List<RecordEnvelope> acts = done.SelectMany(d => Matches(d, admit))
+                    .Select(r => PublicationObservation(step, r) ?? r).DistinctBy(r => r.Id).ToList();
                 if (dueAt > at)
                 {
                     return Shaped(new StepInstance(step, item, "blocked", [$"armed: the operator's act, recorded at {Time(doneAt ?? at)}, counts from {Time(dueAt)}, when the step is due ({due.Reason}), while its author still holds the act then"],
@@ -2487,8 +2488,8 @@ public static partial class FlowPosition
                 if (provider is null)
                 {
                     JsonElement bound = FlowRuns.Bind(predicate, bindings);
-                    var count = GoalPredicates.Count(model, bound, admit, includeWaitingWork: includeWaitingWork);
-                    return new Check(bound, count.Verdict) { WaitingWork = count.WaitingWork };
+                    var (judgment, matches, blockers) = GoalPredicates.Count(model, bound, admit, includeWaitingWork: includeWaitingWork);
+                    return new Check(bound, PublicationBasis(step, judgment, matches)) { WaitingWork = blockers };
                 }
 
                 FlowDoneBindings.Values values = FlowDoneBindings.Find(provider)?.Read(model, goal, flow, result)
@@ -2570,6 +2571,7 @@ public static partial class FlowPosition
                 }
 
                 // The predicate and its output share one evidence judgment even if the source changes during this read.
+                verdict = PublicationBasis(step, verdict, selected);
                 return new Check(resolved, verdict.Value == "met" ? verdict : verdict with { Reason = reason })
                 {
                     BindingReason = reason,
@@ -2583,7 +2585,20 @@ public static partial class FlowPosition
             check.Bound ? check.Selected ?? GoalPredicates.Count(model, check.Predicate, admit).Matches : [];
 
         /// <summary>The records a step's done predicates count: for a reserved act only those of a principal who holds it; every record otherwise.</summary>
-        private Func<RecordEnvelope, bool>? Admit(FlowStep step) => step.Reserved is null ? null : record => IsReservedAct(model, record);
+        private Func<RecordEnvelope, bool>? Admit(FlowStep step) => step.Reserved is null ? null
+            : record => IsReservedAct(model, record) || PublicationObservation(step, record) is not null;
+
+        // Keep the release as the matched record and any output carrier. A signed re-observation supplies the act and its time.
+        private RecordEnvelope? PublicationObservation(FlowStep step, RecordEnvelope release) => step.Reserved == "publish"
+            ? ReleasePublicationObservations.Find(model, release, at) : null;
+
+        private GoalPredicates.Verdict PublicationBasis(FlowStep step, GoalPredicates.Verdict verdict, IReadOnlyList<RecordEnvelope> matches)
+        {
+            if (step.Reserved != "publish") return verdict;
+            RecordReference[] observations = matches.Select(record => PublicationObservation(step, record))
+                .OfType<RecordEnvelope>().Select(record => record.Reference).Distinct().ToArray();
+            return observations.Length == 0 ? verdict : verdict with { Read = [.. verdict.Read, .. observations] };
+        }
 
         /// <summary>
         /// A reserved step's exact command, its declared action with each placeholder bound from the records as they stand now: the run's
