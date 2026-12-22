@@ -37,11 +37,15 @@ public sealed partial class GitHubReleaseProvider
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
         ArgumentException.ThrowIfNullOrWhiteSpace(runId);
-        RequireRepository(destination);
+        string hostPrefix = Host + "/";
+        string repository = destination.StartsWith(hostPrefix, StringComparison.OrdinalIgnoreCase)
+            ? destination[hostPrefix.Length..]
+            : destination;
+        RequireRepository(repository);
         if (!SoftwareVerificationSource.IsGitHubId(runId)) return null;
 
         var requests = new Requests(this);
-        RunObservation? run = ReadVerificationRun(requests.GetJson, destination.ToLowerInvariant(), runId, null, [], out _);
+        RunObservation? run = ReadVerificationRun(requests.GetJson, repository.ToLowerInvariant(), runId, null, [], out _);
         return run is null ? null : run with { Redirects = requests.Redirects };
     }
 

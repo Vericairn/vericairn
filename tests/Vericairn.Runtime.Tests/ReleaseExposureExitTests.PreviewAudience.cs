@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Jason Furr
 
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 
 namespace Vericairn.Runtime.Tests;
@@ -48,5 +50,49 @@ public sealed partial class ReleaseExposureExitTests
         Assert.Empty(fixture.Provider.Builds.Dispatches);
         Assert.Equal(0, fixture.Provider.DraftReads);
         Assert.Equal(0, fixture.Provider.RecoveryReads);
+    }
+
+    [Fact]
+    public void AHeldReleaseCannotBeApprovedWithAnUnavailableRetainedBasis()
+    {
+        using var fixture = new Fixture();
+        RecordEnvelope stop = fixture.Stop();
+        RecordEnvelope request = fixture.RequestFor(stop);
+        string basis = Assert.Single(stop.Body.GetProperty("evidence").EnumerateArray(),
+            entry => entry.TryGetProperty("hash", out _)).GetProperty("hash").GetString()!;
+        string path = Path.Combine(fixture.Service.Root, EstateLayout.ObjectsDirectory, basis[ContentHash.Prefix.Length..]);
+        Assert.True(File.Exists(path));
+        ReleaseResponse available = Preview();
+        Assert.True(available.Ok, available.Message);
+        Assert.NotNull(available.Recovery?.Rendering);
+        File.Delete(path);
+
+        ReleaseResponse preview = Preview();
+        using var signer = new WritePresenceSigner(fixture.Run.Estate, fixture.Service, "desktop", charterPresence: null);
+        bool reviewOffered = false;
+        fixture.Service.RenderedCutReview = (device, _) =>
+        {
+            reviewOffered = true;
+            return device == signer.Device;
+        };
+        var close = fixture.Service.OperatorRequestDone(request.Id, new(fixture.Operator, Expected: request.ComputedHash));
+
+        Assert.False(preview.Ok);
+        Assert.Equal("release.rendering", preview.Problem?.Code);
+        Assert.Null(Assert.IsType<ReleaseRecovery>(preview.Recovery).Rendering);
+        Assert.False(reviewOffered);
+        Assert.False(close.Ok);
+        Assert.Equal("refused", close.Problem?.Code);
+        Assert.Contains("The complete cut could not be rendered", close.Problem?.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Service.Session.Read().OfType("operator-request-close"), record => record.Subject == request.Reference);
+        Assert.Empty(fixture.Provider.Builds.Dispatches);
+
+        ReleaseResponse Preview()
+        {
+            var device = fixture.Service.Standing(fixture.Run.OperatorDevice)!;
+            using (fixture.Service.ForLocalSocketRequest())
+            using (fixture.Service.ForDeviceRequest(device.Identity, device.PublicKey))
+                return fixture.Service.ReleaseObserve(fixture.Observe with { PreviewRecovery = true });
+        }
     }
 }

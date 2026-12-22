@@ -1,21 +1,93 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.VisualTree;
+using Vericairn.Daemon;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
 using Vericairn.Records.Identity;
+using Vericairn.Records.Processes;
+using Vericairn.Records.Tests;
+using Vericairn.Sdk;
 
 namespace Vericairn.Workbench.Tests;
 
 [Collection("workbench")]
 public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
 {
+    [Fact]
+    public async Task SignedRecoveryPreviewRefusesAProcessOtherThanTheLaunch()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        using var estate = new TestEstate(3);
+        var signer = estate.AdmitFileSigner();
+        using var runtime = new ServiceConnection(estate.Root);
+        using var connection = new ReleaseNavigationConnection(runtime, runtime.Api!);
+        using var shell = new ShellViewModel(_ => connection, new FakeRuntimeManager(), new Preferences(Path.Combine(estate.Root, "preferences")))
+        {
+            ActingOverride = estate.OperatorId,
+        };
+        await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, cancellationToken: token));
+        Assert.Equal(signer.DeviceId, shell.SelectedActing?.Id);
+        TestPrerequisites.RequireLocalIpc();
+
+        string kind = OperatingSystem.IsWindows() ? "pipe" : "unix";
+        Guid instance = Guid.NewGuid();
+        string address = DaemonLaunchReceipt.LaunchAddress(kind, DaemonHost.DefaultEndpoint(estate.Root), instance)!;
+        // Use a test-owned process as the expected launch and a responder in this process as the different peer.
+        using Process launched = LaunchPeerTests.StartIdleChild();
+        try
+        {
+            using DaemonLaunchProcess launch = DaemonLaunchProcess.Capture(launched, instance, kind == "unix" ? address : null);
+            var endpoint = new DaemonEndpoint(kind, address, launched.Id, "now", estate.Estate.Id, ApiVersion.Current);
+            using VericairnClient client = VericairnClient.ForLaunch(endpoint, launch);
+            string stop = Ulid.NewUlid().Value;
+            var recovery = new ReleaseRecovery(stop, Ulid.NewUlid().Value, "verified-non-dispatch", "review");
+            const string identity = "fixture:destination:v0.9.7";
+            var page = new ReleaseWorkspace([], [])
+            {
+                Selected = new(identity, "0.9.7", "destination", stop, "not-started", null, null, null,
+                    "intent recorded", "held", "none", "no candidate recorded", "fixture", "product")
+                {
+                    ExposureStop = new("Held release", "The original release holds.") { Recovery = recovery },
+                },
+                CanDispatchHere = true,
+            };
+            byte[] response = JsonSerializer.SerializeToUtf8Bytes(new ReleaseResponse(identity, "not-started", "Exact review.", true)
+            {
+                Recovery = recovery with { Rendering = JsonSerializer.SerializeToElement(new { workflow = "fixture.yml" }) },
+            }, ProtocolJson.Options);
+            byte[]? Respond(string path) => path == "/v1/releases/observe" ? response : null;
+            using LocalResponder peer = kind == "pipe" ? LocalResponder.OnPipe(address, Respond) : LocalResponder.AtSocket(address, Respond);
+
+            await fixture.UiAsync(async () =>
+            {
+                connection.Api = client;
+
+                await shell.PreviewReleaseRecoveryAsync(page, token);
+            });
+
+            Assert.True(await peer.SettledAsync(1, TestTiming.HangTimeout, token), "The fixture peer never saw the connection.");
+            Assert.Empty(peer.Requests);
+            Assert.Equal("unavailable", shell.LastFailure?.Code);
+            Assert.Empty(page.RecoveryPreview);
+        }
+        finally
+        {
+            try
+            {
+                if (kind == "unix") File.Delete(address);
+            }
+            finally { LaunchPeerTests.Stop(launched); }
+        }
+    }
+
     [Fact]
     public async Task EnterOnAHeldDestinationKeepsItsProductAndOperationWhenAnotherProductHasACandidate()
     {
@@ -267,7 +339,7 @@ public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
     private sealed class ReleaseNavigationConnection(IEstateConnection runtime, IEstateApi api) : IEstateConnection
     {
         public string Root => runtime.Root;
-        public IEstateApi Api => api;
+        public IEstateApi Api { get; set; } = api;
         public string Mode => runtime.Mode;
         public string Where => runtime.Where;
         public void Refresh() { }

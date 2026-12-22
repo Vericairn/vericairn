@@ -121,6 +121,63 @@ public sealed class ReleaseCheckTests
         Assert.Equal(before, Snapshot(estate.Root));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InvalidEstateLiveSubmissionReportsMissingDispatchRefWithoutAProviderRequest(bool json)
+    {
+        CliHarness.EnsureHome();
+        using var estate = new TestEstate(recordFormat: 2);
+        var product = estate.Add("product", estate.OperatorId, """
+            {"name":"Widget","slug":"widget","summary":"Fixture product.","editions":[{"name":"Community","slug":"community","summary":"Fixture edition."}],
+             "surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}],"release":{"destination":{"provider":"github-releases","settings":{"repository":"Example/widget"}}}}
+            """);
+        using var api = EstateService.Open(estate.Root);
+        int logins = 0, connections = 0;
+        using SocketsHttpHandler handler = GitHubReleaseProvider.CreateHandler();
+        handler.ConnectCallback = (_, _) =>
+        {
+            connections++;
+            return ValueTask.FromException<Stream>(new IOException("The test must not make a provider request."));
+        };
+        api.Providers = new ProviderRegistry();
+        api.Providers.Register(new GitHubReleaseProvider(_ =>
+        {
+            logins++;
+            return new(ProcessOutcome.Exited, true, 1, "", "");
+        }, handler));
+        string commit = new('a', 40);
+        ReleaseGateSource.Prepare(api, "Example/widget", commit);
+        const string invalidRecord = "records/invalid.json";
+        estate.WriteFile(invalidRecord, "{");
+        string[] before = Snapshot(estate.Root);
+        string[] arguments = ["--estate", estate.Root, .. (json ? new[] { "--json" } : []), "release", "submit", "--product", product.Id,
+            "--version", "1.0.0", "--commit", commit, "--expected", product.ComputedHash, "--by", estate.OperatorId];
+
+        CliHarness.Outcome result = CliHarness.RunWithApi(api, null, arguments);
+
+        Assert.Equal(2, result.Code);
+        if (json)
+        {
+            var response = result.Json;
+            Assert.Equal("not-started", response.GetProperty("status").GetString());
+            var problem = response.GetProperty("problem");
+            Assert.Equal("refused", problem.GetProperty("code").GetString());
+            Assert.Contains(problem.GetProperty("findings").EnumerateArray(), finding =>
+                finding.GetProperty("code").ValueEquals("record.json") && finding.GetProperty("location").ValueEquals(invalidRecord));
+            Assert.Contains(problem.GetProperty("findings").EnumerateArray(), finding =>
+                finding.GetProperty("code").ValueEquals("release.setting") && finding.GetProperty("location").ValueEquals("release:ref"));
+        }
+        else
+        {
+            Assert.Contains("ERROR record.json " + invalidRecord, result.Out, StringComparison.Ordinal);
+            Assert.Contains("ERROR release.setting release:ref", result.Out, StringComparison.Ordinal);
+        }
+        Assert.Equal((0, 0), (logins, connections));
+        Assert.Empty(api.Records("operation"));
+        Assert.Equal(before, Snapshot(estate.Root));
+    }
+
     private static string[] Snapshot(string root) => Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
         .Select(file => Path.GetRelativePath(root, file) + " " + ContentHash.Sha256File(file)).Order(StringComparer.Ordinal).ToArray();
 }

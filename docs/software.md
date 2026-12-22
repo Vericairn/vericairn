@@ -724,6 +724,9 @@ record the CI verification. For a product with only a local check, use `check ru
 the root of a clean checkout of the release commit and the declared program and arguments
 in order. The checkout must be clean at the same commit when the check finishes.
 
+Start the process for `check observe` with the diagnostic settings described under
+[Release providers and the product's release profile](#release-providers-and-the-products-release-profile).
+
 ```sh
 vericairn check observe --resource <current repository resource ID> --run <workflow run ID> --by <principal>
 vericairn check run --resource <current repository resource ID> --in <release checkout> --by <principal> -- dotnet test

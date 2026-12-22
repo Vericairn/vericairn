@@ -6,6 +6,8 @@ using Vericairn.Protocol;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Release;
+using Vericairn.Runtime.Store;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -31,14 +33,14 @@ public sealed partial class ReleaseExposureExitTests
         RecordEnvelope approval = fixture.Approve(stop, signer);
 
         bool updated = false;
-        if (changeAfterClaim)
+        bool reachedHandoff = false;
+        fixture.Service.ReleaseBoundary = stage =>
         {
-            fixture.Service.ReleaseBoundary = stage =>
-            {
-                if (stage == "before-dispatch") ChangeEvidence();
-            };
-        }
-        else ChangeEvidence();
+            if (stage != "before-dispatch") return;
+            reachedHandoff = true;
+            if (changeAfterClaim) ChangeEvidence();
+        };
+        if (!changeAfterClaim) ChangeEvidence();
 
         ReleaseResponse refusal = fixture.Service.ReleaseObserve(Resume(fixture.Observe, stop));
 
@@ -49,6 +51,17 @@ public sealed partial class ReleaseExposureExitTests
         EstateModel current = fixture.Service.Session.Read();
         Assert.Equal(stop.Reference, current.ById[stop.Id].Reference);
         Assert.Equal(approval.Reference, current.ById[approval.Id].Reference);
+        if (!changeAfterClaim)
+        {
+            string identity = ReleaseFlow.Identity(fixture.Provider.Provider, fixture.Provider.CanonicalDestination(Repository), Version);
+            Assert.False(new ReleaseDispatchJournal(fixture.Service.Session).HasClaim(identity));
+            Assert.DoesNotContain(current.OfType("operation"), operation => operation.Signatures.Count > 0
+                && EstateModel.BodyString(operation, "status") == "uncertain"
+                && operation.Body.TryGetProperty("target", out var target)
+                && target.TryGetProperty("releaseStop", out var claimedStop)
+                && claimedStop.ValueEquals(stop.Id));
+            Assert.False(reachedHandoff);
+        }
 
         void ChangeEvidence()
         {

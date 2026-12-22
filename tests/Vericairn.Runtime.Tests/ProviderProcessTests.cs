@@ -27,19 +27,22 @@ public sealed class ProviderProcessTests
         Assert.Equal(commit, provider.ResolveCommit("Example/widget", new Dictionary<string, string> { ["ref"] = reference }));
     }
 
-    [Fact]
-    public void GitHubVerificationUsesTheReportedWorkflowAndRepository()
+    [Theory]
+    [InlineData("Example/Widget")]
+    [InlineData("github.com/Example/Widget")]
+    public void GitHubVerificationUsesTheReportedWorkflowAndRepository(string repository)
     {
         const string commit = "0123456789abcdef0123456789abcdef01234567";
         var provider = new GitHubReleaseStandIn(http =>
         {
+            Assert.Equal("api.github.com", http.RequestUri!.Host);
             Assert.Equal("repos/example/widget/actions/runs/42", GitHubReleaseStandIn.Path(http));
             return GitHubReleaseStandIn.Ok($$"""
                 {"id":42,"status":"completed","conclusion":"success","head_sha":"{{commit}}","html_url":"https://github.com/Example/Other/actions/runs/42","workflow_id":98}
                 """);
         }).Provider();
 
-        var verification = Checks.VerificationOfRun(provider.ObserveVerificationRun("Example/Widget", "42")!, "declared-workflow.yml");
+        var verification = Checks.VerificationOfRun(provider.ObserveVerificationRun(repository, "42")!, "declared-workflow.yml");
         Assert.Equal(commit, verification["commit"]!.GetValue<string>());
         Assert.Equal("passed", verification["outcome"]!.GetValue<string>());
         Assert.Equal("98", verification["environment"]!["checkSource"]!.GetValue<string>());
@@ -52,6 +55,14 @@ public sealed class ProviderProcessTests
         const string runUrl = "https://github.com/Example/Other/actions/runs/42";
         Assert.Equal(runUrl, verification["environment"]!["runUrl"]!.GetValue<string>());
         Assert.Equal(runUrl, verification["evidence"]![0]!["location"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void GitHubVerificationRefusesAnotherHostBeforeReading()
+    {
+        var provider = new GitHubReleaseStandIn(_ => throw new InvalidOperationException("Unexpected provider request.")).Provider();
+
+        Assert.Throws<ProviderRefusedException>(() => provider.ObserveVerificationRun("example.com/Example/Widget", "42"));
     }
 
     [Fact]
