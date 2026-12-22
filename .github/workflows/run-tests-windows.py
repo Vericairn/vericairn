@@ -125,6 +125,14 @@ def run_tests():
     spec.loader.exec_module(runner)
     stream = runner.run
     runner.run = lambda command: stream(wrapper("--contain", *command))
+    arguments = sys.argv[1:]
+    if os.environ.get("VERICAIRN_CI_TEST_ACTIVITY") and arguments[:2] == ["--share", "1"]:
+        os.environ["VERICAIRN_CI_HANG_CHECK"] = "1"
+        return runner.run_and_retry([
+            "dotnet", "test", "--project", "tests/Vericairn.Records.Tests", "--no-build",
+            "--configuration", "Release", "--", "--filter-method",
+            "Vericairn.Records.Tests.CiWindowsHangCheckTests.StaysRunningUntilTheCiWatchdogStopsTheHostAndItsChild",
+        ])
     return runner.main()
 
 
