@@ -2528,6 +2528,9 @@ public static partial class FlowPosition
                         return true;
                     }
 
+                    if (!confirmationReads.AllowsLiveReads)
+                        return false;
+
                     // Failure routing and the step can read the same evidence in one derivation.
                     var key = (provider, result?.ComputedHash, record.ComputedHash);
                     if (!evidence.TryGetValue(key, out EvidenceMatch confirmation))
@@ -3325,7 +3328,7 @@ public static partial class FlowPosition
 
         /// <summary>The record that carries an input now: the subject field's record, or the producing step instance's output.</summary>
         private RecordEnvelope? Carrier(FlowInput input, string? item) => input.From == "subject"
-            ? TJson.Text(TJson.Object(TJson.Object(FlowRuns.Plan(goal), "subject"), input.Field!), "id") is string id && model.ById.TryGetValue(id, out RecordEnvelope? record) ? record : null
+            ? FlowRuns.SubjectInput(model, goal, input)
             : Producer(input, item)?.Outputs.FirstOrDefault(o => o.Name == input.Output)?.Carrier;
 
         private StepInstance? InstanceOf(string key, string? item) =>
@@ -3645,7 +3648,7 @@ public static partial class FlowPosition
 
     /// <summary>A value a command takes unquoted: letters, digits and . _ : / @ + = , -, not starting with a dash, so a bound value is never an option or a shell word.</summary>
     [GeneratedRegex(@"^[A-Za-z0-9._:/@+=,][A-Za-z0-9._:/@+=,\-]{0,499}\z")]
-    private static partial Regex CommandValue();
+    internal static partial Regex CommandValue();
 
     /// <summary>
     /// The run's position as text: the flow, its configuration and every step with its state and why; a record-derived document passes
