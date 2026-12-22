@@ -151,8 +151,10 @@ maintained limits.
   reporting progress but never commits is bounded neither by the stall limit nor by the two-hour ceiling; that a
   presence-signed write now leaves the person at least four of its six minutes was not measured; and an existing
   estate unpacks a release on Windows without `unzip` only after it
-  upgrades to 0.9.6 and refreshes its committed `bootstrap` with `vericairn estate bootstrap --force`, whose
-  `Expand-Archive` branch is tested only with a stand-in and whose cold start on Windows is not yet shown. As in
+  upgrades to 0.9.6 and refreshes its committed `bootstrap` with `vericairn estate bootstrap --force`. The
+  `Expand-Archive` branch is tested only with a stand-in. At publication on December 13, 2026, a Windows cold start
+  with the refreshed launchers had yet to be demonstrated. Later that day, estate runs `49118388626` and
+  `49119043054` passed the Windows cold start and the three-platform comparison with the refreshed 0.9.6 launchers. As in
   0.9.5, an explicit relative `VERICAIRN_HOME` is still resolved against the directory a command runs in, so a
   command run from an estate root can create the Vericairn home, with a new device's private key, inside the
   checkout, where git does not ignore it; set `VERICAIRN_HOME` only to an absolute directory outside every
