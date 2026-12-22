@@ -195,6 +195,9 @@ public sealed partial class EstateService
         IReadOnlyList<TargetHistoryCommit> commits = wholeHistory ? history!.Commits : [];
         HashSet<string> checkedLandings;
         lock (gate) checkedLandings = CheckedLandings(session.Load(), configuration);
+        // Without a policy the target rules cannot be read. An on-demand audit does not need them when the declaration's approval
+        // waives them and no checked merge has landed on the target.
+        if (policy is null) wholeRules = through is null && checkedLandings.Count == 0 && CheckedChangeFacade.WaivesTargetRules(configuration.Declaration);
         string[] unmatched = commits.Where(commit => !checkedLandings.Contains(commit.Commit)).Select(commit => commit.Commit).ToArray();
         string[] workflowChanges = commits.Where(commit => commit.QueueWorkflowChanged).Select(commit => commit.Commit).ToArray();
         var result = new TargetAuditResult(wholeHistory && visibility is not null && wholeRules, wholeHistory ? history!.Head : null,

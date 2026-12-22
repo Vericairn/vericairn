@@ -32,6 +32,9 @@
 > that same remote. A target audit pins the ID and hash of the resource revision
 > used for the visibility comparison alongside its original declaration pin.
 > An operator ask about visibility drift cites that exact signed audit.
+> On a runtime with no installed check policy, `changes audit` completes when the
+> declaration approves `hostStatus: none` and no checked merge has landed on the
+> target, because such an audit needs no evidence of the host's rules.
 > See [Make a repository public](changes.md#make-a-repository-public-097).
 
 ## docs/limitations-and-platforms.md

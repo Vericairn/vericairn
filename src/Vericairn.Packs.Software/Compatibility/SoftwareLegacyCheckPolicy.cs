@@ -16,6 +16,11 @@ internal sealed partial record CheckedChangeFacade
         declaration.IsLegacy && !declaration.RequiredChecks.Contains(LegacyStatusContext, StringComparer.Ordinal)
             ? LegacyCheckPolicy.Instance : null;
 
+    // The installed policy reads the same approval. An unmarked historical one leaves the host status required.
+    internal static partial bool WaivesTargetRules(ProductChangeDeclaration declaration) =>
+        declaration.Settings.IsLooser(SoftwareCheckedChangeDeclaration.HostStatusSetting, estate: null)
+        && declaration.Settings.Relaxations.Any(approval => approval.Setting == SoftwareCheckedChangeDeclaration.HostStatusSetting);
+
     private sealed class LegacyCheckPolicy : ICheckedChangeCheckPolicy
     {
         internal static LegacyCheckPolicy Instance { get; } = new();

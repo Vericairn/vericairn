@@ -101,6 +101,62 @@ public sealed class TargetAuditTests
     }
 
     [Theory]
+    [InlineData("approved-none", false, true)]
+    [InlineData("approved-none", true, true)]
+    [InlineData("unmarked-none", false, false)]
+    [InlineData("required", false, false)]
+    public void OnDemandAuditNeedsRuleEvidenceWithoutAPolicyUnlessItsDeclarationApprovesNoHostStatus(string hostStatus, bool policyInstalled, bool complete)
+    {
+        using var fixture = new Fixture(checkedCompatibility: false);
+        string product = hostStatus == "required" ? DeclareHostStatus(fixture) : DeclareAudit(fixture, marked: hostStatus == "approved-none");
+        UseMemoryHost(fixture, policyInstalled);
+        fixture.Provider.Memory.SetTargetHistory("Example/widget", "main", Basis, new(Basis, []));
+
+        ChangeResponse result = fixture.Service.ChangesAudit(new(product, fixture.Estate.OperatorId) { From = Basis });
+
+        // Both host reads succeed, so only the missing rule evidence can leave the audit incomplete.
+        RecordWritten observation = Assert.IsType<RecordWritten>(result.Observation);
+        JsonElement target = AuditTarget(fixture, observation);
+        Assert.Equal(Basis, Value(target, "observedHead"));
+        Assert.Equal("private", Value(target, "hostVisibility"));
+        Assert.Equal("private", Value(target, "recordedVisibility"));
+        AssertRuleEvidence(fixture, observation, complete);
+        Assert.Equal(complete, result.Ok);
+        Assert.Equal(complete ? "observed-success" : "uncertain", result.Status);
+        Assert.Null(result.Ask);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void AnAuditOfATargetWithACheckedMergeNeedsAPolicyForItsRuleEvidence(bool onDemand, bool policyInstalled)
+    {
+        using var fixture = new Fixture();
+        string product = DeclareAudit(fixture);
+        Assert.True(fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product }).Ok);
+        fixture.SeedPull(pushed: false);
+        // The merge's own audit cannot read the history, so observing the merge audits it again.
+        ChangeResponse merged = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
+        Assert.Equal("false", Value(AuditTarget(fixture, Assert.IsType<RecordWritten>(merged.Audit)), "complete"));
+        UseMemoryHost(fixture, policyInstalled);
+        fixture.Provider.Memory.SetTargetHistory("Example/widget", "main", Head, new(Merged, [new(Merged, false)]), onDemand ? null : Merged);
+
+        ChangeResponse audited = onDemand ? fixture.Service.ChangesAudit(new(product, fixture.Estate.OperatorId))
+            : fixture.Service.ChangesObserve(new(merged.Operation!.Id, fixture.Estate.OperatorId));
+
+        RecordWritten observation = Assert.IsType<RecordWritten>(onDemand ? audited.Observation : audited.Audit);
+        JsonElement target = AuditTarget(fixture, observation);
+        Assert.Equal(Merged, Value(target, "observedHead"));
+        Assert.Equal("1", Value(target, "matched"));
+        Assert.Equal("private", Value(target, "hostVisibility"));
+        AssertRuleEvidence(fixture, observation, complete: policyInstalled);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Theory]
     [InlineData(RepositoryVisibility.Public, "public", false)]
     [InlineData(RepositoryVisibility.Private, "private", true)]
     public void OnDemandAuditPinsTheCurrentSameLocationRepository(RepositoryVisibility visibility, string hostVisibility, bool raisesAsk)
@@ -570,11 +626,35 @@ public sealed class TargetAuditTests
             fixture.Estate.OperatorId, body, $"operation:{expected.Subject!.Id}", expected.Supersedes));
     }
 
-    private static string DeclareAudit(Fixture fixture)
+    // The in-memory host supplies no check policy of its own, so only an installed pack can read the target rules.
+    private static void UseMemoryHost(Fixture fixture, bool policyInstalled)
+    {
+        fixture.Service.Providers = new();
+        fixture.Service.Providers.Register(fixture.Provider.Memory);
+        if (policyInstalled) SoftwareEffectReviews.RegisterCheckedCompatibility(fixture.Service.Providers);
+    }
+
+    private static void AssertRuleEvidence(Fixture fixture, RecordWritten audit, bool complete)
+    {
+        JsonElement body = fixture.Service.Session.Load().ById[audit.Id].Body;
+        Assert.Equal(complete ? "true" : "false", Value(body.GetProperty("target"), "complete"));
+        Assert.Equal(!complete, body.GetProperty("evidence").EnumerateArray()
+            .Any(entry => Value(entry, "summary").Contains("required host rules could not be observed completely", StringComparison.Ordinal)));
+    }
+
+    private static string DeclareHostStatus(Fixture fixture)
+    {
+        JsonObject entry = fixture.Entry("code");
+        entry["requiredChecks"]!.AsArray().Add(CheckedPushStatus.Context);
+        return fixture.Declare(fixture.Product, entry);
+    }
+
+    private static string DeclareAudit(Fixture fixture, bool marked = true)
     {
         string decision = Value(fixture.Grant().Body, "basis");
         JsonObject entry = fixture.Entry("code");
-        entry["settings"] = new JsonObject { ["hostStatus"] = "none", ["requiresReader"] = true };
+        entry["settings"] = new JsonObject { ["hostStatus"] = "none" };
+        if (marked) entry["settings"]!["requiresReader"] = true;
         entry["relaxations"] = new JsonArray(new JsonObject { ["setting"] = "hostStatus", ["reason"] = "Use the recorded merge audit.", ["decision"] = decision });
         using var signing = new CommitMessageTests.Signing(fixture.Estate);
         return fixture.Declare(fixture.Product, signing.Signer, entry);

@@ -48,6 +48,9 @@ internal sealed partial record CheckedChangeFacade(
 
     private static partial ICheckedChangeCheckPolicy? CompatibilityPolicy(ProductChangeDeclaration declaration);
 
+    // Whether the declaration's recorded approval waives the host's target rules, for a runtime with no installed policy to say so.
+    internal static partial bool WaivesTargetRules(ProductChangeDeclaration declaration);
+
     internal static bool IsOperation(RecordEnvelope record) => record.Type == "operation"
         && EstateModel.BodyString(record, "action") is "change-push" or "change-open" or "change-merge";
 
