@@ -297,10 +297,6 @@ internal static class MarkdownCode
     {
         ReadOnlySpan<char> line = text.AsSpan(first, to - first);
         if (line.IsEmpty || line[0] != '[') return null;
-        var label = ReferenceLabelPrefix.EnumerateMatches(line);
-        if (!label.MoveNext()) return null;
-        first += label.Current.Length;
-
         if (CompleteLinkReference.IsMatch(line))
         {
             if (!ReferenceWithoutTitle.IsMatch(line)
@@ -309,29 +305,51 @@ internal static class MarkdownCode
             if (StandaloneLinkTitle.IsMatch(text.AsSpan(next, nextTo - next))) return nextEnd;
 
             // Keep the existing definition if the destination or the tentative multiline title is invalid.
-            int destinationOnlyEnd = LinkDestinationEnd(text, first, to);
-            if (destinationOnlyEnd == first || !IsBlank(text, destinationOnlyEnd, to)) return end;
+            if (MultilineLabelEnd(line) is not int labelEnd) return end;
+            int destinationStart = first + labelEnd;
+            int destinationOnlyEnd = LinkDestinationEnd(text, destinationStart, to);
+            if (destinationOnlyEnd == destinationStart || !IsBlank(text, destinationOnlyEnd, to)) return end;
             return ReferenceTitleEnd(text, next, nextTo, nextEnd, quoteDepth, column) ?? end;
         }
 
+        if (MultilineLabelEnd(line) is not int prefixLength) return null;
+        first += prefixLength;
         int labelLineEnd = end;
-        if (first == to && !ReadReferenceLine(text, end, quoteDepth, column, out first, out to, out end))
+        bool splitDestination = first == to;
+        if (splitDestination && !ReadReferenceLine(text, end, quoteDepth, column, out first, out to, out end))
             return null;
 
         int destinationEnd = LinkDestinationEnd(text, first, to);
         if (destinationEnd == first) return null;
         if (IsBlank(text, destinationEnd, to))
         {
-            int? titleEnd = ReadReferenceLine(text, end, quoteDepth, column, out int next, out int nextTo, out int nextEnd)
-                ? ReferenceTitleEnd(text, next, nextTo, nextEnd, quoteDepth, column)
-                : null;
-            return titleEnd ?? (end > labelLineEnd ? end : null);
+            if (ReadReferenceLine(text, end, quoteDepth, column, out int next, out int nextTo, out int nextEnd)
+                && ReferenceTitleEnd(text, next, nextTo, nextEnd, quoteDepth, column) is int titleEnd
+                && (splitDestination || titleEnd > nextEnd))
+                return titleEnd;
+            return splitDestination ? end : null;
         }
 
         if (text[destinationEnd] is not (' ' or '\t')) return null;
         while (text[destinationEnd] is ' ' or '\t') destinationEnd++;
         int? last = ReferenceTitleEnd(text, destinationEnd, to, end, quoteDepth, column);
         return last > labelLineEnd ? last : null;
+    }
+
+    private static int? MultilineLabelEnd(ReadOnlySpan<char> line)
+    {
+        var matches = MultilineLabelPrefix.EnumerateMatches(line);
+        if (!matches.MoveNext()) return null;
+        int end = matches.Current.Length;
+        ReadOnlySpan<char> label = line[..end].TrimEnd(" \t")[1..^2];
+        if (label.IndexOfAnyExcept(' ', '\t') < 0) return null;
+        if (label.Length > 999)
+        {
+            int characters = 0;
+            foreach (var rune in label.EnumerateRunes())
+                if (++characters > 999) return null;
+        }
+        return end;
     }
 
     private static int LinkDestinationEnd(string text, int first, int to)
@@ -404,7 +422,8 @@ internal static class MarkdownCode
     private const string ReferenceLabel = """\A\[(?:\\[\[\]]|[^\[\]\r\n])+\]:[ \t]*""";
     private const string ReferenceDestination = ReferenceLabel + """(?:<(?:\\[<>]|[^<>\r\n])*>|[^\x00-\x20\x7f<>]+)""";
     private const string LinkTitle = """(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))""";
-    private static readonly Regex ReferenceLabelPrefix = new(ReferenceLabel, RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex MultilineLabelPrefix = new("""\A\[(?:\\[^\r\n]|[^\\\[\]\r\n])+\]:[ \t]*""",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly Regex CompleteLinkReference = new(ReferenceDestination + """(?:[ \t]+""" + LinkTitle + """)?[ \t]*\z""",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly Regex ReferenceWithoutTitle = new(ReferenceDestination + """[ \t]*\z""",
