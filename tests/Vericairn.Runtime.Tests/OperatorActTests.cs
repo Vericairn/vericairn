@@ -29,7 +29,7 @@ public sealed class OperatorActTests
         var step = f.Add("STEP-1");
         RecordEnvelope ask = OperatorAnswerTests.Ask(f, "Ship it?", "Ship it now.");
         RecordEnvelope request = Request(f, "action");
-        Request(f, "publication");
+        RecordEnvelope publication = Request(f, "publication");
         // A milestone result whose only review failed is not ready: operator close leaves it out, and so does the act.
         f.Add("MS-1", kind: "milestone", reviewOutcome: "fail");
 
@@ -37,7 +37,7 @@ public sealed class OperatorActTests
 
         Assert.True(listed.Ok, listed.Problem?.Message);
         Assert.Equal(f.Estate.OperatorId, listed.By);
-        Assert.Equal(["close:STEP-1", "answer:" + ask.Id, "request:" + request.Id], listed.Items.Select(i => i.Id));
+        Assert.Equal(["close:STEP-1", "answer:" + ask.Id, "request:" + request.Id, "request:" + publication.Id], listed.Items.Select(i => i.Id));
         OperatorActItem close = listed.Items[0];
         Assert.Equal(("acceptance", "result", step.Result.Id, step.Result.ComputedHash), (close.RecordType, close.SubjectType, close.Subject.Id, close.Subject.Hash));
         Assert.Equal([step.Review.Id], close.Basis.Select(b => b.Id));
@@ -53,6 +53,8 @@ public sealed class OperatorActTests
         OperatorActItem close2 = listed.Items[2];
         Assert.True(close2.Dismissable);
         Assert.Equal("operator-request-close", close2.RecordType);
+        Assert.Null(close2.PublicationDestination);
+        Assert.Equal(EstateModel.BodyString(publication, "destination"), listed.Items[3].PublicationDestination);
         Assert.All(listed.Items.Take(2), i => Assert.False(i.Dismissable));
         // The root operator's when none is named; an agent has no act.
         Assert.Equal(listed.Items.Select(i => i.Id), f.Api.OperatorActItems().Items.Select(i => i.Id));
@@ -191,6 +193,154 @@ public sealed class OperatorActTests
         Assert.Equal(acted.Written.Select(s => s.Record.Hash).Order(StringComparer.Ordinal), helper.SignedHashes.Order(StringComparer.Ordinal));
         Assert.Equal(["acceptance", "decision", "operator-request-close"], terms.Entries.Select(e => e.Type));
         Assert.DoesNotContain(model.Current("decision"), d => OperatorAnswers.Of(d)?.Ask == waiting.Id);
+    }
+
+    [Fact]
+    public void OneActClosesFiftyPublicationsWithTheirObservedLinksInFourExactLists()
+    {
+        using var f = new OperatorCloseFixture(verifiedPresence: true);
+        Dictionary<string, (RecordEnvelope Request, string Link)> requests = Enumerable.Range(1, 50)
+            .Select(i => (Request: Request(f, "publication"), Link: $"https://example.test/observed/{i}?part=final"))
+            .ToDictionary(pair => "request:" + pair.Request.Id, StringComparer.Ordinal);
+        (List<PresenceHelperStandIn> helpers, RecordingCustody custody) = Presence(f);
+        long start = f.Api.PresencePrompts(new()).Cursor;
+
+        OperatorActListResponse listed = f.Api.OperatorActItems(f.Estate.OperatorId);
+        Assert.True(listed.Ok, listed.Problem?.Message);
+        Assert.Equal(requests.Keys.Order(StringComparer.Ordinal), listed.Items.Select(item => item.Id).Order(StringComparer.Ordinal));
+        Assert.All(listed.Items, item =>
+        {
+            RecordEnvelope request = requests[item.Id].Request;
+            Assert.Equal(new OperatorClosePin(request.Id, request.ComputedHash), item.Subject);
+            Assert.Contains("observed link", item.Records, StringComparison.Ordinal);
+        });
+        OperatorActChoice[] choices = [.. listed.Items.Select(item => PublicationChoice(item.Choose(), requests[item.Id].Link))];
+
+        OperatorActResponse acted = f.Api.OperatorAct(new(f.Estate.OperatorId, choices, All: true), TestContext.Current.CancellationToken);
+
+        Assert.True(acted.Ok, acted.Problem?.Message);
+        Assert.NotNull(acted.Act);
+        Assert.Equal(50, acted.Written.Count);
+        Assert.Equal([16, 16, 16, 2], helpers.Select(helper => PresenceSessionRules.ReadTerms(Assert.Single(helper.Terms)).ExactCount));
+        Assert.Empty(custody.Reasons);
+        IReadOnlyList<PresenceNotice> notices = f.Api.PresencePrompts(new(start)).Notices;
+        PresenceNotice[] listsAndChecks = [.. notices.Where(notice => notice.Kind is "announced" or "renewed" or "session")];
+        Assert.Equal(8, listsAndChecks.Length);
+        for (int i = 0; i < helpers.Count; i++)
+        {
+            PresenceNotice announced = listsAndChecks[2 * i], check = listsAndChecks[2 * i + 1];
+            Assert.Equal((i == 0 ? "announced" : "renewed", "session"), (announced.Kind, check.Kind));
+            Assert.Equal(announced.Session!.Id, check.Session!.Id);
+            PresenceSessionRules terms = PresenceSessionRules.ReadTerms(Assert.Single(helpers[i].Terms));
+            Assert.Equal(terms.Session, announced.Session.Id);
+            Assert.Equal(terms.Entries.Select(entry => entry.Hash), acted.Written.Skip(i * 16).Take(16).Select(receipt => receipt.Record.Hash));
+            Assert.Equal(terms.Entries.Select(entry => entry.Hash), helpers[i].SignedHashes);
+        }
+        Assert.Equal("Signed 50 of 50 with 4 presence checks.", notices[^1].Text);
+        EstateModel model = f.Estate.Load();
+        Assert.All(acted.Written, receipt =>
+        {
+            (RecordEnvelope request, string link) = requests[receipt.Item];
+            RecordEnvelope close = model.ById[receipt.Record.Id];
+            Assert.Equal(request.Reference, close.Subject);
+            Assert.Equal(("done", link), (EstateModel.BodyString(close, "outcome"), EstateModel.BodyString(close, "link")));
+            Assert.Equal(f.Device, Assert.Single(close.Signatures).Device);
+        });
+        Assert.Empty(f.Api.OperatorActItems(f.Estate.OperatorId).Items);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    public void ASelectedPublicationWithoutAnObservedLinkRefusesTheWholeAct(string? link)
+    {
+        using var f = new OperatorCloseFixture();
+        RecordEnvelope action = Request(f, "action");
+        RecordEnvelope publication = Request(f, "publication");
+        (List<PresenceHelperStandIn> helpers, RecordingCustody custody) = Presence(f);
+        OperatorActChoice[] choices = [RequestChoice(action), PublicationChoice(RequestChoice(publication), link)];
+
+        OperatorActResponse refused = f.Api.OperatorAct(new(f.Estate.OperatorId, choices, All: true), TestContext.Current.CancellationToken);
+
+        Assert.Equal("refused", refused.Problem?.Code);
+        Assert.Contains("observed link", refused.Problem!.Message, StringComparison.Ordinal);
+        Assert.Contains(publication.Id, refused.Problem.Message, StringComparison.Ordinal);
+        Assert.Empty(refused.Written);
+        Assert.Empty(f.Estate.Load().OfType("operator-request-close"));
+        Assert.Empty(helpers);
+        Assert.Empty(custody.Reasons);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AChangedPublicationRefusesTheWholeAct(bool whileSigning)
+    {
+        using var f = new OperatorCloseFixture();
+        RecordEnvelope first = Request(f, "publication"), second = Request(f, "publication");
+        OperatorActChoice[] choices = [.. f.Api.OperatorActItems(f.Estate.OperatorId).Items
+            .Select(item => PublicationChoice(item.Choose(), $"https://example.test/observed/{item.Subject.Id}"))];
+        Assert.Equal(2, choices.Length);
+        bool changed = false;
+        void Revise()
+        {
+            if (changed) return;
+            changed = true;
+            JsonObject body = JsonNode.Parse(second.Body.GetRawText())!.AsObject();
+            body["destination"] = "A changed destination.";
+            f.Estate.Add("operator-request", second.By, body.ToJsonString(), second.Subject, second.Id);
+        }
+        if (whileSigning) f.Api.BeforeSigningRecord = Revise;
+        else Revise();
+
+        OperatorActResponse refused = f.Api.OperatorAct(new(f.Estate.OperatorId, choices), TestContext.Current.CancellationToken);
+
+        Assert.True(changed);
+        Assert.Equal(whileSigning ? "rejected" : "conflict", refused.Problem?.Code);
+        if (whileSigning)
+            Assert.Contains(refused.Problem!.Findings, finding => finding.Code == "operator-request.target");
+        Assert.Empty(refused.Written);
+        Assert.Empty(f.Estate.Load().OfType("operator-request-close"));
+        Assert.Contains(f.Api.OperatorActItems(f.Estate.OperatorId).Items, item => item.Subject.Id == first.Id);
+    }
+
+    [Fact]
+    public void RenderedPublicationClosesKeepTheirIndividualPresenceChecks()
+    {
+        using var f = new OperatorCloseFixture(verifiedPresence: true);
+        Request(f, "publication");
+        Request(f, "publication");
+        (List<PresenceHelperStandIn> helpers, RecordingCustody custody) = Presence(f);
+        int approvals = 0;
+        f.Api.RenderedCutReview = (device, rendering) =>
+        {
+            Assert.Equal(f.Device, device);
+            Assert.Contains("https://example.test/observed", rendering, StringComparison.Ordinal);
+            approvals++;
+            return true;
+        };
+        OperatorActChoice[] choices = [.. f.Api.OperatorActItems(f.Estate.OperatorId).Items
+            .Select(item => PublicationChoice(item.Choose(), "https://example.test/observed"))];
+
+        OperatorActResponse acted = f.Api.OperatorAct(new(f.Estate.OperatorId, choices, All: true), TestContext.Current.CancellationToken);
+
+        Assert.True(acted.Ok, acted.Problem?.Message);
+        Assert.Equal(2, acted.Written.Count);
+        Assert.Equal(2, approvals);
+        Assert.Empty(helpers);
+        Assert.Equal(2, custody.Reasons.Count);
+        Assert.All(f.Estate.Load().OfType("operator-request-close"), close => Assert.NotNull(EstateModel.BodyString(close, "renderedHash")));
+    }
+
+    private static OperatorActChoice RequestChoice(RecordEnvelope request) =>
+        new("request:" + request.Id, "sign", new(request.Id, request.ComputedHash), []);
+
+    // Supply the observed link through the public wire contract, including against the pinned baseline.
+    private static OperatorActChoice PublicationChoice(OperatorActChoice choice, string? link)
+    {
+        JsonObject body = JsonSerializer.SerializeToNode(choice, ProtocolJson.Options)!.AsObject();
+        body["link"] = link;
+        return body.Deserialize<OperatorActChoice>(ProtocolJson.Options)!;
     }
 
     [Fact]

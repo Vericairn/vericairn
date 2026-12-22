@@ -143,7 +143,8 @@ internal static class OperatorCommandLines
         IReadOnlyList<OperatorHeldItem> held, string defaultFile, Func<IReadOnlyList<TItem>?>? readSource,
         Func<IReadOnlyList<TItem>, IReadOnlyList<OperatorHeldItem>, OperatorSelection> select,
         Func<TItem, string> id, Func<OperatorHeldItem, string?> heldId,
-        string? request, bool allowReplay, string? destination, bool unreadable, bool addReady = false)
+        string? request, bool allowReplay, string? destination, bool unreadable, bool addReady = false,
+        Func<IReadOnlyList<TItem>, IReadOnlyList<TItem>, string?>? changedInputs = null)
     {
         IReadOnlyList<TItem>? source = live;
         if (readSource is not null && !unreadable)
@@ -159,9 +160,10 @@ internal static class OperatorCommandLines
         OperatorSelection current = select(live, held);
         OperatorSelection original = ReferenceEquals(source, live) || source is null ? current : select(source, []);
         string[] changes = source is null ? [] : SelectionChanges(line.All, original, current, source, live, held, id, heldId);
-        bool choose = current.Problems.Count > 0 || original.Problems.Count > 0 || changes.Length > 0;
+        string? refreshInput = source is null || ReferenceEquals(source, live) ? null : changedInputs?.Invoke(source, live);
+        bool choose = current.Problems.Count > 0 || original.Problems.Count > 0 || changes.Length > 0 || refreshInput is not null;
         bool allPinsChanged = line.All && source is not null && PinsChanged(line.All, original.Names.Values, source, live, id);
-        string? input = Join(request, unreadable ? UnreadableListing(line.From) : null,
+        string? input = Join(request, refreshInput, unreadable ? UnreadableListing(line.From) : null,
             string.Join("\n", current.Problems.Concat(changes).Distinct(StringComparer.Ordinal)),
             line.All && source is not null ? ChangedEvidence(source, live, id) : null,
             line.All ? "--all acts on the items in the listing you read." : null,
@@ -376,20 +378,23 @@ internal sealed record OperatorActLine(string? Estate, string? By, bool All, IRe
     IReadOnlyList<KeyValuePair<string, string>> Dismiss, string? Stake, string? From, bool Json, bool Embedded, string? AllArgument,
     string? EmbeddedArgument, string? ExpectedItems = null) : IOperatorReplayLine
 {
+    internal IReadOnlyList<KeyValuePair<string, string>> Links { get; init; } = [];
+
     public bool Signing => All || Select.Count > 0 || Dismiss.Count > 0;
 
     public string ChoiceInstructions => "Read the saved listing. Use --select to act on listed items or --all to act on the entire listing. "
-        + "With --all, use --skip to leave items waiting. To dismiss a request, use --dismiss with its item ID, an equals sign, and your reason.";
+        + "With --all, use --skip to leave items waiting. To dismiss a request, use --dismiss with its item ID, an equals sign, and your reason. "
+        + "For each publication request chosen to sign, use --link with its item ID, an equals sign, and your observed link.";
 
     public OperatorShellCommand Listing(string file) =>
-        (this with { All = false, AllArgument = null, Select = [], Skip = [], Dismiss = [], Stake = null, From = null, ExpectedItems = null }).Shell(file);
+        (this with { All = false, AllArgument = null, Select = [], Skip = [], Dismiss = [], Links = [], Stake = null, From = null, ExpectedItems = null }).Shell(file);
 
     public OperatorShellCommand Reading(string file, OperatorSelection? refreshed = null) =>
         (this with { From = file, ExpectedItems = refreshed is not null && Select.Any(OperatorCommandLines.IsWorkKeyAlias)
             ? OperatorCommandLines.ReplayItems(refreshed) : ExpectedItems }).Shell();
 
     public OperatorShellCommand ChoiceForm(string file) =>
-        (this with { By = "<operator-id>", All = false, AllArgument = null, Select = ["<item-id>"], Skip = [], Dismiss = [],
+        (this with { By = "<operator-id>", All = false, AllArgument = null, Select = ["<item-id>"], Skip = [], Dismiss = [], Links = [],
             Stake = null, From = file, Json = false, ExpectedItems = null }).Shell();
 
     private OperatorShellCommand Shell(string? output = null)
@@ -403,6 +408,7 @@ internal sealed record OperatorActLine(string? Estate, string? By, bool All, IRe
         foreach (string item in Select) line.Option("--select", item);
         foreach (string item in Skip) line.Option("--skip", item);
         foreach (KeyValuePair<string, string> dismissal in Dismiss) line.Option("--dismiss", dismissal.Key + "=" + dismissal.Value);
+        foreach (KeyValuePair<string, string> link in Links) line.Option("--link", link.Key + "=" + link.Value);
         line.Option("--stake", Stake);
         line.Option(OperatorCommandLines.ReplayItemsOption, ExpectedItems);
         if (Json || output is not null) line.Add("--json");
