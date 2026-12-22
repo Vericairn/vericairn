@@ -242,7 +242,7 @@ decisions, the API and SDK counterparts and Remote.
 From 0.9.4 (OPS-24), the operator signs chosen ready items in one reviewed act. With `--ready` and no choice, the command lists
 each item ready for the operator supplied with `--by`, defaulting to the root operator. These include acceptances of reviewed
 results, answers with their recommendations, a goal's acceptance, the acceptance of a release candidate, milestone or milestone
-result whose exact revision has only passing reviews, and action requests' closes. Each item shows what its signature records,
+result whose exact revision has only passing reviews, and action and publication requests' closes. Each item shows what its signature records,
 its exact subject and basis, and any acceptance's reviews. It writes nothing. From 0.9.7 (FIX-202), the listing then shows apart, under **Held** (`held` in the JSON),
 each item it does not offer: a step `operator close` holds, and a release candidate, milestone or milestone result whose acceptance
 `operator list` offers but whose reviews or result hold it. Each entry says why it is held and what clears it. Review templates
@@ -261,6 +261,7 @@ vericairn operator act --ready --by <operator-id> --from listing.json --select c
 | `--select <item>` | Sign that item, named as listed, such as `close:FIX-12`; a work-order key names the one item about that work order, and is refused with each exact id when it names more than one, as a milestone's key can. Repeat for several. Every other item waits. |
 | `--skip <item>` | With `--all`, leave that item waiting; repeatable. |
 | `--dismiss <item>=<reason>` | Dismiss that request with your reason; repeatable. Only a request is dismissed. |
+| `--link <item>=<observed-link>` | Supply the observed destination for a publication request chosen to sign. Use its listed `request:<id>` and repeat for each publication. |
 | `--by <operator-id>` | Required to act: the operator, a person, acting on their own admitted device. |
 | `--stake <stake>` | Each answer's decision stake: `low` (the default), `medium`, `high` or `critical`. |
 | `--from <file>` | The saved `operator act --ready --json` listing you read; `-` reads standard input. Required to act unless you type `yes` in a terminal to the listing shown. |
@@ -268,7 +269,7 @@ vericairn operator act --ready --by <operator-id> --from listing.json --select c
 | `--json` | Print one typed response. The reviewed act is shown on standard error before signing. |
 | `--estate <root>`, `-e <root>` | Select the estate. |
 
-A chosen item that changed or is no longer ready, a changed list with `--all` since the listing you read, a dismissal of an item that
+A missing observed link for a selected publication, a chosen item that changed or is no longer ready, a changed list with `--all` since the listing you read, a dismissal of an item that
 is not a request, an act without `--from` and without a terminal, an agent or anyone but the acting operator refuses the whole act
 without a record. From 0.9.7 (FIX-202), if `--ready` is missing and the chosen evidence in your saved listing is current,
 the CLI can print a signing line that adds `--ready` and uses the same file. For an explicit choice without `--from` or with
@@ -285,8 +286,8 @@ Printed commands use Windows PowerShell 5.1, PowerShell 7 and cmd quoting on Win
 cmd's 8,191-character limit, the refusal asks for the input needed to retry. Displayed text from a record or saved listing has
 its control characters escaped.
 
-Where presence sessions are on, the act's records sign under one presence check, under the session action
-`operator act`, whose announced list names each, up to 16 to a list, a list for each 16
+Where presence sessions apply, one act asks for a check for each announced list of up to 16 exact records under the session
+`operator act`. Fifty closes use four checks on this path. A rendered cut still uses an individual check
 ([presence sessions on standard error](#presence-sessions-on-standard-error-094)). Exit 0 means every chosen record was stored, 1 a
 refusal, and 2 invalid arguments or a client failure. See the
 [operator actions guide](operator-actions.md#sign-every-ready-item-in-one-reviewed-act-094).
