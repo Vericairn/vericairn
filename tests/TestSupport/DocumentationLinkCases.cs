@@ -28,6 +28,22 @@ internal static class DocumentationLinkCases
         yield return ("heading inside a quoted list item", $"- > # Heading [\n  {close}", 2);
         yield return ("link reference definition boundary", $"[ref]: /example \"Title [\"\n{close}", 2);
         yield return ("reference definition with title on next line", $"[ref]: /example\n\"Title [\"\n{close}", 3);
+        yield return ("reference destination on next line", $"[ref]:\n/example \"Title [\"\n{close}", 3);
+        yield return ("multiline reference title", $"[ref]: /example \"Title [\nmore\"\n{close}", 3);
+        yield return ("multiline reference title starting on next line", $"[ref]: /example\n\"Title [\nmore\"\n{close}", 4);
+
+        // An invalid later title leaves a destination-only definition. The bracket in the destination must not pair with close.
+        yield return ("unclosed reference title after destination line",
+            $"[ref]:\n</exa[mple>\n\"Title\n{close}\n[Foreign{close}", 4);
+        yield return ("trailing text after reference title starting after destination line",
+            $"[ref]:\n</exa[mple>\n\"Title\n{close}\n[Foreign{close} more\" extra", 4);
+
+        // An invalid same-line title leaves the whole candidate as prose. Its link should still pair, unlike the valid definition's.
+        const string multilineTitle = "[valid]: /example \"Title [\nmore\"";
+        yield return ("unclosed reference title on destination line",
+            $"{multilineTitle}\n{close}\n\n[invalid]: /example \"Title [\n{close}", 3);
+        yield return ("trailing text after reference title starting on destination line",
+            $"{multilineTitle}\n{close}\n\n[invalid]: /example \"Title [\n{close} more\" extra", 3);
         yield return ("standalone HTML block", $"<span>\nSee the list [\n{close}", 3);
 
         yield return ("invalid owner", $"[x](<https://github.com/other owner/repo/commit/{commit}>)", 1);
