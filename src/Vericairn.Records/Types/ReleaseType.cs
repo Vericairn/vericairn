@@ -180,10 +180,11 @@ public sealed class ReleaseType : IRecordType
         string? publishedAt = body.Timestamp("publishedAt", status == "published");
         body.Text("url", status == "published", 500);
         ReleaseLines.ValidateRelease(context, publishedAt);
+        // The operation and release can be stamped by different clocks. The counted operation and its exact hash establish the evidence.
         var buildPins = ReleaseDestinationBinding.BuildEvidence(context.Record).ToArray();
         if (buildPins.Length > 1 || (buildPins.Length == 1
             && (ReleaseDestinationBinding.Resolve(context.Model, buildPins[0]) is not { } operation
-                || operation.AtTime > context.Record.AtTime || ReleaseDestinationBinding.FromOperation(operation) is not { } binding
+                || ReleaseDestinationBinding.FromOperation(operation) is not { } binding
                 || !binding.MatchesRelease(context.Model, context.Record))))
         {
             context.BodyError("release.build-operation", "Pin the exact successful build operation of this product, version and destination.");
