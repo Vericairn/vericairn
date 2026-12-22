@@ -2,6 +2,9 @@
 # Copyright (c) 2026 Jason Furr
 
 $ErrorActionPreference = 'Stop'
+if ($env:VERICAIRN_CI_TEST_TIMEOUT_SECONDS) {
+    $env:VERICAIRN_CI_TEST_STARTED_MS = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds().ToString()
+}
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if ($LASTEXITCODE -ne 0 -or !$installation) { throw 'The hosted Visual C++ toolchain is missing.' }

@@ -12,6 +12,18 @@ import textwrap
 import unittest
 
 SCRIPT = Path(__file__).with_name("run-tests.py")
+TIMED_OUT_TEST = "Vericairn.Daemon.Tests.ChangesApiTests.RemoteApiWithholdsCheckoutDetailsFromResponsesAndReceipts"
+
+# Run 51123572937, build-test (windows-latest, 1). The platform repeats the assembly result in its summary.
+WINDOWS_TIMEOUT = textwrap.dedent(r"""
+    failed (canceled) Vericairn.Daemon.Tests.ChangesApiTests.RemoteApiWithholdsCheckoutDetailsFromResponsesAndReceipts(overListener: True) (2m 00s 016ms)
+      from D:\a\vericairn\vericairn\artifacts\bin\Vericairn.Daemon.Tests\release\Vericairn.Daemon.Tests.dll (net10.0|x64)
+      Xunit.MicrosoftTestingPlatform.XunitException: Test execution timed out after 120000 milliseconds
+        --- End of stack trace from previous location ---
+    D:\a\vericairn\vericairn\artifacts\bin\Vericairn.Daemon.Tests\release\Vericairn.Daemon.Tests.dll (net10.0|x64) failed with 1 error(s) (5m 46s 037ms)
+      total: 2113
+      failed: 1
+    """).strip("\n")
 
 # A stand-in dotnet: the first run prints the scenario's output and exit code; a retry (--filter-method) records its
 # filter and exits as the scenario says. Output imitates the test platform's lines, colour codes included: each failed
@@ -32,6 +44,23 @@ FAKE = textwrap.dedent('''\
         for line in results: print("  " + line)
         print(""); print("  total: 40"); print("  failed: " + str(failures)); print("  succeeded: " + str(40 - failures))
         print("Test run completed with non-success exit code: " + str(code)); sys.exit(code)
+    def timeout_run():
+        failure, source, reason, stack, assembly, total, count = WINDOWS_TIMEOUT.splitlines()
+        if scenario == "canceled-test":
+            reason = "  Xunit.MicrosoftTestingPlatform.XunitException: The operation was canceled."
+        print(failure, source, reason, stack, assembly, sep="\\n")
+        ordinary = result("failed with 1 error(s) (1m 2s)")
+        if scenario == "timeout-mixed":
+            failed("Vericairn.Cli.Tests.SoftwareJourneyTests.J04_Route")
+            print(ordinary)
+            count = "  failed: 2"
+        print("\\nTest run summary: Failed!")
+        print("  " + assembly)
+        if scenario == "timeout-mixed":
+            print("  " + ordinary)
+        print(total, count, sep="\\n")
+        sys.exit(3 if scenario == "timeout-aborted" else 2)
+    WINDOWS_TIMEOUT = __WINDOWS_TIMEOUT__
     passed = result("passed (5s 1ms)", "Vericairn.Records.Tests")
     if "--list-tests" in args:
         if scenario == "discovery-failed": sys.exit(1)
@@ -45,6 +74,7 @@ FAKE = textwrap.dedent('''\
     if "--filter-method" in args:
         with open(os.path.join(state, "retries"), "a") as out:
             out.write(args[args.index("--filter-method") + 1] + " " + args[args.index("--project") + 1] + "\\n")
+        if scenario == "timeout-persistent": timeout_run()
         sys.exit(2 if scenario in ("persistent", "share-persistent") else 0)
     with open(os.path.join(state, "commands"), "a") as out:
         out.write(json.dumps(args) + "\\n")
@@ -57,6 +87,8 @@ FAKE = textwrap.dedent('''\
         sys.stdout.buffer.write("skipped Vericairn.Records.Tests.TextTests.Keeps(text: \\"Cafe\\u0301\\") \\u2713\\n".encode("utf-8")); sys.exit(0)
     if scenario in ("flaky", "persistent"):
         failed("Vericairn.Cli.Tests.SoftwareJourneyTests.J04_Route"); finish([result("failed with 1 error(s) (1m 2s)"), passed], 1)
+    if scenario in ("timeout-flaky", "timeout-persistent", "timeout-mixed", "canceled-test", "timeout-aborted"):
+        timeout_run()
     if scenario == "whole-journey-failed":
         failed("Vericairn.Cli.Tests.ExamplesJourneyTests.TierOneRunsEveryRegisteredJourney")
         finish([result("failed with 1 error(s) (1m 2s)")], 1)
@@ -77,7 +109,7 @@ FAKE = textwrap.dedent('''\
         failed('Vericairn.Runtime.Tests.SdkTests.Preserves(kind: "io")', "Vericairn.Runtime.Tests")
         finish([result("failed with 2 error(s) (1m 2s)", "Vericairn.Runtime.Tests"), passed], 2)
     print("error: the build output is missing"); sys.exit(1)
-    ''')
+    ''').replace("__WINDOWS_TIMEOUT__", repr(WINDOWS_TIMEOUT))
 
 
 class RetryRunnerTests(unittest.TestCase):
@@ -257,6 +289,41 @@ class RetryRunnerTests(unittest.TestCase):
         self.assertEqual(1, len(retries))
         self.assertIn("::error title=Failed twice::", out)
         self.assertIn("failed again", summary)
+
+    def test_a_timed_out_test_that_passes_on_its_only_retry_is_reported(self):
+        code, out, retries, summary = self.run_scenario("timeout-flaky")
+        self.assertEqual(0, code, out)
+        self.assertEqual([TIMED_OUT_TEST + " " + os.path.join("tests", "Vericairn.Daemon.Tests")], retries)
+        self.assertIn(f"::warning title=Retried test::{TIMED_OUT_TEST} timed out", out)
+        self.assertIn(f"`{TIMED_OUT_TEST}`: timed out", summary)
+        self.assertIn("passed when retried", summary)
+
+    def test_a_test_that_times_out_again_fails_the_run_without_a_second_retry(self):
+        code, out, retries, summary = self.run_scenario("timeout-persistent")
+        self.assertEqual(1, code, out)
+        self.assertEqual([TIMED_OUT_TEST + " " + os.path.join("tests", "Vericairn.Daemon.Tests")], retries)
+        self.assertIn(f"::error title=Failed twice::{TIMED_OUT_TEST} timed out", out)
+        self.assertIn(f"`{TIMED_OUT_TEST}`: timed out", summary)
+        self.assertIn("failed again", summary)
+
+    def test_a_timeout_and_an_ordinary_failure_each_get_their_own_retry(self):
+        ordinary = "Vericairn.Cli.Tests.SoftwareJourneyTests.J04_Route"
+        code, out, retries, summary = self.run_scenario("timeout-mixed")
+        self.assertEqual(0, code, out)
+        self.assertEqual([ordinary + " " + os.path.join("tests", "Vericairn.Cli.Tests"),
+                          TIMED_OUT_TEST + " " + os.path.join("tests", "Vericairn.Daemon.Tests")], retries)
+        self.assertIn(f"`{ordinary}`: passed when retried", summary)
+        self.assertIn(f"`{TIMED_OUT_TEST}`: timed out", summary)
+
+    def test_a_canceled_test_without_the_timeout_diagnostic_is_not_retried(self):
+        code, out, retries, summary = self.run_scenario("canceled-test")
+        self.assertEqual((2, [], ""), (code, retries, summary))
+        self.assertIn("Not retried", out)
+
+    def test_an_aborted_session_is_not_retried_even_if_it_reports_a_timeout(self):
+        code, out, retries, summary = self.run_scenario("timeout-aborted")
+        self.assertEqual((3, [], ""), (code, retries, summary))
+        self.assertIn("Not retried", out)
 
     def test_errors_the_named_failures_do_not_account_for_are_not_retried(self):
         code, out, retries, summary = self.run_scenario("crash")

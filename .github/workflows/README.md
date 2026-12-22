@@ -119,8 +119,9 @@ locked restores (including distributables), the Linux secret service, gitleaks,
 the local tool and SDK feed check, API baseline downloads, the bill of materials
 step that installs CycloneDX, and package or artifact downloads. A hung install
 fails its step when that limit expires. The job limit bounds the whole job,
-including a hung test and its retry; it does not restart for each step. These
-limits leave headroom over normal runs: test shares usually take 8 to 15 minutes.
+including a hung test and its retry. The `Test` and `Test with the hosted Visual C++ toolchain`
+steps in `ci.yml` also have 40-minute limits. The Windows watchdog starts diagnostics
+at 39 minutes so it can stop the tests before GitHub's step limit.
 
 The `package` callers in `ci.yml` and `release.yml` use a reusable workflow.
 GitHub does not support `timeout-minutes` on those caller jobs; the limits apply
@@ -332,6 +333,22 @@ Use `Test, with a secret service` on Linux, `Test` on macOS, and
 once. The runner places each test command in a Windows job object and returns
 its test result. CI share 5 first checks that containment closes an orphan's
 output promptly and preserves the test host's exit code.
+
+The step retries up to five failed tests once each in separate processes when every
+failure is accounted for by name. It recognizes xUnit's per-test execution timeout
+and names it in the log and job summary. A second failure fails the step. A crashed
+host, an aborted run, or a cancellation without the timeout diagnostic is ineligible
+for a retry. The whole CLI examples journey keeps its own retry.
+
+When the Windows watchdog expires, the step's log and summary list the test cases
+still running, along with their elapsed times. The watchdog captures filtered
+thread stacks and thread, module, and system metadata for each live test host it
+identifies. It checks that memory ranges are confined to the stacks and that the
+dump omits the test processes' inert environment marker. The job uploads validated
+`.dmp` files as `test-hangs-<platform>-<share>` for seven days. Closing the outer
+job object ends the test host and its children. The timeout fails the job and
+`ci-gate` and is ineligible for the runner-failure re-run.
+
 Compare the longest share on each platform and record any test retries.
 
 Each leg uploads its xUnit XML reports as `test-reports-<platform>-<share>` for 14
@@ -353,8 +370,8 @@ A pull request whose changed files are all documentation (under `docs/` but not
 instead of `build-test`: the solution's Release build and only the test classes that
 read the repository's documentation, those whose sources find the repository root by
 `Vericairn.slnx` and name `docs/`, `README.md` or `ROADMAP.md` (`docs_classes.py`),
-each failed test retried once as elsewhere. The classes need the build: they run the
-command line and the documentation tooling. A pull request's files are its merge
+with the same named-test retry rules as the other test steps. The classes need
+the build because they run the command line and the documentation tooling. A pull request's files are its merge
 commit's difference from its base, renames as a deletion and an addition, and any
 file outside documentation, or a difference that cannot be read, makes it a product
 change. The queue still runs the full gate.

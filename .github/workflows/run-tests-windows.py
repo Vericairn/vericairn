@@ -3,6 +3,7 @@
 
 """Run each Windows test command in a job that cleans up before the test runner waits for output EOF."""
 
+from contextlib import contextmanager, ExitStack
 import ctypes
 from ctypes import wintypes
 import importlib.util
@@ -10,13 +11,20 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import time
 import uuid
+
+import windows_test_watchdog as watchdog
 
 
 SCRIPT = Path(__file__).resolve()
 JOB_OBJECT_ASSIGN_PROCESS = 0x0001
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+SYNCHRONIZE = 0x100000
+WAIT_TIMEOUT = 258
 kernel = ctypes.WinDLL("kernel32", use_last_error=True)
 
 
@@ -51,6 +59,12 @@ open_job = win32("OpenJobObjectW", wintypes.HANDLE, wintypes.DWORD, wintypes.BOO
 assign_job = win32("AssignProcessToJobObject", wintypes.BOOL, wintypes.HANDLE, wintypes.HANDLE)
 current_process = win32("GetCurrentProcess", wintypes.HANDLE)
 close_handle = win32("CloseHandle", wintypes.BOOL, wintypes.HANDLE)
+open_process = win32("OpenProcess", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+in_job = win32("IsProcessInJob", wintypes.BOOL, wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL))
+wait_handle = win32("WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD)
+filetime_ptr = ctypes.POINTER(wintypes.FILETIME)
+process_times = win32("GetProcessTimes", wintypes.BOOL, wintypes.HANDLE, filetime_ptr, filetime_ptr,
+                      filetime_ptr, filetime_ptr)
 
 
 def check(result):
@@ -69,16 +83,22 @@ def run_command(command):
     return subprocess.call(command, stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stderr)
 
 
-def contain(command):
+@contextmanager
+def test_job():
     name = f"Local\\Vericairn-CI-{uuid.uuid4()}"
     job = check(create_job(None, name))
     try:
         limits = ExtendedLimits()
         limits.basic.flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         check(set_job_information(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(limits), ctypes.sizeof(limits)))
-        return run_command(wrapper("--join-job", name, *command))
+        yield name, job
     finally:
         check(close_handle(job))
+
+
+def contain(command):
+    with test_job() as (name, _):
+        return run_command(wrapper("--join-job", name, *command))
 
 
 def join(name, command):
@@ -101,6 +121,69 @@ def run_tests():
     stream = runner.run
     runner.run = lambda command: stream(wrapper("--contain", *command))
     return runner.main()
+
+
+def created_ns(process):
+    created, exited, kernel_time, user_time = (wintypes.FILETIME() for _ in range(4))
+    check(process_times(process, ctypes.byref(created), ctypes.byref(exited),
+                        ctypes.byref(kernel_time), ctypes.byref(user_time)))
+    # FILETIME counts 100 ns ticks since 1601. Use Unix nanoseconds to compare with the file.
+    return ((created.dwHighDateTime << 32 | created.dwLowDateTime) - 116444736000000000) * 100
+
+
+def diagnose(job_name, job, activity, marker):
+    deadline = time.monotonic() + watchdog.DUMP_BUDGET_SECONDS
+    now_ms = time.time_ns() // 1_000_000
+    hosts = {}
+    with ExitStack() as handles:
+        for events in sorted(activity.glob("*.jsonl")):
+            if not events.stem.isascii() or not events.stem.isdecimal():
+                continue
+            pid = int(events.stem)
+            if not 0 < pid <= 0xFFFFFFFF:
+                continue
+            process = open_process(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, pid)
+            if not process:
+                continue
+            handles.callback(close_handle, process)
+            member = wintypes.BOOL()
+            if not in_job(process, job, ctypes.byref(member)) or not member.value:
+                continue
+            if wait_handle(process, 0) == WAIT_TIMEOUT:
+                try:
+                    # A completed host's PID might have since been reused by a different child.
+                    if created_ns(process) <= events.stat().st_mtime_ns:
+                        hosts[pid] = []
+                        hosts[pid] = watchdog.active_tests(events, now_ms)
+                except (OSError, ValueError, KeyError, TypeError):
+                    print(f"Could not read activity for test host PID {pid}.", flush=True)
+        watchdog.report(hosts, os.environ.get("GITHUB_STEP_SUMMARY"))
+        watchdog.dump_hosts(hosts, marker, job_name, deadline)
+
+
+def run_with_watchdog(arguments, budget):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    started_ms = int(os.environ["VERICAIRN_CI_TEST_STARTED_MS"])
+    deadline = time.monotonic() + budget - (time.time_ns() // 1_000_000 - started_ms) / 1000
+    marker = f"ci-dump-{uuid.uuid4()}"
+    with tempfile.TemporaryDirectory(prefix="vericairn-test-activity-", dir=os.environ["RUNNER_TEMP"]) as directory:
+        activity = Path(directory)
+        environment = watchdog.environment(watchdog.SYSTEM_ENV + watchdog.TEST_ENV, marker)
+        environment["VERICAIRN_CI_TEST_ACTIVITY"] = directory
+        environment["xUnit__synchronousReporting"] = "1"
+        # Hold an outer job for the entire share, including discovery and any retries. The existing
+        # per-command child jobs still close their own descendants before the reader waits for EOF.
+        with test_job() as (name, job):
+            process = subprocess.Popen(wrapper("--join-job", name, *wrapper("--run-tests", *arguments)),
+                                       env=environment, stdin=subprocess.DEVNULL)
+            seconds = max(0, deadline - time.monotonic())
+            code = watchdog.wait_for_tests(process, seconds, lambda: diagnose(name, job, activity, marker))
+        # Normally the controller is already gone. If the deadline expired before it joined the
+        # job, kill that bootstrap process too so it cannot start any work after the deadline.
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        return code
 
 
 def probe():
@@ -132,6 +215,10 @@ if __name__ == "__main__":
         sys.exit(contain(arguments[1:]))
     if arguments[:1] == ["--join-job"]:
         sys.exit(join(arguments[1], arguments[2:]))
+    if arguments[:1] == ["--run-tests"]:
+        sys.argv[1:] = arguments[1:]
+        sys.exit(run_tests())
     if arguments == ["--probe"]:
         sys.exit(probe())
-    sys.exit(run_tests())
+    budget = os.environ.get("VERICAIRN_CI_TEST_TIMEOUT_SECONDS")
+    sys.exit(run_with_watchdog(arguments, int(budget)) if budget else run_tests())

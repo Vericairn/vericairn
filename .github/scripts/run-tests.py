@@ -26,8 +26,9 @@ from docs_classes import documentation_classes
 from shares import COUNT, checked_shares, discover, load_plan, platform_settings, test_assemblies
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-FAILED = re.compile(r"^\s*failed (Vericairn\.[\w.]+?)(?:\(.*\))? \(\d")
+FAILED = re.compile(r"^\s*failed (?P<canceled>\(canceled\) )?(?P<test>Vericairn\.[\w.]+?)(?:\(.*\))? \(\d")
 FROM = re.compile(r"^\s*from .*[\\/](Vericairn\.\w+\.Tests)\.dll ")
+TIMEOUT = re.compile(r"\s+(?:Xunit\.MicrosoftTestingPlatform\.XunitException: )?Test execution timed out after \d+ milliseconds\s*")
 RESULT = re.compile(r"^\s*\S.*[\\/]([^\\/]+)\.dll \([^)]*\) (.+)$")
 ERRORS = re.compile(r"^failed with (\d+) error\(s\)(?: |$)")
 TOTAL_FAILED = re.compile(r"^\s*failed: (\d+)$")
@@ -49,24 +50,36 @@ def run(command):
 
 
 def failures(code, lines):
-    """Each failed test with the test assembly that reported it, or None unless the run's summary accounts for every
-    failure by a named test: the run ended because tests failed, every assembly passed or failed with counted errors, and
-    the failed total is the named failures' count. The summary repeats each assembly's result, so only it is counted."""
+    """Each (assembly, test) and whether it timed out, or None unless the run's summary accounts for every failure.
+
+    The run must have ended because tests failed, every assembly must have passed or failed with counted errors,
+    and the failed total must equal the named failures' count. Count assembly results from the summary only.
+    """
     if code != TESTS_FAILED:
         return None
     starts = [index for index, line in enumerate(lines) if line.strip().startswith("Test run summary:")]
     if not starts:
         return None
     body, summary = lines[:starts[-1]], lines[starts[-1] + 1:]
-    found = []
+    found, reported = {}, {}
     for index, line in enumerate(body):
         match = FAILED.match(line)
         if not match:
             continue
-        assembly = next((m.group(1) for m in (FROM.match(after) for after in body[index + 1:index + 3]) if m), None)
-        if assembly is None:
+        for source_index in range(index + 1, min(index + 3, len(body))):
+            source = FROM.match(body[source_index])
+            if source:
+                break
+        else:
             return None
-        found.append((assembly, match.group(1)))
+        # The SDK uses the same label for canceled and timed-out tests. The test's exception follows its source.
+        timed_out = match.group("canceled") is not None
+        if timed_out and (source_index + 1 == len(body) or not TIMEOUT.fullmatch(body[source_index + 1])):
+            return None
+        assembly = source.group(1)
+        reported[assembly] = reported.get(assembly, 0) + 1
+        test = (assembly, match.group("test"))
+        found[test] = found.get(test, False) or timed_out
     errors, total = {}, None
     for line in summary:
         result, failed_total = RESULT.match(line), TOTAL_FAILED.match(line)
@@ -78,12 +91,9 @@ def failures(code, lines):
                 return None
         elif failed_total:
             total = int(failed_total.group(1))
-    reported = {}
-    for assembly, _ in found:
-        reported[assembly] = reported.get(assembly, 0) + 1
-    if not found or reported != errors or total != len(found):
+    if not found or reported != errors or total != sum(reported.values()):
         return None
-    return sorted(set(found))
+    return sorted(found.items())
 
 
 def run_and_retry(command):
@@ -99,27 +109,31 @@ def run_and_retry(command):
         print(f"Not retried: {len(failed)} tests failed, more than an intermittent failure explains.")
         return code
     results = []
-    for assembly, test in failed:
+    for (assembly, test), timed_out in failed:
         if test == WHOLE_JOURNEY:
             # The test already did its one whole-journey retry using fresh state.
-            results.append((test, False))
+            results.append((test, timed_out, False))
             continue
         print(f"::group::Retrying {test} once")
         again, _ = run(["dotnet", "test", "--project", str(Path("tests") / assembly), "--no-build", "--configuration", "Release", "--", "--filter-method", test])
         print("::endgroup::")
-        results.append((test, again == 0))
-    for test, passed in results:
+        results.append((test, timed_out, again == 0))
+    for test, timed_out, passed in results:
         if passed:
-            print(f"::warning title=Retried test::{test} failed once and passed when retried; it stays listed until its cause is fixed.")
+            first_result = "timed out once" if timed_out else "failed once"
+            print(f"::warning title=Retried test::{test} {first_result} and passed when retried; it stays listed until its cause is fixed.")
         else:
-            print(f"::error title=Failed twice::{test} failed again when retried.")
+            timeout_note = "timed out, then " if timed_out else ""
+            print(f"::error title=Failed twice::{test} {timeout_note}failed again when retried.")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as out:
             out.write("### Tests retried once\n\n")
-            for test, passed in results:
-                out.write(f"- `{test}`: {'passed when retried; fix its cause' if passed else 'failed again'}\n")
-    return 0 if all(passed for _, passed in results) else 1
+            for test, timed_out, passed in results:
+                timeout_note = "timed out, then " if timed_out else ""
+                retry_result = "passed when retried; fix its cause" if passed else "failed again"
+                out.write(f"- `{test}`: {timeout_note}{retry_result}\n")
+    return 0 if all(passed for _, _, passed in results) else 1
 
 
 def documentation_selection(root):
