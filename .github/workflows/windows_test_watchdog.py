@@ -53,6 +53,12 @@ def environment(names, marker):
     return allowed
 
 
+def diagnostics_environment(marker):
+    allowed = environment(SYSTEM_ENV + ("GITHUB_STEP_SUMMARY",), marker)
+    allowed["PYTHONIOENCODING"] = "utf-8:replace"
+    return allowed
+
+
 def active_tests(activity, now_ms):
     """Read the test host's complete activity records, leaving a concurrent final write alone."""
     started = {}

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -33,6 +34,19 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual((3340, 3390, 3400), schedule(2400, 12, 1012))
         self.assertEqual((1060, 1080, 1090), schedule(90, 12, 1012))
         self.assertEqual((1060, 1080, 1090), schedule(90, 120, 1120))
+
+    def test_diagnostics_preserve_unicode_names_in_redirected_output(self):
+        environment = self.watchdog["diagnostics_environment"]("inert")
+        # Exercise redirected output even when Python would otherwise select ASCII.
+        environment.update(LC_ALL="C", PYTHONUTF8="0")
+        command = (
+            "import runpy, sys; "
+            "report = runpy.run_path(sys.argv[1])['report']; "
+            "report({123: [('Case(東京)', 63)]}, None)"
+        )
+        result = subprocess.run([sys.executable, "-c", command, str(WATCHDOG)],
+                                env=environment, capture_output=True, check=True)
+        self.assertIn("Case(東京) (running for 1m 03s, PID 123)", result.stdout.decode("utf-8"))
 
     def test_a_timed_out_diagnostics_worker_still_fails_the_share(self):
         child = Mock()

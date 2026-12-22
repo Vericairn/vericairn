@@ -197,7 +197,7 @@ def collect_diagnostics(test_job_name, activity, marker, diagnostic_stop):
     deadline = min(diagnostic_stop, time.monotonic() + watchdog.DUMP_BUDGET_SECONDS)
     if deadline <= time.monotonic():
         raise ValueError("The Windows test diagnostic budget expired before collection started.")
-    environment = watchdog.environment(watchdog.SYSTEM_ENV + ("GITHUB_STEP_SUMMARY",), marker)
+    environment = watchdog.diagnostics_environment(marker)
     command = wrapper("--diagnose", test_job_name, str(activity), str(deadline))
     with launch_job(command, environment, diagnostic_stop) as (_, collector):
         if collector.wait(timeout=max(0, deadline - time.monotonic())) != 0:
@@ -207,8 +207,8 @@ def collect_diagnostics(test_job_name, activity, marker, diagnostic_stop):
 def run_with_watchdog(arguments):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     budget = watchdog.time_limit(os.environ.get("VERICAIRN_CI_TEST_TIMEOUT_SECONDS"))
-    age = launcher_age()
-    diagnose_at, diagnostic_stop, stop = watchdog.deadlines(budget, age, time.monotonic())
+    now = time.monotonic()
+    diagnose_at, diagnostic_stop, stop = watchdog.deadlines(budget, launcher_age(), now)
     if diagnose_at <= time.monotonic():
         print("::error::Windows test launcher reached its time limit before starting the share.", flush=True)
         return watchdog.TIMEOUT_EXIT
