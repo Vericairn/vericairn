@@ -207,6 +207,7 @@ public sealed partial class ReleaseDocumentGateTests
         SoftwareEffectReviews.RegisterCheckedCompatibility(registry);
         registry.Register(new MovingProvider(fixture.Provider, null));
         registry.Register(new GitCommandAdapter());
+        registry.RegisterReleaseAdmissionIfAbsent(fixture.Provider.Provider, new SoftwareReleaseAdmission());
         fixture.Service.Providers = registry;
         ReleaseResponse response = fixture.Service.ReleaseSubmit(fixture.Request with { Commit = null });
         Assert.False(response.Ok);
@@ -228,6 +229,7 @@ public sealed partial class ReleaseDocumentGateTests
         registry.Register(new MovingProvider(fixture.Provider, reviewed));
         registry.Register(new GitCommandAdapter());
         Git(fixture.Repository, "update-ref", "refs/remotes/origin/main", reviewed);
+        registry.RegisterReleaseAdmissionIfAbsent(fixture.Provider.Provider, new SoftwareReleaseAdmission());
         fixture.Service.Providers = registry;
         ReleaseResponse submitted = fixture.Service.ReleaseSubmit(fixture.Request with { Commit = reviewed });
         Assert.True(submitted.Ok, submitted.Message);
@@ -436,6 +438,7 @@ public sealed partial class ReleaseDocumentGateTests
         SoftwareEffectReviews.RegisterCheckedCompatibility(registry);
         registry.Register(new MovingProvider(fixture.Provider, null));
         registry.Register(new GitCommandAdapter());
+        registry.RegisterReleaseAdmissionIfAbsent(fixture.Provider.Provider, new SoftwareReleaseAdmission());
         fixture.Service.Providers = registry;
 
         ReleaseResponse response = fixture.Service.ReleaseSubmit(fixture.Request);
@@ -546,6 +549,7 @@ public sealed partial class ReleaseDocumentGateTests
             SoftwareEffectReviews.RegisterCheckedCompatibility(registry);
             registry.Register(Provider);
             registry.Register(new GitCommandAdapter());
+            registry.RegisterReleaseAdmissionIfAbsent(Provider.Provider, new SoftwareReleaseAdmission());
             Service.Providers = registry;
             request = new ReleaseSubmitRequest(product.Id, "1.0.0", "Example/widget", Estate.OperatorId);
             if (otherRepository)
@@ -578,7 +582,7 @@ public sealed partial class ReleaseDocumentGateTests
         public (List<string> Changed, List<string> Compared) DocumentChecks()
         {
             EstateModel model = Service.Session.Load();
-            var repositories = Service.Providers.ReleaseSource!(Provider.Descriptor)!.Resources(model, Provider.Descriptor, Request.Repository!);
+            var repositories = ReleaseCoordinationService.ReleaseRepositories(model, Provider.Descriptor, Request.Repository!);
             return ReleaseCoordinationService.ReleaseDocumentChecks(model, Request.Product, Request.Version, Request.By, Estate.Clock, Request.Commit, repositories);
         }
 

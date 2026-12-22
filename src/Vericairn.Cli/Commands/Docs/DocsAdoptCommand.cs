@@ -43,7 +43,7 @@ internal sealed class DocsAdoptCommand : Command
                 if (p.GetValue(context.JsonOption) || p.GetValue(preview)) context.Output.WriteLine(JsonSerializer.Serialize(response, ProtocolJson.Options));
                 else
                 {
-                    if (response.Problem is not null) context.Error.WriteLine(response.Problem.Message);
+                    if (response.Problem is { } problem) context.ReportRuntimeProblem(problem);
                     if (response.Declaration is { } written) context.Output.WriteLine($"Stored declaration {written.Id} at {written.Hash}.");
                     if (response.Pin is { } pin) context.Output.WriteLine($"Stored document revision {pin.Id} at {pin.Hash}.");
                     if (response.Ok) context.Output.WriteLine($"Adopted {p.GetValue(path)}; retained original content {response.ContentHash}. Inspect its sections before review.");

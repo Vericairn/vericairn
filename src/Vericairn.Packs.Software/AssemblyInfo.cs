@@ -6,3 +6,4 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("Vericairn.Runtime.Tests")]
 [assembly: InternalsVisibleTo("vericairn")]
 [assembly: InternalsVisibleTo("vericairn-docs")]
+[assembly: InternalsVisibleTo("Vericairn.Cli.Tests")]

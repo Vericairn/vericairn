@@ -331,6 +331,46 @@ public sealed partial class CheckedChangeConversionRecordsTests
         Assert.Equal(later.Id, Assert.Single(model.Current("product")).Id);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AHistoricalRelaxationStaysInertUntilTheOperatorRestatesItWithTheReaderMarker(bool restate)
+    {
+        using var f = new ConversionEstate();
+        f.Request();
+        RecordEnvelope conversion = f.Convert(f.Previous);
+        const string setting = "messages.blockedTerms";
+        RecordEnvelope approval = f.Estate.Add("decision", f.Estate.OperatorId, $$"""
+            {"title":"Message level","statement":"Warn on blocked terms.","summary":"Warn on blocked terms.",
+             "effects":["Warn on blocked terms."],"affects":[],"decidedBy":"{{f.Estate.OperatorId}}",
+             "decidedAt":"{{RecordParser.FormatTimestamp(f.Estate.Clock)}}","stake":"low","notAuthorized":[]}
+            """, signer: f.OperatorSigner);
+        JsonObject body = Copy(conversion.Body);
+        JsonNode entry = body["changes"]!["repositories"]![0]!;
+        entry["settings"] = new JsonObject { ["messages"] = new JsonObject { ["blockedTerms"] = "warn" } };
+        entry["relaxations"] = new JsonArray(new JsonObject
+        {
+            ["setting"] = setting, ["reason"] = "Warn for the approved period.", ["decision"] = approval.Id,
+        });
+        RecordEnvelope product = f.Estate.Add("product", f.Estate.OperatorId, body.ToJsonString(), supersedes: conversion.Id,
+            signer: f.OperatorSigner);
+        if (restate)
+        {
+            entry["settings"]!["requiresReader"] = true;
+            product = f.Estate.Add("product", f.Estate.OperatorId, body.ToJsonString(), supersedes: product.Id,
+                signer: f.OperatorSigner);
+        }
+        EstateModel model = f.Estate.Load();
+
+        AssertValid(model);
+        ProductChangeDeclaration declaration = Assert.Single(ProductChanges.Read(product.Body)!);
+        CommitMessages.Settings estate = CommitMessages.In(model, f.Estate.Clock);
+        Assert.Equal(CommitMessages.Refuse, estate.Level);
+        Assert.Equal(restate ? CommitMessages.Warn : CommitMessages.Refuse, declaration.Settings.Messages(estate, declaration.Key).Level);
+        if (restate) Assert.Equal(approval.Id, Assert.Single(declaration.Settings.EffectiveRelaxations(estate)).Decision);
+        else Assert.Empty(declaration.Settings.EffectiveRelaxations(estate));
+    }
+
     [Fact]
     public void AProductSuccessorFollowsItsConversionEvenWhenTheClaimedOrderIsReversed()
     {

@@ -9,7 +9,7 @@ using Vericairn.DocsTool;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
-using Vericairn.Runtime.Release;
+using Vericairn.Packs.Software;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Cli.Tests;
@@ -118,8 +118,8 @@ public sealed class DocumentationCommitTests
     public void EveryCommitIdIsFoundWithItsLineAndALinkToAnotherRepositoryIsLeftToIt()
     {
         string sha256 = new('a', 64);
-        string text = $"# Set\n\nBuild `{Fabricated}`.\nsha256:{sha256} and x{Fabricated} and {Fabricated.ToUpperInvariant()} are not ids.\n" +
-            $"[Ours](https://github.com/Example/Widget/commit/{Fabricated}) and [theirs](https://github.com/example/widget-docs/tree/{Elsewhere}).\n";
+        string text = $"# Set\n\nBuild `{Fabricated}`.\nsha256:{sha256} and x{Fabricated.ToUpperInvariant()} are not ids.\n" +
+            $"[Ours](https://github.com/Example/Widget/commit/{Fabricated.ToUpperInvariant()}) and [theirs](https://github.com/example/widget-docs/tree/{MixedCase(Elsewhere)}).\n";
         IReadOnlyList<DocumentationCommits.Occurrence> found = DocumentationCommits.Find("README.md", text);
         Assert.Equal([3, 5, 5], found.Select(o => o.Line));
         Assert.Equal([Fabricated, Fabricated, Elsewhere], found.Select(o => o.Commit));
@@ -160,6 +160,12 @@ public sealed class DocumentationCommitTests
         [
             $"https://github.com/example/other/commit/{Fabricated}", $"https://www.github.com/example/other/tree/{Fabricated}",
             $"https://raw.githubusercontent.com/example/other/{Fabricated}/README.md",
+            $"https://github.com/example/other_repo/commit/{Fabricated}",
+            $"<https://github.com/example/other/tree/branch)/{Fabricated}>",
+            $"<https://github.com/example/other/tree/a~b/[draft]/{Fabricated}>",
+            $"[x](<https://github.com/example/other/blob/main/demo!/file/-/{Fabricated}>)",
+            $"See [the list\n2. continued](<https://github.com/example/other/commit built from {Fabricated}>)",
+            $"> See [the list\ncontinued](<https://github.com/example/other/commit built from {Fabricated}>)",
             $"[a fork](https://github.com/someone/widget.git/commit/{Fabricated})", $"https://gitlab.com/example/group/widget/-/commit/{Fabricated}",
         ];
         foreach (string link in ours) Assert.True(DocumentationCommits.Judged(Assert.Single(DocumentationCommits.Find("guide.md", link)), Origin), link);
@@ -180,6 +186,84 @@ public sealed class DocumentationCommitTests
         Assert.True(DocumentationCommits.Judged(Assert.Single(DocumentationCommits.Find("guide.md", $"https://git.example.org/team/widget/commit/{Fabricated}")), SelfHosted));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DocsCheckAttributesForeignCommitLinksOnlyWithAHostedOrigin(bool hostedOrigin)
+    {
+        string root = CliHarness.TempDirectory("docs-foreign-commit-origin");
+        try
+        {
+            string set = CloneWithCommitLink(root, "estate", Elsewhere);
+            if (hostedOrigin)
+            {
+                Git(Path.Combine(root, "clone"), "remote", "set-url", "origin", "https://github.com/example/widget.git");
+                CliHarness.Outcome accepted = CliHarness.Run("--json", "docs", "check", set);
+                Assert.True(accepted.Code == 0, accepted.Out + accepted.Err);
+                Assert.Empty(accepted.Json.GetProperty("findings").EnumerateArray());
+            }
+            else
+            {
+                AssertMissingCommitFinding(set, hostedOrigin: false);
+            }
+        }
+        finally
+        {
+            CliHarness.Delete(root);
+        }
+    }
+
+    [Fact]
+    public void DocsCheckRefusesOwnMissingCommitWithEitherOrigin()
+    {
+        string root = CliHarness.TempDirectory("docs-own-commit-origin");
+        try
+        {
+            string set = CloneWithCommitLink(root, "widget", Fabricated);
+            Git(Path.Combine(root, "clone"), "remote", "set-url", "origin", "https://github.com/example/widget.git");
+            AssertMissingCommitFinding(set, hostedOrigin: true);
+
+            Git(Path.Combine(root, "clone"), "remote", "set-url", "origin", Path.Combine(root, "source"));
+            AssertMissingCommitFinding(set, hostedOrigin: false);
+        }
+        finally
+        {
+            CliHarness.Delete(root);
+        }
+    }
+
+    private static string CloneWithCommitLink(string root, string repository, string commit)
+    {
+        History source = History.Create(Path.Combine(root, "source"));
+        string clone = Path.Combine(root, "clone");
+        Git(root, "clone", "--quiet", "--no-hardlinks", source.Root, clone);
+        string set = Path.Combine(clone, "docs", "releases", "0.7.0");
+        Directory.CreateDirectory(set);
+        File.WriteAllText(Path.Combine(set, "manifest.json"), JsonSerializer.Serialize(new
+        {
+            format = "vericairn.docs/1", version = "0.7.0", commit = source.Pushed, documents = ReadmeOnly,
+        }));
+        File.WriteAllText(Path.Combine(set, "README.md"), $"# Widget 0.7.0\n\n[Source commit](https://github.com/example/{repository}/commit/{commit}).\n");
+        return set;
+    }
+
+    private static void AssertMissingCommitFinding(string set, bool hostedOrigin)
+    {
+        CliHarness.Outcome refused = CliHarness.Run("--json", "docs", "check", set);
+        Assert.True(refused.Code == 1, refused.Out + refused.Err);
+        JsonElement finding = Assert.Single(refused.Json.GetProperty("findings").EnumerateArray());
+        Assert.Equal("docs.commit", finding.GetProperty("Code").GetString());
+        Assert.Equal("error", finding.GetProperty("severity").GetString());
+        Assert.Equal("README.md", finding.GetProperty("Location").GetString());
+        const string Existing = "Line 3 names a forty-digit id that is no commit of the repository, so no branch or tag reaches it; " +
+            "the id is not repeated here, since it may not be a commit at all. Name a commit of the pushed history instead, or remove the id; " +
+            "another repository's commit passes when a link names that repository, or when its clone is named with --also.";
+        const string HostedOriginHint = " The clone's origin has no hosted repository identity, so the check cannot distinguish " +
+            "links to other repositories' commits from links to this repository's commits. Set the clone's origin to the repository's " +
+            "hosted URL so the check can attribute those links.";
+        Assert.Equal(hostedOrigin ? Existing : Existing + HostedOriginHint, finding.GetProperty("Message").GetString());
+    }
+
     [Fact]
     public void DocsCheckRefusesEveryCommitIdNoBranchOrTagOfItsRepositoryReaches()
     {
@@ -194,8 +278,9 @@ public sealed class DocumentationCommitTests
 
             // 0.9.5's case: the hand-kept README names the pre-rebase build commit; a guide names an id that is no commit, a commit of
             // this repository through a link and another repository's commit through its link.
-            File.WriteAllText(Path.Combine(set, "README.md"), $"# Widget 0.7.0\n\nThe Release build of `{history.PreRebase}` generated the references.\n");
-            File.WriteAllText(Path.Combine(set, "guide.md"), $"# Guide\n\nSource commit: `{Fabricated}`.\n" +
+            File.WriteAllText(Path.Combine(set, "README.md"), $"# Widget 0.7.0\n\nThe Release build of `{history.PreRebase.ToUpperInvariant()}` generated the references.\n" +
+                $"The build is also linked [here](https://github.com/example/widget/commit/{MixedCase(history.PreRebase)}).\n");
+            File.WriteAllText(Path.Combine(set, "guide.md"), $"# Guide\n\nSource commit: `{MixedCase(Fabricated)}`.\n" +
                 $"The tagged fix is `{history.Tagged}`; [its follow-up](https://github.com/example/widget/commit/{history.Local}).\n" +
                 $"[The example estate](https://github.com/example/estate/tree/{Elsewhere}).\n");
 
@@ -204,16 +289,17 @@ public sealed class DocumentationCommitTests
             JsonElement[] findings = [.. refused.Json.GetProperty("findings").EnumerateArray().Where(f => f.GetProperty("Code").GetString() == "docs.commit")];
             Assert.Equal(3, findings.Length);
             Assert.All(findings, f => Assert.Equal("error", f.GetProperty("severity").GetString()));
-            Assert.Contains(findings, f => f.GetProperty("Location").GetString() == "README.md" && f.GetProperty("Message").GetString()!.StartsWith($"Line 3 names commit {history.PreRebase}, which no remote-tracking branch or tag", StringComparison.Ordinal));
+            Assert.Contains(findings, f => f.GetProperty("Location").GetString() == "README.md" && f.GetProperty("Message").GetString()!.StartsWith($"Lines 3 and 4 name commit {history.PreRebase}, which no remote-tracking branch or tag", StringComparison.Ordinal));
             Assert.Contains(findings, f => f.GetProperty("Location").GetString() == "guide.md" && f.GetProperty("Message").GetString()!.StartsWith("Line 3 names a forty-digit id that is no commit of the repository", StringComparison.Ordinal));
             Assert.Contains(findings, f => f.GetProperty("Location").GetString() == "guide.md" && f.GetProperty("Message").GetString()!.StartsWith($"Line 4 names commit {history.Local},", StringComparison.Ordinal));
             // An id that is no commit may be a secret: it is located, never printed.
             Assert.DoesNotContain(Fabricated, refused.Out + refused.Err, StringComparison.Ordinal);
+            Assert.DoesNotContain(MixedCase(Fabricated), refused.Out + refused.Err, StringComparison.Ordinal);
             Assert.DoesNotContain(Elsewhere, refused.Out + refused.Err, StringComparison.Ordinal);
 
             // Commits a remote-tracking branch or a tag reaches pass.
-            File.WriteAllText(Path.Combine(set, "README.md"), $"# Widget 0.7.0\n\nThe Release build of `{history.Pushed}` generated the references.\n");
-            File.WriteAllText(Path.Combine(set, "guide.md"), $"# Guide\n\nThe tagged fix is `{history.Tagged}`.\n[The example estate](https://github.com/example/estate/tree/{Elsewhere}).\n");
+            File.WriteAllText(Path.Combine(set, "README.md"), $"# Widget 0.7.0\n\nThe Release build of `{history.Pushed.ToUpperInvariant()}` generated the references.\n");
+            File.WriteAllText(Path.Combine(set, "guide.md"), $"# Guide\n\nThe tagged fix is `{MixedCase(history.Tagged)}`.\n[The example estate](https://github.com/example/estate/tree/{Elsewhere}).\n");
             CliHarness.Outcome passed = CliHarness.Run("docs", "check", set);
             Assert.True(passed.Code == 0, passed.Out + passed.Err);
             Assert.Contains("complete: 0 errors, 0 warnings", passed.Out, StringComparison.Ordinal);
@@ -242,6 +328,93 @@ public sealed class DocumentationCommitTests
             JsonElement unknown = Assert.Single(partial.Json.GetProperty("findings").EnumerateArray());
             Assert.Equal("error", unknown.GetProperty("severity").GetString());
             Assert.Contains("a shallow clone, lacks", unknown.GetProperty("Message").GetString(), StringComparison.Ordinal);
+        }
+        finally { CliHarness.Delete(root); }
+    }
+
+    [Fact]
+    public void DocsCheckJudgesASpacedLinkAndEncodedGuidesThroughTheSharedJudgment()
+    {
+        string root = CliHarness.TempDirectory("docs-check-shared-judgment");
+        try
+        {
+            History history = History.Create(Path.Combine(root, "repository"));
+            string set = Path.Combine(history.Root, "docs", "releases", "0.7.0");
+            Directory.CreateDirectory(set);
+            File.WriteAllText(Path.Combine(set, "manifest.json"), JsonSerializer.Serialize(new { format = "vericairn.docs/1", version = "0.7.0", commit = history.Pushed, documents = ReadmeOnly }));
+            // FIX-208 review round 6: an ID right after a foreign link written with a space before its destination (CommonMark
+            // example 510), a UTF-16 guide with a byte-order mark, and the same guide without one, which reads as UTF-8 with NULs.
+            File.WriteAllText(Path.Combine(set, "README.md"), $"# Widget 0.7.0\n\n[Elsewhere]( https://github.com/example/other/tree/(old)){MixedCase(history.PreRebase)}\n");
+            File.WriteAllText(Path.Combine(set, "marked.md"), $"# Guide\n\nThis copy names {MixedCase(history.Local)}.\n", new UnicodeEncoding(bigEndian: true, byteOrderMark: true));
+            File.WriteAllBytes(Path.Combine(set, "unmarked.md"), Encoding.Unicode.GetBytes($"# Guide\n\nThis copy names {history.Local}.\n"));
+
+            CliHarness.Outcome refused = CliHarness.Run("--json", "docs", "check", set);
+            Assert.True(refused.Code == 1, refused.Out + refused.Err);
+            JsonElement[] findings = [.. refused.Json.GetProperty("findings").EnumerateArray().Where(f => f.GetProperty("Code").GetString() == "docs.commit")];
+            Assert.Equal(3, findings.Length);
+            Assert.All(findings, f => Assert.Equal("error", f.GetProperty("severity").GetString()));
+            Assert.Contains(findings, f => f.GetProperty("Location").GetString() == "README.md" && f.GetProperty("Message").GetString()!.StartsWith($"Line 3 names commit {history.PreRebase}, which no remote-tracking branch or tag", StringComparison.Ordinal));
+            Assert.Contains(findings, f => f.GetProperty("Location").GetString() == "marked.md" && f.GetProperty("Message").GetString()!.StartsWith($"Line 3 names commit {history.Local}, which no remote-tracking branch or tag", StringComparison.Ordinal));
+            Assert.Contains(findings, f => f.GetProperty("Location").GetString() == "unmarked.md" && f.GetProperty("Message").GetString()!.Contains("could not be decoded", StringComparison.Ordinal));
+        }
+        finally { CliHarness.Delete(root); }
+    }
+
+    public static TheoryData<string, bool> ForeignLinkCases()
+    {
+        var cases = new TheoryData<string, bool>();
+        foreach (var (name, _, _) in DocumentationLinkCases.ReviewCases(new string('d', 40)))
+        {
+            cases.Add(name, false);
+            cases.Add(name, true);
+        }
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(ForeignLinkCases))]
+    public void DocsCheckJudgesIdsOutsideValidForeignLinks(string name, bool older)
+    {
+        string root = CliHarness.TempDirectory("docs-check-foreign-link");
+        try
+        {
+            History history = History.Create(Path.Combine(root, "repository"));
+            Git(history.Root, "config", "remote.origin.url", "https://github.com/Vericairn/vericairn.git");
+            string version = older ? "0.7.9" : ReferenceSet.ReleaseVersion;
+            string releases = Path.Combine(history.Root, "docs", "releases"), set = Path.Combine(releases, version);
+            Directory.CreateDirectory(set);
+            File.WriteAllText(Path.Combine(set, "manifest.json"), JsonSerializer.Serialize(new
+            {
+                format = "vericairn.docs/1", version, commit = history.Pushed, documents = WithGuide,
+                referenceInventory = ReferenceInventoryFiles.Name,
+            }));
+            foreach (string file in ReferenceInventory.ReferencePaths.Values)
+                File.WriteAllText(Path.Combine(set, file), "# Reference\n");
+            ReferenceInventoryFiles.Generate(set, history.Pushed, [], [], []);
+
+            string commit = history.PreRebase;
+            var (_, text, line) = DocumentationLinkCases.ReviewCases(MixedCase(commit)).Single(example => example.Name == name);
+            File.WriteAllText(Path.Combine(set, "README.md"), $"# Vericairn {version}\n\n{text}\n\n" +
+                $"[Other\nrepository](https://github.com/other/repo/commit/{commit})\n");
+            File.WriteAllText(Path.Combine(set, "guide.md"), $"# Control\n\nThis guide names `{commit}`.\n");
+            File.WriteAllText(Path.Combine(releases, "frozen-sha256.json"), Index.Replace("0.0.9", version, StringComparison.Ordinal));
+            Dictionary<string, byte[]> before = Snapshot(releases);
+
+            CliHarness.Outcome outcome = CliHarness.Run("--json", "docs", "check", set);
+
+            Assert.True(outcome.Code == (older ? 0 : 1), outcome.Out + outcome.Err);
+            JsonElement[] findings = [.. outcome.Json.GetProperty("findings").EnumerateArray()];
+            JsonElement control = Assert.Single(findings, f => f.GetProperty("Location").GetString() == "guide.md");
+            Assert.StartsWith($"Line 3 names commit {commit}, which no remote-tracking branch or tag", control.GetProperty("Message").GetString(), StringComparison.Ordinal);
+            JsonElement readme = Assert.Single(findings, f => f.GetProperty("Location").GetString() == "README.md");
+            Assert.StartsWith($"Line {line + 2} names commit {commit}, which no remote-tracking branch or tag", readme.GetProperty("Message").GetString(), StringComparison.Ordinal);
+            Assert.Equal(2, findings.Length);
+            Assert.All(findings, f =>
+            {
+                Assert.Equal("docs.commit", f.GetProperty("Code").GetString());
+                Assert.Equal(older ? "warning" : "error", f.GetProperty("severity").GetString());
+            });
+            AssertSame(before, Snapshot(releases));
         }
         finally { CliHarness.Delete(root); }
     }
@@ -556,11 +729,12 @@ public sealed class DocumentationCommitTests
         string other = CliHarness.TempDirectory("release-check-other-clone"), mirror = CliHarness.TempDirectory("release-check-mirror-clone");
         RepositoryClones.Register(api.Session.Load().Manifest!.Estate, estateRepository.Id, other);
         RepositoryClones.Register(api.Session.Load().Manifest!.Estate, mirrorRepository.Id, mirror);
-        string published = new('1', 40), local = new('2', 40), estateCommit = new('3', 40);
+        string published = new('a', 40), local = new('b', 40), estateCommit = new('3', 40);
+        string overview = $"# Widget 1.0.0\n\nThe Release build of `{published.ToUpperInvariant()}` generated the references.\n";
         var set = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["docs/releases/1.0.0/README.md"] = $"# Widget 1.0.0\n\nThe Release build of `{published}` generated the references.\n",
-            ["docs/releases/1.0.0/guide.md"] = $"# Guide\n\nRebased away: `{local}`.\nNo commit at all: `{Fabricated}`.\n[Another repository](https://github.com/example/estate/tree/{Elsewhere}).\nQuoted from a record: {estateCommit}.\n",
+            ["docs/releases/1.0.0/README.md"] = overview + $"Rebased away: `{local.ToUpperInvariant()}`.\nThe same build: `{MixedCase(local)}`.\n",
+            ["docs/releases/1.0.0/guide.md"] = $"# Guide\n\nNo commit at all: `{MixedCase(Fabricated)}`.\n[Another repository](https://github.com/example/estate/tree/{Elsewhere}).\nQuoted from a record: {estateCommit}.\n",
         };
         IReadOnlyList<SourceFile>? readable = [.. set.Select(f => new SourceFile(f.Key, Encoding.UTF8.GetBytes(f.Value)))];
         var asked = new List<string>();
@@ -588,24 +762,35 @@ public sealed class DocumentationCommitTests
         string[] arguments = ["--estate", estate.Root, "--json", "release", "submit", "--check", "--product", product.Id,
             "--version", "1.0.0", "--commit", provider.HeadSha, "--expected", product.ComputedHash, "--by", estate.OperatorId];
 
+        // A host without the software admission check does not inspect the software documentation convention.
+        CliHarness.Outcome withoutSoftware = CliHarness.RunWithApi(api, null, arguments);
+        Assert.True(withoutSoftware.Code == 0, withoutSoftware.Out + withoutSoftware.Err);
+        Assert.Empty(asked);
+        Assert.Empty(askedOther);
+
+        Composition.Register(api.Providers);
         CliHarness.Outcome refused = CliHarness.RunWithApi(api, null, arguments);
         Assert.Equal(2, refused.Code);
         JsonElement[] objections = [.. refused.Json.GetProperty("check").GetProperty("objections").EnumerateArray()];
         Assert.All(objections, o => Assert.Equal("release.documentation-commit", o.GetProperty("code").GetString()));
         Assert.Equal(2, objections.Length);
-        Assert.All(objections, o => Assert.Equal("docs/releases/1.0.0/guide.md", o.GetProperty("location").GetString()));
-        Assert.Contains(objections, o => o.GetProperty("message").GetString()!.StartsWith($"Line 3 names commit {local}, which no remote-tracking branch or tag of the registered clone", StringComparison.Ordinal));
-        Assert.Contains(objections, o => o.GetProperty("message").GetString()!.StartsWith("Line 4 names a forty-digit id that is no commit of the registered clone", StringComparison.Ordinal));
+        Assert.Contains(objections, o => o.GetProperty("location").GetString() == "docs/releases/1.0.0/README.md" &&
+            o.GetProperty("message").GetString()!.StartsWith($"Lines 4 and 5 name commit {local}, which no remote-tracking branch or tag of the registered clone", StringComparison.Ordinal));
+        Assert.Contains(objections, o => o.GetProperty("location").GetString() == "docs/releases/1.0.0/guide.md" &&
+            o.GetProperty("message").GetString()!.StartsWith("Line 3 names a forty-digit id that is no commit of the registered clone", StringComparison.Ordinal));
         Assert.All(objections, o => Assert.Contains("generate its references from a pushed commit", o.GetProperty("nextAction").GetString(), StringComparison.Ordinal));
         Assert.DoesNotContain(Fabricated, refused.Out, StringComparison.Ordinal);
+        Assert.DoesNotContain(MixedCase(Fabricated), refused.Out, StringComparison.Ordinal);
         Assert.DoesNotContain(Elsewhere, refused.Out, StringComparison.Ordinal);
-        Assert.Contains(local, asked);
+        Assert.Contains(published, asked);
+        Assert.Equal(local, Assert.Single(asked, c => c.Equals(local, StringComparison.OrdinalIgnoreCase)));
         Assert.Contains(estateCommit, askedOther);
         Assert.DoesNotContain(published, askedOther);
         Assert.DoesNotContain(local, askedOther);
         Assert.Empty(provider.Dispatches);
 
         // Every id reached, the check passes; a set that exists and cannot be read completely is refused.
+        set["docs/releases/1.0.0/README.md"] = overview;
         set["docs/releases/1.0.0/guide.md"] = "# Guide\n";
         readable = [.. set.Select(f => new SourceFile(f.Key, Encoding.UTF8.GetBytes(f.Value)))];
         CliHarness.Outcome passed = CliHarness.RunWithApi(api, null, arguments);
@@ -619,6 +804,8 @@ public sealed class DocumentationCommitTests
         Assert.Empty(provider.Dispatches);
         CliHarness.Delete(other, mirror);
     }
+
+    private static string MixedCase(string id) => id[..20].ToUpperInvariant() + id[20..];
 
     private static string RepositoryRoot()
     {

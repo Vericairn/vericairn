@@ -68,6 +68,7 @@ internal sealed class PackagesCommand : Command
             foreach (PackageObservationResult package in response.Packages)
                 context.Output.WriteLine($"{package.State.Package} {package.State.Version}: {package.State.Publication}, {package.State.Listing}, {package.State.Deprecation}");
             context.Output.WriteLine(response.Message);
+            context.ReportRuntimeFindings(response.Problem);
             if (response.Instruction is not null) context.Output.WriteLine(response.Instruction);
         }
         return response.Ok ? CommandContext.Clean : CommandContext.HasErrors;

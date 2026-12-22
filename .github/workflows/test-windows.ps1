@@ -12,5 +12,5 @@ $compiler = Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/cl.exe'
 if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'The hosted Visual C++ compiler is missing.' }
 
 $env:VERICAIRN_TEST_NATIVE_C_COMPILER = $compiler
-python .github/scripts/run-tests.py @args
+python .github/workflows/run-tests-windows.py @args
 exit $LASTEXITCODE

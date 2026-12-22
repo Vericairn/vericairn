@@ -220,7 +220,7 @@ public static class FlowStops
         string root = model.Chain(goal)[0];
         foreach (RecordEnvelope request in Requests(model, goal, step).Where(r => CommandOf(r) == command && Unproven(model, goal, r) is null))
         {
-            foreach (RecordEnvelope close in OperatorRequests.Closures(model, request).Where(Counts))
+            foreach (RecordEnvelope close in OperatorRequests.Closures(model, request, Counts))
             {
                 yield return (request, close);
             }
@@ -235,7 +235,7 @@ public static class FlowStops
                 return false;
             }
 
-            if (close.By != EstateModel.BodyString(revision, "to") || !SignatureChecks.IsAuthentic(model, close) || close.AtTime < since || close.AtTime > until)
+            if (close.By != EstateModel.BodyString(revision, "to") || close.AtTime < since || close.AtTime > until)
             {
                 return false;
             }
@@ -290,7 +290,7 @@ public static class FlowStops
     /// <summary>
     /// A run's stops from its position and the records, in the order the flow reaches them: the run's own required attention first, then
     /// each stopped step and each review of a step in review that a person holds, then the goal's acceptance once the run is complete and
-    /// the goal is ready for it; each as it reaches its person before the limit across runs (<see cref="Deliver"/>) queues any. A run that
+    /// the goal is ready for it; each as it reaches its person before the limit across runs (<see cref="Deliver(EstateModel, FlowPosition.Position, DateTimeOffset)"/>) queues any. A run that
     /// is not active, paused, budget-limited or blocked has none.
     /// </summary>
     public static IReadOnlyList<RunStop> Of(EstateModel model, FlowPosition.Position position, DateTimeOffset at)
@@ -354,6 +354,13 @@ public static class FlowStops
     /// </summary>
     public static (IReadOnlyList<RunStop> Stops, IReadOnlyDictionary<string, int> Reaching) Deliver(EstateModel model, FlowPosition.Position position, DateTimeOffset at)
     {
+        using var confirmation = new EvidenceConfirmation();
+        return Deliver(model, position, at, confirmation);
+    }
+
+    internal static (IReadOnlyList<RunStop> Stops, IReadOnlyDictionary<string, int> Reaching) Deliver(
+        EstateModel model, FlowPosition.Position position, DateTimeOffset at, EvidenceConfirmation confirmation)
+    {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(position);
         string own = model.Chain(position.Goal)[0];
@@ -361,7 +368,7 @@ public static class FlowStops
         foreach (RecordEnvelope goal in Active(model))
         {
             string root = model.Chain(goal)[0];
-            runs.Add((root, root == own ? position.Stops : FlowPosition.Derive(model, goal, at, deliver: false).Stops));
+            runs.Add((root, root == own ? position.Stops : FlowPosition.Derive(model, goal, at, deliver: false, confirmation).Stops));
         }
 
         if (runs.All(r => r.Root != own))

@@ -7,34 +7,34 @@
 Vericairn is a local-first creation and operations platform. It helps you, alone or as an organization,
 carry work from an intention to a reviewed, delivered and maintained result, with its decisions, sources
 and history kept as records you own: by default in a git repository beside your work, or in a store on one
-machine, with hosted options planned. People and agents do the work, and nothing is released until you
+machine, with an always-on server you run yourself planned. People and agents do the work, and nothing is released until you
 accept it. Software is its first domain, and the one that ships today.
 
 **Status:** pre-1.0, Community edition (Apache-2.0). The current published release is 0.9.6, from
 December 13, 2026.
 
-## Quick start for 0.9.5
+## Quick start for 0.9.6
 
-1. [Install the `dotnet-vc` tool](docs/releases/0.9.5/install.md#9-nuget-command-line-and-sdk).
+1. [Install the `dotnet-vc` tool](docs/releases/0.9.6/install.md#9-nuget-command-line-and-sdk).
 
    ```sh
-   dotnet tool install --global dotnet-vc --version 0.9.5
+   dotnet tool install --global dotnet-vc --version 0.9.6
    ```
 
-2. In a new, empty Git repository, [create an estate](docs/releases/0.9.5/operator-guide.md#2-create-an-estate).
+2. In a new, empty Git repository, [create an estate](docs/releases/0.9.6/operator-guide.md#2-create-an-estate).
 
    ```sh
    dotnet vc estate init --name "My Venture" --slug my-venture --purpose "What this estate exists to do." \
      --operator-name "Your Name" --organization "Your Organization"
    ```
 
-3. From the same directory, [view its status](docs/releases/0.9.5/operator-guide.md#12-reading-the-estate).
+3. From the same directory, [view its status](docs/releases/0.9.6/operator-guide.md#12-reading-the-estate).
 
    ```sh
    dotnet vc status
    ```
 
-For the published 0.9.6 archives, supported platforms, and prerequisites, see the [0.9.6 install guide](docs/releases/0.9.6/install.md).
+For supported platforms and prerequisites, see the [0.9.6 install guide](docs/releases/0.9.6/install.md).
 
 [Latest release](https://github.com/Vericairn/vericairn/releases/latest) ·
 [NuGet](https://www.nuget.org/packages/dotnet-vc) · [Install](docs/install.md) ·
@@ -120,8 +120,10 @@ the [SDK guide](docs/api-v1.md#the-sdk).
   it together.
 - **Unsigned builds.** The archives are developer builds without code signing or notarization. Verify each
   download against the release's `SHA256SUMS`, as the [install guide](docs/install.md) shows.
-- **Published 0.9.5 platforms.** The command line is qualified on Linux x64, macOS on Apple silicon and Windows x64. The
-  other archives are provided but unqualified, and Workbench is not qualified on any platform.
+- **Published 0.9.6 platforms.** The release's tests ran on Linux x64, macOS on Apple silicon and Windows x64, and the
+  release record qualifies the command line on those three; the other three archives are built without being run, so
+  check the release record before choosing one. Workbench is not qualified on any platform: its tests are headless,
+  and its native desktop and screen-reader qualification needs separate observations on each platform.
 - **Agents.** The worker runs only exact coding-agent versions, configured on each machine: the release's
   baselines, or another version a person qualifies there. Live runs have qualified one Codex configuration,
   which the [software guide](docs/software.md#native-inventory-qualification-run-02-and-run-03) describes.
@@ -143,9 +145,9 @@ disclosures and security notices.
   production and publishing, creator merchandise and comics, then books, book series and world building; courses,
   video and crowdfunding follow at a later milestone.
 - Paid editions on the same software, with Community staying free: Standard for one person and Pro for teams
-  and organizations, with no offers or prices yet. Every paid service is planned as software you can run
-  yourself at the edition that sells it, no access to your estate will require a Vericairn account, and you
-  can move between Vericairn's hosting and your own either way; the [roadmap](ROADMAP.md#editions--planned-direction)
+  and organizations, with no offers or prices yet. Everything a paid edition includes is planned as software you
+  can run yourself, no access to your estate will require a Vericairn account, and you can move an estate
+  between your own machines and a hosting provider you choose either way; the [roadmap](ROADMAP.md#editions--planned-direction)
   lists all five no-lock-in rules.
 - Separately installed extensions and the package registry, at a later milestone.
 - Vericairn's catalog, at later milestones: more than 3,000 planned entries, including 1,290 domain packs,
@@ -212,7 +214,8 @@ See the [operator guide](docs/operator-guide.md) and [platform limits](docs/limi
   record declares.
 - `vericairn` CLI: `records`, `estate`, `work`, `goal`, `worker`, `devices`, `connections`, `release`, `sources`,
   `check`, `runtime`, `recover`, `objects`, `docs`, `mcp`, `status`, `progress`, `ask`, `decisions`, `handoff`, `resume`,
-  `communication`, `context`, `policies`, `operator`, `changes`, `doctor`, `version`, `updates`, from 0.9.2
+  `communication`, `context`, `policies`, `operator`, `changes`, `doctor`, `version`, `updates`, `packages`, `templates`,
+  `prompt`, `guides`, `support`, from 0.9.2
   `events`, `search` and `security-reports`, from 0.9.4 `observers`, and from 0.9.5 `run`; a
   client of the daemon when one serves the estate, the embedded runtime otherwise. `vericairn progress` renders the progress
   report from the records, with repository-check findings: where the estate stands, the work orders by state, each

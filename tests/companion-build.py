@@ -216,6 +216,15 @@ class CompanionBuildTests(unittest.TestCase):
         self.assertEqual(before, archive.read_bytes())
         self.tool("compare", self.output, "--artifacts", artifacts)
 
+        # The verified workflow evidence has its own exact comparison. Added documentation is still checked.
+        guide = self.output / "hand-kept.md"
+        unreachable = "aB" * 20
+        guide.write_text(f"# Guide\n\nThis guide names {unreachable}.\n", encoding="utf-8")
+        report = self.tool("compare", self.output, expected=1)
+        self.assertIn("ERROR docs.commit hand-kept.md: Line 3", report)
+        self.assertNotIn(unreachable, report)
+        guide.unlink()
+
         # Updating the capture's declared digest cannot make invented parser results authoritative.
         capture_path = "inputs/workflows/workflow-inputs.json"
         capture = json.loads(snapshot[capture_path])

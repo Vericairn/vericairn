@@ -49,7 +49,9 @@ public sealed class UpgradeRuntimeJourneyTests
             older.Service.ReportedVersion = "0.1.0";
             Assert.Equal("0.1.0", CliHarness.Ok("--estate", root, "--json", "runtime", "status").Json.GetProperty("servingRelease").GetString());
 
-            (int code, string output, string error) = await RunBuiltAsync([.. Upgrade(root, release, op), "--json"]);
+            // The daemon the upgrade starts is held from the moment its receipt names it, and confirmed stopped on every exit path.
+            await using LaunchedDaemons daemons = RuntimeStartTests.HoldLaunches(root);
+            (int code, string output, string error) = await RunBuiltAsync([.. Upgrade(root, release, op), "--json"], daemons);
             try
             {
                 Assert.True(code == 0, output + error);
@@ -85,7 +87,7 @@ public sealed class UpgradeRuntimeJourneyTests
             }
             finally
             {
-                CliHarness.Run("--estate", root, "runtime", "stop");
+                await daemons.StopAsync();
             }
 
             Assert.Contains("no daemon", CliHarness.Ok("--estate", root, "runtime", "status").Out, StringComparison.Ordinal);
@@ -443,7 +445,7 @@ public sealed class UpgradeRuntimeJourneyTests
     }
 
     /// <summary>The built command line as a separate process, as an operator runs it; its output ends when it exits, whatever daemon it starts.</summary>
-    private static async Task<(int Code, string Out, string Err)> RunBuiltAsync(string[] arguments)
+    private static async Task<(int Code, string Out, string Err)> RunBuiltAsync(string[] arguments, LaunchedDaemons daemons)
     {
         var info = new ProcessStartInfo(CliHarness.BuiltExecutable) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (string argument in arguments)
@@ -452,6 +454,7 @@ public sealed class UpgradeRuntimeJourneyTests
         }
 
         CliChildCustody.Isolate(info);
+        daemons.Request(info);
         using Process process = Process.Start(info)!;
         Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
         Task<string> error = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);

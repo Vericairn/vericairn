@@ -19,6 +19,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
     private const string Host = "github.com";
     private const string RefSetting = "ref";
     private static readonly IReadOnlyDictionary<string, string> NoSettings = new Dictionary<string, string>();
+    private readonly HttpClient verificationClient;
 
     /// <summary>Reads the existing GitHub CLI login for an authenticated request without storing it.</summary>
     public GitHubReleaseProvider() : this(
@@ -27,18 +28,20 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
     {
     }
 
-    internal GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> login, HttpMessageHandler handler)
-        : this(login, new HttpClient(handler), requireDiagnosticsOff: handler is SocketsHttpHandler)
+    internal GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> login, HttpMessageHandler handler,
+        HttpClient? verificationClient = null)
+        : this(login, new HttpClient(handler), requireDiagnosticsOff: handler is SocketsHttpHandler, verificationClient: verificationClient)
     {
     }
 
     private GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> login, HttpClient client, bool requireDiagnosticsOff,
-        HttpClient? dispatchClient = null)
+        HttpClient? dispatchClient = null, HttpClient? verificationClient = null)
     {
         this.login = login;
         this.client = client;
         this.dispatchClient = dispatchClient ?? client;
         this.requireDiagnosticsOff = requireDiagnosticsOff;
+        this.verificationClient = verificationClient ?? VerificationClient;
     }
 
     /// <summary>The provider id recorded on every operation this implementation dispatches.</summary>

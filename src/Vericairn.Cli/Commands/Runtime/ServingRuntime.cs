@@ -8,6 +8,7 @@ using Vericairn.Daemon;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Processes;
 using Vericairn.Records.Updates;
 using Vericairn.Sdk;
 
@@ -80,15 +81,22 @@ internal sealed class ServingRuntime
     /// <summary>The estate's manifest as it is now, or null when it cannot be read.</summary>
     internal static EstateManifest? Pin(string root) => LoadManifest(root);
 
-    /// <summary>Reads a daemon's health: what it said, or why it refused this user; both null when nothing answers at its address.</summary>
-    internal static (HealthResponse? Health, string? Refused) Probe(DaemonEndpoint endpoint, CancellationToken cancellationToken, TimeSpan? timeout = null)
+    /// <summary>
+    /// Reads a daemon's health: what it said, or why it refused this user; both null when nothing answers at its address. With a
+    /// launch, a stream whose operating-system peer is not the launched process throws instead (its <see cref="LocalPeerException"/>).
+    /// </summary>
+    internal static (HealthResponse? Health, string? Refused) Probe(DaemonEndpoint endpoint, CancellationToken cancellationToken, TimeSpan? timeout = null,
+        DaemonLaunchProcess? launch = null)
     {
         try
         {
-            using var client = new VericairnClient(endpoint) { OperationTimeout = _ => timeout ?? ProbeDeadline };
+            Func<string, TimeSpan?> deadline = _ => timeout ?? ProbeDeadline;
+            using VericairnClient client = launch is null
+                ? new VericairnClient(endpoint) { OperationTimeout = deadline }
+                : VericairnClient.ForLaunch(endpoint, launch, deadline);
             return (client.HealthAsync(cancellationToken).GetAwaiter().GetResult(), null);
         }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested && LocalPeerException.Find(exception) is null
             && exception is HttpRequestException or IOException or SocketException or UnauthorizedAccessException or TimeoutException or JsonException
                 or ClientUnavailableException or ClientTimeoutException)
         {

@@ -83,10 +83,14 @@ public sealed class WritePresenceSigner : IDisposable
         string hash = DeviceRecords.Hash(DeviceRecords.Draft(plan.Principal, plan.Record,
             DateTimeOffset.Parse(plan.At, CultureInfo.InvariantCulture), plan.Format, body));
         (WriteOutcome written, WriteOutcome? admitted) = service.PairDevice(plan, Profiles, device, Sign(RecordSigning.Digest(hash)), issuer!, "Test phone pairing.");
-        Assert.True(written.Ok, written.Problem?.Message);
-        Assert.True(admitted?.Ok, admitted?.Problem?.Message);
+        Assert.True(written.Ok, PairingFailure(written));
+        Assert.True(admitted?.Ok, PairingFailure(admitted));
         Select(presence, holdKey);
     }
+
+    private static string? PairingFailure(WriteOutcome? outcome) => outcome?.Problem is { } problem
+        ? string.Join('\n', new[] { problem.Message }.Concat(problem.Findings.Select(finding => $"{finding.Code} {finding.Location}: {finding.Message}")))
+        : null;
 
     private void Select(string presence, bool holdKey)
     {

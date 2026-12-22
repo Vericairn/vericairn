@@ -2,8 +2,11 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
-using Vericairn.Records.Types;
+using Vericairn.Cli;
+using Vericairn.Protocol;
+using Vericairn.Packs.Software;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.DocsTool;
@@ -11,9 +14,9 @@ namespace Vericairn.DocsTool;
 /// <summary>
 /// From 0.9.7 (FIX-208): a set's build commit is one of the repository's pushed history. 0.9.5's set retained a build commit that a
 /// rebase had left on one machine: the comparison passed there, where the commit was a local object, and failed in the release
-/// workflow, whose clone holds only what a branch or tag reaches. <c>prepare</c> and <c>compare</c> now refuse a build commit that no
-/// remote-tracking branch or tag of the build's repository reaches, naming it and the remedy, before any file is written; and the
-/// set's overview, which a person writes, never names another build than its manifest does.
+/// workflow, whose clone holds only what a branch or tag reaches. Preparation and version-matched comparison require a build
+/// commit that a remote-tracking branch or tag of the build's repository reaches. An earlier frozen set receives a warning about an
+/// unreachable pin. The set's overview, which a person writes, never names another build than its manifest does.
 /// </summary>
 internal static partial class ReferenceSet
 {
@@ -38,10 +41,11 @@ internal static partial class ReferenceSet
     {
         try
         {
-            if (commits.Any(c => !Patterns.Commit.IsMatch(c))) return null;
+            string?[] normalized = [.. commits.Select(DocumentationCommits.NormalizeId)];
+            if (normalized.Any(c => c is null)) return null;
             var publications = new Dictionary<string, CommitPublication>(StringComparer.Ordinal);
             bool? shallow = null;
-            foreach (string commit in commits.Distinct(StringComparer.Ordinal))
+            foreach (string commit in normalized.OfType<string>().Distinct(StringComparer.Ordinal))
             {
                 if (PublicationOverride.Value?.Invoke(commit) is CommitPublication answered)
                 {
@@ -72,7 +76,9 @@ internal static partial class ReferenceSet
     /// </summary>
     internal static string? UnpublishedBuild(string commit)
     {
-        CommitPublication? publication = BuildPublications([commit]) is { } read && read.Commits.TryGetValue(commit, out CommitPublication held) ? held : null;
+        if (DocumentationCommits.NormalizeId(commit) is not string id) return "The manifest does not name a full build commit.";
+        commit = id;
+        CommitPublication? publication = BuildPublications([commit]) is { } read ? DocumentationCommits.Publication(read, commit) : null;
 
         const string Remedy = "Build from a pushed commit: push the commit, or check out one a pushed branch or tag holds, fetch, build the tooling there and run the command again.";
         return publication switch
@@ -85,12 +91,34 @@ internal static partial class ReferenceSet
         };
     }
 
+    private static List<FindingDto> SetCommitFindings(string directory, IReadOnlyList<string>? also, bool earlierFrozen, bool publishedBuild,
+        Func<string, byte[], DocumentationCommits.Occurrence, bool>? verifiedWorkflowAction = null)
+    {
+        // A published version-matched pin identifies the build repository as the primary history for a copy outside a checkout.
+        Func<IReadOnlyCollection<string>, CommitPublications?>? history =
+            (publishedBuild && !Docs.InRepository(directory)) || InBuildRepository(directory) ? BuildPublications : null;
+        return Docs.Commits(directory, history, also, report: earlierFrozen, requireRepository: !earlierFrozen,
+            verifiedReference: verifiedWorkflowAction);
+    }
+
+    private static List<FindingDto> VerifyReleaseWorkflowEvidence(string directory, JsonElement manifest,
+        out Func<string, byte[], DocumentationCommits.Occurrence, bool>? verifiedWorkflowAction)
+    {
+        verifiedWorkflowAction = null;
+        if (manifest.ValueKind != JsonValueKind.Object || Str(manifest, "version") != ReleaseVersion
+            || !manifest.TryGetProperty("companions", out JsonElement companions) || companions.ValueKind != JsonValueKind.Object
+            || Str(companions, "scope") != "release")
+            return [];
+        return CompareCompanions(directory, manifest, artifacts: null, out verifiedWorkflowAction);
+    }
+
     /// <summary>
     /// The lines of a set's overview that name a forty-digit id, in a sentence about the build, other than the build commit the manifest
     /// records: the overview's build sentence contradicts the manifest. Empty when every such sentence names the build commit.
     /// </summary>
     internal static List<int> ContradictedBuild(string overview, string build)
     {
+        string? normalized = DocumentationCommits.NormalizeId(build);
         var lines = new SortedSet<int>();
         int offset = 0;
         foreach (string sentence in SentenceEnd().Split(overview))
@@ -99,8 +127,9 @@ internal static partial class ReferenceSet
             if (at < 0) at = offset;
             offset = at + sentence.Length;
             if (!BuildWord().IsMatch(sentence)) continue;
-            foreach (Match id in CommitId().Matches(sentence))
-                if (id.Value != build) lines.Add(1 + overview.AsSpan(0, at + id.Index).Count('\n'));
+            foreach (DocumentationCommits.Occurrence id in DocumentationCommits.Find("README.md", sentence))
+                if (id.Commit != normalized)
+                    lines.Add(1 + overview.AsSpan(0, at + (int)id.Offset).Count('\n'));
         }
 
         return [.. lines];
@@ -122,6 +151,4 @@ internal static partial class ReferenceSet
     [GeneratedRegex(@"\bbuild\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BuildWord();
 
-    [GeneratedRegex("(?<![0-9A-Za-z])[0-9a-f]{40}(?![0-9A-Za-z])", RegexOptions.CultureInvariant)]
-    private static partial Regex CommitId();
 }

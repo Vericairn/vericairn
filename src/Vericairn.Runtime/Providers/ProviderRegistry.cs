@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
@@ -24,10 +25,25 @@ public sealed class ProviderRegistry
 
     private readonly object gate = new();
     private readonly Dictionary<string, IReleaseProvider> releases = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Release.IReleaseAdmissionCheck> releaseAdmission = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IPullRequestProvider> pullRequests = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IPackageRegistryProvider> packages = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ISecurityAdvisoryReader> advisories = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IProgressTargetAdapter> progressTargets = new(StringComparer.Ordinal);
+
+    private readonly Dictionary<string, Func<RecordEnvelope, JsonElement, EvidenceConfirmation, EvidenceMatch>> evidenceMatchers = new(StringComparer.Ordinal);
+
+    internal void RegisterEvidenceMatcher(string name, Func<RecordEnvelope, JsonElement, EvidenceConfirmation, EvidenceMatch> match)
+    {
+        lock (gate) evidenceMatchers.TryAdd(name, match);
+    }
+
+    internal EvidenceMatch MatchExternalEvidence(string name, RecordEnvelope record, JsonElement criteria, EvidenceConfirmation reads)
+    {
+        Func<RecordEnvelope, JsonElement, EvidenceConfirmation, EvidenceMatch>? match;
+        lock (gate) match = evidenceMatchers.GetValueOrDefault(name);
+        return match is null ? new(null, "This runtime has no implementation to confirm the declared source.") : match(record, criteria, reads);
+    }
 
     private readonly Dictionary<string, IEffectReviewProvider> effectReviews = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IEffectReviewProvider> historicalEffectReviews = new(StringComparer.Ordinal);
@@ -39,7 +55,9 @@ public sealed class ProviderRegistry
 
     internal CheckedChangeFacade? CheckedChanges { get; set; }
 
-    internal Func<ProviderDescriptor, ReleaseSourcePolicy?>? ReleaseSource { get; set; }
+    internal Func<ProviderDescriptor, Release.IReleaseAdmissionCheck?>? ReleaseSource { get; set; }
+
+    internal Func<CheckedChangeSettings, GuardRules>? CheckedChangeGuardRules { get; set; }
 
     /// <summary>Registers the installed Domain Pack's review provider if the action does not already have one.</summary>
     public bool RegisterIfAbsent(IEffectReviewProvider provider)
@@ -481,6 +499,18 @@ public sealed class ProviderRegistry
         {
             return releases.TryAdd(provider.Provider, provider);
         }
+    }
+
+    internal void RegisterReleaseAdmissionIfAbsent(string provider, Release.IReleaseAdmissionCheck check)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(provider);
+        ArgumentNullException.ThrowIfNull(check);
+        lock (gate) releaseAdmission.TryAdd(provider, check);
+    }
+
+    internal Release.IReleaseAdmissionCheck? ReleaseAdmission(string provider)
+    {
+        lock (gate) return releaseAdmission.GetValueOrDefault(provider);
     }
 
     /// <summary>Makes a source adapter available for its kind, replacing the one registered before; returns that one, or null.</summary>

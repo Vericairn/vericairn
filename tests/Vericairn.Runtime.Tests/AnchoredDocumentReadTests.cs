@@ -115,16 +115,21 @@ public sealed class AnchoredDocumentReadTests
     [Fact]
     public void FrontPatchReadsThePinnedSelection()
     {
-        using var fixture = new DocumentPassFixture();
+        // The patch reads an estate file. Its publication and declaration need no Git repository.
+        using var fixture = new ReleaseLineFixture();
+        RecordEnvelope release = fixture.Publish(ReleaseLineFixture.Body("0.2.0"));
         const string path = "README.md";
         fixture.Estate.WriteFile(path, "# Guide\n\nThe current published release is 0.1.0, from\nOctober 13, 2026.\n");
-        fixture.Declare(path, estateFile: true);
+        fixture.Estate.Add("living-document", fixture.Estate.OperatorId, """
+            {"path":"README.md","title":"Guide","kind":"authored","source":"estate-file",
+             "triggers":[],"summary":"The current release."}
+            """);
         using var selection = new Selection(fixture.Estate, path);
         using IDisposable pin = selection.PinAndSelectOther();
         EstateModel model = EstateLoader.Load(selection.Root);
         LivingDocuments.State document = Assert.Single(LivingDocuments.Derive(model), d => d.Path == path && d.Repository is null);
 
-        (DocumentPassUpdate? update, string? note) = DocumentFrontUpdates.Prepare(model, document, fixture.Second);
+        (DocumentPassUpdate? update, string? note) = DocumentFrontUpdates.Prepare(model, document, release);
 
         Assert.Null(note);
         Assert.NotNull(update);

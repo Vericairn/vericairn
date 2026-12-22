@@ -6,36 +6,20 @@ using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
 using static Vericairn.Runtime.Service.EstateServiceValues;
 
 namespace Vericairn.Runtime.Service;
 
 internal sealed partial class ReleaseCoordinationService
 {
-    private IReadOnlySet<string> ReleaseSourceRepositories(EstateModel model, ProviderDescriptor descriptor, string destination) =>
-        Providers.ReleaseSource?.Invoke(descriptor)?.Resources(model, descriptor, destination) ?? new HashSet<string>(StringComparer.Ordinal);
-
-    private void CheckReleaseSources(EstateModel model, ReleaseSubmitRequest request, string? commit, ProviderDescriptor descriptor,
-        string destination, ReleasePolicyAssessment assessment, List<FindingDto> objections, JsonObject intent)
-    {
-        ReleaseSourcePolicy? source = Providers.ReleaseSource?.Invoke(descriptor);
-        if (source is not null)
-            source.Check(model, request, commit, descriptor, destination, assessment, objections);
-
-        (EffectReviewExposure? exposure, Problem? problem) = PackReleaseExposure(intent, destination, commit);
-        if (problem is not null)
-            objections.Add(new("error", problem.Code, "release-source", problem.Message));
-        else if (model.Manifest?.RecordFormat >= 3 && source is null && exposure is null)
-            objections.Add(new("error", "release.source-contract", "release-source", "The release provider has no installed Domain Pack source evidence. Install the declared pack or prepare through a provider that verifies its exact source."));
-    }
-
     private Problem? SetReleaseExposure(EstateModel model, string by, JsonObject intent, RecordReference subject, RecordEnvelope? prior,
-        ProviderDescriptor descriptor, string destination, string? commit)
+        ProviderDescriptor descriptor, string destination, string? commit, IReleaseAdmissionCheck? releaseCheck)
     {
         (EffectReviewExposure? preparation, Problem? problem) = PackReleaseExposure(intent, destination, commit);
         if (problem is not null) return problem;
         string version = intent["target"]!["version"]!.GetValue<string>();
-        var inputs = Providers.ReleaseSource?.Invoke(descriptor)?.ReadExposure(model, session.Home, session.Manifest.Estate, descriptor, destination, commit, version);
+        var inputs = releaseCheck?.EffectInputs(model, session, version, commit, ReleaseRepositories(model, descriptor, destination), Providers);
         return setPreparedOutwardExposure(model, by, intent, subject, prior, inputs, preparation);
     }
 

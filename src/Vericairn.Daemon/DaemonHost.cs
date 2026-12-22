@@ -23,12 +23,14 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
+using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Processes;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Events;
@@ -42,6 +44,8 @@ public sealed record DaemonOptions
 {
     // Local endpoint metadata for the CLI to verify the service action it just installed.
     internal string? ServiceInvocation { get; init; }
+
+    internal DaemonLaunchReceipt? Launch { get; init; }
 
     // Stand-in for the local socket or named pipe in tests that exercise the host without a socket bind.
     internal (EndPoint Endpoint, IConnectionListenerFactory Factory)? LocalTransport { get; init; }
@@ -319,6 +323,15 @@ public sealed class DaemonHost : IAsyncDisposable
             options.Log?.Invoke($"{interrupted} local-network write(s) had no outcome kept when the last runtime stopped; kept as interrupted");
         }
         bool pipe = OperatingSystem.IsWindows();
+        string kind = pipe ? "pipe" : "unix";
+        string? launchAddress = options.Launch is { } launch
+            ? DaemonLaunchReceipt.LaunchAddress(kind, address, launch.InstanceId) : null;
+        if (options.Launch is { } receipt && (launchAddress is null || receipt.SocketPath != (pipe ? null : launchAddress)))
+        {
+            service.Dispose();
+            throw new InvalidOperationException("The launch receipt does not match the daemon's local listener.");
+        }
+
         if (!pipe && File.Exists(address))
         {
             File.Delete(address);
@@ -386,6 +399,14 @@ public sealed class DaemonHost : IAsyncDisposable
         }
 
         WebApplicationBuilder builder = host.CreateApplicationBuilder();
+        if (!pipe && launchAddress is not null && options.LocalTransport is null)
+        {
+            // A launch's private socket is bound at its fresh name in the socket directory and left there when the daemon stops.
+            builder.WebHost.UseSockets(sockets => sockets.CreateBoundListenSocket = endpoint =>
+                endpoint is UnixDomainSocketEndPoint unix && unix.ToString() == launchAddress
+                    ? BindLaunchSocket(unix)
+                    : SocketTransportOptions.CreateDefaultBoundListenSocket(endpoint));
+        }
         if (options.LocalTransport is { } localTransport)
             builder.Services.AddSingleton(localTransport.Factory);
         if (host.Relay is { } relay)
@@ -408,6 +429,12 @@ public sealed class DaemonHost : IAsyncDisposable
             else
             {
                 kestrel.ListenUnixSocket(address, listen => listen.Use(MarkLocalSocket));
+            }
+
+            if (launchAddress is not null)
+            {
+                if (pipe) kestrel.ListenNamedPipe(launchAddress, listen => listen.Use(MarkLocalSocket));
+                else kestrel.ListenUnixSocket(launchAddress, listen => listen.Use(MarkLocalSocket));
             }
 
             if (certificates is not null && loopback)
@@ -536,6 +563,7 @@ public sealed class DaemonHost : IAsyncDisposable
             if (host.publicMcpApp is not null)
                 await host.publicMcpApp.DisposeAsync().ConfigureAwait(false);
             await app.DisposeAsync().ConfigureAwait(false);
+            options.Launch?.RemoveArtifacts(directory, host.Log);
             host.DisposePublicMcpCertificate();
             certificates?.Dispose();
             service.Dispose();
@@ -550,7 +578,7 @@ public sealed class DaemonHost : IAsyncDisposable
         LocalNetworkEndpoint? localNetworkEndpoint = host.localNetworkListener?.IPEndPoint is IPEndPoint served
             ? new LocalNetworkEndpoint(served.Address.ToString(), served.Port, identity!.Fingerprint)
             : null;
-        host.Publish(new DaemonEndpoint(pipe ? "pipe" : "unix", address, Environment.ProcessId, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), root, ApiVersion.Current, loopbackEndpoint, localNetworkEndpoint)
+        host.Publish(new DaemonEndpoint(kind, address, Environment.ProcessId, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), root, ApiVersion.Current, loopbackEndpoint, localNetworkEndpoint)
         {
             Mcp = host.Mcp.Enabled && (loopbackEndpoint is not null || localNetworkEndpoint is not null) ? McpEndpoint.Path : null,
             McpGateway = host.Relay?.GatewayName,
@@ -1004,6 +1032,34 @@ public sealed class DaemonHost : IAsyncDisposable
         connection.Items[LocalSocketMarker] = true;
         return next(connection);
     };
+
+    // Socket.Dispose removes the path a UnixDomainSocketEndPoint bound, whatever entry holds that name by then. A launch's private
+    // socket is bound through a wrapper instead, so closing its listener removes nothing by name.
+    private static Socket BindLaunchSocket(UnixDomainSocketEndPoint endpoint)
+    {
+        var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        try
+        {
+            socket.Bind(new KeptSocketEndPoint(endpoint));
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    private sealed class KeptSocketEndPoint(UnixDomainSocketEndPoint endpoint) : EndPoint
+    {
+        public override AddressFamily AddressFamily => endpoint.AddressFamily;
+
+        public override SocketAddress Serialize() => endpoint.Serialize();
+
+        public override EndPoint Create(SocketAddress socketAddress) => endpoint.Create(socketAddress);
+
+        public override string ToString() => endpoint.ToString();
+    }
 
     /// <summary>Completes any HTTP refusal before discarding its unread transport bytes, without parsing or binding them.</summary>
     internal static async Task CompleteRefusalAsync(HttpContext context, PipeReader body, TimeProvider? clock = null)
@@ -1582,6 +1638,8 @@ public sealed class DaemonHost : IAsyncDisposable
             {
                 File.Delete(Endpoint.Address);
             }
+
+            options.Launch?.RemoveArtifacts(directory, Log);
 
             Relay?.Dispose();
             Service.Dispose();

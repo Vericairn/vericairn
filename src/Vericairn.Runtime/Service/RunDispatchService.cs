@@ -98,8 +98,9 @@ internal sealed partial class RunDispatchService(
         }
         catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException)
         {
+            Problem? launchProblem = (exception as ProviderRefusedException)?.Problem;
             if (directory.RemoveHarnessConfiguration(launcher.Launcher) is string cleanup)
-                return Refused(RunProblemAfterCleanup(cleanup));
+                return Refused(RunProblemAfterCleanup(cleanup, launchProblem));
             // The record says what happened without the reason's words, which can name paths on this machine.
             WriteOutcome failed = Revise(run, request.By, previous =>
             {
@@ -114,7 +115,11 @@ internal sealed partial class RunDispatchService(
             string failure = failed.Ok
                 ? "The run is recorded as a known failure; nothing ran and nothing is charged."
                 : $"Its known failure could not be recorded either ({failed.Problem?.Code ?? "refused"}), so its intent stays not-started: nothing ran, and the run stays in flight, charged at its cap, until a revision settles it.";
-            return Refused(new RunResponse(run, failed.Ok ? "known-failure" : "not-started", $"The {launcher.Launcher} harness could not be started: {exception.Message} {failure}", false, failed.Written ?? intent, Element(plan.Cap), where, new Problem("provider", exception.Message, [])));
+            string message = $"The {launcher.Launcher} harness could not be started: {exception.Message} {failure}";
+            IReadOnlyList<FindingDto> findings = failed.Problem?.Findings ?? [];
+            if (launchProblem is not null) findings = launchProblem.Findings.Union(findings).ToArray();
+            return Refused(new RunResponse(run, failed.Ok ? "known-failure" : "not-started", message, false, failed.Written ?? intent, Element(plan.Cap), where,
+                new Problem("provider", findings.Count > 0 ? message : exception.Message, findings)));
         }
 
         if (supervisor is null)
@@ -135,7 +140,10 @@ internal sealed partial class RunDispatchService(
             string kept = canceled.Ok
                 ? "Its intent is recorded as canceled; nothing was launched and nothing is charged."
                 : $"Its cancellation could not be recorded ({canceled.Problem?.Code ?? "refused"}), so its intent stays not-started: nothing was launched, and the run stays in flight, charged at its cap, until a revision settles it.";
-            return Refused(new RunResponse(run, canceled.Ok ? "canceled" : "not-started", $"Run {run} was cancelled before dispatch: {refusal} {kept}", false, canceled.Written ?? intent, Element(plan.Cap), where, new Problem("refused", refusal, [])));
+            string message = $"Run {run} was cancelled before dispatch: {refusal} {kept}";
+            IReadOnlyList<FindingDto> findings = canceled.Problem?.Findings ?? [];
+            return Refused(new RunResponse(run, canceled.Ok ? "canceled" : "not-started", message, false, canceled.Written ?? intent, Element(plan.Cap), where,
+                new Problem("refused", findings.Count > 0 ? message : refusal, findings)));
         }
 
         WriteOutcome dispatched;
@@ -167,7 +175,8 @@ internal sealed partial class RunDispatchService(
             Notices = plan.Notices,
         };
 
-        RunResponse RunProblemAfterCleanup(string cleanup) => new(run, "not-started", cleanup, false, intent, Element(plan.Cap), where, new Problem("provider", cleanup, []));
+        RunResponse RunProblemAfterCleanup(string cleanup, Problem? launchProblem = null) =>
+            new(run, "not-started", cleanup, false, intent, Element(plan.Cap), where, new Problem("provider", cleanup, launchProblem?.Findings ?? []));
     }
 
     private static void ReleaseConfigurationAfterBoundary(RunDirectory directory, string launcher, Task? boundaryClosed)
@@ -239,9 +248,16 @@ internal sealed partial class RunDispatchService(
                 // machine bindings to its records. The provider's refusal is path-free.
                 signals = [.. signals ?? [], new RunSignal("audit-unverified", "warning", observed.ExitedAt ?? run.Latest.At, problem)];
             }
+            Problem? settlementProblem = run.InFlight ? observed?.SettlementProblem : null;
             if (includeLocalObservations)
             {
-                if (settlementProblems.TryGetValue(run.Id, out string? unresolved)) unavailable.Add(unresolved);
+                if (settlementProblems.TryGetValue(run.Id, out var unresolved))
+                {
+                    unavailable.Add(unresolved.Summary);
+                    if (unresolved.Problem is { Findings.Count: > 0 } refusal)
+                        settlementProblem = settlementProblem is null ? refusal
+                            : refusal with { Findings = refusal.Findings.Concat(settlementProblem.Findings).Distinct().ToArray() };
+                }
                 else if (run.InFlight && observed is { ExitedAt: not null, Settled: null, Problem: not null })
                     unavailable.Add("The run exited but its settlement is unrecorded. Request worker settle to retry from the retained observation.");
             }
@@ -282,6 +298,7 @@ internal sealed partial class RunDispatchService(
                 RetainedSourcePins = includeLocalObservations ? ContextRetrieval.RetainedSources(run.Latest, session.Manifest.Estate) : null,
                 OperationHash = includeLocalObservations ? run.Latest.ComputedHash : null,
                 OperationRevision = includeLocalObservations ? run.Latest.Id : null,
+                SettlementProblem = settlementProblem,
             });
         }
 
@@ -453,11 +470,13 @@ internal sealed partial class RunDispatchService(
 
         RunStop stop = observed?.Stop is { } seen && seen.RequestedAt == asked.RequestedAt && seen.Reason == asked.Reason
             ? seen : new RunStop(asked.RequestedAt, asked.RequestedBy, asked.Reason);
+        Problem? settlement = null;
         lock (gate)
         {
-            if (AgentRuns.Find(session.Load(), found.Id) is { } settled && RecordedStop(settled.Latest) is { } recorded)
+            if (AgentRuns.Find(session.Load(), found.Id) is { } latest)
             {
-                stop = recorded;
+                stop = RecordedStop(latest.Latest) ?? stop;
+                if (latest.InFlight) settlement = observed?.SettlementProblem;
             }
         }
 
@@ -475,11 +494,19 @@ internal sealed partial class RunDispatchService(
         {
             message += " " + unobserved.Message;
         }
+        if (unobserved?.Problem is { Findings.Count: > 0 } refusedSettlement)
+        {
+            settlement = refusedSettlement;
+        }
+        else if (settlement is not null)
+        {
+            message += " " + settlement.Message;
+        }
         if (observationUnavailable)
         {
             message = $"Run {found.Id}: the stop request is kept; the worker's observation could not be read. The last confirmed stop state is {stop.State}; no additional transmission or containment is inferred.";
         }
-        return new RunStopResponse(found.Id, stop.State, message, true, stop);
+        return new RunStopResponse(found.Id, stop.State, message, true, stop, settlement);
     }
 
     // The caller holds the service gate while checking this pin and publishing the reviewed stop.
@@ -757,7 +784,7 @@ internal sealed partial class RunDispatchService(
                     observedExit: true);
                 if (!settled.Ok)
                 {
-                    supervisor.Settled(null, settled.Problem?.Message);
+                    supervisor.Settled(null, settled.Problem?.Message, settled.Problem);
                     return;
                 }
 
@@ -773,6 +800,7 @@ internal sealed partial class RunDispatchService(
                 {
                     transferProblem = "The run settled, but its workspace branch could not be retained in the registered clone. Preserve the workspace for review.";
                 }
+                settlementProblems.Remove(run);
                 supervisor.Settled(status, transferProblem);
                 EstateModel model = session.Load();
                 if (AgentRuns.GoalAt(model, goalId) is RecordEnvelope goal && RunAdmissionService.Crossed(AgentRuns.Of(model, goal)) is { Count: > 0 } crossed)

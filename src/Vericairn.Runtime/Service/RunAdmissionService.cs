@@ -696,7 +696,7 @@ internal sealed partial class RunAdmissionService(
             if (WorkspaceRootProblem(configuredRoot) is string changedRoot) throw new ProviderRefusedException(changedRoot);
             dispatchModel = session.Load();
             // From 0.9.4 (FIX-159): no harness is launched while the estate reports an error, judged after the final probes.
-            if (ActingRefusal.BeforeActing(dispatchModel, "launching the run") is Problem invalid) throw new ProviderRefusedException(invalid.Message);
+            if (ActingRefusal.BeforeActing(dispatchModel, "launching the run") is Problem invalid) throw new ProviderRefusedException(invalid);
             dispatchGoal = AgentRuns.GoalAt(dispatchModel, plan.Goal);
             if (dispatchGoal is null || !SelectionStillCurrent(dispatchModel, dispatchGoal, plan, configuration, launcher, request))
             {
@@ -716,7 +716,7 @@ internal sealed partial class RunAdmissionService(
             if (!JsonNode.DeepEquals(plan.Selection["confinement"], dispatchConfinement?.Document))
                 throw new ProviderRefusedException("Harness confinement changed after intent; no harness was dispatched.");
             RunExposure dispatchExposure = Exposure(dispatchModel, plan, launcher, request.Base, dispatchConfinement, dispatchPreflight.Components, plan.Exposure?.Custody);
-            if ((dispatchExposure.WorkspaceContractProblem ?? dispatchExposure.Refusal) is Problem refused) throw new ProviderRefusedException(refused.Message);
+            if ((dispatchExposure.WorkspaceContractProblem ?? dispatchExposure.Refusal) is Problem refused) throw new ProviderRefusedException(refused);
             if (session.Manifest.RecordFormat >= 3 && dispatchExposure.RunDevice != plan.Exposure?.RunDevice)
                 throw new ProviderRefusedException("The run device changed after admission; no harness was dispatched.");
             if (RetrievalChanged(dispatchModel, plan) is string retrievalChanged) throw new ProviderRefusedException(retrievalChanged + " No harness was dispatched.");

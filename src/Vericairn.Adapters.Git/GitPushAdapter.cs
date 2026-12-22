@@ -111,7 +111,12 @@ public sealed partial class GitPushAdapter : IPushGuardAdapter, IEffectHandoffPr
         string? remoteHead = Observe(directory, remote, branch);
         string targetHead = Observe(directory, remote, target) ?? throw ReadRefusal(reviewing, "The remote target branch does not exist.",
             "The remote target branch does not exist. Restore the declared target at the receiver, then run the same push command again to prepare a fresh rendering.");
-        return PrepareRange(directory, remote, branch, target, head, recorded, remoteHead, targetHead, guarded: false, reviewing);
+        RequireLocalTarget(directory, remote, target, targetHead);
+        if (remoteHead is not null && !Ancestor(directory, remoteHead, head))
+            throw ReadRefusal(reviewing, "The remote branch is not a known ancestor of this head; fetch and reconcile outside this operation.",
+                "The remote branch is not a known ancestor of this head. "
+                    + "Fetch and reconcile the remote topic outside this operation before preparing the held push again.");
+        return PrepareRange(directory, branch, target, head, recorded, remoteHead, targetHead);
     }
 
     private void RequireCompleteHistory(string directory, bool reviewing = false)
@@ -122,22 +127,15 @@ public sealed partial class GitPushAdapter : IPushGuardAdapter, IEffectHandoffPr
                     + "Fetch complete history into the registered clone, then prepare the held push again.");
     }
 
-    private PushPlan PrepareRange(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded,
-        string? remoteHead, string targetHead, bool guarded, bool reviewing = false)
+    private void RequireLocalTarget(string directory, string remote, string target, string targetHead)
     {
-        // From 0.9.6 (FIX-204): the range is computed from the target's head as the remote holds it now, never from the clone's
-        // remote-tracking ref. A clone that lacks that commit has a stale ref, as after a merge it has not fetched: the push refuses here,
-        // before any range is computed, and names the fetch that brings the target's head into the clone.
+        // A clone that lacks the observed target head must fetch it before computing any range (FIX-204).
         if (!HasCommit(directory, targetHead)) throw FetchFirst(directory, remote, target);
-        if (remoteHead is not null && !Ancestor(directory, remoteHead, head))
-        {
-            if (guarded)
-                throw new GuardRefusedException("guard.non-fast-forward",
-                    $"The remote branch is not a known ancestor of {head}. Fetch and reconcile with its current head, or push a new branch.");
-            throw ReadRefusal(reviewing, "The remote branch is not a known ancestor of this head; fetch and reconcile outside this operation.",
-                "The remote branch is not a known ancestor of this head. "
-                    + "Fetch and reconcile the remote topic outside this operation before preparing the held push again.");
-        }
+    }
+
+    private PushPlan PrepareRange(string directory, string branch, string target, string head, IReadOnlyList<string> recorded,
+        string? remoteHead, string targetHead)
+    {
         // The newest complete recorded push of the branch that the remote branch still holds, else the merge base with the target: the
         // range then holds every commit the target does not hold that no complete checked push covered, however it reached the branch.
         string? basis = remoteHead is null ? null : recorded.Take(RecordedLimit)
@@ -208,7 +206,15 @@ public sealed partial class GitPushAdapter : IPushGuardAdapter, IEffectHandoffPr
 
     // Whether the commit descends from the ancestor, by the real objects; a missing object or an unreadable answer is not ancestry.
     private bool Ancestor(string directory, string ancestor, string commit) =>
-        Invoke(directory, ["merge-base", "--is-ancestor", ancestor, commit]) is { Outcome: ProcessOutcome.Exited, ExitCode: 0 };
+        ReadAncestry(directory, ancestor, commit) == true;
+
+    private bool? ReadAncestry(string directory, string ancestor, string commit) =>
+        Invoke(directory, ["merge-base", "--is-ancestor", ancestor, commit]) switch
+        {
+            { Outcome: ProcessOutcome.Exited, ExitCode: 0 } => true,
+            { Outcome: ProcessOutcome.Exited, ExitCode: 1, StandardError.Length: 0 } => false,
+            _ => null,
+        };
 
     /// <inheritdoc />
     public void Push(string directory, string remote, PushPlan plan, SecretScan scan) => Push(directory, remote, plan, scan, []);
@@ -570,18 +576,20 @@ public sealed partial class GitPushAdapter : IPushGuardAdapter, IEffectHandoffPr
     private string? ObserveBranch(string directory, string remote, string branch, bool allowSsh)
     {
         Branch(directory, branch);
-        return ObserveReference(remote, "refs/heads/" + branch, allowSsh);
+        return ObserveReference(remote, "refs/heads/" + branch, allowSsh, isTag: false);
     }
 
-    private string? ObserveReference(string remote, string reference, bool allowSsh)
+    private string? ObserveReference(string remote, string reference, bool allowSsh, bool isTag)
     {
-        ProcessResult result = Remote(remote, null, ["ls-remote", "--heads", "--", remote, reference], allowSsh);
+        // For a tag, use the advertised object itself and exclude Git's extra peeled-tag line.
+        string[] options = isTag ? ["--tags", "--refs"] : ["--heads"];
+        ProcessResult result = Remote(remote, null, ["ls-remote", .. options, "--", remote, reference], allowSsh);
         if (result.Outcome != ProcessOutcome.Exited || result.ExitCode != 0)
             throw new ProviderRefusedException("git could not establish the exact push range or remote head.");
         if (result.StandardOutput.Length == 0) return null;
         string[] fields = result.StandardOutput.TrimEnd('\r', '\n').Split('\t');
         if (fields.Length != 2 || fields[1] != reference || !Patterns.Commit.IsMatch(fields[0]))
-            throw new ProviderRefusedException("The remote branch observation was incomplete.");
+            throw new ProviderRefusedException("The remote ref observation was incomplete.");
         return fields[0];
     }
 
@@ -590,10 +598,12 @@ public sealed partial class GitPushAdapter : IPushGuardAdapter, IEffectHandoffPr
         if (CheckBranch(directory, branch) != true) throw new ProviderRefusedException("A valid explicit branch name is required.");
     }
 
-    private bool? CheckBranch(string directory, string branch)
+    private bool? CheckBranch(string directory, string branch) => CheckReference(directory, "refs/heads/" + branch, branch);
+
+    private bool? CheckReference(string directory, string reference, string name)
     {
-        if (string.IsNullOrWhiteSpace(branch) || branch.StartsWith('-') || branch.Length > 200) return false;
-        return Invoke(directory, ["check-ref-format", "refs/heads/" + branch]) switch
+        if (string.IsNullOrWhiteSpace(name) || name.StartsWith('-') || name.Length > 200) return false;
+        return Invoke(directory, ["check-ref-format", reference]) switch
         {
             { Outcome: ProcessOutcome.Exited, ExitCode: 0 } => true,
             { Outcome: ProcessOutcome.Exited, ExitCode: 1 } => false,

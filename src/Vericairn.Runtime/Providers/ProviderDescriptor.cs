@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Collections.Immutable;
+using Vericairn.Protocol;
 
 namespace Vericairn.Runtime.Providers;
 
@@ -43,6 +44,10 @@ public sealed class ProviderRefusedException : Exception
     public bool DestinationDenied { get; init; }
 
     internal string? SharedSummary { get; }
+
+    internal Problem? Problem { get; }
+
+    internal ProviderRefusedException(Problem problem) : base(problem.Message) => Problem = problem;
 
     internal static ProviderRefusedException WithSharedReason(string summary) => new(summary, null, summary);
 

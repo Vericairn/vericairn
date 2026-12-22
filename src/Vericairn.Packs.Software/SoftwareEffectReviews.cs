@@ -37,9 +37,13 @@ public static class SoftwareEffectReviews
     public static void RegisterCheckedCompatibility(ProviderRegistry registry)
     {
         ArgumentNullException.ThrowIfNull(registry);
-        registry.ReleaseSource ??= new SoftwareReleaseSource(registry).For;
+        registry.ReleaseSource ??= descriptor => descriptor.ServedLocations.Contains("github", StringComparer.Ordinal)
+            ? new SoftwareReleaseAdmission() : null;
         registry.CheckedChanges ??= new(ChangeExposure.ReadCheckedIntent, ChangePayload.PutOpening,
-            (home, estate, hash) => ChangePayload.ReadOpening(home, estate, hash), CheckedEffectCompatibility.MergeRangeHoldMessage);
+            (home, estate, hash) => ChangePayload.ReadOpening(home, estate, hash), CheckedEffectCompatibility.MergeRangeHoldMessage)
+        {
+            CheckPolicy = CheckedPushPolicy.Instance,
+        };
         foreach (IEffectReviewProvider historical in CheckedEffectCompatibility.Reviews)
             registry.RegisterHistoricalEffectReview(historical);
     }

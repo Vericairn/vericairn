@@ -56,6 +56,19 @@ public interface IRecordCommitAdapter
             : throw new ProviderRefusedException("This record commit adapter cannot end its commit with the trailer lines the estate requires; nothing was committed.");
     }
 
+    /// <summary>
+    /// Render the complete message that the trailer-aware <see cref="Commit(string, string, string, IReadOnlyDictionary{string, string}, IReadOnlySet{string}, IReadOnlyDictionary{string, string}, IReadOnlyList{string})"/>
+    /// will write for the proposed record path, carried record count and exact trailer lines. This read-only preview may run before
+    /// the record exists. Return null if the complete message is unavailable. An active message policy then refuses new work.
+    /// </summary>
+    string? PrepareCommitMessage(string recordPath, int carriedCount, IReadOnlyList<string> trailers) => null;
+
+    /// <summary>
+    /// Read the complete message of the exact commit at <paramref name="head"/> without changing the repository.
+    /// Return null if it cannot be read completely. An active message policy then refuses a new push of that commit.
+    /// </summary>
+    string? ReadCommitMessage(string directory, string head) => null;
+
     /// <summary>Verify the retained commit contains exactly the original record and members on its pinned base, without changing the working tree.</summary>
     void Verify(string directory, string head, string basis, IReadOnlyDictionary<string, string> files);
 

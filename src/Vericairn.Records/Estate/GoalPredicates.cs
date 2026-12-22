@@ -136,17 +136,10 @@ public static class GoalPredicates
         };
     }
 
-    /// <summary>Evaluates a step's done predicate and carries forward the placed work contributing to an unmet bound.</summary>
-    internal static (Verdict Verdict, IReadOnlyList<PlacedWorkBlocker> WaitingWork) EvaluateDone(
-        EstateModel model, JsonElement predicate, Func<RecordEnvelope, bool>? admit)
-    {
-        var count = Count(model, predicate, admit, includeWaitingWork: true);
-        return (count.Verdict, count.WaitingWork);
-    }
-
-    private static (Verdict Verdict, IReadOnlyList<RecordEnvelope> Matches, IReadOnlyList<PlacedWorkBlocker> WaitingWork) Count(
+    /// <summary>A candidate filter applies to both count bounds and any waiting work. Admission limits what counts toward the minimum.</summary>
+    internal static (Verdict Verdict, IReadOnlyList<RecordEnvelope> Matches, IReadOnlyList<PlacedWorkBlocker> WaitingWork) Count(
         EstateModel model, JsonElement predicate, Func<RecordEnvelope, bool>? admit, DateTimeOffset? asOf = null,
-        IReadOnlyCollection<RecordEnvelope>? within = null, bool includeWaitingWork = false)
+        IReadOnlyCollection<RecordEnvelope>? within = null, Func<RecordEnvelope, bool>? filter = null, bool includeWaitingWork = false)
     {
         ArgumentNullException.ThrowIfNull(model);
         string? type = Text(predicate, "type");
@@ -158,7 +151,7 @@ public static class GoalPredicates
         string? state = Text(predicate, "state");
         (long min, long? max) = Bounds(predicate);
         List<(string Name, string Value)> fields = Fields(predicate);
-        List<RecordEnvelope> candidates = Select(model, predicate, type, asOf, within, fields);
+        List<RecordEnvelope> candidates = Select(model, predicate, type, asOf, within, fields, filter);
 
         // A rule's admission judges the record of an act itself; a derived state rests on other records, the act's or not, so a
         // predicate that names one never holds under a rule (a reserved step's done predicates name no state: FlowContract).
@@ -276,19 +269,22 @@ public static class GoalPredicates
     /// of it), of its product, with its fields, made at or before a time when one is given, and never a carrier among its own work.
     /// </summary>
     private static List<RecordEnvelope> Select(EstateModel model, JsonElement predicate, string type, DateTimeOffset? asOf,
-        IReadOnlyCollection<RecordEnvelope>? within, List<(string Name, string Value)>? fields = null)
+        IReadOnlyCollection<RecordEnvelope>? within, List<(string Name, string Value)>? fields = null, Func<RecordEnvelope, bool>? filter = null)
     {
         string? subject = Text(predicate, "subject");
+        string? subjectHash = Text(predicate, "subjectHash");
         string? product = Text(predicate, "product");
         fields ??= Fields(predicate);
         // A subject is followed across its revisions, as a product is: by the first record of its chain.
         string? subjectIdentity = subject is null ? null : LivingDocuments.ProductIdentity(model, subject);
         List<RecordEnvelope> candidates = (within is null ? model.Current(type) : within.Where(r => r.Type == type))
             .Where(r => subjectIdentity is null || (r.Subject is not null && LivingDocuments.ProductIdentity(model, r.Subject.Id) == subjectIdentity))
+            .Where(r => subjectHash is null || r.Subject?.Hash == subjectHash)
             .Where(r => product is null || (type == "living-document" && LivingDocuments.NamesProduct(model, r, product)))
             .Where(r => fields.All(f => FieldString(r, f.Name) == f.Value))
             .Where(r => asOf is null || r.AtTime <= asOf)
             .DistinctBy(r => r.Id)
+            .Where(r => filter is null || filter(r))
             .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal)
             .ToList();
 

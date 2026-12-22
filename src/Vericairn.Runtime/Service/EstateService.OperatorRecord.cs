@@ -37,17 +37,19 @@ public sealed partial class EstateService
     }
 
     private sealed record OperatorDisposition(string Status, string Reason, string By, string At, string Stage);
+    private const string OperatorMessageRefusal = "commit-message-refused";
+
 
     // This proof stays inside the operator action. The adapter verified this exact head, its sole parent, and all
     // of its changed paths and bytes. Public change requests and saved checkpoints alone cannot supply it.
     private sealed record OperatorCommit(string RepositoryHash, string Branch, string Head, string Parent,
         string Title, string Body, bool RuntimeMetadata, RecordReference Record, IReadOnlyDictionary<RecordReference, (string Path, string Hash)> Records,
-        IReadOnlySet<RecordReference> RegisterSources, IReadOnlyList<RecordReference> TrailerPolicies);
+        IReadOnlySet<RecordReference> RegisterSources, IReadOnlyList<RecordReference> TrailerSources);
 
     // How far an action went, from its checkpoint and its records: the signed record, the pull request and, once merged, its target run.
     private sealed record OperatorProgress(string Identity, OperatorCheckpoint Checkpoint, RecordEnvelope? Record, string Stage,
         string? PullRequest = null, RecordEnvelope? Merge = null, RecordEnvelope? Target = null, string? CheckStatus = null,
-        RecordEnvelope? Ask = null, RecordEnvelope? Review = null)
+        RecordEnvelope? Ask = null, RecordEnvelope? Review = null, bool NeedsQueueObservation = false)
     {
         internal string? Type => Record?.Type ?? Checkpoint.Type;
         internal string? Subject => Record?.Subject is RecordReference subject ? subject.Type + ":" + subject.Id + (subject.Hash is null ? string.Empty : ":" + subject.Hash) : Checkpoint.Subject;
@@ -98,6 +100,17 @@ public sealed partial class EstateService
             cancellationToken.ThrowIfCancellationRequested();
             ChangeConfiguration configuration;
             IRecordCommitAdapter adapter = Providers.RecordCommitAdapter ?? throw new ProviderRefusedException("No local record commit adapter is registered.");
+            CommitMessages.Settings EffectiveMessageSettings(EstateModel model) =>
+                ChangeMessageSettings(model, configuration, PolicyClock.GetUtcNow()).Effective;
+
+            Problem? CheckNewMessage(AuthoredRecord proposed, int carriedCount)
+            {
+                CommitMessages.Settings settings = EffectiveMessageSettings(session.LoadWithProposed([proposed]));
+                if (!settings.Checks) return null;
+                string[] lines = [.. settings.RequiredTrailers.Select(trailer => trailer.Line).Distinct(StringComparer.Ordinal)];
+                return CheckMessage(settings, adapter.PrepareCommitMessage(proposed.Envelope.ExpectedPath, carriedCount, lines), "The generated commit");
+            }
+
             AuthoredRecord? authored = null;
             lock (gate)
             {
@@ -193,6 +206,8 @@ public sealed partial class EstateService
                         return new(identity, "refused", removal.Message, false, removal.NextStep, Problem: removal.Problem);
                     if (JudgeProposedLocked([authored]) is Problem rejected)
                         return new(identity, "refused", "The proposed signed record did not pass validation.", false, "Correct the JSON body and " + resume, Problem: rejected);
+                    if (CheckNewMessage(authored, carried.Count) is Problem messageRefusal)
+                        return Answer("refused", messageRefusal.Message, false, "Resolve the commit message requirements and " + resume) with { Problem = messageRefusal };
                     checkpoint = new(configuration.Product.Id, configuration.Product.ComputedHash, configuration.Repository.ComputedHash,
                         id, at, basis, "operator/" + id, authored.Envelope.ComputedHash, Type: request.Type, Subject: request.Subject, By: request.By,
                         Follows: followed is null ? null : follows, Carried: carried.Count == 0 ? null : carried);
@@ -260,7 +275,7 @@ public sealed partial class EstateService
                         return Answer("refused", late.Message, false, late.NextStep) with { Problem = late.Problem };
                     }
                     (IReadOnlyList<RecordWritten> stored, Problem? problem) = StoreTogetherLocked([authored],
-                        "Store the operator record and its generated register members.", null);
+                        "Store the operator record and its generated register members.", null, _ => CheckNewMessage(authored, checkpoint.CarriedFiles.Count));
                     written = stored.SingleOrDefault();
                     if (problem is not null)
                         return Answer("refused", problem.Message, false, "Resolve the record or generated output findings and " + resume) with { Problem = problem };
@@ -272,24 +287,49 @@ public sealed partial class EstateService
             lock (gate) (files, registerSources) = OperatorRecordFiles(written!);
             // Retain the signed bytes and journaled members before a fallible branch step.
             // A branch failure can then resume from those bytes without another signing prompt.
-            stage = "branch";
             cancellationToken.ThrowIfCancellationRequested();
-            adapter.Branch(Root, checkpoint.Basis, checkpoint.Branch, files, Receipts());
+            if (checkpoint.Head is null)
+            {
+                stage = "branch";
+                adapter.Branch(Root, checkpoint.Basis, checkpoint.Branch, files, Receipts());
+            }
             stage = "commit";
-            // The commit carries the trailer lines the estate requires on every pushed commit, so its checked push finds them (CODE-81).
-            IReadOnlyList<CommitMessages.Trailer> trailers;
-            RecordReference[] trailerPolicies;
+            CommitMessages.Settings messages;
+            string[] trailerLines;
+            RecordReference[] trailerSources;
             lock (gate)
             {
                 EstateModel model = session.Load();
-                trailers = CommitMessages.In(model, DateTimeOffset.UtcNow).Trailers;
-                trailerPolicies = [.. model.Current("estate-policy").Where(policy => trailers.Any(t => t.Policy == model.Chain(policy)[0]))
+                messages = EffectiveMessageSettings(model);
+                IReadOnlyList<CommitMessages.Trailer> trailers = messages.RequiredTrailers;
+                trailerLines = [.. trailers.Select(t => t.Line).Distinct(StringComparer.Ordinal)];
+                trailerSources = [.. model.Current("estate-policy")
+                    .Where(policy => trailers.Any(t => !t.Repository && t.Policy == model.Chain(policy)[0]))
                     .Select(policy => policy.Reference)];
+                if (trailers.Any(t => t.Repository)) trailerSources = [.. trailerSources, configuration.Product.Reference];
             }
-            string[] trailerLines = [.. trailers.Select(t => t.Line)];
-            string head = adapter.Commit(Root, checkpoint.Branch, checkpoint.Basis.Head, files, Receipts(), checkpoint.CarriedFiles, trailerLines);
+            string head;
+            if (checkpoint.Head is string retainedHead)
+            {
+                adapter.Verify(Root, retainedHead, checkpoint.Basis.Head, files, checkpoint.CarriedFiles);
+                head = retainedHead;
+            }
+            else
+            {
+                if (messages.Checks && CheckMessage(messages,
+                    adapter.PrepareCommitMessage(written!.Path, checkpoint.CarriedFiles.Count, trailerLines), "The generated commit") is Problem proposedMessage)
+                    return RetainedMessageRefusal("This action has a retained record. " + proposedMessage.Message, proposedMessage);
+                head = adapter.Commit(Root, checkpoint.Branch, checkpoint.Basis.Head, files, Receipts(), checkpoint.CarriedFiles, trailerLines);
+            }
             bool runtimeMetadata = adapter.HasRuntimeCommitMetadata(Root, head, written!.Path, checkpoint.CarriedFiles.Count, trailerLines);
-            if (checkpoint.Head is not null && checkpoint.Head != head) throw new ProviderRefusedException("The recorded commit changed; reconcile it before continuing.");
+            if (!runtimeMetadata && checkpoint.Head is not null && !messages.Alternatives.IsEmpty
+                && adapter.ReadCommitMessage(Root, head) is string retainedText)
+            {
+                // The current policy may choose a different alternative for new work. Prove the original generated bytes and
+                // identities against its declared lines, while judging any new push against the current policy below.
+                string[] retainedLines = [.. messages.RetainedTrailers(retainedText).Select(t => t.Line).Distinct(StringComparer.Ordinal)];
+                runtimeMetadata = adapter.HasRuntimeCommitMetadata(Root, head, written.Path, checkpoint.CarriedFiles.Count, retainedLines);
+            }
             checkpoint = checkpoint with { Head = head };
             OperatorCommit operatorCommit;
             lock (gate)
@@ -307,12 +347,14 @@ public sealed partial class EstateService
                     throw new ProviderRefusedException("A carried operation record is unavailable.");
                 operatorCommit = new(checkpoint.RepositoryHash, checkpoint.Branch, head, checkpoint.Basis.Head,
                     "Record operator " + request.Type, "Signed record " + written.Id + " at " + written.Hash + ".",
-                    runtimeMetadata, recordPin, pins, registerSources, trailerPolicies);
+                    runtimeMetadata, recordPin, pins, registerSources, trailerSources);
             }
 
             stage = "push";
             Guard();
-            change = Step("change-push", checkpoint.Branch, (reconciliation, stopped) => ChangesPushChecked(new(checkpoint.Product, checkpoint.Branch, head, request.By, reconciliation) { Repository = configuration.Declaration.Key }, stopped, operatorCommit));
+            change = Step("change-push", checkpoint.Branch, Push);
+            if (change.Problem is { Code: OperatorMessageRefusal } retainedMessage)
+                return RetainedMessageRefusal(retainedMessage.Message, retainedMessage);
             if (!change.Ok) return Stopped(change);
             stage = "open";
             Guard();
@@ -348,6 +390,8 @@ public sealed partial class EstateService
             else
             {
                 stage = "checks";
+                bool queued = ChangeText(configuration.Declaration.Entry, "mergeQueue") == "required";
+                ICheckedChangeCheckPolicy? checkPolicy = CheckedChangeFacade.ResolveCheckPolicy(Providers, configuration.Declaration, configuration.Provider);
                 var watch = Stopwatch.StartNew();
                 bool again = false;
                 while (true)
@@ -355,9 +399,12 @@ public sealed partial class EstateService
                     Guard();
                     if (again) ExpectPresence(request.By, ObservationPresence("pull request " + pullRequest, "pull-request"), "the pull request's checks are still running, so it is observed again");
                     again = true;
-                    change = ChangesObserve(new(opening.Id, request.By));
-                    if (!change.Ok || change.Observation is null) return Stopped(change);
-                    string verdict = PullChecks(change.Observation, configuration, checkpoint.Branch, pullRequest, head, out string reason);
+                    // Judge the live inventory while its source evidence is available. The signed poll keeps its opening checks.
+                    IReadOnlyList<ChangeCheck>? checks = null;
+                    change = ObserveChangeOperation(new(opening.Id, request.By), observed =>
+                        checks = checkPolicy?.FilterHeadChecks(configuration.Declaration, head, observed, queued) ?? observed);
+                    if (!change.Ok || change.Observation is null || checks is null) return Stopped(change);
+                    string verdict = PullChecks(change.Observation, configuration, checkpoint.Branch, pullRequest, head, checks, out string reason);
                     if (verdict == "passed") break;
                     if (verdict != "pending") return Answer("stopped", reason, false, "Inspect the recorded checks, resolve their failures and " + resume, change);
                     if (!Pause(watch)) return Answer("waiting", reason, false, "Wait for the checks, then " + resume, change);
@@ -403,6 +450,17 @@ public sealed partial class EstateService
                 if (cancellationToken.WaitHandle.WaitOne(left < TimeSpan.FromSeconds(2) ? left : TimeSpan.FromSeconds(2)))
                     cancellationToken.ThrowIfCancellationRequested();
                 return true;
+            }
+
+            ChangeResponse Push(string? reconciliation, string? stopped)
+            {
+                // Step goes directly to the recorded result or observation for an earlier dispatch.
+                CommitMessages.Settings current;
+                lock (gate) current = EffectiveMessageSettings(session.Load());
+                if (current.Checks && CheckMessage(current, adapter.ReadCommitMessage(Root, head), "The retained commit") is Problem refusal)
+                    return ChangeProblem(refusal.Code, refusal.Message);
+                return ChangesPushChecked(new(checkpoint.Product, checkpoint.Branch, head, request.By, reconciliation)
+                    { Repository = configuration.Declaration.Key }, stopped, operatorCommit);
             }
 
             void Guard()
@@ -472,12 +530,17 @@ public sealed partial class EstateService
         catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException or IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or ArgumentException or KeyNotFoundException or System.Data.Common.DbException or System.Security.Cryptography.CryptographicException)
         {
             string message = exception is ProviderRefusedException ? exception.Message : "The " + stage + " step could not be completed; the original action is retained.";
-            return Answer("stopped", message, false, "Resolve this failure and " + resume, change);
+            return Answer("stopped", message, false, "Resolve this failure and " + resume, change)
+                with { Problem = (exception as ProviderRefusedException)?.Problem };
         }
         finally { lock (gate) operatorRecordRunning = false; }
 
         OperatorRecordResponse Answer(string status, string message, bool ok, string next, ChangeResponse? latest = null) =>
             new(identity, status, message, ok, next, written, checkpoint?.Branch, checkpoint?.Head, latest);
+
+        OperatorRecordResponse RetainedMessageRefusal(string message, Problem problem) =>
+            Answer("stopped", message, false, "Inspect the retained branch and reconcile the operator action with the current message requirements before resuming.")
+            with { Problem = problem };
 
         OperatorRecordResponse AuthoringRefused(Problem problem) =>
             Answer("stopped", Describe(problem), false, "Resolve this failure and " + resume, change) with { Problem = problem };
@@ -524,6 +587,15 @@ public sealed partial class EstateService
                 return receipts;
             }
         }
+    }
+
+    private static Problem? CheckMessage(CommitMessages.Settings settings, string? message, string subject)
+    {
+        if (!settings.Checks) return null;
+        if (message is null)
+            return new(OperatorMessageRefusal, $"{subject} cannot be read completely for the current message judgment.", []);
+        CommitMessages.Finding? refusal = CommitMessages.Check(settings, [(subject, message)]).Refusal;
+        return refusal is null ? null : new(OperatorMessageRefusal, CommitMessages.Describe(refusal), []);
     }
 
     /// <summary>
@@ -649,7 +721,8 @@ public sealed partial class EstateService
         catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException or IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or ArgumentException or KeyNotFoundException or System.Data.Common.DbException or System.Security.Cryptography.CryptographicException)
         {
             return new(identity, "stopped", exception is ProviderRefusedException ? exception.Message : "The action could not be finished; it is retained as it was.", false,
-                "Resolve this failure, then finish again.");
+                "Resolve this failure, then finish again.")
+                { Problem = (exception as ProviderRefusedException)?.Problem };
         }
         finally { lock (gate) operatorRecordRunning = false; }
     }
@@ -747,7 +820,12 @@ public sealed partial class EstateService
             && ChangeText(t, "observation") == "target-run" && revisions.Contains(ChangeText(t, "operation") ?? string.Empty))
             .OrderBy(o => o.At, StringComparer.Ordinal).ThenBy(o => o.Id, StringComparer.Ordinal).LastOrDefault();
         RecordEnvelope? ask = model.Current("ask").Where(a => a.Subject is not null && revisions.Contains(a.Subject.Id)).OrderBy(a => a.Id, StringComparer.Ordinal).LastOrDefault();
-        return new(identity, checkpoint, record, stage, pull, merge, target, target is null ? null : TargetVerdict(merge!, target), ask);
+        string? checkStatus = target is null ? null : TargetVerdict(merge!, target, TargetVerdictDeclaration(model, merge!));
+        // An unfinished action needs a new observation when its signed queue receipt predates source qualification.
+        bool needsQueueObservation = target is not null && QueuedMerge(merge!)
+            && ChangeText(target.Body.GetProperty("target"), "qualifiedCheck") is null;
+        return new(identity, checkpoint, record, stage, pull, merge, target,
+            needsQueueObservation && checkStatus == "passed" ? "pending" : checkStatus, ask, NeedsQueueObservation: needsQueueObservation);
 
         RecordEnvelope? Operation(string action, string field, string value) => operations.Where(o => EstateModel.BodyString(o, "action") == action
             && ChangeText(o.Body.GetProperty("target"), field) == value).OrderBy(o => o.At, StringComparer.Ordinal).ThenBy(o => o.Id, StringComparer.Ordinal).LastOrDefault();
@@ -758,21 +836,30 @@ public sealed partial class EstateService
     private static string? QueueGate(JsonElement observed, string? commit) =>
         ChangeText(observed, "queueGroup") is string group && Patterns.Commit.IsMatch(group) ? group : commit;
 
+    private static ProductChangeDeclaration? TargetVerdictDeclaration(EstateModel model, RecordEnvelope merge)
+    {
+        JsonElement target = merge.Body.GetProperty("target");
+        return ChangeText(target, "product") is string product && model.ById.TryGetValue(product, out RecordEnvelope? pinned)
+            ? ProductChanges.Read(pinned.Body)?.SingleOrDefault(entry => entry.Key == (ChangeText(target, "declaration") ?? ProductChanges.DefaultKey))
+            : null;
+    }
+
     // A recorded target-run observation's verdict, by the rules the merge observation applies: passed, failed, pending or uncertain.
-    private static string TargetVerdict(RecordEnvelope merge, RecordEnvelope observation)
+    private string TargetVerdict(RecordEnvelope merge, RecordEnvelope observation, ProductChangeDeclaration? declaration)
     {
         JsonElement merged = merge.Body.GetProperty("target");
         JsonElement observed = observation.Body.GetProperty("target");
         string? commit = ChangeText(merged, "mergeCommit");
         ChangeCheck[] checks = observation.Body.TryGetProperty("checks", out JsonElement recorded) && recorded.ValueKind == JsonValueKind.Array
             ? JsonSerializer.Deserialize<ChangeCheck[]>(recorded, ProtocolJson.Options) ?? [] : [];
-        string[] required = merge.Body.TryGetProperty("requiredChecks", out JsonElement names) && names.ValueKind == JsonValueKind.Array
-            ? names.EnumerateArray().Select(n => n.GetString()).OfType<string>().ToArray() : [];
+        bool queued = QueuedMerge(merge);
         bool exact = commit is not null && ChangeText(observed, "observedHead") == commit && ChangeText(observed, "observedTarget") == ChangeText(merged, "target")
             && ChangeText(observed, "complete") == "true";
         // A commit a merge queue landed inside a group is judged by the runs of that group's head (CODE-71).
-        string? gate = QueuedMerge(merge) ? QueueGate(observed, commit) : commit;
-        if (exact && (QueuedMerge(merge) ? ChangeGate.QueuedRefusals(gate!, required, checks, true) : ChangeGate.Refusals(gate!, required, checks, true)).Count == 0) return "passed";
+        string? gate = queued ? QueueGate(observed, commit) : commit;
+        if (declaration is null || CheckedChangeFacade.ResolveCheckPolicy(Providers, declaration) is not { } checkPolicy) return "uncertain";
+        if (exact && checkPolicy.RefuseTarget(declaration, queued, gate!, checks, ChangeText(observed, "qualifiedCheck")).Count == 0)
+            return "passed";
         if (exact && checks.Any(c => c.Head == gate && c.Status == "completed"
             && c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required" or "stale" or "startup_failure")) return "failed";
         return !exact || checks.Any(c => c.Head != gate || c.Status == "unknown" || c.Conclusion == "unknown") ? "uncertain" : "pending";
@@ -812,6 +899,8 @@ public sealed partial class EstateService
         string finish = $"vericairn operator unfinished --finish --by {by}";
         if (progress.Finishable)
         {
+            if (progress.NeedsQueueObservation && progress.CheckStatus != "failed")
+                return $"Its signed queue receipt lacks source qualification. Run {finish} for a fresh exact host observation.";
             return progress.CheckStatus switch
             {
                 "failed" => $"Rerun or correct the failed target run at {progress.MergeCommit} on the host"
@@ -879,10 +968,10 @@ public sealed partial class EstateService
         if (session.Profile != "repository-synced" || session.Manifest.RecordFormat < 3)
             throw new ProviderRefusedException("An operator record command requires a repository-synced estate at record format 3.");
         // From 0.9.4 (FIX-159): the shared acting refusal names the estate's error before anything is signed, committed or pushed.
-        if (ActingRefusal.BeforeActing(model, "recording and merging the operator's record") is Problem invalid) throw new ProviderRefusedException(invalid.Message);
+        if (ActingRefusal.BeforeActing(model, "recording and merging the operator's record") is Problem invalid) throw new ProviderRefusedException(invalid);
         RequireChangeAuthority(by);
         if (!model.HasRole(by, Roles.Operator)) throw new ProviderRefusedException("Only an operator can record an operator action.");
-        if (RequestDeviceRefusal(model) is Problem denied) throw new ProviderRefusedException(denied.Message);
+        if (RequestDeviceRefusal(model) is Problem denied) throw new ProviderRefusedException(denied);
         if (requestDevice.Value is { Closed: false } request && Standing(model, request.Device)?.Principal != by)
             throw new ProviderRefusedException("An operator command can act only for the requesting device's own principal.");
         if (!requiresLocalSigner) return model;
@@ -928,13 +1017,11 @@ public sealed partial class EstateService
             && ChangeText(observed, "operation") == merge.Id && ChangeText(observed, "observation") == "target-run"
             && ChangeText(observed, "complete") == "true" && ChangeText(observed, "observedHead") == completed.MergeCommit
             && ChangeText(observed, "observedTarget") == configuration.Target
-            && (QueuedMerge(merge) ? ChangeGate.QueuedRefusals(QueueGate(observed, completed.MergeCommit)!, configuration.Required,
-                JsonSerializer.Deserialize<ChangeCheck[]>(observation.Body.GetProperty("checks"), ProtocolJson.Options)!, true)
-            : ChangeGate.Refusals(completed.MergeCommit, configuration.Required,
-                JsonSerializer.Deserialize<ChangeCheck[]>(observation.Body.GetProperty("checks"), ProtocolJson.Options)!, true)).Count == 0;
+            && TargetVerdict(merge, observation, configuration.Declaration) == "passed";
     }
 
-    private string PullChecks(RecordWritten observation, ChangeConfiguration configuration, string branch, string pullRequest, string head, out string reason)
+    private string PullChecks(RecordWritten observation, ChangeConfiguration configuration, string branch, string pullRequest, string head,
+        IReadOnlyList<ChangeCheck> checks, out string reason)
     {
         lock (gate)
         {
@@ -947,7 +1034,6 @@ public sealed partial class EstateService
                 reason = "The recorded pull-request observation is incomplete, closed or differs from the pinned branch, target or head.";
                 return "uncertain";
             }
-            ChangeCheck[] checks = JsonSerializer.Deserialize<ChangeCheck[]>(record.Body.GetProperty("checks"), ProtocolJson.Options)!;
             IReadOnlyList<string> refusals = ChangeGate.Refusals(head, configuration.Required, checks, true);
             reason = string.Join(" ", refusals);
             if (refusals.Count == 0) return "passed";

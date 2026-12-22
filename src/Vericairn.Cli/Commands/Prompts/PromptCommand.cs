@@ -149,7 +149,11 @@ internal sealed class PromptCommand : Command
                 p.GetValue(assignment) is { } assignmentFile ? Read<AssignRequest>(assignmentFile) : null,
                 p.GetValue(run) is { } runFile ? Read<RunStartRequest>(runFile) : null, p.GetValue(ask)) { Favor = p.GetValue(favor) });
             if (p.GetValue(context.JsonOption)) context.Output.WriteLine(JsonSerializer.Serialize(result, ProtocolJson.Options));
-            else if (result.Written is { } written) context.Output.WriteLine($"{written.Path}  {written.Id}  {written.Hash}\n{result.Text}");
+            else
+            {
+                if (result.Written is { } written) context.Output.WriteLine($"{written.Path}  {written.Id}  {written.Hash}\n{result.Text}");
+                context.ReportRuntimeFindings(result.Problem);
+            }
             return result.Ok ? Clean : context.Fail(result.Problem?.Message ?? result.Run?.Message ?? "The prompt use was refused.");
         }));
         return command;

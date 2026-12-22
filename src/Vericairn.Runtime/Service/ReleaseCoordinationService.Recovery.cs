@@ -255,14 +255,14 @@ internal sealed partial class ReleaseCoordinationService
     }
 
     private Problem? CheckReleaseApproval(EstateModel model, ResumeRelease resume, string by, JsonObject prepared,
-        RecordEnvelope effect, ProviderDescriptor provider, string destination, string? commit)
+        RecordEnvelope effect, ProviderDescriptor provider, string destination, string? commit, IReleaseAdmissionCheck? releaseCheck)
     {
         if (!isRecoveryOperator(model, by, true) || stopApproval(model, resume.Stop, by)?.Reference != resume.Approval.Reference)
             return new("release.approval", "The exact current operator approval is required at dispatch.", []);
 
         var intent = prepared.DeepClone().AsObject();
         intent.Remove("exposure");
-        if (SetReleaseExposure(model, by, intent, effect.Reference, null, provider, destination, commit) is { Code: "release.source-unavailable" } unavailable)
+        if (SetReleaseExposure(model, by, intent, effect.Reference, null, provider, destination, commit, releaseCheck) is { Code: "release.source-unavailable" } unavailable)
             return unavailable;
         if (intent["exposure"] is not JsonObject exposure)
             return new("release.exposure", "The runtime could not verify the acting device's exposure.", []);

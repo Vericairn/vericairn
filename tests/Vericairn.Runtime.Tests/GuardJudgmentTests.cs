@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
@@ -8,6 +9,7 @@ using Vericairn.Packs.Software;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using static Vericairn.Runtime.Tests.ChangesFlowTests;
@@ -19,6 +21,37 @@ public sealed class GuardJudgmentTests
 {
     private static readonly string Zero = new('0', 40);
     private const string Trailer = "Signed-off-by: Estate Builder <builder@example.invalid>";
+
+    [Theory]
+    [InlineData(typeof(CheckedChangeSettings), "GuardExemptBranches")]
+    [InlineData(typeof(CheckedChangeSettings), "WorkflowAllowList")]
+    [InlineData(typeof(CheckedChangeSettings), "HostStatusRequired")]
+    [InlineData(typeof(GuardUpdate), "IsTag")]
+    public void CoreGuardContractsHaveNoSoftwareSettingOrRefType(Type contract, string softwareMember)
+    {
+        const BindingFlags members = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+        Assert.Empty(contract.GetMember(softwareMember, members));
+    }
+
+    [Theory]
+    [InlineData("scratch/*", "scratch/notes", "main", true)]
+    [InlineData("scratch/*", "scratch/team/notes", "main", false)]
+    [InlineData("scratch/**", "scratch/team/notes", "main", true)]
+    [InlineData("scratch", "scratch/team", "main", false)]
+    [InlineData("**", "main", "main", false)]
+    public void BranchPatternsMatchWholeRefsAndNeverExemptTheTarget(string pattern, string branch, string target, bool expected)
+    {
+        const string exemption = "guard.exemptBranches";
+        var settings = new CheckedChangeSettings
+        {
+            Domain = new(JsonSerializer.SerializeToElement(new { guard = new { exemptBranches = new[] { pattern } } }), [exemption]),
+            Relaxations = [new(exemption, ApprovalReason, "fixture-decision")],
+        };
+        var registry = new ProviderRegistry();
+        SoftwareGuardDestinations.Register(registry);
+        GuardRules rules = registry.CheckedChangeGuardRules!(settings);
+        Assert.Equal(expected ? exemption : null, rules.ExemptDestination!(branch, target));
+    }
 
     [Fact]
     public void AGuardUsesTheSelectedListEntryAndWritesNoRecordOrHostEffect()
@@ -239,15 +272,207 @@ public sealed class GuardJudgmentTests
     public void TheGuardUsesTheCheckedPushDisclosureHold(string visibility, string? text, bool pass)
     {
         using var f = new Fixture(visibility: visibility);
-        f.Estate.Add("work-order", f.Estate.OperatorId, """
-            {"key":"FIX-90","kind":"ordinary","title":"Widget cache fix","intent":"Repair the widget cache.","scope":["Repair the cache."],"exitQuestion":"Is it closed?","inputs":[],"deliverables":["The fix"],"disclosure":"held"}
-            """);
+        HoldWork(f);
         f.Adapter.Text = text;
 
         if (pass) Assert.Empty(Judge(f, Update("work/change")));
         else Assert.Equal("guard.disclosure", Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/change"))).Code);
         Assert.Equal(0, f.Adapter.Pushes);
     }
+
+    private const string ApprovalReason = "Allow this repository during the transition.";
+
+    [Fact]
+    public void TheGuardUsesTheRepositoryWarningAndTrailerWaiverAndPrintsTheirApprovals()
+    {
+        using var f = new Fixture();
+        using var signing = new Signing(f.Estate);
+        Declare(f.Estate, signing, "avoid-terms", Rule("terms", BlockedTerms.Kind, new() { ["terms"] = new JsonArray("Tern") }));
+        Declare(f.Estate, signing, "commit-messages", Rule("messages", CommitMessages.Kind, new() { ["trailer"] = Trailer }));
+        string decision = Approve(f, signing);
+        JsonObject code = f.Entry("code");
+        code["settings"] = JsonNode.Parse("""{"requiresReader":true,"messages":{"blockedTerms":"warn","trailer":"none"}}""");
+        code["relaxations"] = new JsonArray(Approval("messages.blockedTerms", decision), Approval("messages.trailer", decision));
+        JsonObject tools = f.OtherEntry();
+        f.Declare(f.Product, signing.Signer, code, tools);
+        string toolsRepository = tools["repository"]!.GetValue<string>();
+        int records = f.Estate.Load().Records.Count;
+        f.Adapter.Commits = [new(Head, "Tern adds a feature")];
+
+        Assert.Equal("guard.message", Assert.Throws<GuardRefusedException>(() =>
+            Judge(f, Update("work/topic"), toolsRepository, f.Provider.PushRemote("Example/tools"))).Code);
+        string result = string.Join("\n", Judge(f, Update("work/topic")));
+        Assert.Contains("messages.blockedTerms", result, StringComparison.Ordinal);
+        Assert.Contains("messages.trailer", result, StringComparison.Ordinal);
+        Assert.Contains(decision, result, StringComparison.Ordinal);
+        Assert.Contains(ApprovalReason, result, StringComparison.Ordinal);
+        Assert.DoesNotContain("Tern", result, StringComparison.OrdinalIgnoreCase);
+
+        f.Adapter.Commits = [new(Head, "Clean subject\n\n" + Trailer)];
+        Assert.Empty(Judge(f, Update("work/topic")));
+        f.Adapter.Commits = null;
+        Assert.Equal("guard.message", Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/topic"))).Code);
+        Assert.Equal(records, f.Estate.Load().Records.Count);
+    }
+
+    [Fact]
+    public void AppliedGuardApprovalKeepsItsDecisionWithoutRepeatingCredentialShapedText()
+    {
+        using var f = new Fixture();
+        using var signing = new Signing(f.Estate);
+        string decision = Approve(f, signing);
+        string inert = "sk-" + new string('x', 36);
+        JsonObject code = f.Entry("code");
+        code["settings"] = new JsonObject { ["requiresReader"] = true, ["guard"] = new JsonObject { ["state"] = "off" } };
+        JsonObject approval = Approval("guard.state", decision);
+        approval["reason"] = "Transition reference " + inert;
+        code["relaxations"] = new JsonArray(approval);
+        f.Declare(f.Product, signing.Signer, code);
+
+        IReadOnlyList<string> notices = Judge(f, Update("work/topic"));
+        Assert.All(notices, text => Assert.False(text.Contains(inert, StringComparison.Ordinal), "The guard printed credential-shaped text."));
+        string notice = Assert.Single(notices);
+        Assert.Contains("Transition reference <secret>", notice, StringComparison.Ordinal);
+        Assert.Contains(decision, notice, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnInheritedVersionTwoGuardWarningPrintsItsPolicyDecisionAndReason()
+    {
+        using var f = new Fixture();
+        using var signing = new Signing(f.Estate);
+        Declare(f.Estate, signing, "avoid-terms", Rule("terms", BlockedTerms.Kind, new() { ["terms"] = new JsonArray("Tern") }));
+        string decision = Approve(f, signing);
+        JsonObject rule = Rule("messages", CommitMessages.Kind, new()
+        {
+            ["blockedTerms"] = "warn", ["reason"] = ApprovalReason, ["decision"] = decision,
+        });
+        rule["version"] = 2;
+        RecordEnvelope policy = Declare(f.Estate, signing, "commit-messages", rule);
+        f.Adapter.Commits = [new(Head, "Tern adds a feature")];
+
+        string warning = Assert.Single(Judge(f, Update("work/topic")));
+        Assert.Contains(policy.Id, warning, StringComparison.Ordinal);
+        Assert.Contains(decision, warning, StringComparison.Ordinal);
+        Assert.Contains(ApprovalReason, warning, StringComparison.Ordinal);
+        Assert.DoesNotContain("Tern", warning, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void TheGuardOnlyReportsABranchExemptionWhenNeededAndStillProtectsTheTarget()
+    {
+        using var f = new Fixture();
+        using var signing = new Signing(f.Estate);
+        string decision = Approve(f, signing);
+        JsonObject code = f.Entry("code");
+        code["settings"] = JsonNode.Parse("""{"requiresReader":true,"guard":{"exemptBranches":["work/**"]}}""");
+        code["relaxations"] = new JsonArray(Approval("guard.exemptBranches", decision));
+        f.Declare(f.Product, signing.Signer, code);
+
+        Assert.Empty(Judge(f, Update("work/topic")));
+        f.Adapter.GuardNonFastForward = true;
+        string notice = Assert.Single(Judge(f, Update("work/topic", remoteHead: Basis)));
+        Assert.Contains("guard.exemptBranches", notice, StringComparison.Ordinal);
+        Assert.Contains(decision, notice, StringComparison.Ordinal);
+        Assert.Contains(ApprovalReason, notice, StringComparison.Ordinal);
+        Assert.Equal("guard.non-fast-forward", Assert.Throws<GuardRefusedException>(() =>
+            Judge(f, Update("release", remoteHead: Basis))).Code);
+        Assert.Equal("guard.target", Assert.Throws<GuardRefusedException>(() => Judge(f, Update("main"))).Code);
+    }
+
+    [Fact]
+    public void AnApprovedTagStillNeedsTheScanAndAnUnsupportedRefStillRefuses()
+    {
+        using var f = new Fixture();
+        using var signing = new Signing(f.Estate);
+        string decision = Approve(f, signing);
+        JsonObject code = f.Entry("code");
+        code["settings"] = JsonNode.Parse("""{"requiresReader":true,"guard":{"tags":"allowed"}}""");
+        code["relaxations"] = new JsonArray(Approval("guard.tags", decision));
+        f.Declare(f.Product, signing.Signer, code);
+        string tag = $"refs/tags/v1 {Head} refs/tags/v1 {Zero}\n";
+
+        string notice = Assert.Single(Judge(f, tag));
+        Assert.Contains("guard.tags", notice, StringComparison.Ordinal);
+        Assert.Contains(decision, notice, StringComparison.Ordinal);
+        Assert.Contains(ApprovalReason, notice, StringComparison.Ordinal);
+        f.Service.Providers.SecretScanner = null;
+        Assert.Equal("guard.scan", Assert.Throws<GuardRefusedException>(() => Judge(f, tag)).Code);
+        Assert.Equal("guard.ref", Assert.Throws<GuardRefusedException>(() =>
+            Judge(f, $"refs/notes/n {Head} refs/notes/n {Zero}\n")).Code);
+    }
+
+    [Fact]
+    public void AnApprovedTagCannotPublishAHeldWorkOrderThroughItsDestinationName()
+    {
+        using var f = new Fixture(visibility: "public");
+        using var signing = new Signing(f.Estate);
+        string decision = Approve(f, signing);
+        JsonObject code = f.Entry("code");
+        code["settings"] = JsonNode.Parse(
+            """{"requiresReader":true,"messages":{"blockedTerms":"refuse"},"guard":{"tags":"allowed"}}""");
+        code["relaxations"] = new JsonArray(Approval("guard.tags", decision));
+        f.Declare(f.Product, signing.Signer, code);
+        HoldWork(f);
+        f.Adapter.ChooseBase = _ => Head;
+        f.Adapter.TargetHead = Head;
+        f.Adapter.Commits = [];
+        f.Adapter.Text = "";
+        int count = f.Estate.Load().Records.Count;
+
+        Assert.Single(Judge(f, $"refs/tags/local {Head} refs/tags/release/clean {Zero}\n"));
+        var refusal = Assert.Throws<GuardRefusedException>(() =>
+            Judge(f, $"refs/tags/local {Head} refs/tags/release/FIX-90 {Zero}\n"));
+
+        Assert.Equal("guard.disclosure", refusal.Code);
+        Assert.DoesNotContain("refs/tags/release", refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Pushes);
+        Assert.Equal(0, f.Provider.Calls);
+        Assert.Equal(count, f.Estate.Load().Records.Count);
+    }
+
+    [Fact]
+    public void TheOffApprovalKeepsRequiredJudgmentsAndIsPrinted()
+    {
+        using var f = new Fixture(visibility: "public");
+        using var signing = new Signing(f.Estate);
+        Declare(f.Estate, signing, "commit-messages", Rule("messages", CommitMessages.Kind, new() { ["trailer"] = Trailer }));
+        string decision = Approve(f, signing);
+        JsonObject code = f.Entry("code");
+        code["settings"] = JsonNode.Parse("""{"requiresReader":true,"guard":{"state":"off"}}""");
+        code["relaxations"] = new JsonArray(Approval("guard.state", decision));
+        f.Declare(f.Product, signing.Signer, code);
+        HoldWork(f);
+        f.Adapter.Commits = [new(Head, "Clean subject")];
+
+        string notice = Assert.Single(Judge(f, Update("work/topic")));
+        Assert.Contains("guard.state", notice, StringComparison.Ordinal);
+        Assert.Contains(decision, notice, StringComparison.Ordinal);
+        Assert.Contains(ApprovalReason, notice, StringComparison.Ordinal);
+        Assert.Equal("guard.target", Assert.Throws<GuardRefusedException>(() => Judge(f, Update("main"))).Code);
+        f.Adapter.Text = null;
+        Assert.Equal("guard.disclosure", Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/topic"))).Code);
+        f.Adapter.Commits = null;
+        Assert.Equal("guard.message", Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/topic"))).Code);
+        f.Service.Providers.SecretScanner = null;
+        Assert.Equal("guard.scan", Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/topic"))).Code);
+    }
+
+    private static void HoldWork(Fixture fixture) =>
+        fixture.Estate.Add("work-order", fixture.Estate.OperatorId, """
+            {"key":"FIX-90","kind":"ordinary","title":"Widget cache fix","intent":"Repair the widget cache.","scope":["Repair the cache."],"exitQuestion":"Is it closed?","inputs":[],"deliverables":["The fix"],"disclosure":"held"}
+            """);
+
+    private static string Approve(Fixture fixture, Signing signing) =>
+        fixture.Estate.Add("decision", fixture.Estate.OperatorId, $$"""
+            {"title":"Approve repository settings","statement":"Approve these settings.","summary":"Permit the declared relaxation.",
+             "synthesis":"The operator reviewed the effects.","effects":["Apply the approved repository setting."],"affects":[],
+             "decidedBy":"{{fixture.Estate.OperatorId}}","decidedAt":"2026-10-13T12:00:00Z","stake":"low",
+             "notAuthorized":[]}
+            """, signer: signing.Signer).Id;
+
+    private static JsonObject Approval(string setting, string decision) =>
+        new() { ["setting"] = setting, ["reason"] = ApprovalReason, ["decision"] = decision };
 
     private static string Update(string branch, string? head = null, string? remoteHead = null) =>
         $"refs/heads/local {head ?? Head} refs/heads/{branch} {remoteHead ?? Zero}\n";
@@ -280,6 +505,6 @@ public sealed class GuardJudgmentTests
         using EstateService readOnly = EstateService.OpenReadOnly(fixture.Estate.Root);
         readOnly.Providers = fixture.Service.Providers;
         using var input = new StringReader(updates);
-        return readOnly.ChangesGuard(repository, fixture.Estate.Root, remote, GitPrePushUpdates.Read(input));
+        return readOnly.ChangesGuard(repository, fixture.Estate.Root, remote, GitPrePushUpdates.Read(input, includeTags: true));
     }
 }
