@@ -78,8 +78,14 @@ public sealed partial class EstateService
                 WriteOutcome written = NewRecord(new("operation", claim.By, EstateServiceValues.Element(intent), $"operation:{claim.Written.Id}"));
                 if (!written.Ok) throw new ChangeWriteException(written.Problem!);
                 if (hold is not null) return Warn(HoldReason(hold));
-                if (ClientOperationActivity.StopRequested) return Warn(deadline);
                 observation = new(claim.Configuration, claim.By, intent, written.Written!);
+                if (ClientOperationActivity.StopRequested)
+                {
+                    string reason = $"{deadline} Request the status again with {ObserveStep(claim)}.";
+                    MarkUnconfirmed(observation.Body, reason);
+                    ChangeResponse stopped = TryFinishChange(observation, "known-failure", reason);
+                    return Warn(stopped.Status == "known-failure" ? reason : $"{deadline} The status settlement could not be recorded.");
+                }
                 DispatchChange(observation, checkDeclaration: false);
             }
 
