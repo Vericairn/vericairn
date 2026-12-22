@@ -457,13 +457,15 @@ public sealed class TargetAuditTests
         JsonObject brokenLink = JsonNode.Parse(expected.Body.GetRawText())!.AsObject();
         string first = Value(expected.Body.GetProperty("target"), "history-0");
         brokenLink["target"]!["history-0"] = first.Replace(Head, OutsideMerge, StringComparison.Ordinal);
-        Assert.Contains(RecordSettlement(JsonSerializer.SerializeToElement(brokenLink)).Problem!.Findings,
-            finding => finding.Code == "operation.target-history");
+        WriteOutcome discontinuous = RecordSettlement(JsonSerializer.SerializeToElement(brokenLink));
+        Assert.False(discontinuous.Ok, "A completed receipt must keep the observed first-parent links intact.");
+        Assert.Contains(discontinuous.Problem!.Findings, finding => finding.Code == "operation.target-history");
 
         JsonObject wrongAttention = JsonNode.Parse(expected.Body.GetRawText())!.AsObject();
         wrongAttention["target"]!["attention"] = "true";
-        Assert.Contains(RecordSettlement(JsonSerializer.SerializeToElement(wrongAttention)).Problem!.Findings,
-            finding => finding.Code == "operation.target-history");
+        WriteOutcome inconsistent = RecordSettlement(JsonSerializer.SerializeToElement(wrongAttention));
+        Assert.False(inconsistent.Ok, "The receipt's attention flag must agree with its findings.");
+        Assert.Contains(inconsistent.Problem!.Findings, finding => finding.Code == "operation.target-history");
 
         WriteOutcome recorded = RecordSettlement(expected.Body);
         Assert.True(recorded.Ok, recorded.Problem?.Message);
