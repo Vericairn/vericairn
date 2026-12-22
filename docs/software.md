@@ -489,7 +489,8 @@ The release as intent, then observed effect:
    if a decision skips the step. A refusal names the holder and the exact observation command. If the
    release is already published in the estate, the holder can use that command to record fresh evidence
    against the existing release when the step lacks evidence it can count, including when an early
-   observation's author lost the act before the step was due.
+   observation's author lost the act before the step was due. Recovery uses the same due time as the
+   flow, including when publication is delayed from a release commit confirmed by its verification provider.
 5. `vericairn estate upgrade --to X --by <principal>` pins the estate to the published release (for Vericairn itself; the
    bootstrap fetches `vericairn-<version>-<platform>` by the hash the published record names).
 

@@ -958,17 +958,61 @@ internal sealed partial class ReleaseCoordinationService(
             return new ReleaseResponse(identity, recorded.Status ?? "candidate", $"release {request.Version} is recorded as {recorded.Status} and observed as {(release is null ? "absent" : "a draft")} at {where}; publication is the operator's manual step after accepting the candidate.{unsupported}", true, ReleaseId: recorded.Id, Publish: publish, Url: release?.Url);
         }
 
+        bool reobserve = recorded.Status == "published";
+        EstateSession.CanonicalStamp stamp = default;
+        Dictionary<(string Matcher, string Hash, string Criteria), EvidenceMatch> evidenceReplies = [];
+        if (reobserve)
+        {
+            EstateModel snapshot;
+            lock (gate)
+            {
+                stamp = session.Stamp();
+                snapshot = session.JudgeAfresh().Model;
+            }
+
+            if (!snapshot.ById.TryGetValue(recorded.Id, out RecordEnvelope? published) || !snapshot.IsCurrent(published))
+                return ObservationConflict();
+
+            // Confirm the evidence that sets the publish step's timing without holding either write lock.
+            var match = snapshot.MatchExternalEvidence;
+            snapshot.MatchExternalEvidence = (name, evidence, criteria, reads) =>
+            {
+                EvidenceMatch result = match?.Invoke(name, evidence, criteria, reads) ?? default;
+                evidenceReplies[(name, evidence.ComputedHash, criteria.GetRawText())] = result;
+                return result;
+            };
+            PublicationReservation(snapshot, published, now(), reobserve: true);
+        }
+
         lock (gate)
         {
-            EstateModel model = session.Load();
+            EstateModel model = reobserve ? session.JudgeAfresh().Model : session.Load();
             if (!model.ById.TryGetValue(recorded.Id, out RecordEnvelope? previous) || !model.IsCurrent(previous))
                 return ReleaseProblem(identity, recorded.Status ?? "candidate", "conflict", "The recorded release changed during observation. Observe again.");
 
-            bool reobserve = recorded.Status == "published";
+            if (reobserve && session.Stamp() != stamp)
+                return ObservationConflict();
+
             JsonElement publishedBody = reobserve ? previous.Body : Element(ReleaseFlow.PublishedBody(previous.Body, release));
             RecordEnvelope publication = reobserve ? previous : new(previous.Type, previous.Id, previous.At, previous.By, previous.Subject,
                 previous.Supersedes, publishedBody, previous.DeclaredHash, previous.ComputedHash, [], previous.Format);
+
+            bool unconfirmed = false;
+            if (reobserve)
+            {
+                // Re-derive against current records and time using only the replies for the exact evidence already read.
+                model.MatchExternalEvidence = (name, evidence, criteria, _) =>
+                {
+                    if (evidenceReplies.TryGetValue((name, evidence.ComputedHash, criteria.GetRawText()), out EvidenceMatch result))
+                        return result;
+                    unconfirmed = true;
+                    return default;
+                };
+            }
+
             var reservation = PublicationReservation(model, publication, now(), reobserve);
+            if (unconfirmed)
+                return ObservationConflict();
             if (reobserve && reservation is null)
                 return AlreadyPublished();
 
@@ -987,7 +1031,19 @@ internal sealed partial class ReleaseCoordinationService(
 
             bool withPresence = recordAccess.SignsWithPresence(model, request.By);
             if (reobserve)
-                return ReobservePublication(request, identity, previous, release, withPresence);
+            {
+                try
+                {
+                    using WorkingTreeLock.Hold? writer = session.WriteLock is null ? null : session.HoldWriteLock();
+                    if (session.Stamp() != stamp)
+                        return ObservationConflict();
+                    return ReobservePublication(request, identity, previous, release, withPresence);
+                }
+                catch (WorkingTreeLockException exception)
+                {
+                    return ReleaseProblem(identity, "published", "conflict", exception.Message);
+                }
+            }
 
             if (withPresence)
                 Presence.Expect([new PresenceSignature("release", request.Version, "records the release's observed publication")], "the publication is observed");
@@ -996,12 +1052,15 @@ internal sealed partial class ReleaseCoordinationService(
                 ? new ReleaseResponse(identity, "published", $"release {request.Version} observed published at {release.PublishedAt}: {release.Url}", true, Release: published.Written, ReleaseId: recorded.Id, PublishedAt: release.PublishedAt, Url: release.Url)
                 : ReleaseProblem(identity, recorded.Status ?? "candidate", published.Problem!);
         }
+
+        ReleaseResponse ObservationConflict() =>
+            ReleaseProblem(identity, "published", "conflict", "The estate changed during publication observation. Observe again.");
     }
 
     private static (RecordEnvelope Goal, FlowStep Step)? PublicationReservation(EstateModel model, RecordEnvelope publication,
         DateTimeOffset at, bool reobserve)
     {
-        using var confirmation = new EvidenceConfirmation { AllowsLiveReads = false };
+        using var confirmation = new EvidenceConfirmation { AllowsLiveReads = reobserve };
         foreach (RecordEnvelope goal in model.Current("goal").Where(FlowRuns.IsRun))
         {
             string status = GoalRules.Status(model, goal);
