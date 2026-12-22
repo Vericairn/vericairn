@@ -128,31 +128,67 @@ public sealed class TargetAuditTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void AnAuditOfATargetWithACheckedMergeNeedsAPolicyForItsRuleEvidence(bool onDemand, bool policyInstalled)
+    [InlineData("after", true, false)]
+    [InlineData("after", true, true)]
+    [InlineData("after", false, false)]
+    [InlineData("after", false, true)]
+    [InlineData("at", true, false)]
+    [InlineData("at", true, true)]
+    [InlineData("at", false, false)]
+    [InlineData("at", false, true)]
+    [InlineData("before", true, false)]
+    [InlineData("before", true, true)]
+    [InlineData("before", false, false)]
+    [InlineData("before", false, true)]
+    public void AnAuditOfATargetWithACheckedMergeNeedsAPolicyOnlyWhenTheMergeRunsIt(string landing, bool onDemand, bool policyInstalled)
     {
+        // The first checked merge lands after, at or before the audit's baseline. An on-demand audit starts at the operator's commit, by
+        // default the first merge's base. A merge's audit starts where the last completed one ended, so later merges move its baseline on.
+        string lastMerge = new('9', 40);
+        (string[] merges, string baseline, string[] range) = (landing, onDemand) switch
+        {
+            ("after", _) => (new[] { Merged }, Head, new[] { Merged }),
+            ("at", true) => ([Merged], Merged, []),
+            ("before", true) => ([Merged], DirectPush, []),
+            ("at", false) => ([Merged, LaterMerge], Merged, [LaterMerge]),
+            _ => ([Merged, LaterMerge, lastMerge], LaterMerge, [lastMerge]),
+        };
         using var fixture = new Fixture();
         string product = DeclareAudit(fixture);
         Assert.True(fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product }).Ok);
-        fixture.SeedPull(pushed: false);
-        // The merge's own audit cannot read the history, so observing the merge audits it again.
-        ChangeResponse merged = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
-        Assert.Equal("false", Value(AuditTarget(fixture, Assert.IsType<RecordWritten>(merged.Audit)), "complete"));
+        ChangeResponse merged = null!;
+        for (int index = 0; index < merges.Length; index++)
+        {
+            string number = (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            bool complete = index == merges.Length - 2;
+            fixture.Provider.Memory.MergeCommit = merges[index];
+            fixture.Provider.Memory.SetTarget("Example/widget", new("main", merges[index], Checks(merges[index])));
+            fixture.Provider.Memory.Set("Example/widget", new(number, "work/change", "main", Head, "open", null, Checks(Head)));
+            // Only the audit before the last merge reads the history. The last merge's own cannot, so observing that merge audits it again.
+            TargetHistoryCommit[] landed = [.. merges[..(index + 1)].Select(commit => new TargetHistoryCommit(commit, false))];
+            fixture.Provider.TargetHistory = complete ? (_, through) => new(through!, landed) : null;
+            merged = fixture.Service.ChangesMerge(fixture.Merge with { Product = product, PullRequest = number });
+            Assert.Equal(complete ? "true" : "false", Value(AuditTarget(fixture, Assert.IsType<RecordWritten>(merged.Audit)), "complete"));
+        }
         UseMemoryHost(fixture, policyInstalled);
-        fixture.Provider.Memory.SetTargetHistory("Example/widget", "main", Head, new(Merged, [new(Merged, false)]), onDemand ? null : Merged);
+        fixture.Provider.Memory.SetTargetHistory("Example/widget", "main", baseline,
+            new(range.LastOrDefault() ?? baseline, [.. range.Select(commit => new TargetHistoryCommit(commit, false))]), onDemand ? null : merges[^1]);
 
-        ChangeResponse audited = onDemand ? fixture.Service.ChangesAudit(new(product, fixture.Estate.OperatorId))
+        ChangeResponse audited = onDemand
+            ? fixture.Service.ChangesAudit(new(product, fixture.Estate.OperatorId) { From = landing == "after" ? null : baseline })
             : fixture.Service.ChangesObserve(new(merged.Operation!.Id, fixture.Estate.OperatorId));
 
+        // Both host reads succeed, so only the missing rule evidence can leave the audit incomplete.
         RecordWritten observation = Assert.IsType<RecordWritten>(onDemand ? audited.Observation : audited.Audit);
         JsonElement target = AuditTarget(fixture, observation);
-        Assert.Equal(Merged, Value(target, "observedHead"));
-        Assert.Equal("1", Value(target, "matched"));
+        Assert.Equal(baseline, Value(target, "baseline"));
+        Assert.Equal(range.LastOrDefault() ?? baseline, Value(target, "observedHead"));
+        Assert.Equal(range.Length.ToString(System.Globalization.CultureInfo.InvariantCulture), Value(target, "matched"));
+        Assert.Equal("0", Value(target, "unmatched"));
         Assert.Equal("private", Value(target, "hostVisibility"));
-        AssertRuleEvidence(fixture, observation, complete: policyInstalled);
+        AssertRuleEvidence(fixture, observation, complete: onDemand || policyInstalled);
+        Assert.Null(onDemand ? audited.Ask : audited.AuditAsk);
+        if (onDemand) Assert.Equal("observed-success", audited.Status);
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 

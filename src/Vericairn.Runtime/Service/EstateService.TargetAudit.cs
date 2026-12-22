@@ -189,15 +189,15 @@ public sealed partial class EstateService
         RecordEnvelope visibilityRepository = configuration.EffectiveRepository;
         string? recordedVisibility = EstateModel.BodyString(visibilityRepository, "visibility");
         ICheckedChangeCheckPolicy? policy = CheckedChangeFacade.ResolveCheckPolicy(Providers, configuration.Declaration, configuration.Provider);
-        (bool wholeRules, bool rulesDrift) = policy is null ? (false, false) : TryObserveChangeFact(() => policy.AuditTargetRules(configuration));
+        // Without a policy the target rules cannot be read. An on-demand audit does not need them when the declaration's approval waives
+        // them, whatever checked merges have landed on the target. The audit a checked merge runs always does.
+        (bool wholeRules, bool rulesDrift) = policy is null ? (through is null && CheckedChangeFacade.WaivesTargetRules(configuration.Declaration), false)
+            : TryObserveChangeFact(() => policy.AuditTargetRules(configuration));
 
         bool wholeHistory = history is { Complete: true } && WholeTargetHistory(history, baseline, through);
         IReadOnlyList<TargetHistoryCommit> commits = wholeHistory ? history!.Commits : [];
         HashSet<string> checkedLandings;
         lock (gate) checkedLandings = CheckedLandings(session.Load(), configuration);
-        // Without a policy the target rules cannot be read. An on-demand audit does not need them when the declaration's approval
-        // waives them and no checked merge has landed on the target.
-        if (policy is null) wholeRules = through is null && checkedLandings.Count == 0 && CheckedChangeFacade.WaivesTargetRules(configuration.Declaration);
         string[] unmatched = commits.Where(commit => !checkedLandings.Contains(commit.Commit)).Select(commit => commit.Commit).ToArray();
         string[] workflowChanges = commits.Where(commit => commit.QueueWorkflowChanged).Select(commit => commit.Commit).ToArray();
         var result = new TargetAuditResult(wholeHistory && visibility is not null && wholeRules, wholeHistory ? history!.Head : null,
