@@ -46,13 +46,28 @@ internal sealed partial class ReleaseCoordinationService(
     /// record format 3 it is written only when the acting principal's admitted device held here would sign it, which is found without
     /// signing: the stored record's own signature proves the device could sign it, so no trial signature precedes it (FIX-130).
     /// </summary>
-    private WriteOutcome WriteRecord(NewRecordRequest request)
+    private WriteOutcome WriteRecord(NewRecordRequest request, byte[]? publicationObservation = null)
     {
         lock (gate)
         {
             EstateModel model = session.Load();
             if (model.Manifest?.RecordFormat >= 3 && recordAccess.HeldSigner(new RecordDraft(request.Type, request.By, request.Body), model) is { Device: null } held)
                 return WriteOutcome.Fail(new("refused", held.Refusal ?? "The acting principal has no admitted held signing device for the release evidence; retain and reconcile the original identity.", []));
+            if (publicationObservation is not null
+                && request.Supersedes is string prior && model.ById.GetValueOrDefault(prior) is { Type: "release" } candidate
+                && model.IsCurrent(candidate) && ReleaseType.HasOperatorAcceptance(model, candidate)
+                && (model.HasRole(request.By, Roles.Operator) || model.HasScope(request.By, Scopes.LocalEngineering)))
+            {
+                if (recordAccess.RequestDeviceRefusal(model) is { } denied) return WriteOutcome.Fail(denied);
+                try
+                {
+                    session.Objects.Put(publicationObservation);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+                {
+                    return WriteOutcome.Fail(new("refused", "The provider publication observation could not be retained.", []));
+                }
+            }
             return writeRecord(request);
         }
     }
@@ -1075,10 +1090,11 @@ internal sealed partial class ReleaseCoordinationService(
                 Presence.Expect([new PresenceSignature("release", request.Version, "records the release's observed publication")], "the publication is observed");
         }
         JsonObject publication;
+        byte[]? publicationObservation = null;
         try
         {
             publication = boundOperation is null ? ReleaseFlow.PublishedBody(recorded.Body, release)
-                : ReleaseFlow.PublishedBody(model, recorded, boundOperation, release);
+                : ReleaseFlow.PublishedBody(model, recorded, boundOperation, release, out publicationObservation);
         }
         catch (InvalidOperationException exception) when (boundOperation is not null)
         {
@@ -1086,7 +1102,8 @@ internal sealed partial class ReleaseCoordinationService(
         }
         string subject = boundOperation is null ? $"product:{product}" : $"product:{recorded.Subject!.Id}" +
             (recorded.Subject.Hash is string hash ? $":{hash}" : string.Empty);
-        WriteOutcome published = WriteRecord(new NewRecordRequest("release", request.By, Element(publication), subject, recorded.Id, Expected: recorded.ComputedHash));
+        WriteOutcome published = WriteRecord(new NewRecordRequest("release", request.By, Element(publication), subject, recorded.Id, Expected: recorded.ComputedHash),
+            publicationObservation);
         if (!published.Ok)
         {
             return ReleaseProblem(identity, status ?? "candidate", published.Problem!);

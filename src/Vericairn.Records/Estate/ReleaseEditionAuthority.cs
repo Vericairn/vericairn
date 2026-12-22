@@ -13,7 +13,7 @@ internal sealed partial class ReleaseEditionAuthority
 {
     internal sealed record Edition(string State, string? ActiveVersion, RecordEnvelope Decision);
 
-    private sealed record CarrierStatus(RecordEnvelope Decision, string Product, string Version, string State);
+    private sealed record CarrierStatus(RecordEnvelope Decision, string Product, string Version, string State, string OtherVersion);
 
     private sealed record Successor(string Version, RecordEnvelope Decision);
 
@@ -34,15 +34,17 @@ internal sealed partial class ReleaseEditionAuthority
             .ThenBy(group => group.Key.Decision.Id, StringComparer.Ordinal);
         foreach (var group in decisions)
         {
-            string[] earlier = group.Where(status => status.State == "retired").Select(status => status.Version)
-                .Distinct(StringComparer.Ordinal).Take(2).ToArray();
-            string[] successor = group.Where(status => status.State == "active").Select(status => status.Version)
-                .Distinct(StringComparer.Ordinal).Take(2).ToArray();
-            if (earlier.Length != 1 || successor.Length != 1 || earlier[0] == successor[0]) continue;
+            var active = group.Where(status => status.State == "active")
+                .Select(status => (status.Version, status.OtherVersion)).ToHashSet();
+            var pairs = group.Where(status => status.State == "retired" && status.Version != status.OtherVersion
+                    && active.Contains((status.OtherVersion, status.Version)))
+                .Select(status => (Earlier: status.Version, Successor: status.OtherVersion)).Distinct().Take(2).ToArray();
+            if (pairs.Length != 1) continue;
 
             var (decision, product) = group.Key;
-            authority.retired[(product, earlier[0])] = new(successor[0], decision);
-            authority.activated[(product, successor[0])] = decision;
+            var (earlier, successor) = pairs[0];
+            authority.retired[(product, earlier)] = new(successor, decision);
+            authority.activated[(product, successor)] = decision;
         }
 
         return authority;
@@ -77,18 +79,15 @@ internal sealed partial class ReleaseEditionAuthority
             Plan(model, carrier) is not { } plan || !GoalRules.Before(carrier, status) ||
             EstateModel.BodyString(status, "note") is not { } note) return null;
 
-        RecordEnvelope[] decisions = DecisionCitation().Matches(note).Select(match => match.Value).Distinct(StringComparer.Ordinal)
-            .Select(id => model.ById.GetValueOrDefault(id)).OfType<RecordEnvelope>()
-            .Where(decision => decision is { Type: "decision", Format: >= 3 } && model.Counts(decision)
-                && GoalRules.Before(decision, status)
-                && Affects(model, decision, carrier, plan)
-                && EstateModel.BodyString(decision, "decidedBy") is string decider
-                && PolicyAuthority.OperatorAt(model, decider, decision.At, decision)
-                && FlowPosition.IsReservedAct(model, decision))
-            .Take(2).ToArray();
-        if (decisions.Length != 1 || !FlowPosition.IsReservedAct(model, status)) return null;
+        Match citation = (state == "retired" ? RetiredCitation() : ActiveCitation()).Match(note);
+        if (!citation.Success || !model.ById.TryGetValue(citation.Groups["decision"].Value, out RecordEnvelope? decision)
+            || decision is not { Type: "decision", Format: >= 3 } || !model.Counts(decision)
+            || !GoalRules.Before(decision, status) || !Affects(model, decision, carrier, plan)
+            || EstateModel.BodyString(decision, "decidedBy") is not string decider
+            || !PolicyAuthority.OperatorAt(model, decider, decision.At, decision)
+            || !FlowPosition.IsReservedAct(model, decision) || !FlowPosition.IsReservedAct(model, status)) return null;
 
-        return new(decisions[0], plan.Product, plan.Version, state);
+        return new(decision, plan.Product, plan.Version, state, citation.Groups["version"].Value);
     }
 
     private static bool Affects(EstateModel model, RecordEnvelope decision, RecordEnvelope carrier, (string Product, string Version) plan)
@@ -110,7 +109,13 @@ internal sealed partial class ReleaseEditionAuthority
             ? (LivingDocuments.ProductIdentity(model, product), version) : null;
     }
 
-    // Work-status has a note rather than a decision field. Read exact decision ids from that existing field.
-    [GeneratedRegex(@"(?<![\p{L}\p{N}_])[0-7][0-9A-HJKMNP-TV-Z]{25}(?![\p{L}\p{N}_])")]
-    private static partial Regex DecisionCitation();
+    // Only the fixed opening in a work-status note can carry release authority.
+    private const string DecisionOpening = @" under decision (?<decision>[0-7][0-9A-HJKMNP-TV-Z]{25}); ";
+    private const string VersionEnding = @" (?<version>" + Patterns.SemanticVersionValue + @")\.";
+
+    [GeneratedRegex(@"\ARetired" + DecisionOpening + "successor" + VersionEnding)]
+    private static partial Regex RetiredCitation();
+
+    [GeneratedRegex(@"\AActive" + DecisionOpening + "succeeds" + VersionEnding)]
+    private static partial Regex ActiveCitation();
 }

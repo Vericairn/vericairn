@@ -42,6 +42,30 @@ public class ReleaseAndMigrationTests
     }
 
     [Fact]
+    public void EarlierUnboundPublicationKeepsItsAcceptanceAcrossProductRevisions()
+    {
+        using var fixture = new ReleaseLineFixture();
+        var candidateBody = ReleaseLineFixture.Body();
+        RecordEnvelope candidate = fixture.Candidate(candidateBody);
+        RecordEnvelope acceptance = fixture.Estate.Add("acceptance", fixture.Estate.OperatorId,
+            """{"statement":"Accepted the candidate.","basis":[],"self":true}""", candidate.Reference);
+
+        var revisedProduct = ReleaseLineFixture.ProductBody();
+        revisedProduct["summary"] = "The same product with an updated description.";
+        fixture.ReviseProduct(revisedProduct);
+        candidateBody["status"] = "published";
+        candidateBody["publishedAt"] = RecordParser.FormatTimestamp(fixture.Estate.Clock.AddSeconds(1));
+        candidateBody["url"] = "https://example.invalid/releases/2.1.0";
+        RecordEnvelope published = fixture.Candidate(candidateBody, candidate.Id);
+
+        EstateModel model = fixture.Estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        Assert.NotEqual(candidate.Subject!.Id, published.Subject!.Id);
+        Assert.DoesNotContain(model.Findings, finding => finding.Location == acceptance.ExpectedPath
+            && finding.Code is "acceptance.unresolved" or "record.subject-stale");
+    }
+
+    [Fact]
     public void ARecordAboutAReleaseWithdrawnSinceIsInformationNamingTheWithdrawal()
     {
         using var estate = new TestEstate();

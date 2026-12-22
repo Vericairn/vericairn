@@ -1005,8 +1005,12 @@ public sealed record DestinationRow(string Identity, string Version, string Repo
     /// <summary>The runtime's format-3 destination evidence and edition authority.</summary>
     public ReleaseDestinationStatus? Evidence { get; init; }
 
-    /// <summary>Whether the runtime gave no destination evidence for a release in an estate that requires it.</summary>
+    /// <summary>Whether the available records leave the destination evidence unresolved.</summary>
     public bool EvidenceUnavailable { get; init; }
+
+    internal bool EarlierRuntimeBinding { get; init; }
+
+    internal bool UsesDestinationBinding => Evidence is not null || EarlierRuntimeBinding;
 
     /// <summary>Whether the operator retired this edition.</summary>
     public bool IsHistorical => Evidence?.EditionStatus == "retired";
@@ -1248,7 +1252,7 @@ public sealed class ReleaseWorkspace : Document
         ReleaseObserveRequest request = Selected is not null
             ? new ReleaseObserveRequest(targetVersion, Selected.Repository, by, Lines(Qualified), Lines(Limitations), signingState, cancel, Selected.Product, Selected.Provider)
             : new ReleaseObserveRequest(targetVersion, null, by, Lines(Qualified), Lines(Limitations), signingState, cancel, Product!.Id);
-        PublicationTarget? target = Selected?.Evidence is not null || Destinations.Any(row => row.Evidence is not null)
+        PublicationTarget? target = Selected?.UsesDestinationBinding == true || Destinations.Any(row => row.UsesDestinationBinding)
             ? CurrentPublicationTarget() : null;
         await AnswerAsync(() => api.ReleaseObserveAsync(request, cancellationToken: cancellationToken), target).ConfigureAwait(true);
     }

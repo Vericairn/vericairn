@@ -95,6 +95,39 @@ public partial class ReleaseJourneyTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOlderFormatThreeRuntimeCanObserveAnUnambiguousSingleDestination(bool recordCandidate)
+    {
+        (string root, _, string builder, string product, FakeReleaseProvider provider) =
+            PrepareDestinationRows(publishAlpha: false, singleDestination: true, recordCandidate: recordCandidate);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
+            new Preferences(DestinationTemp("prefs-single-destination")));
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(root, cancellationToken);
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
+            DestinationRow alpha = Assert.Single(page.Destinations);
+            page.Selected = alpha;
+            Assert.Null(alpha.Evidence);
+            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+
+            var api = (OlderReleaseApi)shell.Api!;
+            ReleaseObserveRequest request = Assert.IsType<ReleaseObserveRequest>(api.Observation);
+            Assert.Equal(product, request.Product);
+            Assert.Equal(DestinationVersion, request.Version);
+            Assert.Equal(provider.Provider, request.Provider);
+            Assert.Equal(AlphaDestination, request.Repository);
+            ReleaseResponse response = Assert.IsType<ReleaseResponse>(page.LastResponse);
+            Assert.Equal(recordCandidate ? "candidate" : "observed-success", response.Status);
+            Assert.Contains(AlphaDestination, page.Publish, StringComparison.Ordinal);
+            Assert.Equal(recordCandidate ? "draft observed; candidate recorded, not published" : "no candidate recorded", alpha.Availability);
+            if (recordCandidate) Assert.Equal(response.ReleaseId, alpha.ReleaseId);
+        });
+    }
+
     [Fact]
     public async Task DestinationRowsKeepTheEarlierEditionHistoricalAlongsideTheAuthorizedEdition()
     {
@@ -176,8 +209,8 @@ public partial class ReleaseJourneyTests
             stake = "low",
             notAuthorized = Array.Empty<string>(),
         })));
-        Status(earlier, "retired");
-        Status(next, "active");
+        Status(earlier, "retired", $"Retired under decision {decision.Id}; successor {successor}.");
+        Status(next, "active", $"Active under decision {decision.Id}; succeeds {DestinationVersion}.");
 
         RecordWritten Carrier(string key, string version)
         {
@@ -189,8 +222,8 @@ public partial class ReleaseJourneyTests
             });
             return Write(new NewRecordRequest("work-order", op, body, Expected: PolicyBasis.Hash(body)));
         }
-        void Status(RecordWritten carrier, string status) => Write(new NewRecordRequest("work-status", op,
-            JsonSerializer.SerializeToElement(new { status, note = "Implements the operator's decision " + decision.Id + "." }),
+        void Status(RecordWritten carrier, string status, string note) => Write(new NewRecordRequest("work-status", op,
+            JsonSerializer.SerializeToElement(new { status, note }),
             $"work-order:{carrier.Id}:{carrier.Hash}"));
         RecordWritten Write(NewRecordRequest request)
         {
@@ -200,7 +233,8 @@ public partial class ReleaseJourneyTests
         }
     }
 
-    private static (string Root, string Operator, string Builder, string Product, FakeReleaseProvider Provider) PrepareDestinationRows(bool publishAlpha)
+    private static (string Root, string Operator, string Builder, string Product, FakeReleaseProvider Provider) PrepareDestinationRows(
+        bool publishAlpha, bool singleDestination = false, bool recordCandidate = true)
     {
         string root = DestinationTemp("estate");
         string scratch = DestinationTemp("estate-inputs");
@@ -228,10 +262,14 @@ public partial class ReleaseJourneyTests
         Assert.Equal(3, service.Health().RecordFormat);
         SetDestinationProvider(service, provider);
         string run = SubmitDestination(service, provider, widget, op, DestinationVersion, AlphaDestination);
-        SubmitDestination(service, provider, widget, op, DestinationVersion, BetaDestination);
-        SubmitDestination(service, provider, gadget, op, DestinationVersion, GammaDestination);
+        if (!singleDestination)
+        {
+            SubmitDestination(service, provider, widget, op, DestinationVersion, BetaDestination);
+            SubmitDestination(service, provider, gadget, op, DestinationVersion, GammaDestination);
+        }
 
         provider.CompleteRun(AlphaDestination, run, true, DestinationVersion, ["old-alpha-linux-x64.zip"]);
+        if (!recordCandidate) return (root, op, builder, widget, provider);
         var observation = new ReleaseObserveRequest(DestinationVersion, AlphaDestination, builder, Product: widget, Provider: provider.Provider);
         ReleaseResponse prepared = service.ReleaseObserve(observation);
         Assert.True(prepared.Ok, prepared.Message);
@@ -294,9 +332,16 @@ public partial class ReleaseJourneyTests
 
     public class OlderReleaseApi : FirstLaunchTests.ApiMeter
     {
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
-            targetMethod?.Name == nameof(IEstateApi.RecordsAsync) && args is ["operation", CancellationToken cancellationToken]
-                ? OperationsWithoutProjection(cancellationToken) : base.Invoke(targetMethod, args);
+        public ReleaseObserveRequest? Observation { get; private set; }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod?.Name == nameof(IEstateApi.RecordsAsync) && args is ["operation", CancellationToken cancellationToken])
+                return OperationsWithoutProjection(cancellationToken);
+            if (targetMethod?.Name == nameof(IEstateApi.ReleaseObserveAsync) && args is [ReleaseObserveRequest request, _])
+                Observation = request;
+            return base.Invoke(targetMethod, args);
+        }
 
         private async Task<IReadOnlyList<RecordResponse>> OperationsWithoutProjection(CancellationToken cancellationToken)
         {

@@ -2641,9 +2641,18 @@ public static partial class FlowPosition
                 return (null, ["the step declares no action"]);
             }
 
-            string? releaseDestination = model.Manifest?.RecordFormat >= 3 && step.Reserved == "publish"
-                && inputs.FirstOrDefault(input => input.Name == "candidate")?.Carrier is { Type: "release" } candidate
-                ? EstateModel.BodyString(candidate, "repository") : null;
+            RecordEnvelope? release = model.Manifest?.RecordFormat >= 3 && step.Reserved == "publish"
+                && inputs.FirstOrDefault(input => input.Name == "candidate")?.Carrier is { Type: "release" } candidate ? candidate : null;
+            string? releaseDestination = release is null ? null : EstateModel.BodyString(release, "repository");
+            if (release is not null && SoftwareFlows.PublicationProvider(step) is string provider
+                && bindings.TryGetValue("subject.product", out string? product) && bindings.TryGetValue("subject.version", out string? version)
+                && bindings.TryGetValue("subject.repository", out string? destination)
+                && releaseDestination == destination
+                && !MatchesPublicationCommand(release, new(product, version, provider, destination)))
+            {
+                return (null, [$"The publication command requires an accepted candidate built by {provider} at {destination}."]);
+            }
+
             var unbound = new List<string>();
             string command = FlowContract.Placeholder().Replace(action, match =>
             {
@@ -2680,6 +2689,22 @@ public static partial class FlowPosition
                 return value;
             });
             return unbound.Count == 0 ? (command, []) : (null, unbound);
+        }
+
+        private bool MatchesPublicationCommand(RecordEnvelope release, ReleaseDestinationBinding selected)
+        {
+            if (!selected.MatchesRelease(model, release)) return false;
+            if (ReleaseDestinationBinding.BuildEvidence(release).Any() || Dispatches(model.OfType("operation"), "observed-success").Any())
+                return selected.Matches(model, release);
+
+            // An older candidate recorded before its build was observed can still be attributed to a sole matching dispatch.
+            return Dispatches(model.Current("operation"), "dispatched").Select(build => build.Provider)
+                .Distinct(StringComparer.Ordinal).Take(2).SequenceEqual([selected.Provider]);
+
+            IEnumerable<ReleaseDestinationBinding> Dispatches(IEnumerable<RecordEnvelope> operations, string state) => operations
+                .Where(operation => EstateModel.BodyString(operation, "status") == state && model.Counts(operation))
+                .Select(ReleaseDestinationBinding.FromOperation).OfType<ReleaseDestinationBinding>()
+                .Where(build => build.MatchesRelease(model, release));
         }
 
         /// <summary>Every attempt under a step's assignments, oldest first, each with its result at its current revision.</summary>
@@ -3432,7 +3457,7 @@ public static partial class FlowPosition
         /// by design, so it is no change of an input a step used as the candidate. Null for any other record.
         /// </summary>
         private RecordEnvelope? Published(RecordEnvelope carrier) =>
-            carrier.Type == "release" && carrier.Supersedes is string previous && model.ById.TryGetValue(previous, out RecordEnvelope? candidate) && ReleaseType.IsPublicationOf(candidate, carrier)
+            carrier.Type == "release" && carrier.Supersedes is string previous && model.ById.TryGetValue(previous, out RecordEnvelope? candidate) && ReleaseType.IsPublicationOf(model, candidate, carrier)
                 ? candidate : null;
 
         /// <summary>The review an item takes, as <see cref="FlowRuns.ReviewRequirement"/> derives it for this run's configuration.</summary>

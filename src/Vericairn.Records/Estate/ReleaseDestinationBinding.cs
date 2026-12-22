@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Records.Canonical;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 
@@ -52,7 +53,10 @@ internal sealed record ReleaseDestinationBinding(string Product, string Version,
         if (pins.Length > 0)
         {
             return pins.Length == 1 && Resolve(model, pins[0]) is { } operation && FromOperation(operation) is { } bound
-                && bound.Provider == Provider && bound.MatchesRelease(model, release);
+                && bound.Provider == Provider && bound.MatchesRelease(model, release)
+                && (EstateModel.BodyString(release, "status") != "published"
+                    || (release.Supersedes is string prior && model.ById.GetValueOrDefault(prior) is { } candidate
+                        && model.Counts(candidate) && ReleaseType.IsPublicationOf(model, candidate, release)));
         }
 
         // Older candidates name their destination but did not pin a provider. Prefer evidence already present at the
@@ -72,6 +76,14 @@ internal sealed record ReleaseDestinationBinding(string Product, string Version,
     internal static IEnumerable<JsonElement> PublicationEvidence(RecordEnvelope release) => EvidenceAt(release, PublicationLocation);
 
     internal static string PublicationSummary(string url, string at) => $"Observed public at {url} on {at}.";
+
+    internal static byte[] PublicationObservation(RecordEnvelope operation, string url, string publishedAt) =>
+        CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(new
+        {
+            operation = new { id = operation.Id, hash = operation.ComputedHash },
+            url,
+            publishedAt,
+        }));
 
     private static IEnumerable<JsonElement> EvidenceAt(RecordEnvelope release, string locationPrefix) => release.Format < 3 ? [] :
         PolicyRecords.Items(PolicyRecords.Property(release.Body, "evidence"))

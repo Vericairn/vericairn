@@ -351,8 +351,8 @@ public class SoftwareReleaseFlowTests
         JsonObject decisionBody = run.Records.DecisionBody();
         decisionBody["affects"] = new JsonArray(run.Carrier.Id, successor.Id);
         RecordEnvelope decision = run.Add("decision", decisionBody);
-        Status(run.Carrier, "retired", "Implements decision " + decision.Id + ".");
-        Status(successor, "active", "Implements decision " + decision.Id + ".");
+        Status(run.Carrier, "retired", $"Retired under decision {decision.Id}; successor {successorVersion}.");
+        Status(successor, "active", $"Active under decision {decision.Id}; succeeds {ReleaseFlowFixture.Version}.");
 
         FlowPosition.Position historical = run.Position();
         FlowPosition.StepInstance publish = historical.Find(new("publish", null))!;
@@ -400,6 +400,26 @@ public class SoftwareReleaseFlowTests
             run.AssertValid();
             return run.Step("publish");
         }
+    }
+
+    [Fact]
+    public void AnUnpinnedCandidateWithTwoPossibleProvidersCannotSupplyThePublicationCommand()
+    {
+        using var run = AtCommit();
+        RecordEnvelope github = run.Intent();
+        JsonObject other = PolicyFixture.Body(github);
+        other["provider"] = "other-releases";
+        other["identity"] = $"other-releases:{ReleaseFlowFixture.Repository}:v{ReleaseFlowFixture.Version}";
+        run.Settle(github, "dispatched");
+        run.Settle(run.Add("operation", other), "dispatched");
+        RecordEnvelope candidate = run.Candidate();
+        run.ReleaseReview(candidate);
+        run.Accept(candidate);
+
+        FlowPosition.StepInstance publish = run.Step("publish");
+        Assert.Null(publish.Command);
+        Assert.Equal("blocked", publish.State);
+        run.AssertValid();
     }
 
     [Fact]

@@ -7,6 +7,7 @@ using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
 
@@ -304,8 +305,10 @@ public static class ReleaseFlow
         return body;
     }
 
-    internal static JsonObject PublishedBody(EstateModel model, RecordEnvelope candidate, RecordEnvelope operation, ReleaseObservation release)
+    internal static JsonObject PublishedBody(EstateModel model, RecordEnvelope candidate, RecordEnvelope operation, ReleaseObservation release,
+        out byte[]? observation)
     {
+        observation = null;
         if (ReleaseDestinationBinding.FromOperation(operation) is not { } observedAt || !observedAt.Matches(model, candidate))
             throw new InvalidOperationException("Publication evidence must come from the candidate's product, version, provider and destination.");
 
@@ -314,11 +317,13 @@ public static class ReleaseFlow
         {
             if (ReleaseDestinationBinding.Resolve(model, pin)?.Id != operation.Id)
                 throw new InvalidOperationException("Publication must be observed under the candidate's exact build operation.");
+            string url = release.Url ?? string.Empty;
+            observation = ReleaseDestinationBinding.PublicationObservation(operation, url, release.PublishedAt!);
             body["evidence"]!.AsArray().Add(new JsonObject
             {
-                ["summary"] = ReleaseDestinationBinding.PublicationSummary(release.Url ?? string.Empty, release.PublishedAt!),
+                ["summary"] = ReleaseDestinationBinding.PublicationSummary(url, release.PublishedAt!),
                 ["location"] = ReleaseDestinationBinding.PublicationLocation + operation.Id,
-                ["hash"] = operation.ComputedHash,
+                ["hash"] = ContentHash.Sha256(observation),
             });
         }
         return body;

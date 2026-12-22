@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Records.Canonical;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Protocol;
@@ -140,25 +142,74 @@ public class ReleaseDestinationObservationTests
     {
         using var fixture = new ReleaseDestinationFixture();
         const string destination = ReleaseDestinationFixture.Alpha;
-        string run = fixture.Submit(Version, destination);
-        fixture.CompleteBuild(Version, destination, run);
-        RecordWritten candidate = Assert.IsType<RecordWritten>(fixture.Observe(Version, destination).Candidate);
-        fixture.Accept(candidate);
+        const string otherDestination = ReleaseDestinationFixture.Beta;
+        (RecordWritten candidate, ReleaseResponse otherBuild) = PrepareDrafts(fixture);
         fixture.Provider.Publish(destination, "v" + Version);
+        fixture.Provider.Publish(otherDestination, "v" + Version);
         RecordWritten published = Assert.IsType<RecordWritten>(fixture.Observe(Version, destination).Release);
+        ReleaseObservation other = fixture.ProviderState(Version, otherDestination);
+        string otherUrl = Assert.IsType<string>(other.Url);
+        string otherTime = Assert.IsType<string>(other.PublishedAt);
 
         var model = fixture.Estate.Load();
-        RecordEnvelope accepted = model.ById[candidate.Id], observed = model.ById[published.Id];
-        Assert.True(ReleaseType.IsPublicationOf(accepted, observed));
+        RecordEnvelope accepted = model.ById[candidate.Id];
+        RecordEnvelope observed = model.ById[published.Id];
+        JsonElement buildPin = Assert.Single(ReleaseDestinationBinding.BuildEvidence(accepted));
+        RecordEnvelope operation = Assert.IsType<RecordEnvelope>(ReleaseDestinationBinding.Resolve(model, buildPin));
+        var binding = Assert.IsType<ReleaseDestinationBinding>(ReleaseDestinationBinding.FromOperation(operation));
+        RecordEnvelope otherOperation = model.ById[Assert.IsType<RecordWritten>(otherBuild.Operation).Id];
+        Assert.Equal(candidate.Id, observed.Supersedes);
+        Assert.False(Validate(observed).HasErrors);
+        Assert.True(binding.Matches(model, observed));
 
         JsonElement url = observed.Body.GetProperty("url");
-        string otherUrl = url.GetString()!.Replace(destination, ReleaseDestinationFixture.Beta, StringComparison.Ordinal);
+        JsonElement publishedAt = observed.Body.GetProperty("publishedAt");
+        JsonElement publication = observed.Body.GetProperty("evidence").EnumerateArray().Last();
+        JsonElement summary = publication.GetProperty("summary");
+        JsonElement hash = publication.GetProperty("hash");
         Assert.NotEqual(url.GetString(), otherUrl);
-        using JsonDocument mixedBody = JsonDocument.Parse(observed.Body.GetRawText()
-            .Replace(url.GetRawText(), JsonSerializer.Serialize(otherUrl), StringComparison.Ordinal));
-        var mixed = new RecordEnvelope(observed.Type, observed.Id, observed.At, observed.By, observed.Subject, observed.Supersedes,
-            mixedBody.RootElement, observed.DeclaredHash, observed.ComputedHash, observed.Signatures, observed.Format);
-        Assert.False(ReleaseType.IsPublicationOf(accepted, mixed));
+        string original = observed.Body.GetRawText();
+        CheckRefused(original.Replace(url.GetRawText(), JsonSerializer.Serialize(otherUrl), StringComparison.Ordinal));
+        CheckRefused(WithFacts(otherUrl, publishedAt.GetString()!));
+        string changedTime = RecordParser.FormatTimestamp(publishedAt.Deserialize<DateTimeOffset>().AddSeconds(1));
+        CheckRefused(WithFacts(url.GetString()!, changedTime));
+
+        byte[] foreignObservation = CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(new
+        {
+            operation = new { id = otherOperation.Id, hash = otherOperation.ComputedHash },
+            url = otherUrl,
+            publishedAt = otherTime,
+        }));
+        string foreignHash = fixture.Service.Session.Objects.Put(foreignObservation);
+        CheckRefused(WithFacts(otherUrl, otherTime).Replace(hash.GetRawText(), JsonSerializer.Serialize(foreignHash), StringComparison.Ordinal));
+
+        model.ObjectReader = _ => null;
+        Assert.Contains(Validate(observed), finding => finding.Code == "release.build-operation");
+        Assert.False(binding.Matches(model, observed));
+        model.ObjectReader = _ => [1, 2, 3];
+        Assert.Contains(Validate(observed), finding => finding.Code == "release.build-operation");
+        Assert.False(binding.Matches(model, observed));
+        Assert.Equal(observed.Id, Assert.Single(fixture.Service.Releases()).Id);
+
+        string WithFacts(string namedUrl, string namedTime) => original
+            .Replace(url.GetRawText(), JsonSerializer.Serialize(namedUrl), StringComparison.Ordinal)
+            .Replace(publishedAt.GetRawText(), JsonSerializer.Serialize(namedTime), StringComparison.Ordinal)
+            .Replace(summary.GetRawText(), JsonSerializer.Serialize($"Observed public at {namedUrl} on {namedTime}."), StringComparison.Ordinal);
+
+        void CheckRefused(string body)
+        {
+            using JsonDocument parsed = JsonDocument.Parse(body);
+            var mixed = new RecordEnvelope(observed.Type, observed.Id, observed.At, observed.By, observed.Subject, observed.Supersedes,
+                parsed.RootElement, observed.DeclaredHash, observed.ComputedHash, observed.Signatures, observed.Format);
+            Assert.Contains(Validate(mixed), finding => finding.Code == "release.build-operation");
+        }
+
+        FindingList Validate(RecordEnvelope publicationRecord)
+        {
+            var findings = new FindingList();
+            new ReleaseType().Validate(new ValidationContext(model, publicationRecord, findings));
+            return findings;
+        }
     }
 
     [Fact]

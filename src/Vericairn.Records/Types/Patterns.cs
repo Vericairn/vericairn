@@ -62,7 +62,9 @@ public static partial class Patterns
     [GeneratedRegex("^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$")]
     private static partial Regex GitHubAdvisoryRegex();
 
-    [GeneratedRegex(@"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$")]
+    internal const string SemanticVersionValue = @"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?";
+
+    [GeneratedRegex("^" + SemanticVersionValue + "$")]
     private static partial Regex SemanticVersionRegex();
 
     [GeneratedRegex("^[A-Z]{3}$")]
