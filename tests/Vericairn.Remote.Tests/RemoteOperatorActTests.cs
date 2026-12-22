@@ -24,6 +24,24 @@ namespace Vericairn.Remote.Tests;
 public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
 {
     [Fact]
+    public void TheAskShowsItsPinnedEvidenceAlongsideTheQuestion()
+    {
+        const string question = "Which findings need review?";
+        const string final = "The final finding from the pinned observation.";
+        string actor = Ulid.NewUlid().Value;
+        string ask = Ulid.NewUlid().Value;
+        string hash = "sha256:" + new string('a', 64);
+        var item = new OperatorActItem("answer:" + ask, "answer", actor, question, "Answers the ask", "decision", "ask",
+            new(ask, hash), [], false, false, question, "Review the observation.", hash)
+        { SubjectEvidence = ["The first finding.", final] };
+
+        string label = new RemoteActChoice(item).Label;
+
+        Assert.Contains(question, label, StringComparison.Ordinal);
+        Assert.Contains(final, label, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ReadyItemErrorsClearTheReviewedAct()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);

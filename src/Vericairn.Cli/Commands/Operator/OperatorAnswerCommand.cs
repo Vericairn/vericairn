@@ -123,6 +123,7 @@ internal sealed class OperatorAnswerCommand : Command
             output.WriteLine($"  Question: {item.Question}");
             output.WriteLine($"  If unanswered: {item.Consequence}");
             if (item.Options.Count > 0) output.WriteLine($"  Options: {string.Join("; ", item.Options)}");
+            foreach (string finding in item.SubjectEvidence ?? []) output.WriteLine($"  Pinned evidence: {OperatorCommandLines.Plain(finding)}");
         }
     }
 }

@@ -62,3 +62,8 @@ internal sealed partial record CheckedChangeFacade(
 // The installed pack declares the optional effect observation and the material its caller records.
 internal sealed record CheckedChangeObservation(string Kind, string Label, string ObservedAction, string AfterObservation, int Count,
     string Evidence, string Confirmed, string Unconfirmed, string Warning, Action<IPullRequestProvider, string, string> Send);
+
+
+// A provider's pack reads and judges its own target evidence. The service retains the resulting record.
+internal sealed record CheckedAuditInput(EstateService.ChangeConfiguration Configuration, ChangeAuditScope Scope,
+    ChangeAuditRange Range, IReadOnlySet<string> Covered, bool RequiresStatus);

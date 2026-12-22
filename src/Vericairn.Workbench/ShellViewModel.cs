@@ -1135,7 +1135,8 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     public void Inspect(AttentionItem item)
     {
         ArgumentNullException.ThrowIfNull(item);
-        Inspector = $"{item.KindLabel}\n\n{item.Subject}\n\n{item.Why}\n\nState: {item.State}\nAs of: {item.AsOf}\nNext: {item.NextAction}";
+        Inspector = $"{item.KindLabel}\n\n{item.Subject}\n\n{item.Why}\n\nState: {item.State}\nAs of: {item.AsOf}\nNext: {item.NextAction}"
+            + string.Concat((item.Notice?.Ask?.SubjectEvidence ?? []).Select(finding => "\nPinned evidence: " + finding));
     }
 
     /// <summary>Opens the subject of an attention item as a document.</summary>

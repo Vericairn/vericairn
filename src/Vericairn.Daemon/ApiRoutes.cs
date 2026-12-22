@@ -212,6 +212,7 @@ public static class ApiRoutes
         app.MapPost($"{v}/changes/open", (ChangesOpenRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesOpen), () => service.ChangesOpen(request)), ProtocolJson.Options));
         app.MapPost($"{v}/changes/merge", (ChangesMergeRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesMerge), () => service.ChangesMerge(request)), ProtocolJson.Options));
         app.MapPost($"{v}/changes/observe", (ChangesObserveRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesObserve), () => service.ChangesObserve(request)), ProtocolJson.Options));
+        app.MapPost($"{v}/changes/audit", (ChangesAuditRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesAudit), () => service.ChangesAudit(request)), ProtocolJson.Options));
         app.MapPost($"{v}/packages/observe", async (PackagesObserveRequest request, CancellationToken cancellationToken) => Results.Json(await service.PackagesObserveAsync(request, cancellationToken).ConfigureAwait(false), ProtocolJson.Options));
         app.MapPost($"{v}/packages/unlist", (PackagesUnlistRequest request) => Results.Json(service.PackagesUnlist(request), ProtocolJson.Options));
         app.MapPost($"{v}/packages/deprecate", (PackagesDeprecateRequest request) => Results.Json(service.PackagesDeprecate(request), ProtocolJson.Options));

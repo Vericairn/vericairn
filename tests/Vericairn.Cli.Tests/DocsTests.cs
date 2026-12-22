@@ -337,7 +337,7 @@ public class DocsTests
             Assert.Contains("POST /v1/work/new", manifest.RootElement.GetProperty("operations").EnumerateArray().Select(o => o.GetString()));
             Assert.Contains("estate upgrade", commands);
             Assert.Contains("updates configure", commands);
-            foreach (string action in new[] { "push", "open", "merge", "observe" })
+            foreach (string action in new[] { "push", "open", "merge", "observe", "audit" })
             {
                 Assert.Contains("changes " + action, commands);
                 Assert.Contains("POST /v1/changes/" + action, manifest.RootElement.GetProperty("operations").EnumerateArray().Select(o => o.GetString()));

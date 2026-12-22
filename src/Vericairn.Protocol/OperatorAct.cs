@@ -26,6 +26,10 @@ public sealed record OperatorActItem(string Id, string Kind, string By, string T
     /// acceptance; null for any other item. A key names an item only when it names exactly one, ready or held.
     /// </summary>
     public string? Key { get; init; }
+
+    /// <summary>For an answer, evidence shown from the ask's exact pinned subject.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? SubjectEvidence { get; init; }
 }
 
 /// <summary>A current review an acceptance rests on: who reviewed, its outcome and independence, and the exact subject hash it reviewed.</summary>

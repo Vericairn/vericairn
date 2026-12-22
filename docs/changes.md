@@ -916,7 +916,39 @@ from its recorded checks.
 The host accepts status writes from principals and workflows with status-write
 access. The group uses the workflow as it exists at the group commit.
 For a repository that requires the checked-push status, the checked merge
-records when the pinned pull request changes that workflow.
+records when the pinned pull request changes that workflow. The target audit
+also raises landed changes to the queue job's workflow.
+
+### Audit a declared target (0.9.7)
+
+```sh
+vericairn changes audit --product <product-id> --repository code --by <principal-id>
+vericairn changes audit --product <product-id> --repository code --by <operator-id> --from <commit>
+```
+
+The audit compares the target's first-parent history with recorded checked
+merges, including queue landings. It reads from proven coverage, the first
+recorded checked merge's target basis, or the exact starting commit the
+operator supplies. The starting commit is excluded. Every checked merge
+attempts the audit for its declared target after the landing is confirmed.
+When the provider cannot establish history or another required observation,
+the audit identifies the target and the gap, and the confirmed merge stands.
+An incomplete receipt advances no coverage.
+
+The signed `change-observe` operation of kind `target-history` records the
+range, counts, and findings. It names every unmatched commit in the observed
+history, including a direct push or outside queue landing. It also records
+landed changes to the queue job, recorded-versus-host visibility differences,
+and relevant host-rule drift. Findings result in one ask pinned to the exact
+audit. If the ask's question reaches its length limit, it states how many
+commit names it leaves out. The operator's ask view shows the full list from
+the pinned observation. If the audit receipt was stored and the ask write was
+interrupted, run `changes observe --operation <audit-id> --by <principal-id>`
+to finish that audit's ask from the retained observation.
+
+The audit detects discrepancies after landing. If a rewrite removes an observed
+basis from the target's first-parent history, the audit reports the continuity
+gap. Its evidence covers what the host can still show at the time of the read.
 
 ### Required merge queues (0.9.3)
 
@@ -1052,12 +1084,15 @@ those heads scan from the merge base with the target.
 The host registers implementations explicitly. An unavailable declared provider
 is refused; the runtime never chooses a replacement destination.
 
-The four API routes are `POST /v1/changes/push`, `/open`, `/merge` and `/observe`.
-Their SDK methods are `ChangesPush`, `ChangesOpen`, `ChangesMerge` and
-`ChangesObserve`, with matching request types and a shared `ChangeResponse`.
-Each has a cancellable `Async` counterpart. The push, open and merge requests
-accept the optional `repository` key. Push also accepts `worktree`, an absolute
-path to the checkout on the runtime machine. Use `Repository` and `Worktree`
-on the SDK request objects. An interrupted observation does not
-undo an effect; reconcile the original operation before considering a retry.
+The API routes are `POST /v1/changes/push`, `/open`, `/merge`, `/observe`, and
+`/audit`. Their SDK methods are `ChangesPush`, `ChangesOpen`, `ChangesMerge`,
+`ChangesObserve`, and `ChangesAudit`, with matching request types and a shared
+`ChangeResponse`. Each has a cancellable `Async` counterpart. The push, open,
+merge, and audit requests accept the optional `repository` key. Push also
+accepts `worktree`, an absolute path to the checkout on the runtime machine.
+Audit accepts `from`, an exact starting commit chosen by the operator. Use
+`Repository`, `Worktree`, and `From` on the SDK request objects. The on-demand
+audit returns its `observation` and any `ask`. Merge and merge recovery responses
+can carry `audit` and `auditAsk` alongside separate target-run results. An
+interrupted observation leaves the original effect to reconcile before a retry.
 The generated API description and CLI reference include this additive surface.

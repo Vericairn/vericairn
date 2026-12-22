@@ -293,7 +293,8 @@ public sealed partial class EstateService
 
         foreach (OperatorAnswerItem ask in AnswerCandidates(model, by))
             items.Add(new("answer:" + ask.Ask.Id, "answer", by, ask.Question, $"a decision answering ask {ask.Ask.Id} at its exact hash with its recommendation {ask.RecommendationHash}",
-                "decision", "ask", ask.Ask, [], false, false, ask.Question, ask.Recommendation, ask.RecommendationHash));
+                "decision", "ask", ask.Ask, [], false, false, ask.Question, ask.Recommendation, ask.RecommendationHash)
+            { SubjectEvidence = ask.SubjectEvidence });
 
         JsonObject queue = Actions.Derive(model, FlowClock.GetUtcNow(), includeRequests: false);
         foreach (string kind in new[] { "goal-acceptance", "release-acceptance", "milestone-acceptance", "milestone-result-acceptance" })
