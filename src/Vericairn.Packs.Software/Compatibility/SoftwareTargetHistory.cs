@@ -124,17 +124,30 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         var covered = new HashSet<string>(StringComparer.Ordinal);
         foreach (Addition addition in additions.Values)
         {
-            if (!checkedMerges[addition.Landing].Contains(addition.Commit, StringComparer.Ordinal)) continue;
-            var pending = new Stack<string>();
-            pending.Push(addition.Commit);
-            while (pending.TryPop(out string? sha))
-            {
-                if (!additions.TryGetValue(sha, out Addition? parent) || parent.Landing != addition.Landing || !covered.Add(sha)) continue;
-                foreach (string ancestor in parent.Parents) pending.Push(ancestor);
-            }
+            if (checkedMerges[addition.Landing].Contains(addition.Commit, StringComparer.Ordinal))
+                covered.UnionWith(SideAncestry(addition));
+
+            // A checked landing can itself be reached through the side of a later unchecked merge.
+            foreach (string? head in checkedMerges[addition.Commit])
+                if (head is not null && additions.TryGetValue(head, out Addition? source)
+                    && SideAncestry(addition).Contains(head, StringComparer.Ordinal))
+                    covered.UnionWith(SideAncestry(source));
         }
         covered.UnionWith(additions.Keys.Where(checkedMerges.Contains));
         return covered;
+
+        IEnumerable<string> SideAncestry(Addition start)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var pending = new Stack<string>();
+            pending.Push(start.Commit);
+            while (pending.TryPop(out string? sha))
+            {
+                if (!additions.TryGetValue(sha, out Addition? parent) || parent.Landing != start.Landing || !seen.Add(sha)) continue;
+                yield return sha;
+                foreach (string ancestor in parent.Parents) pending.Push(ancestor);
+            }
+        }
     }
 
     internal static string Unmatched(string commit) => $"Target commit `{commit}` has no recorded checked merge.";

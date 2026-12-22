@@ -154,6 +154,49 @@ public sealed class TargetAuditTests
     }
 
     [Fact]
+    public void AnUncheckedMergeKeepsCreditForACheckedMergeAndItsSideCommits()
+    {
+        using var fixture = new Fixture(provider: new AuditProvider());
+        fixture.SeedPull();
+        ChangeResponse merged = fixture.Service.ChangesMerge(fixture.Merge);
+        Assert.True(merged.Ok, merged.Message);
+        Assert.NotNull(merged.Audit);
+        Assert.Null(merged.AuditAsk);
+        Provider(fixture).TargetHistory = (baseline, through) =>
+        {
+            Assert.Equal(Basis, baseline);
+            Assert.Null(through);
+            return History(baseline, [OutsideMerge]) with
+            {
+                AdditionalCommits =
+                [
+                    new(DirectPush, OutsideMerge, [LaterMerge]),
+                    new(Head, OutsideMerge, [DirectPush]),
+                    new(Merged, OutsideMerge, [Basis, Head]),
+                ],
+            };
+        };
+
+        ChangeResponse result = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Basis });
+
+        Assert.True(result.Ok, result.Message);
+        JsonElement target = AuditTarget(fixture, Assert.IsType<RecordWritten>(result.Observation));
+        Assert.Equal("true", Value(target, "complete"));
+        Assert.Equal("4", Value(target, "commits"));
+        Assert.Equal("3", Value(target, "matched"));
+        Assert.Equal("1", Value(target, "unmatched"));
+        RecordEnvelope ask = Assert.Single(fixture.Service.Session.Load().Current("ask"));
+        Assert.Equal(result.Observation!.Hash, ask.Subject?.Hash);
+        Assert.Equal(result.Ask?.Id, ask.Id);
+        string question = EstateModel.BodyString(ask, "question")!;
+        Assert.Contains(OutsideMerge, question, StringComparison.Ordinal);
+        Assert.DoesNotContain(Merged, question, StringComparison.Ordinal);
+        Assert.DoesNotContain(Head, question, StringComparison.Ordinal);
+        Assert.DoesNotContain(DirectPush, question, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
     public void AProviderWithTargetHistoryAuditsSingleFormDeclarationsAtMerge()
     {
         using var fixture = new Fixture(provider: new AuditProvider());

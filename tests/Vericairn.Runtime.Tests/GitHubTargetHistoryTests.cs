@@ -140,9 +140,34 @@ public sealed class GitHubTargetHistoryTests
     }
 
     [Fact]
+    public void ARewriteWithoutACommonFirstParentStillReadsNewlyReachableSideCommits()
+    {
+        List<string> requests = [];
+        GitHubPullRequestProvider provider = HistoryHost(requests, route => route switch
+        {
+            _ when route == CommitRoute(Older) => GitCommit(Older, OldRoot),
+            _ when route == CommitRoute(PriorTip) => GitCommit(PriorTip, OldRoot, Baseline),
+            _ when route == CompareRoute(PriorTip, Head) => Compare(3, Older, Side, Head),
+            _ => null,
+        });
+
+        TargetHistoryObservation observed = provider.ObserveTargetHistory(Repository, "main", PriorTip,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(observed.Complete);
+        Assert.True(observed.BaselineMissing);
+        Assert.Equal(Head, observed.Head);
+        Assert.Equal(new[] { Older, Head }, observed.Commits.Select(commit => commit.Commit));
+        Assert.Contains("common first parent", observed.Reason, StringComparison.Ordinal);
+        Assert.Contains(CompareRoute(PriorTip, Head), requests);
+        AssertSideCommit(observed);
+    }
+
+    [Fact]
     public void AnUnreadablePriorBaselineKeepsTheVerifiedTargetHistoryAndTheReasonForTheGap()
     {
-        GitHubPullRequestProvider provider = HistoryHost([], route => route == CommitRoute(PriorTip) ? Unavailable : null);
+        GitHubPullRequestProvider provider = HistoryHost([], route =>
+            route == CommitRoute(PriorTip) || route == CompareRoute(PriorTip, Head) ? Unavailable : null);
 
         TargetHistoryObservation observed = provider.ObserveTargetHistory(Repository, "main", PriorTip,
             cancellationToken: TestContext.Current.CancellationToken);

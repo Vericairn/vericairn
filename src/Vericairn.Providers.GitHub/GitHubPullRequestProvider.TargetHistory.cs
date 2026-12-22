@@ -38,7 +38,6 @@ public sealed partial class GitHubPullRequestProvider
         string? head = null;
         string? reason = null;
         bool baselineMissing = false;
-        bool reachedCommonParent = false;
         List<PinnedHistoryCommit> newestFirst = [];
         IReadOnlyList<TargetHistoryAddition> additions = [];
         HashSet<string>? reachable = null;
@@ -66,6 +65,7 @@ public sealed partial class GitHubPullRequestProvider
             {
                 baselineMissing = true;
                 reason = "The audit baseline is absent from the target's first-parent history.";
+                bool reachedCommonParent;
                 try { reachedCommonParent = TrimToCommonFirstParent(destination, baseline, newestFirst, cancellationToken); }
                 catch (Exception exception) when (IncompleteCheckedPushRead(exception) || exception is OperationCanceledException)
                 {
@@ -80,7 +80,7 @@ public sealed partial class GitHubPullRequestProvider
             }
 
             if (head is not null && (cursor == baseline && newestFirst.Any(commit => commit.Parents.Length > 1)
-                || reachedCommonParent && newestFirst.Count != 0))
+                || baselineMissing && newestFirst.Count != 0))
             {
                 try
                 {
