@@ -15,19 +15,29 @@ SOURCE = Path(__file__).resolve().parents[1] / "workflows" / "windows_test_dump.
 FLAGS = 0x00004488  # Filter stack memory and module paths, omit optional data and the runtime helper's memory.
 MARKER = "inert-check-marker"
 JOB = r"Local\Vericairn-CI-inert-job-name"
+AMD64, ARM64 = 9, 12
+CONTEXT = bytes(range(48)) + struct.pack("<I", 0x0010001F) + b"registers".ljust(1180, b"r")
+# With the sizes of a hosted dump: 0x40 marks extended registers, whose CONTEXT_EX follows the 1232 bytes.
+EXTENDED_CONTEXT = (CONTEXT[:48] + struct.pack("<I", 0x0010005F) + CONTEXT[52:] +
+                    struct.pack("<iIiIiI", -1232, 1616, -1232, 1232, 48, 336) + b"extended registers".ljust(407, b"x"))
 
 
-def dump_bytes(*, flags=FLAGS, extra_stream=None, memory_address=0x1000, memory_offset=0, stack=b"stack bytes", helper=()):
+def system_info(csd=0, architecture=AMD64):
+    return struct.pack("<3H2B5I2H6I", architecture, 6, 1, 4, 1, 10, 0, 42, 2, csd, 0, 0, 0, 1, 2, 3, 0, 0)
+
+
+def dump_bytes(*, flags=FLAGS, extra_stream=None, memory_address=0x1000, memory_offset=0, stack=b"stack bytes", helper=(),
+               context=CONTEXT, architecture=AMD64):
     """One x64 thread and a memory descriptor pointing at the same stack bytes, then optional helper ranges."""
-    stream_count = 2 + (extra_stream is not None)
-    thread_offset = 32 + 12 * stream_count
+    stream_count = 3 + (extra_stream is not None)
+    system = system_info(architecture=architecture)
+    thread_offset = 32 + 12 * stream_count + len(system)
     memory_offset_in_file = thread_offset + 52
     memory_size = 20 + 16 * len(helper)
     context_offset = memory_offset_in_file + memory_size
-    context = b"register context"
     stack_offset = context_offset + len(context)
     header = struct.pack("<4s5IQ", b"MDMP", 0xA793, stream_count, 32, 0, 0, flags)
-    directory = struct.pack("<6I", 3, 52, thread_offset, 5, memory_size, memory_offset_in_file)
+    directory = struct.pack("<9I", 3, 52, thread_offset, 5, memory_size, memory_offset_in_file, 7, len(system), thread_offset - len(system))
     if extra_stream is not None:
         directory += struct.pack("<3I", extra_stream, 4, stack_offset + len(stack))
     thread = struct.pack("<5I2Q4I", 1, 42, 0, 0, 0, 0x9000, 0x1000, len(stack), stack_offset,
@@ -37,7 +47,7 @@ def dump_bytes(*, flags=FLAGS, extra_stream=None, memory_address=0x1000, memory_
     for index, contents in enumerate(helper):
         memory += struct.pack("<Q2I", 0x7000_0000 + 16 * index, len(contents), stack_offset + len(tail))
         tail += contents
-    return header + directory + thread + memory + context + tail
+    return header + directory + system + thread + memory + context + tail
 
 
 def directory(data):
@@ -72,10 +82,16 @@ def thread_payloads(data):
             in struct.iter_unpack("<IIIIQQIIII", payload(data, 3)[4:])]
 
 
+def function_table(native_size=136, entry_size=12, count=1):
+    """A table of one-entry descriptors whose native descriptors and entries have the given sizes."""
+    descriptor = struct.pack("<3Q2I", 0x1000, 0x2000, 0x1000, 1, 4) + b"native".ljust(native_size, b"n") + b"e" * entry_size + b"pads"
+    return struct.pack("<6I", 24, 32, native_size, entry_size, count, 0) + descriptor * count
+
+
 def metadata_dump(*, function=None, module_name="example.dll", codeview_name=None, misc_name=None,
-                  thread_names=True, counter_streams=()):
+                  thread_names=True, counter_streams=(), **base_options):
     """Add documented streams and their records to a dump with one thread."""
-    base = dump_bytes()
+    base = dump_bytes(**base_options)
     entries = directory(base)
     data = bytearray(base)
 
@@ -96,7 +112,7 @@ def metadata_dump(*, function=None, module_name="example.dll", codeview_name=Non
                           len(codeview), append(codeview) if codeview else 0,
                           len(misc), append(misc) if misc else 0, 0, 0))
     csd = append(dump_string("Service Pack 1"))
-    stream(7, struct.pack("<3H2B5I2H6I", 9, 6, 1, 4, 1, 10, 0, 42, 2, csd, 0, 0, 0, 1, 2, 3, 0, 0))
+    stream(7, system_info(csd, base_options.get("architecture", AMD64)))
     if function is not None:
         stream(13, function)
     if thread_names:
@@ -119,13 +135,52 @@ class WindowsTestDumpTests(unittest.TestCase):
         self.dump.validate_dump(dump_bytes(), MARKER)
 
     def test_the_function_table_of_compiled_code_is_accepted(self):
-        native = b"native data"
-        entry = b"unwind entry"
-        function = (struct.pack("<6I", 24, 32, len(native), len(entry), 1, 0) +
-                    struct.pack("<3Q2I", 0x1000, 0x2000, 0x1000, 1, 1) + native + entry + b"p")
-        kept = self.dump.build_stack_dump(bytes(metadata_dump(function=function)))
+        for architecture, context, entry_size in ((AMD64, CONTEXT, 12), (ARM64, CONTEXT[:912], 8)):
+            with self.subTest(architecture=architecture):
+                function = function_table(entry_size=entry_size)
+                kept = self.dump.build_stack_dump(bytes(metadata_dump(function=function, architecture=architecture, context=context)))
+                self.dump.validate_dump(kept, MARKER)
+                padding = -(24 + 32 + 136 + entry_size) % 8
+                self.assertEqual(function[56:-4] + bytes(padding), payload(kept, 13)[56:])
+
+    def test_refuses_a_function_table_whose_records_have_another_size(self):
+        for architecture, context, native_size, entry_size in (
+                (AMD64, CONTEXT, 136, 13), (AMD64, CONTEXT, 136, 11), (AMD64, CONTEXT, 136, 8), (AMD64, CONTEXT, 136, 0),
+                (AMD64, CONTEXT, 137, 12), (AMD64, CONTEXT, 88, 12), (AMD64, CONTEXT, 0, 12),
+                (ARM64, CONTEXT[:912], 136, 12), (ARM64, CONTEXT[:912], 136, 9), (ARM64, CONTEXT[:912], 144, 8)):
+            for count in (0, 1):
+                with self.subTest(architecture=architecture, native_size=native_size, entry_size=entry_size, count=count):
+                    self.assert_refused(metadata_dump(function=function_table(native_size, entry_size, count),
+                                                      architecture=architecture, context=context), "function table header has invalid sizes")
+
+    def test_refuses_a_dump_without_a_recognized_architecture(self):
+        for architecture in (0, 5, 6, 0xFFFF):  # x86, ARM, Itanium and unknown
+            with self.subTest(architecture=architecture):
+                self.assert_refused(dump_bytes(architecture=architecture), f"architecture {architecture} is not recognized")
+        data = bytearray(dump_bytes())
+        struct.pack_into("<I", data, 56, 24)  # Its directory entry names thread names instead.
+        self.assert_refused(data, "missing a thread list, memory list or system information")
+
+    def test_a_context_with_extended_registers_is_kept_whole(self):
+        data = dump_bytes(context=EXTENDED_CONTEXT)
+        kept = self.dump.build_stack_dump(data)
         self.dump.validate_dump(kept, MARKER)
-        self.assertEqual(function[:-1] + b"\0", payload(kept, 13))
+        self.assertEqual(thread_payloads(data), thread_payloads(kept))
+
+    def test_refuses_a_context_whose_size_its_architecture_does_not_give(self):
+        def extended(*lengths, flags=0x0010005F):
+            return EXTENDED_CONTEXT[:48] + struct.pack("<I", flags) + EXTENDED_CONTEXT[52:1232] + struct.pack("<iIiIiI", *lengths) + EXTENDED_CONTEXT[1256:]
+
+        for reason, context, architecture in (
+                ("one byte more", CONTEXT + b"x", AMD64), ("one byte less", CONTEXT[:-1], AMD64), ("an empty tail", CONTEXT + bytes(431), AMD64),
+                ("past its registers", EXTENDED_CONTEXT + b"x" * 17, AMD64), ("before its registers end", EXTENDED_CONTEXT[:1615], AMD64),
+                ("no flag for its registers", extended(-1232, 1616, -1232, 1232, 48, 336, flags=0x0010001F), AMD64),
+                ("a longer whole", extended(-1232, 1617, -1232, 1232, 48, 336), AMD64),
+                ("a shorter CONTEXT", extended(-1232, 1616, -1232, 1231, 48, 336), AMD64),
+                ("registers inside CONTEXT_EX", extended(-1232, 1616, -1232, 1232, 8, 376), AMD64),
+                ("an x64 context", CONTEXT, ARM64), ("an x64 context with extended registers", EXTENDED_CONTEXT, ARM64), ("an ARM64 context", CONTEXT[:912], AMD64)):
+            with self.subTest(reason=reason):
+                self.assert_refused(dump_bytes(context=context, architecture=architecture), r"thread context has an unrecognized size")
 
     def test_requests_no_memory_from_the_runtime_helper(self):
         self.assertEqual(FLAGS, self.dump.DUMP_FLAGS)
@@ -294,6 +349,12 @@ class WindowsTestDumpTests(unittest.TestCase):
         self.assertEqual(metadata_strings(data), metadata_strings(kept))
         self.assertEqual(thread_payloads(data), thread_payloads(kept))
 
+    def assert_refused(self, data, reason):
+        """Neither rebuilt nor accepted as it is written."""
+        with self.assertRaisesRegex(ValueError, reason):
+            self.dump.build_stack_dump(bytes(data))
+        self.assert_invalid_as_written(data, reason)
+
     def assert_invalid_as_written(self, data, reason):
         with self.assertRaisesRegex(ValueError, reason):
             self.dump.validate_dump(bytes(data), MARKER)
@@ -325,7 +386,7 @@ class WindowsTestDumpTests(unittest.TestCase):
         data = bytearray(dump_bytes())
         thread = payload(data, 3)[4:]
         offset = len(data)
-        context = b"another context"
+        context = CONTEXT[::-1]
         data.extend(context)
         second = bytearray(thread)
         struct.pack_into("<I", second, 0, 43)
@@ -343,9 +404,10 @@ class WindowsTestDumpTests(unittest.TestCase):
 
     def test_refuses_context_overlapping_a_stack(self):
         data = bytearray(dump_bytes())
-        _, threads = directory(data)[3]
-        size, = struct.unpack_from("<I", data, threads + 44)
-        struct.pack_into("<I", data, threads + 44, size + 3)
+        for kind, offset in ((3, 36), (5, 12)):  # The stack starts three bytes earlier, in the context.
+            record = directory(data)[kind][1] + offset
+            size, rva = struct.unpack_from("<2I", data, record)
+            struct.pack_into("<2I", data, record, size + 3, rva - 3)
         for check in (lambda: self.dump.build_stack_dump(bytes(data)),
                       lambda: self.dump.validate_dump(bytes(data), MARKER)):
             with self.assertRaisesRegex(ValueError, "overlap"):
@@ -401,15 +463,15 @@ class WindowsTestDumpTests(unittest.TestCase):
 
     def test_validator_checks_gaps_trailing_bytes_and_directory_at_end(self):
         base = bytearray(dump_bytes())
-        original_directory = base[32:56]
-        del base[32:56]
+        original_directory = base[32:68]
+        del base[32:68]
         # Relocate the original directory to EOF and keep every other record adjacent.
         struct.pack_into("<I", base, 12, len(base))
-        for rva in (32 + 40, 32 + 48, 32 + 52 + 16):
-            struct.pack_into("<I", base, rva, struct.unpack_from("<I", base, rva)[0] - 24)
-        for entry in (8, 20):
+        for rva in (88 + 40, 88 + 48, 88 + 52 + 16):
+            struct.pack_into("<I", base, rva, struct.unpack_from("<I", base, rva)[0] - 36)
+        for entry in (8, 20, 32):
             struct.pack_into("<I", original_directory, entry,
-                             struct.unpack_from("<I", original_directory, entry)[0] - 24)
+                             struct.unpack_from("<I", original_directory, entry)[0] - 36)
         self.dump.validate_dump(bytes(base + original_directory), MARKER)
         moved = self.dump.build_stack_dump(bytes(base + original_directory))
         self.assertEqual(thread_payloads(base + original_directory), thread_payloads(moved))

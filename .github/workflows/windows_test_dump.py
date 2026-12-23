@@ -27,8 +27,8 @@ ALLOWED_HEADER_FLAGS = (
 )
 # The SDK's minidumpapiset.h uses four-byte packing. RVAs are file offsets.
 THREAD_LIST, MODULE_LIST, MEMORY_LIST, SYSTEM_INFO, FUNCTION_TABLE, THREAD_NAMES = (3, 4, 5, 7, 13, 24)
-REQUIRED_STREAMS = {THREAD_LIST, MEMORY_LIST}
-METADATA_STREAMS = {MODULE_LIST, SYSTEM_INFO, FUNCTION_TABLE, THREAD_NAMES}
+REQUIRED_STREAMS = {THREAD_LIST, MEMORY_LIST, SYSTEM_INFO}
+METADATA_STREAMS = {MODULE_LIST, FUNCTION_TABLE, THREAD_NAMES}
 HEADER = struct.Struct("<4s5IQ")
 DIRECTORY_ENTRY = struct.Struct("<III")
 THREAD = struct.Struct("<IIIIQQIIII")
@@ -42,6 +42,13 @@ CODEVIEW_PDB70 = struct.Struct("<4s16sI")
 CODEVIEW_PDB20 = struct.Struct("<4sIII")
 DEBUG_MISC = struct.Struct("<IIB3x")
 COUNT = struct.Struct("<I")
+# By PROCESSOR_ARCHITECTURE_AMD64 and _ARM64: the bytes of winnt.h's CONTEXT and of one function table entry, RUNTIME_FUNCTION
+# and IMAGE_ARM64_RUNTIME_FUNCTION_ENTRY.
+RECORD_SIZES = {9: (1232, 12), 12: (912, 8)}
+NATIVE_DESCRIPTOR_SIZE = 136  # ntdll's DYNAMIC_FUNCTION_TABLE on 64-bit Windows, as the hosted dumps also give it.
+CONTEXT_FLAGS = struct.Struct("<48xI")
+CONTEXT_AMD64_XSTATE = 0x00100040
+CONTEXT_EX = struct.Struct("<iIiIiI")  # An offset from this record and a length for the whole, the CONTEXT and the XSTATE.
 
 
 def region(data, offset, size):
@@ -111,18 +118,32 @@ def debug_misc(record):
     return DEBUG_MISC.pack(kind, DEBUG_MISC.size + len(terminated), wide) + terminated
 
 
-def function_table(stream):
+def thread_context(record, size):
+    """Check a context's size: its architecture's, or on x64 the one that its extended registers' own lengths give."""
+    if len(record) == size:
+        return record
+    if size == 1232 and len(record) >= size + CONTEXT_EX.size:
+        flags, = CONTEXT_FLAGS.unpack_from(record)
+        whole, length, legacy, legacy_length, state, state_length = CONTEXT_EX.unpack_from(record, size)
+        # The buffer has up to 63 more bytes, because the extended registers start at a multiple of 64.
+        if (flags & CONTEXT_AMD64_XSTATE == CONTEXT_AMD64_XSTATE and (whole, legacy, legacy_length) == (-size, -size, size) and
+                state >= CONTEXT_EX.size and length == size + state + state_length and length <= len(record) < length + 64):
+            return record
+    raise ValueError(f"Minidump thread context has an unrecognized size ({len(record)} bytes).")
+
+
+def function_table(stream, documented_entry_size):
     if len(stream) < FUNCTION_HEADER.size:
         raise ValueError("Minidump function table header is truncated.")
     header_size, descriptor_size, native_size, entry_size, count, pad = FUNCTION_HEADER.unpack_from(stream)
     if (header_size != FUNCTION_HEADER.size or descriptor_size != FUNCTION_DESCRIPTOR.size or
+            (count or native_size or entry_size) and
+            (native_size, entry_size) != (NATIVE_DESCRIPTOR_SIZE, documented_entry_size) or
             pad >= 8 or header_size + pad > len(stream) or
-            count > (len(stream) - header_size - pad) // (descriptor_size + native_size) or
-            (count and (not native_size or not entry_size))):
+            count > (len(stream) - header_size - pad) // (descriptor_size + native_size)):
         raise ValueError("Minidump function table header has invalid sizes or count.")
 
-    # Lay out the tables at eight-byte boundaries in the new file. The native descriptor and entries
-    # are documented as system-specific byte records with sizes supplied by the stream header.
+    # Lay out the tables at eight-byte boundaries in the new file.
     result = bytearray(FUNCTION_HEADER.pack(header_size, descriptor_size, native_size, entry_size, count, 0))
     offset = header_size + pad
     for _ in range(count):
@@ -183,7 +204,7 @@ class DumpReader:
             self.entries[kind] = offset
             self.streams[kind] = self.read(offset, size)
         if not REQUIRED_STREAMS <= self.streams.keys():
-            raise ValueError("Minidump is missing a thread list or memory list stream.")
+            raise ValueError("Minidump is missing a thread list, memory list or system information stream.")
         directory_end = HEADER.size + len(self.streams) * DIRECTORY_ENTRY.size
         self.output = bytearray(directory_end) if rebuild else None
         self.output_entries = []
@@ -243,7 +264,7 @@ class DumpReader:
             return bytes(self.output)
 
 
-def read_threads(reader):
+def read_threads(reader, documented_context_size):
     threads = []
     stacks = {}
     has_context = False
@@ -255,7 +276,8 @@ def read_threads(reader):
         if size and stack not in stacks:
             stacks[stack] = (address, *reader.blob(size, offset, thread_memory=True))
         location = stacks[stack][2] if size else reader.blob(size, offset)[1]
-        context_size, context = reader.blob(context_size, context, thread_memory=True)
+        context_size, context = reader.blob(context_size, context, thread_memory=True,
+                                            transform=lambda record: thread_context(record, documented_context_size))
         has_context |= bool(size and context_size)
         threads.append((*row[:7], location, context_size, context))
     if not has_context:
@@ -283,38 +305,38 @@ def read_metadata(reader):
             misc = reader.blob(*row[20:22], transform=debug_misc)
             modules.append((*row[:4], name, *row[5:18], *cv, *misc, 0, 0))
         reader.stream(MODULE_LIST, table(MODULE, modules))
-    if SYSTEM_INFO in reader.streams:
-        stream = reader.streams[SYSTEM_INFO]
-        if len(stream) != SYSTEM.size:
-            raise ValueError("Minidump system information has an invalid size.")
-        fields = list(SYSTEM.unpack(stream))
-        if fields[9]:
-            fields[9] = reader.string(fields[9])
-        fields[11] = 0  # Reserved2
-        if fields[0] != 0:  # OtherCpuInfo uses only the two 64-bit feature values in the CPU union.
-            fields[-2:] = (0, 0)
-        reader.stream(SYSTEM_INFO, SYSTEM.pack(*fields))
+    stream = reader.streams[SYSTEM_INFO]
+    if len(stream) != SYSTEM.size:
+        raise ValueError("Minidump system information has an invalid size.")
+    fields = list(SYSTEM.unpack(stream))
+    if fields[0] not in RECORD_SIZES:
+        raise ValueError(f"Minidump processor architecture {fields[0]} is not recognized.")
+    context_size, entry_size = RECORD_SIZES[fields[0]]
+    if fields[9]:
+        fields[9] = reader.string(fields[9])
+    fields[11] = 0  # Reserved2
+    fields[-2:] = (0, 0)  # OtherCpuInfo uses only the two 64-bit feature values in the CPU union.
+    reader.stream(SYSTEM_INFO, SYSTEM.pack(*fields))
     if FUNCTION_TABLE in reader.streams:
-        reader.stream(FUNCTION_TABLE, function_table(reader.streams[FUNCTION_TABLE]))
+        reader.stream(FUNCTION_TABLE, function_table(reader.streams[FUNCTION_TABLE], entry_size))
     if THREAD_NAMES in reader.streams:
         names = [(thread_id, reader.string(offset))
                  for thread_id, offset in records(reader.streams[THREAD_NAMES], THREAD_NAME)]
         reader.stream(THREAD_NAMES, table(THREAD_NAME, names))
+    return context_size
 
 
 def build_stack_dump(data):
     """Build a fresh minidump from the thread stacks, contexts and recognized metadata."""
     source = DumpReader(bytes(data), rebuild=True)
-    read_metadata(source)
-    read_threads(source)
+    read_threads(source, read_metadata(source))
     return source.finish()
 
 
 def validate_dump(data, marker):
     """Read the finished minidump and account for every byte and captured memory range."""
     reader = DumpReader(data, rebuild=False)
-    read_metadata(reader)
-    read_threads(reader)
+    read_threads(reader, read_metadata(reader))
     reader.finish()
     if not marker or any(marker.encode(encoding) in data for encoding in ("utf-8", "utf-16-le")):
         raise ValueError("Minidump environment marker is missing from the check or present in the dump.")

@@ -358,7 +358,8 @@ The script builds a new dump from those structures and retains only the file
 names for module and symbol paths. Its memory list contains only the stacks.
 A frame of code compiled during the run may appear by address only. The list
 of running tests names the test. The validator checks that each
-byte belongs to a recognized structure, payload, or short zero padding. It
+byte belongs to a recognized structure, payload, or short zero padding, and that
+contexts and function table records have the documented sizes for x64 or ARM64. It
 checks the header flags and rejects a dump that contains the test processes'
 inert environment marker. Only validated `.dmp` files enter
 `artifacts/test-reports/windows-hangs/`. The existing report upload
