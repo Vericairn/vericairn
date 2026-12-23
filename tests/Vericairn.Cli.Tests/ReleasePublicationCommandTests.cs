@@ -23,13 +23,13 @@ public sealed class ReleasePublicationCommandTests
     [Theory]
     [InlineData("unchanged", false, null, null)]
     [InlineData("unchanged", true, null, null)]
-    [InlineData("deleted", true, null, "accepted draft")]
+    [InlineData("deleted", true, "release.draft-missing", "accepted draft")]
     [InlineData("another commit", true, "release.publication-identity", "commit")]
     [InlineData("added file", true, "release.publication-assets", "extra.zip")]
     [InlineData("removed file", true, "release.publication-assets", "manual.txt")]
     [InlineData("changed bytes", true, "release.publication-assets", Package)]
     [InlineData("changed bytes", false, "release.publication-assets", Package)]
-    [InlineData("unreadable digest", true, null, "could not read the digest for widget.zip")]
+    [InlineData("unreadable digest", true, "provider", "could not read the digest for widget.zip")]
     public void ObserveShowsTheCommandOnlyForTheRecordedDraft(string change, bool accept, string? code, string? detail)
     {
         CliHarness.EnsureHome();
@@ -116,8 +116,8 @@ public sealed class ReleasePublicationCommandTests
             Assert.Contains(detail, CliHarness.Unfold(plain.Out + plain.Err), StringComparison.OrdinalIgnoreCase);
             if (code is not null)
             {
-                Assert.Equal(1, machine.Code);
-                Assert.Equal(1, plain.Code);
+                Assert.Equal(CommandContext.Failed, machine.Code);
+                Assert.Equal(CommandContext.Failed, plain.Code);
                 Assert.Equal(code, machine.Json.GetProperty("problem").GetProperty("code").GetString());
             }
             if (change == "deleted")
@@ -165,8 +165,8 @@ public sealed class ReleasePublicationCommandTests
         Assert.Equal(1, fixture.Dispatches);
         if (wrongTagCommit)
         {
-            Assert.Equal(1, machine.Code);
-            Assert.Equal(1, plain.Code);
+            Assert.Equal(CommandContext.Failed, machine.Code);
+            Assert.Equal(CommandContext.Failed, plain.Code);
             Assert.Equal(JsonValueKind.Null, machine.Json.GetProperty("publish").ValueKind);
             Assert.Equal("release.publication-identity", machine.Json.GetProperty("problem").GetProperty("code").GetString());
             Assert.DoesNotContain("gh release edit", plain.Out + plain.Err, StringComparison.Ordinal);
