@@ -548,10 +548,24 @@ The release as intent, then observed effect:
    Publish by hand using the command from that observation. Vericairn's comparison covers the draft at observation
    time. The draft can change between observation and publication.
 4. `vericairn release observe` again records the observed publication as the `published` revision of the
-   candidate. An absent operator acceptance gives `release.unaccepted`. When publication observation
-   follows redirects in a format-3 estate, it signs
-   a separate release observation pinned to the exact publication with the sanitized hops. A signing
-   key that requires presence prompts separately for the observation.
+   candidate. The runtime requires the operator's acceptance (`release.unaccepted`). When publication
+   observation follows redirects in a format-3 estate, it signs a separate release observation pinned to the
+   exact publication with the sanitized hops. A signing key that requires presence prompts separately for the
+   observation.
+
+   From 0.9.7 (FIX-210), when an enabled flow step reserves `publish` for this release, the holder records
+   publication even if the step is still waiting on earlier work. The current operator holds that act, and
+   only the current operator observes a live release. The reservation follows the step's resolved inputs and
+   ends if a decision skips the step. Anyone else's request is refused before the provider is read. Where the
+   flow reserves the publication, the refusal names the operator and the exact observation command. If the
+   release is already published in the estate, the operator can use that command to record fresh evidence
+   against the existing release when the step lacks evidence it can count, including when an early
+   observation's author lost the act before the step was due. That evidence is one signed observation, which
+   also carries any redirects followed for it. Recovery uses the same due time as the flow, including when
+   publication is delayed from a release commit confirmed by its verification provider. An unrelated release
+   cannot use up this release's confirmation time. If a required confirmation is unavailable or the
+   publication evidence changes while the operator is signing, observation reports the problem and records
+   nothing.
 5. `vericairn estate upgrade --to X --by <principal>` pins the estate to the published release (for Vericairn itself; the
    bootstrap fetches `vericairn-<version>-<platform>` by the hash the published record names).
 
@@ -1376,9 +1390,17 @@ balanced by each test class's measured duration, with six on Windows, four on ma
 `ci-gate`, the one `ci.yml` check the branch rulesets require beside `secret-scan`, passes only when every job
 the event runs passed, and for every event but a pull request it requires the full gate whatever the run
 planned, with every share the shard plan gives each platform. A run that failed only because GitHub's runners
-did, killed or lost while still setting up, is re-run once by `retry.yml`; a test failure, a timeout or a
-cancellation never is, and the pull request of a queue group that only its runners failed is queued again by
-the builder's queue script instead. This is the repository's own workflow, not a product behavior.
+did, killed or lost while still setting up, is re-run once by `retry.yml`. The builder's queue script queues
+the pull request of a group that failed only because of its runners again. Within a test step, CI retries
+when the run's xUnit reports account for every failure and hold at most five, counting each theory row and a
+timed-out test's own cleanup error. CI runs each affected method once more, including those that reached
+their own time limit. The retry's reports must show that each failed case passed, under a full display name
+that no other row shares. The Windows launcher invoked
+by `ci.yml` bounds its share to 40 minutes from launcher start, including hang diagnostics. A timeout fails
+the job and the gate. The log and job summary show the tests still running and their elapsed times. The
+existing test-reports artifact keeps validated dumps rebuilt from thread stacks, register contexts and
+their debugger metadata for 14 days. See
+[CI workflow details](../.github/workflows/README.md) for the test step and runner retry rules.
 
 The self-contained publishes restore locked from committed runtime-specific lock files:
 `packages.distributable.lock.json` beside each `packages.lock.json` of the projects the command line and

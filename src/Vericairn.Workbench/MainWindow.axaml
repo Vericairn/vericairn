@@ -646,7 +646,7 @@
                     <TextBox Text="{Binding Reconciliation}" MinHeight="28" AutomationProperties.Name="Reconciliation" />
                     <Button Content="Check submission (nothing recorded)" MinHeight="32" Click="OnCheckRelease" />
                     <Button Content="Submit the release (intent, then dispatch)" MinHeight="32" IsEnabled="{Binding CanSubmit}" Click="OnSubmitRelease" />
-                    <TextBlock Text="Destinations (Enter opens the candidate or the held release)" FontWeight="SemiBold" />
+                    <TextBlock Text="Destinations (Enter opens its release evidence or the held release)" FontWeight="SemiBold" />
                     <ListBox ItemsSource="{Binding Destinations}" SelectedItem="{Binding Selected}" Focusable="True" MaxHeight="240" AutomationProperties.Name="Release destinations">
                       <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="local:DestinationRow">
@@ -676,9 +676,9 @@
                     <TextBox Text="{Binding CancelReason}" MinHeight="28" AutomationProperties.Name="Cancel reason" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
                       <Button Content="Observe the run, the draft and the publication" MinHeight="32" Click="OnObserveRelease" />
-                      <Button Content="Accept the candidate…" MinHeight="32" Click="OnAcceptCandidate" />
+                      <Button Content="Accept the candidate…" MinHeight="32" IsEnabled="{Binding CanAcceptDestination}" Click="OnAcceptCandidate" />
                     </StackPanel>
-                    <TextBlock Text="Observe again immediately before publishing by hand" FontWeight="SemiBold" />
+                    <TextBlock Text="Publish by hand (Workbench never runs this). Observe again immediately before publishing:" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <SelectableTextBlock MinHeight="24" Text="{Binding Publish}" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" TextWrapping="Wrap" />
                     <TextBlock Text="Release records (Enter opens one for acceptance)" FontWeight="SemiBold" />
                     <ListBox ItemsSource="{Binding Releases}" Focusable="True" MaxHeight="200" AutomationProperties.Name="Release records">

@@ -24,6 +24,24 @@ namespace Vericairn.Remote.Tests;
 public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
 {
     [Fact]
+    public void TheAskShowsItsPinnedEvidenceAlongsideTheQuestion()
+    {
+        const string question = "Which findings need review?";
+        const string final = "The final finding from the pinned observation.";
+        string actor = Ulid.NewUlid().Value;
+        string ask = Ulid.NewUlid().Value;
+        string hash = "sha256:" + new string('a', 64);
+        var item = new OperatorActItem("answer:" + ask, "answer", actor, question, "Answers the ask", "decision", "ask",
+            new(ask, hash), [], false, false, question, "Review the observation.", hash)
+        { SubjectEvidence = ["The first finding.", final] };
+
+        string label = new RemoteActChoice(item).Label;
+
+        Assert.Contains(question, label, StringComparison.Ordinal);
+        Assert.Contains(final, label, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ReadyItemErrorsClearTheReviewedAct()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
@@ -275,7 +293,15 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
     public async Task TheReviewedListSignsTheChosenRecordsWithThePresenceKeyAndNothingElse()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
-        RecordEnvelope first = Ask(estate, "First?", "Take the first.");
+        const string question = "How should the target findings be resolved?";
+        const string recommendation = "Review the target history.";
+        const string finding = "A target commit has no recorded checked merge.";
+        RecordEnvelope audit = estate.Add("operation", estate.OperatorId, JsonSerializer.Serialize(new
+        {
+            provider = "fixture", action = "inspect-items", identity = "fixture:target-audit", intent = "Inspect the target.",
+            status = "not-started", target = new { showEvidenceInAsk = "true" }, evidence = new[] { new { summary = finding } },
+        }));
+        RecordEnvelope first = Ask(estate, question, recommendation, audit.Reference);
         RecordEnvelope second = Ask(estate, "Second?", "Take the second.");
         RecordEnvelope request = Request(estate);
         JsonObject publicationBody = RequestBody(estate, 2);
@@ -290,16 +316,39 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
             await model.ReadActCommand.ExecuteAsync();
             Assert.Equal(["answer:" + first.Id, "answer:" + second.Id, "request:" + request.Id, "request:" + publication.Id],
                 model.ActChoices.Select(c => c.Item.Id));
-            RemoteActChoice action = model.ActChoices[2];
+            RemoteActChoice answer = model.ActChoices[0];
+            Assert.Equal(["sign", "wait"], answer.Choices);
+            Assert.Contains(question, answer.Label, StringComparison.Ordinal);
+            Assert.Contains($"Subject: ask {first.Id} at {first.ComputedHash}", answer.Label, StringComparison.Ordinal);
+            Assert.Contains($"Recommendation {OperatorAnswers.RecommendationHash(first)}: {recommendation}", answer.Label,
+                StringComparison.Ordinal);
+            Assert.Contains("Pinned evidence: " + finding, answer.Label, StringComparison.Ordinal);
+
             RemoteActChoice publicationChoice = model.ActChoices[3];
-            Assert.Equal(["sign", "wait", "dismiss"], action.Choices);
-            Assert.Equal("sign", action.Choice);
-            Assert.Equal(["sign", "wait"], model.ActChoices[0].Choices);
+            Assert.Contains($"Subject: operator-request {publication.Id} at {publication.ComputedHash}", publicationChoice.Label,
+                StringComparison.Ordinal);
+            Assert.Contains("operator act --link", publicationChoice.Label, StringComparison.Ordinal);
             Assert.Contains(@"Intended destination: Book catalog\nDigital editions", publicationChoice.Label, StringComparison.Ordinal);
             Assert.Equal(["wait", "dismiss"], publicationChoice.Choices);
             Assert.Equal("wait", publicationChoice.Choice);
             publicationChoice.Choice = "sign";
             Assert.Equal("wait", publicationChoice.Choice);
+
+            model.ActReviewed = true;
+            publicationBody["why"] = "The publication request now has a different reason.";
+            RecordEnvelope revisedPublication = estate.Add("operator-request", estate.BuilderId, publicationBody.ToJsonString(),
+                publication.Subject, publication.Id);
+            await model.SignActCommand.ExecuteAsync();
+            Assert.Contains("changed since the act showed it", model.ActMessage, StringComparison.Ordinal);
+            Assert.Equal(0, connections.PreparedCalls);
+            Assert.Equal(0, connections.SignedWrites);
+            Assert.False(model.ActReviewed);
+
+            RemoteActChoice action = model.ActChoices[2];
+            Assert.Equal(["sign", "wait", "dismiss"], action.Choices);
+            Assert.Equal("sign", action.Choice);
+            Assert.Equal(revisedPublication.ComputedHash, model.ActChoices[3].Item.Subject.Hash);
+            Assert.Equal("wait", model.ActChoices[3].Choice);
             model.ActChoices[1].Choice = "wait";
             action.Choice = "dismiss";
             model.ActReviewed = true;
@@ -321,7 +370,7 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
             Assert.Equal(("dismissed", "No longer needed."), (EstateModel.BodyString(close, "outcome"), EstateModel.BodyString(close, "reason")));
             Assert.All(new[] { decision, close }, r => Assert.Equal(model.Selected!.Connection.PresenceDevice, Assert.Single(r.Signatures).Device));
             Assert.Equal("open", Asks.State(after, second).State);
-            Assert.Equal(["answer:" + second.Id, "request:" + publication.Id], model.ActChoices.Select(c => c.Item.Id));
+            Assert.Equal(["answer:" + second.Id, "request:" + revisedPublication.Id], model.ActChoices.Select(c => c.Item.Id));
             Assert.StartsWith("Act ", model.ActMessage, StringComparison.Ordinal);
             return true;
         });
@@ -378,8 +427,11 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
         Assert.Equal(starts, new RemoteActChoice(item, waitForReview: releaseApproval).Choice);
     }
 
-    private static RecordEnvelope Ask(TestEstate estate, string question, string recommendation) => estate.Add("ask", estate.BuilderId,
-        JsonSerializer.Serialize(new { to = estate.OperatorId, question, recommendation, consequence = "The work waits.", state = "open" }));
+    private static RecordEnvelope Ask(TestEstate estate, string question, string recommendation, RecordReference? subject = null) =>
+        estate.Add("ask", estate.BuilderId, JsonSerializer.Serialize(new
+        {
+            to = estate.OperatorId, question, recommendation, consequence = "The work waits.", state = "open",
+        }), subject);
 
     private static RecordEnvelope Request(TestEstate estate) =>
         estate.Add("operator-request", estate.BuilderId, RequestBody(estate, 1).ToJsonString(), estate.Load().Current("work-order").Single().Reference);

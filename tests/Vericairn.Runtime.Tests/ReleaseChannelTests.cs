@@ -62,8 +62,12 @@ public class ReleaseChannelTests
         f.Provider.Publish("Example/widget", "v1.1.0");
         ReleaseResponse published = f.Api.ReleaseObserve(observe);
         Assert.True(published.Ok, published.Message);
-        RecordEnvelope publication = f.Api.Session.Load().ById[published.Release!.Id];
-        Assert.True(Vericairn.Records.Types.ReleaseType.IsPublicationOf(recorded, publication));
+        EstateModel publishedModel = f.Api.Session.Load();
+        RecordEnvelope publication = publishedModel.ById[published.Release!.Id];
+        Assert.Equal(recorded.Id, publication.Supersedes);
+        string acceptancePath = publishedModel.ById[accepted.Written!.Id].ExpectedPath;
+        Assert.DoesNotContain(publishedModel.Findings, finding => finding.Location == acceptancePath
+            && finding.Code is "acceptance.unresolved" or "record.subject-stale");
         Assert.Equal(channel, EstateModel.BodyString(publication, "channel"));
         Assert.Equal(0, f.Api.Validate().Errors);
     }
@@ -132,7 +136,15 @@ public class ReleaseChannelTests
             subject: f.Product.Reference, supersedes: dispatched.Id);
         other.Publish(destination, tag);
 
-        AssertPublicationRefused(f, observe with { Provider = other.Provider, Repository = destination }, candidate);
+        // The version's one release belongs to the first destination. This one reports its own provider state and records nothing.
+        int before = f.Api.Session.Load().Records.Count;
+        ReleaseResponse unbound = f.Api.ReleaseObserve(observe with { Provider = other.Provider, Repository = destination });
+        Assert.True(unbound.Ok, unbound.Message);
+        Assert.Contains("no matching release record", unbound.Message, StringComparison.Ordinal);
+        Assert.True(unbound is { Release: null, ReleaseId: null, Candidate: null, Publish: null });
+        EstateModel model = f.Api.Session.Load();
+        Assert.Equal(before, model.Records.Count);
+        Assert.Equal(candidate.ComputedHash, model.Latest(candidate).ComputedHash);
     }
 
     [Fact]
@@ -416,7 +428,7 @@ public class ReleaseChannelTests
         {
             JsonObject legacy = PolicyFixture.Body(candidate);
             var evidence = legacy["evidence"]!.AsArray();
-            foreach (JsonNode? item in evidence.Where(item => item?["location"]?.GetValue<string>() == "operation:" + result.Operation!.Id).ToList())
+            foreach (JsonNode? item in evidence.Where(item => item?["location"]?.GetValue<string>() == ReleaseDestinationBinding.EvidenceLocation + result.Operation!.Id).ToList())
                 evidence.Remove(item);
             WriteOutcome previous = fixture.Api.NewRecord(new("release", request.By, PolicyFixture.Element(legacy),
                 $"product:{fixture.Product.Id}", candidate.Id, Expected: candidate.ComputedHash));

@@ -704,8 +704,16 @@ observation supplies no publish command.
 
 Closing a request completes nothing by itself, except for a step whose record of your act is that close,
 such as a draft's deletion or an announcement; even then an agent's close citing your words completes nothing, and `goal step`
-asks you again. Only records you signed count: an agent's acceptance, publication observation or close is kept and shown as
-not counting. From 0.9.4, dismissing the request of an optional reserved step done by your close of its request, such as an
+asks you again. Your signed act supplies the evidence the reserved step counts. From 0.9.7 (FIX-210), `release observe`
+refuses to record a publication for a principal who does not hold its enabled `publish` reservation. The current operator
+holds it and is the only one who observes a live release. If an earlier publication
+record cannot settle the step, the current operator can observe the same publication again to supply evidence against it.
+For timed publication, recovery uses the flow's confirmed due time, including a delay that starts when live evidence
+closes an earlier step. If the runtime cannot confirm the evidence it needs, it reports what is unavailable.
+Other writers can use the estate while you decide whether to sign. If the estate, your authorization, the
+holder or the evidence changes before storage, the runtime reports the change. Run the observation again
+to review the current publication.
+From 0.9.4, dismissing the request of an optional reserved step done by your close of its request, such as an
 optional post an estate's extension adds, with `vericairn operator dismiss <request> --by <operator-id> --reason <text>` settles
 the step as skipped, with no revision of the goal; the request of a required step you dismiss stays closed, and the step waits
 for your act. Dismissing the request of any other step skips nothing. A step placed after a skipped one is asked only from the

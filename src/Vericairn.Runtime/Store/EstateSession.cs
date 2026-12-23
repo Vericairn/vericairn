@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -9,6 +10,7 @@ using System.Text.Json;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Objects;
@@ -41,6 +43,8 @@ public sealed class EstateSession : IDisposable
     // leaves nothing kept (FIX-148).
     private long generation;
     private readonly object keptSync = new();
+    // The objects of a record being written, by hash, which this session's judgments read before the record is stored (FIX-201).
+    private ImmutableDictionary<string, byte[]> staged = ImmutableDictionary<string, byte[]>.Empty;
 
     internal long ParsedFiles
     {
@@ -324,10 +328,42 @@ public sealed class EstateSession : IDisposable
     }
 
     /// <summary>
-    /// The estate's objects by content hash, for reading history checkpoint inventories: null when an object is absent, unreadable or not
-    /// the bytes its hash names.
+    /// From 0.9.7 (FIX-201): lets this session's judgments read a draft's objects, which <see cref="Write"/> stores with its record, until
+    /// the hold is disposed. Nothing is stored here, so a refused write leaves the estate as it was. Null for a draft without objects.
     /// </summary>
-    internal Func<string, byte[]?> ObjectReader => Profile == "repository-synced" ? EstateLoader.FileObjects(Root) : hash =>
+    internal IDisposable? Stage(ImmutableArray<byte[]> objects)
+    {
+        if (objects.IsEmpty) return null;
+        ImmutableDictionary<string, byte[]> outer = staged;
+        staged = outer.SetItems(objects.Select(bytes => KeyValuePair.Create(ContentHash.Sha256(bytes), bytes)));
+        Drop();
+        return new StagedObjects(this, outer);
+    }
+
+    private sealed class StagedObjects(EstateSession session, ImmutableDictionary<string, byte[]> outer) : IDisposable
+    {
+        public void Dispose()
+        {
+            session.staged = outer;
+            session.Drop();
+        }
+    }
+
+    /// <summary>
+    /// The estate's objects by content hash, for reading history checkpoint inventories: null when an object is absent, unreadable or not
+    /// the bytes its hash names. While a record is written, the objects staged with it are read as well, except one the store holds, which
+    /// is read from the store alone.
+    /// </summary>
+    internal Func<string, byte[]?> ObjectReader
+    {
+        get
+        {
+            Func<string, byte[]?> stored = StoredObjectReader;
+            return hash => stored(hash) ?? (staged.TryGetValue(hash, out byte[]? bytes) && !Objects.Has(hash) ? bytes : null);
+        }
+    }
+
+    private Func<string, byte[]?> StoredObjectReader => Profile == "repository-synced" ? EstateLoader.FileObjects(Root) : hash =>
     {
         // The repository's objects are read as the loader reads them, refusing links and anything over the object limit; a local-only
         // store's objects are held in its database, under the same limit.
@@ -746,7 +782,8 @@ public sealed class EstateSession : IDisposable
     /// <summary>
     /// Stores a new record where the profile keeps records; never overwrites. Returns the record's path. From 0.9.2 it stores under the
     /// working tree's write lock, taking it when the caller does not hold it, and throws an <see cref="IOException"/> naming the holder
-    /// when another writer keeps it past the wait.
+    /// when another writer keeps it past the wait. From 0.9.7 (FIX-201) the objects the record's draft carries are stored just before it,
+    /// and one stored here is removed again when the record cannot be.
     /// </summary>
     public string Write(AuthoredRecord record)
     {
@@ -755,6 +792,14 @@ public sealed class EstateSession : IDisposable
         using WorkingTreeLock.Hold hold = HoldWriteLock();
         Writes++;
         Drop();
+        if (record.Objects.IsEmpty) StoreRecord(record);
+        else StoreWithObjects(record);
+        Written?.Invoke(record.Envelope);
+        return record.RelativePath;
+    }
+
+    private void StoreRecord(AuthoredRecord record)
+    {
         if (Profile == "repository-synced")
         {
             RecordAuthor.Write(Root, record);
@@ -768,9 +813,56 @@ public sealed class EstateSession : IDisposable
 
             Live.Put(record.RelativePath, record.Bytes);
         }
+    }
 
-        Written?.Invoke(record.Envelope);
-        return record.RelativePath;
+    // The objects come first, so a stored record never pins bytes the estate lacks. A process stopped between them leaves an object that
+    // no record names, which the same write uses when it is made again.
+    private void StoreWithObjects(AuthoredRecord record)
+    {
+        if (Holds(record)) throw new IOException($"{record.RelativePath} already exists; records are never overwritten.");
+        var added = new List<string>();
+        try
+        {
+            foreach (byte[] bytes in record.Objects)
+            {
+                string hash = ContentHash.Sha256(bytes);
+                if (Objects.Has(hash)) continue;
+                Objects.Put(bytes);
+                added.Add(hash);
+            }
+        }
+        catch (Exception exception) when (IsStoreFailure(exception))
+        {
+            RemoveAdded();
+            // The message reaches the caller's refusal, so it names no path on this machine.
+            throw new InvalidOperationException("The evidence the record pins could not be retained; no record was written.", exception);
+        }
+
+        try
+        {
+            StoreRecord(record);
+        }
+        catch
+        {
+            // A record stored all the same keeps the objects it pins.
+            if (!Holds(record)) RemoveAdded();
+            throw;
+        }
+
+        void RemoveAdded()
+        {
+            foreach (string hash in added)
+            {
+                try { Objects.Remove(hash); }
+                catch (Exception exception) when (IsStoreFailure(exception))
+                {
+                    // The object stays without a record that names it; the failure that stopped the write is the one reported.
+                }
+            }
+        }
+
+        static bool IsStoreFailure(Exception exception) =>
+            exception is IOException or UnauthorizedAccessException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException;
     }
 
     /// <summary>

@@ -14,6 +14,8 @@ internal sealed class EvidenceConfirmation : IDisposable
     private CancellationTokenSource? deadline;
     private long started;
 
+    internal bool AllowsLiveReads { get; init; } = true;
+
     internal bool TryRead<T>(object key, Func<CancellationToken, T> read, out T value) where T : struct
     {
         var lookup = (typeof(T), key);

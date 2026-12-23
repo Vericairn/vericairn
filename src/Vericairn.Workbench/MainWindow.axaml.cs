@@ -327,7 +327,11 @@ public partial class MainWindow : Window
         if (list?.DataContext is ReleaseWorkspace workspace && list.SelectedItem is DestinationRow destination)
         {
             workspace.Selected = destination;
-            if (destination.ExposureStop?.Recovery is not null)
+            if (destination.IsHistorical)
+            {
+                _ = shell.OpenRecordAsync(destination.ReleaseId ?? destination.OperationId);
+            }
+            else if (destination.ExposureStop?.Recovery is not null)
             {
                 _ = shell.PreviewReleaseRecoveryAsync(workspace);
             }
@@ -343,9 +347,11 @@ public partial class MainWindow : Window
             return true;
         }
 
-        if (list?.DataContext is ReleaseWorkspace && list.SelectedItem is ReleaseRowView release)
+        if (list?.DataContext is ReleaseWorkspace releases && list.SelectedItem is ReleaseRowView release)
         {
-            _ = shell.OpenReviewAsync(release.Id);
+            _ = releases.Destinations.Any(row => row.IsHistorical && row.ReleaseId == release.Id)
+                ? shell.OpenRecordAsync(release.Id)
+                : shell.OpenReviewAsync(release.Id);
             return true;
         }
 
@@ -896,7 +902,11 @@ public partial class MainWindow : Window
     {
         if (DocumentOf<ReleaseWorkspace>(sender) is ReleaseWorkspace workspace)
         {
-            if (workspace.Selected?.ReleaseId is string release)
+            if (workspace.Selected is { IsHistorical: true })
+            {
+                shell.Status = "The operator retired this edition. Its recorded evidence is available from the destination row.";
+            }
+            else if (workspace.Selected?.ReleaseId is string release)
             {
                 _ = shell.OpenReviewAsync(release);
             }

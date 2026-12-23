@@ -713,6 +713,10 @@ public static class FlowRuns
         return bindings;
     }
 
+    internal static RecordEnvelope? SubjectInput(EstateModel model, RecordEnvelope goal, FlowInput input) =>
+        TJson.Text(TJson.Object(TJson.Object(Plan(goal), "subject"), input.Field!), "id") is string id
+            ? model.ById.GetValueOrDefault(id) : null;
+
     /// <summary>The instances a run's subject list field names, in order.</summary>
     internal static IReadOnlyList<string> Items(EstateModel model, RecordEnvelope goal, string field)
     {

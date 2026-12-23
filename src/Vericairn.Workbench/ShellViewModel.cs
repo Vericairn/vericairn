@@ -1075,49 +1075,44 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     {
         page.CanDispatchHere = CanManageRuntime && actingRole == "operator";
         IEstateApi? api = connection?.Api;
-        IReadOnlyList<RecordResponse> releaseRecords = api is null ? []
-            : await TryAsync(() => api.RecordsAsync("release", cancellationToken)).ConfigureAwait(true) ?? [];
-        var releases = releaseRecords.Select(record =>
-        {
-            JsonElement subject = record.Envelope.TryGetProperty("subject", out JsonElement pin) ? pin : default;
-            JsonElement body = record.Envelope.TryGetProperty("body", out JsonElement content) ? content : default;
-            return (Product: Str(subject, "type") == "product" ? Str(subject, "id") : null,
-                Repository: Str(body, "repository"),
-                Release: new ReleaseRowView(Str(body, "version"), Str(body, "status"), Str(body, "commit"), record.Id));
-        }).ToList();
         var rows = new List<DestinationRow>();
         IReadOnlyList<RecordResponse> operations = api is null ? []
-            : await TryAsync(() => api.RecordsAsync("operation", cancellationToken)).ConfigureAwait(true) ?? [];
-        foreach (RecordResponse operation in operations)
+            : (await TryAsync(() => api.RecordsAsync("operation", cancellationToken)).ConfigureAwait(true)) ?? [];
+        var releaseOperations = operations
+            .Select(record => (Record: record, Body: Property(record.Envelope, "body")))
+            .Where(operation => Str(operation.Body, "action") == "dispatch-release-workflow")
+            .Select(operation => (operation.Record, operation.Body, Target: Property(operation.Body, "target"))).ToList();
+        long? recordFormat = api is not null && releaseOperations.Any(operation => operation.Record.ReleaseDestination is null)
+            ? (await TryAsync(() => api.HealthAsync(cancellationToken)).ConfigureAwait(true))?.RecordFormat : null;
+        bool legacy = recordFormat is < 3;
+        IReadOnlyList<RecordResponse>? releaseRecords = api is not null && (legacy || recordFormat is 3)
+            ? await TryAsync(() => api.RecordsAsync("release", cancellationToken)).ConfigureAwait(true) : null;
+        IReadOnlyList<RecordResponse>? unprojectedReleases = recordFormat is 3 ? releaseRecords : null;
+        EarlierRuntimeEditions? editions = api is not null && unprojectedReleases is not null
+            ? await TryAsync(() => EarlierRuntimeEditions.ReadAsync(api, cancellationToken)).ConfigureAwait(true) : null;
+        var products = page.Products.Select(product => product.Id).ToHashSet(StringComparer.Ordinal);
+        foreach ((RecordResponse operation, JsonElement body, JsonElement target) in releaseOperations)
         {
-            JsonElement body = operation.Envelope.TryGetProperty("body", out JsonElement b) ? b : default;
-            if (Str(body, "action") != "dispatch-release-workflow")
-            {
-                continue;
-            }
-
-            JsonElement target = body.TryGetProperty("target", out JsonElement tg) ? tg : default;
             string status = Str(body, "status") ?? "?";
             string version = Str(target, "version") ?? "?";
             string? run = Str(target, "run");
-            string? product = Str(target, "product");
+            ReleaseDestinationStatus? evidence = operation.ReleaseDestination;
             string identity = Str(body, "identity") ?? operation.Id;
             string provider = Str(body, "provider") ?? "?";
+            string? product = Str(target, "product");
             int first = identity.IndexOf(':', StringComparison.Ordinal);
             int last = identity.LastIndexOf(":v", StringComparison.Ordinal);
-            string destination = first >= 0 && last > first ? identity[(first + 1)..last] : Str(target, "repository") ?? "?";
-            string repository = Str(target, "releaseDestination") ?? destination;
-            string? commit = Str(target, "releaseCommit");
+            string destination = evidence?.Destination
+                ?? (first >= 0 && last > first ? identity[(first + 1)..last] : Str(target, "repository") ?? "?");
+            (bool canObserve, RecordResponse? unprojectedRelease) = evidence is null
+                ? UnprojectedReleaseFor(operation, target, product, version, provider, destination, identity) : default;
             string stopId = Str(target, "releaseStop") ?? operation.Id;
             ExposureStopView? exposureStop = estate.ExposureStops.FirstOrDefault(stop => stop.ReleaseOperation?.Id == stopId);
-            ReleaseRowView? release = null;
-            if (status == "observed-success" && product is not null)
-            {
-                ReleaseRowView[] matches = [.. releases.Where(row => row.Product == product && row.Repository == repository
-                    && row.Release.Version == version && (commit is null || row.Release.Commit == commit)).Select(row => row.Release).Take(2)];
-                if (matches.Length == 1) release = matches[0];
-            }
-
+            bool evidenceUnavailable = evidence is null && !legacy && !canObserve;
+            RecordResponse? legacyRelease = evidence is null && legacy && status == "observed-success"
+                ? LegacyReleaseFor(product, version, Str(target, "releaseDestination") ?? destination, Str(target, "releaseCommit")) : null;
+            string? releaseStatus = evidence?.ReleaseStatus
+                ?? ((unprojectedRelease ?? legacyRelease) is { } recorded ? Str(Property(recorded.Envelope, "body"), "status") : null);
             string submission = exposureStop?.Recovery?.Evidence ?? (status switch
             {
                 "not-started" => "not dispatched",
@@ -1127,31 +1122,94 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             });
             string review = status switch
             {
+                "observed-success" when evidence is { ReleaseId: null } => "run succeeded and the provider release was observed",
                 "observed-success" => "run succeeded and the draft was observed",
                 "known-failure" => "known failure",
                 "dispatched" => "run outcome not yet observed",
                 "uncertain" => "unknown until reconciled",
                 _ => "none",
             };
-            string availability = release?.Status switch
+            string availability = releaseStatus switch
             {
+                null when evidenceUnavailable => "destination evidence unavailable",
                 null => "no candidate recorded",
                 "candidate" => "draft observed; candidate recorded, not published",
                 "published" => "published, observed",
-                _ => StateLanguage.Label("release", release.Status),
+                _ => StateLanguage.Label("release", releaseStatus),
             };
-            rows.Add(new DestinationRow(identity, version, destination, operation.Id, status, run, release?.Id, release?.Status, "intent recorded", submission, review, availability, provider, product)
+            rows.Add(new DestinationRow(identity, version, destination, operation.Id, status, run, evidence?.ReleaseId ?? legacyRelease?.Id ?? unprojectedRelease?.Id,
+                releaseStatus, "intent recorded", submission, review, availability, provider, product)
             {
                 ExposureStop = exposureStop,
+                Evidence = evidence,
+                EvidenceUnavailable = evidenceUnavailable,
+                EarlierRuntimeBinding = canObserve,
             });
         }
 
-        DestinationRow? selected = page.Selected;
+        DestinationRow? before = page.Selected;
+        DestinationRow? selected = rows.FirstOrDefault(row => row.OperationId == before?.OperationId) ?? rows.FirstOrDefault(row => row.Identity == before?.Identity
+            && (!row.UsesDestinationBinding || row.Product == before?.Product));
+        if (selected is { IsHistorical: true } historical && before is { IsHistorical: false })
+        {
+            selected = rows.LastOrDefault(row => row.Product == historical.Product && row.Evidence?.EditionStatus == "active"
+                && row.Provider == historical.Provider && row.Repository == historical.Repository);
+        }
+
         Replace(page.Destinations, rows);
         Replace(page.Releases, Releases.ToList());
-        page.Selected = rows.FirstOrDefault(row => row.OperationId == selected?.OperationId)
-            ?? rows.FirstOrDefault(row => row.Identity == selected?.Identity && row.Product == selected?.Product)
-            ?? rows.LastOrDefault();
+        page.Selected = selected ?? rows.LastOrDefault(row => row.Evidence?.EditionStatus == "active")
+            ?? rows.LastOrDefault(row => !row.IsHistorical) ?? rows.LastOrDefault();
+
+        (bool CanObserve, RecordResponse? Release) UnprojectedReleaseFor(RecordResponse operation, JsonElement target, string? product,
+            string version, string provider, string destination, string identity)
+        {
+            // The earlier Runtime looks up an explicit operation identity and then the product/version release.
+            // Verify both joins from its existing records before forwarding an observation. It judges no edition authority,
+            // so an edition the records may retire is held, as every edition is when they cannot be read.
+            if (unprojectedReleases is null || editions is null || string.IsNullOrWhiteSpace(product) || ProductSubject(operation) != product
+                || string.IsNullOrWhiteSpace(destination) || provider == "?" || version == "?"
+                || identity != $"{provider}:{destination}:v{version}" || Property(target, "priorReleaseIntent").ValueKind != JsonValueKind.Undefined)
+                return default;
+
+            if (editions.MayRetire(products, product, version)) return default;
+
+            string? destinationSetting = page.Providers.FirstOrDefault(row => row.Provider == provider)?.Destination;
+            if (destinationSetting is not null && Str(target, destinationSetting) != destination)
+                return default;
+
+            if (releaseOperations.Any(other => other.Record.Id != operation.Id && Str(other.Target, "version") == version
+                && Property(other.Target, "priorReleaseIntent").ValueKind == JsonValueKind.Undefined
+                && (Str(other.Body, "identity") == identity || CouldBeSameProduct(Str(other.Target, "product"), product))))
+                return default;
+
+            RecordResponse[] possible = unprojectedReleases.Where(release => Str(Property(release.Envelope, "body"), "version") == version
+                && (CouldBeSameProduct(ProductSubject(release), product) || Str(Property(release.Envelope, "body"), "repository") == destination)).Take(2).ToArray();
+            return possible switch
+            {
+                [] => (true, null),
+                [var release] when ProductSubject(release) == product && Str(Property(release.Envelope, "body"), "repository") == destination
+                    => (true, release),
+                _ => default,
+            };
+        }
+
+        // Before record format 3 a row shows a release only of its own product, destination, version and prepared commit.
+        RecordResponse? LegacyReleaseFor(string? product, string version, string destination, string? commit) =>
+            product is not null && (releaseRecords ?? []).Where(release => ProductSubject(release) == product
+                && Property(release.Envelope, "body") is var body && Str(body, "repository") == destination && Str(body, "version") == version
+                && (commit is null || Str(body, "commit") == commit)).Take(2).ToArray() is [var match] ? match : null;
+
+        bool CouldBeSameProduct(string? other, string product) => EarlierRuntimeEditions.CouldBeSameProduct(products, other, product);
+
+        static JsonElement Property(JsonElement parent, string name) =>
+            parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out JsonElement value) ? value : default;
+
+        static string? ProductSubject(RecordResponse record)
+        {
+            JsonElement subject = Property(record.Envelope, "subject");
+            return Str(subject, "type") == "product" ? Str(subject, "id") : null;
+        }
     }
 
     private async Task<List<ProductRow>> ProductRowsAsync(CancellationToken cancellationToken = default)
@@ -1181,7 +1239,8 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     public void Inspect(AttentionItem item)
     {
         ArgumentNullException.ThrowIfNull(item);
-        Inspector = $"{item.KindLabel}\n\n{item.Subject}\n\n{item.Why}\n\nState: {item.State}\nAs of: {item.AsOf}\nNext: {item.NextAction}";
+        Inspector = $"{item.KindLabel}\n\n{item.Subject}\n\n{item.Why}\n\nState: {item.State}\nAs of: {item.AsOf}\nNext: {item.NextAction}"
+            + string.Concat((item.Notice?.Ask?.SubjectEvidence ?? []).Select(finding => "\nPinned evidence: " + finding));
     }
 
     /// <summary>Opens the subject of an attention item as a document.</summary>

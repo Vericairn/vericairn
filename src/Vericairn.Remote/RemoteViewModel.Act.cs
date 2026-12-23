@@ -51,6 +51,7 @@ public sealed class RemoteActChoice(OperatorActItem item, bool waitForReview = f
             foreach (OperatorActReview review in Item.Reviews ?? [])
                 text.Append("\nReview ").Append(review.Id).Append(" at ").Append(review.Hash).Append(" by ").Append(review.By).Append(": ").Append(review.Outcome).Append(", ").Append(review.Independence).Append(", of ").Append(review.SubjectHash);
             if (Item.Recommendation is not null) text.Append("\nRecommendation ").Append(Item.RecommendationHash).Append(": ").Append(Item.Recommendation);
+            foreach (string finding in Item.SubjectEvidence ?? []) text.Append("\nPinned evidence: ").Append(finding);
             return text.ToString();
         }
     }

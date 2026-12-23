@@ -97,13 +97,12 @@ internal sealed partial class ReleaseCoordinationService
             return null;
 
         // The exact signed observation supplies the provider identity even when another provider serves the same product and version.
-        string observation = "operation:" + current.Id;
         RecordEnvelope[] matching = [.. model.Current("release").Where(release =>
             release.Subject is { Type: "product" } subject && subject.Id == product
             && EstateModel.BodyString(release, "version") == version && EstateModel.BodyString(release, "commit") == commit
             && model.Counts(release) && SignatureChecks.IsAuthentic(model, release)
-            && RunExposure.Items(RunExposure.Child(release.Body, "evidence")).Any(evidence =>
-                ReleasePin(evidence, "location") == observation && ReleasePin(evidence, "hash") == current.ComputedHash)).Take(2)];
+            && ReleaseDestinationBinding.BuildEvidence(release) is [var pin] && ReleaseDestinationBinding.OperationOf(pin) == current.Id
+            && ReleasePin(pin, "hash") == current.ComputedHash).Take(2)];
         return matching.Length == 1 ? matching[0] : null;
     }
 
@@ -112,13 +111,18 @@ internal sealed partial class ReleaseCoordinationService
         RecordEnvelope? request = by is null ? null : stopRequest(model, stopped, by);
         bool consumed = ReleasePin(current.Body.GetProperty("target"), "releaseStop") == stopped.Id;
         string? status = EstateModel.BodyString(current, "status");
-        string evidence = RecordedRecoveredRelease(model, current, stopped) is not null ? "settled"
+        // A build reconciled at one destination has nothing more to record when the version's release is another destination's.
+        string evidence = RecordedRecoveredRelease(model, current, stopped) is not null || ReleasedElsewhere(model, current) ? "settled"
             : EstateModel.BodyString(model.Latest(stopped), "status") == "canceled" && !consumed ? "canceled"
             : consumed || dispatchJournal.HasClaim(JournalIdentity(identity)) ? "claimed"
             : status is "dispatched" or "observed-success" or "uncertain" ? PossibleDispatch
             : dispatchJournal.CanResume(stopped, JournalIdentity(identity)) ? VerifiedNonDispatch : PossibleDispatch;
+        // A retired edition is neither submitted, resumed nor observed, so its stop offers none of them.
+        JsonElement target = stopped.Body.GetProperty("target");
+        bool retired = Retirement(model, ReleasePin(target, "product") ?? "", ReleasePin(target, "version") ?? "") is not null;
         string action = evidence switch
         {
+            _ when retired => "none",
             "canceled" or "settled" => "none",
             VerifiedNonDispatch when request is not null && stopApproval(model, stopped, by) is not null => "resume",
             VerifiedNonDispatch when request is not null && !OperatorRequests.Closures(model, request).Any() => "review",
@@ -216,6 +220,8 @@ internal sealed partial class ReleaseCoordinationService
             if (current is null)
                 return ReleaseProblem("release " + request.Version, "unknown", "not-found", "No release operation matches the selection.");
             string identity = EstateModel.BodyString(current, "identity")!;
+            if (Retirement(model, ReleasePin(current.Body.GetProperty("target"), "product") ?? "", request.Version) is { } retired)
+                return RetiredRelease(identity, request.Version, retired, current);
             if (StoppedRelease(model, current, identity) is not { } stopped || stopped.Id != request.Resume || !model.Counts(stopped))
                 return ReleaseProblem(identity, "held", "release.resume", "The selected operation is not the current stop for this release.");
             if (!dispatchJournal.CanResume(stopped, JournalIdentity(identity)) || model.Latest(stopped).Id != stopped.Id

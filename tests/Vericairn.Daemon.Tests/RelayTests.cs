@@ -486,23 +486,20 @@ public partial class RelayTests
     public async Task PairedDeviceRefreshesAndUsesItsTicketWithThePinnedIdentity()
     {
         await using var relay = new InProcessRelay(TimeProvider.System);
-        await using LocalNetworkHarness harness = await LocalNetworkHarness.StartAsync(systemClock: true,
-            relay: new Uri("https://relay.invalid"), connectRelay: (_, _) => Task.FromResult(relay.Connect()));
+        // The runtime gives tickets once its relay registration is current. The harness returns on that signal.
+        await using LocalNetworkHarness harness = await StartRelayRuntimeAsync(relay);
 
         RuntimeConnection phone = harness.Pair(harness.Estate.BuilderId);
+        RelayRoute given = Assert.IsType<RelayRoute>(phone.Relay);
         using var direct = VericairnClient.LocalNetwork(phone, harness.Signer(phone));
-        RelayRoute? route = phone.Relay;
-        for (int i = 0; route is null && i < 20; i++)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(100), TestStop);
-            route = await direct.RefreshRelayAsync(TestStop);
-        }
-
-        RelayRoute first = Assert.IsType<RelayRoute>(route);
+        RelayRoute first = Assert.IsType<RelayRoute>(await direct.RefreshRelayAsync(TestStop));
+        Assert.True(first.Ticket.Counter > given.Ticket.Counter);
         Assert.Equal(phone.Device, first.Ticket.Device);
         Assert.Contains("relay", phone.Profiles);
         phone = phone with { Relay = first };
-        using var remote = VericairnClient.ViaRelay(phone, harness.Signer(phone), TimeSpan.FromSeconds(5), (_, _) => Task.FromResult(relay.Connect()));
+        // The runtime's answer or refusal ends each relayed request, however long a loaded machine takes over the handshake. The ceiling
+        // only stops a hung test: a client that reaches it throws a timeout, which is no refusal and fails the test.
+        using var remote = VericairnClient.ViaRelay(phone, harness.Signer(phone), TestTiming.HangTimeout, (_, _) => Task.FromResult(relay.Connect()));
         Assert.Equal((await direct.HealthAsync(TestStop)).Api, (await remote.HealthAsync(TestStop)).Api);
         RelayRoute next = Assert.IsType<RelayRoute>(await remote.RefreshRelayAsync(TestStop));
         Assert.Equal(first.Ticket.Address, next.Ticket.Address);
@@ -524,8 +521,10 @@ public partial class RelayTests
 
         using ECDsa wrong = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         RuntimeConnection altered = phone with { Identity = Base64Url.EncodeToString(wrong.ExportSubjectPublicKeyInfo()) };
-        using var refused = VericairnClient.ViaRelay(altered, harness.Signer(phone), TimeSpan.FromSeconds(5), (_, _) => Task.FromResult(relay.Connect()));
-        await Assert.ThrowsAnyAsync<HttpRequestException>(() => refused.HealthAsync(TestStop));
+        using var refused = VericairnClient.ViaRelay(altered, harness.Signer(phone), TestTiming.HangTimeout, (_, _) => Task.FromResult(relay.Connect()));
+        HttpRequestException unproven = await Assert.ThrowsAnyAsync<HttpRequestException>(() => refused.HealthAsync(TestStop));
+        // The unproven identity ends the connection before any request, so the runtime never answers with a status.
+        Assert.Null(unproven.StatusCode);
 
         Assert.True(harness.Socket.DeviceRevoke(new RevokeRequest(phone.Device, harness.Estate.OperatorId, "Test revocation.")).Ok);
         await Assert.ThrowsAnyAsync<HttpRequestException>(() => remote.HealthAsync(TestStop));

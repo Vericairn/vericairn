@@ -60,7 +60,15 @@ public sealed class ChangesFlowTests
             RecordEnvelope first = chain.Single(o => o.Supersedes is null);
             Assert.Equal("not-started", EstateModel.BodyString(first, "status"));
             RecordEnvelope last = f.Service.Session.Load().Latest(first);
-            Assert.Equal("observed-success", EstateModel.BodyString(last, "status"));
+            JsonElement target = last.Body.GetProperty("target");
+            bool audit = target.TryGetProperty("observation", out JsonElement kind) && kind.ValueEquals("target-history");
+            Assert.Equal(audit ? "uncertain" : "observed-success", EstateModel.BodyString(last, "status"));
+            if (audit)
+            {
+                Assert.Equal(merged.Audit?.Id, last.Id);
+                Assert.Equal(merged.Operation?.Id, target.GetProperty("operation").GetString());
+                Assert.Equal("The provider has no target history and visibility capability.", target.GetProperty("gap").GetString());
+            }
             Assert.True(last.Body.TryGetProperty("observed", out _));
             Assert.Equal("default", first.Body.GetProperty("target").GetProperty("declaration").GetString());
             Assert.True(ContentHash.IsValid(first.Body.GetProperty("target").GetProperty("declarationHash").GetString()));
@@ -393,7 +401,7 @@ public sealed class ChangesFlowTests
 
         Assert.True(pushed.Ok && opened.Ok && merged.Ok, pushed.Message + opened.Message + merged.Message);
         Assert.Empty(custody.Reasons);
-        Assert.Equal([6, 3, 9], helpers.Select(h => h.SignedHashes.Count));
+        Assert.Equal([6, 3, 12], helpers.Select(h => h.SignedHashes.Count));
         Vericairn.Records.Signing.PresenceSessionRules push = Vericairn.Records.Signing.PresenceSessionRules.ReadTerms(helpers[0].Terms[0]);
         Assert.Equal("changes push", push.Action);
         Assert.Equal(Head, push.Entries[0].Fixed["head"]);
@@ -401,6 +409,7 @@ public sealed class ChangesFlowTests
         Assert.Equal("push-head", push.Entries[1].Observation);
         Vericairn.Records.Signing.PresenceSessionRules merge = Vericairn.Records.Signing.PresenceSessionRules.ReadTerms(helpers[2].Terms[0]);
         Assert.Equal(opened.PullRequest, merge.Entries[0].Fixed["pullRequest"]);
+        Assert.Contains(merge.Entries, entry => entry.Observation == "target-history" && entry.Observes == 0);
         Assert.Equal(0, f.Service.Validate().Errors);
     }
 
@@ -1366,7 +1375,7 @@ public sealed class ChangesFlowTests
     internal sealed class Fixture : IDisposable
     {
         internal TestEstate Estate { get; }
-        internal ControlledProvider Provider { get; } = new();
+        internal ControlledProvider Provider { get; }
         internal TestPushAdapter Adapter { get; } = new();
         internal TestScanner Scanner { get; } = new();
         internal EstateService Service { get; private set; }
@@ -1383,8 +1392,9 @@ public sealed class ChangesFlowTests
 
         internal Fixture(IReadOnlyList<string>? required = null, string visibility = "private", string? clone = null, bool rangeEvidence = true,
             bool renderAndHold = false, long recordFormat = 3, bool checkedCompatibility = true,
-            (IPushAdapter Adapter, PushReviewInspector Inspect)? pushReview = null)
+            (IPushAdapter Adapter, PushReviewInspector Inspect)? pushReview = null, ControlledProvider? provider = null)
         {
+            Provider = provider ?? new();
             Estate = new(recordFormat);
             this.rangeEvidence = rangeEvidence;
             this.renderAndHold = renderAndHold;
@@ -1609,7 +1619,7 @@ public sealed class ChangesFlowTests
         }
     }
 
-    internal sealed class ControlledProvider : ICheckedPushProvider
+    internal class ControlledProvider : ICheckedPushProvider
     {
         internal bool? QueueWorkflowChanged { get; set; }
         public bool? ObserveQueueWorkflowChange(string destination, string number, string head, string target, string? targetHead) =>

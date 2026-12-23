@@ -188,7 +188,11 @@ public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
                     status,
                     target = new { product, repository, version, releaseCommit = commit },
                 },
-            }));
+            }))
+        {
+            // The runtime names the release of each operation's own product, provider and destination.
+            ReleaseDestination = new(repository, id == candidateOperation ? candidateId : null, id == candidateOperation ? "candidate" : null, null, null, null),
+        };
     }
 
     [Fact]
@@ -378,6 +382,41 @@ public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task ACommandFromAReconciledReleaseShowsForItsOwnDestinationAlone()
+    {
+        const string version = "0.9.7";
+        const string command = "fixture publish example/held";
+        string stop = Ulid.NewUlid().Value;
+        DestinationRow held = Row("example/held") with
+        {
+            ExposureStop = new("Held release", "The provider outcome needs reconciliation.") { Recovery = new(stop, null, "possible-dispatch", "reconcile") },
+        };
+        DestinationRow other = Row("example/other");
+        var page = new ReleaseWorkspace([], []) { CanDispatchHere = true };
+        page.Destinations.Add(held);
+        page.Destinations.Add(other);
+        page.Selected = held;
+        IEstateApi api = DispatchProxy.Create<IEstateApi, RecoveryApi>();
+        ((RecoveryApi)api).Response = new(held.Identity, "observed-success", $"Recorded. The command is '{command}'.", true, Publish: command);
+
+        await page.ReconcileReleaseAsync(api, "operator", TestContext.Current.CancellationToken);
+
+        Assert.True(Assert.Single(((RecoveryApi)api).Requests).Reconcile);
+        Assert.Equal(command, page.Publish);
+        Assert.DoesNotContain(command, page.Status, StringComparison.Ordinal);
+        page.Selected = other;
+        Assert.Empty(page.Publish);
+        page.Selected = held;
+        Assert.Equal(command, page.Publish);
+
+        static DestinationRow Row(string destination) => new($"fixture:{destination}:v{version}", version, destination, Ulid.NewUlid().Value, "uncertain", null, null, null,
+            "intent recorded", "possible-dispatch", "unknown until reconciled", "no candidate recorded", "fixture", "product")
+        {
+            Evidence = new(destination, null, null, null, null, null),
+        };
+    }
+
+    [Fact]
     public async Task AShellObservationWithoutARuntimeClearsThePreviousCommand()
     {
         const string identity = "fixture:destination:v0.9.7";
@@ -430,7 +469,10 @@ public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
             new("fixture", Ulid.NewUlid().Value, "operation", new string('a', 64), true, JsonSerializer.SerializeToElement(new
             {
                 body = new { action = "dispatch-release-workflow", identity, provider, status = "observed-success", target = new { version, run } },
-            })),
+            }))
+            {
+                ReleaseDestination = new(destination, null, null, null, null, null),
+            },
         ];
         transport.Preview = new(identity, "candidate", "The draft matches.", true, Publish: command);
         using var shell = new ShellViewModel(_ => new ReleaseNavigationConnection(runtime, api), new FakeRuntimeManager(),

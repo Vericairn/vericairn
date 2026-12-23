@@ -819,13 +819,15 @@ public sealed class OperatorRecordTests
         Assert.Equal(2, f.Remote.Memory.Effects);
     }
 
-    // The exact acceptance and the branch's operations share one check for 22 signatures.
+    // The exact acceptance, the branch's operations, and the target audit share one presence check.
     [Trait("Journey", "J132")]
-    [Fact]
-    public void OneCheckCoversAWholeOperatorRecordThatFinishesWithinTheSessionsLimit()
+    [Theory]
+    [InlineData(false, 25)]
+    [InlineData(true, 28)]
+    public void OneCheckCoversAWholeOperatorRecordThatFinishesWithinTheSessionsLimit(bool includesHostStatus, int signatureCount)
     {
         // ID-16 (J132): the record by exact hash, then its branch's push, opening, observations and merge by kind, in one list.
-        using var f = new Fixture();
+        using var f = new Fixture(multipleRepositories: includesHostStatus);
         var custody = new RecordingCustody(VericairnHome.Path());
         f.Service.KeyStores = [custody];
         f.Service.PresenceRequired = device => device == f.Device;
@@ -835,13 +837,13 @@ public sealed class OperatorRecordTests
         HashSet<string> before = [.. f.Service.Session.Load().Records.Select(r => r.Id)];
         long start = f.Service.PresencePrompts(new()).Cursor;
 
-        OperatorRecordResponse result = f.Service.OperatorRecord(f.Request, TestContext.Current.CancellationToken);
+        OperatorRecordResponse result = f.Service.OperatorRecord(f.Request with { WaitSeconds = 120 }, TestContext.Current.CancellationToken);
 
         Assert.True(result.Ok, result.Message);
         PresenceHelperStandIn helper = Assert.Single(helpers);
         Assert.Empty(custody.Reasons);
-        Assert.Equal(22, helper.SignedHashes.Count);
-        Assert.Equal(22, f.Service.Session.Load().Records.Count(r => !before.Contains(r.Id) && r.Signatures.Any(s => s.Device == f.Device)));
+        Assert.Equal(signatureCount, helper.SignedHashes.Count);
+        Assert.Equal(signatureCount, f.Service.Session.Load().Records.Count(r => !before.Contains(r.Id) && r.Signatures.Any(s => s.Device == f.Device)));
         PresenceSessionRules terms = PresenceSessionRules.ReadTerms(helper.Terms[0]);
         Assert.Equal("operator record", terms.Action);
         Assert.Equal(1, terms.ExactCount);
@@ -850,9 +852,10 @@ public sealed class OperatorRecordTests
         // The head is unknown at the announcement; the merge takes its pull request from the session's own opening.
         Assert.DoesNotContain(terms.Entries, e => e.Fixed.ContainsKey("head"));
         Assert.Contains(terms.Entries, e => e.Action == "change-merge" && e.PullRequestFrom is not null);
+        Assert.Contains(terms.Entries, e => e.Observation == "target-history" && e.Observes is not null);
         Assert.Equal("operator/" + result.Record!.Id, terms.Entries.First(e => e.Action == "change-push").Fixed["branch"]);
         IReadOnlyList<PresenceNotice> notices = f.Service.PresencePrompts(new(start)).Notices;
-        Assert.Equal("Signed 22 of 22 with one presence check.", notices[^1].Text);
+        Assert.Equal($"Signed {signatureCount} of {signatureCount} with one presence check.", notices[^1].Text);
         Assert.DoesNotContain(notices, n => n.Kind is "revised" or "renewed");
     }
 
@@ -1381,6 +1384,83 @@ public sealed class OperatorRecordTests
         OperatorRecordResponse repeated = f.Run();
         Assert.True(repeated.Ok, repeated.Message);
         Assert.Equal(["target"], f.Events.Skip(events));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void FinishingAnActionRecoversItsAuditAndAskAfterPassingTargetChecks(bool interruptAsk, bool olderCheckpoint)
+    {
+        using var f = new Fixture();
+        int auditReads = 0;
+        f.Remote.ReadTargetHistory = (baseline, through) =>
+        {
+            auditReads++;
+            Assert.Equal(Merged, through);
+            return new(Merged, [new(Next, false, baseline), new(Merged, false, Next)]);
+        };
+        f.Service.BeforeSigningRecord = Interrupt;
+        var finish = new OperatorFinishRequest(f.Estate.OperatorId, 0);
+
+        OperatorRecordResponse interrupted = f.Run();
+        Assert.False(interrupted.Ok);
+        OperatorUnfinishedAction pending = Assert.IsType<OperatorUnfinishedAction>(f.Service.OperatorUnfinished().Action);
+        Assert.Equal("passed", pending.CheckStatus);
+        Assert.NotNull(pending.Merge);
+        Assert.NotNull(pending.TargetObservation);
+        RecordEnvelope? audit = Audit();
+        Assert.Equal(interruptAsk, audit is not null);
+        Assert.Empty(f.Service.Session.Load().Current("ask"));
+
+        if (olderCheckpoint)
+        {
+            // Earlier versions could save a checks-only completion before clearing the active-action mark.
+            JsonObject local = JsonNode.Parse(f.Service.Session.Live.Meta(pending.Identity)!)!.AsObject();
+            local["completed"] = JsonSerializer.SerializeToNode(interrupted.Change! with { Ok = true, Audit = null, AuditAsk = null }, ProtocolJson.Options);
+            f.Service.Session.Live.SetMeta(pending.Identity, local.ToJsonString());
+        }
+        f.Reopen();
+        f.Service.BeforeSigningRecord = Interrupt;
+        int events = f.Events.Count;
+        OperatorRecordResponse held = olderCheckpoint ? f.Run() : f.Service.OperatorFinish(finish, TestContext.Current.CancellationToken);
+        Assert.False(held.Ok);
+        Assert.Equal("stopped", held.Status);
+        Assert.Equal(pending.Merge, held.Change?.Operation);
+        Assert.Equal("observed-success", held.Change?.Status);
+        Assert.Contains("operator unfinished --finish", held.NextStep, StringComparison.Ordinal);
+        Assert.Contains(pending.Merge.Id, held.NextStep, StringComparison.Ordinal);
+        Assert.Equal(pending.Identity, f.Service.OperatorUnfinished().Action?.Identity);
+
+        f.Service.BeforeSigningRecord = null;
+        OperatorRecordResponse recovered = f.Service.OperatorFinish(finish, TestContext.Current.CancellationToken);
+        Assert.True(recovered.Ok, recovered.Message + " " + recovered.NextStep);
+        Assert.Equal(pending.Merge, recovered.Change?.Operation);
+        Assert.Equal(pending.TargetObservation, recovered.Change?.Observation);
+        RecordEnvelope recorded = Assert.IsType<RecordEnvelope>(Audit());
+        Assert.Equal(recorded.Id, recovered.Change?.Audit?.Id);
+        if (audit is not null) Assert.Equal(audit.Reference, recorded.Reference);
+        RecordEnvelope ask = Assert.Single(f.Service.Session.Load().Current("ask"));
+        Assert.Equal(recorded.Reference, ask.Subject);
+        Assert.Equal(ask.Id, recovered.Change?.AuditAsk?.Id);
+        Assert.Contains(Next, EstateModel.BodyString(ask, "question")!, StringComparison.Ordinal);
+        Assert.Equal(1, auditReads);
+        Assert.Empty(f.Events.Skip(events));
+        Assert.Equal((1, 1, 2), (f.Local.Commits, f.Remote.Pushes, f.Remote.Memory.Effects));
+        Assert.Null(f.Service.OperatorUnfinished().Action);
+        Assert.True(f.Run().Ok);
+        Assert.Single(f.Service.Session.Load().Current("ask"));
+        Assert.Equal(0, f.Service.Validate().Errors);
+
+        RecordEnvelope? Audit() => f.Service.Session.Load().Current("operation").SingleOrDefault(record =>
+            EstateModel.BodyString(record, "status") == "observed-success" && record.Body.TryGetProperty("target", out JsonElement target)
+            && target.TryGetProperty("observation", out JsonElement kind) && kind.GetString() == "target-history");
+
+        void Interrupt()
+        {
+            if (f.Service.OperatorUnfinished().Action?.CheckStatus == "passed" && (Audit() is not null) == interruptAsk)
+                throw new IOException("The controlled audit signature was interrupted.");
+        }
     }
 
     [Fact]
@@ -2003,7 +2083,7 @@ public sealed class OperatorRecordTests
         private void Clean() { if (Dirty) throw new ProviderRefusedException("Other changes remain."); }
     }
 
-    internal sealed class RemoteAdapter : IPushAdapter, ISecretScanner, ICheckedPushProvider
+    internal sealed class RemoteAdapter : IPushAdapter, ISecretScanner, ICheckedPushProvider, ITargetHistoryProvider
     {
         private readonly Fixture fixture;
         internal MemoryPullRequestProvider Memory { get; } = new() { Checks = Checks(Head) };
@@ -2016,10 +2096,15 @@ public sealed class OperatorRecordTests
         internal RemoteAdapter(Fixture fixture)
         { this.fixture = fixture; Memory.SetTarget("Example/widget", new("main", Merged, Checks(Merged))); }
         public string Provider => Memory.Provider;
-        public ProviderDescriptor Descriptor => Memory.Descriptor with
+        public ProviderDescriptor Descriptor => ReadTargetHistory is null ? Memory.Descriptor : Memory.Descriptor with
         {
-            Operations = [.. Memory.Descriptor.Operations.Where(operation => operation != "observe-target-history")],
+            Operations = [.. Memory.Descriptor.Operations, "observe-target-history"],
         };
+        internal Func<string, string?, TargetHistoryObservation>? ReadTargetHistory { get; set; }
+        public string? ObserveVisibility(string destination) => ReadTargetHistory is null ? null : "private";
+        public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through,
+            CancellationToken cancellationToken) => ReadTargetHistory?.Invoke(baseline, through)
+                ?? new(null, [], Complete: false, Reason: "The stand-in has no target history.");
         public string PushRemote(string destination) => Memory.PushRemote(destination);
         internal CheckedPushRulesObservation? CheckedPushRules { get; set; }
         public void SetCheckedPushStatus(string destination, string head) => Memory.SetCommitStatus(destination, head, CheckedPushStatus.Context);
@@ -2142,23 +2227,33 @@ public sealed class OperatorRecordPollingTests
         Assert.Equal(22, announced.Count);
         Assert.Equal("acceptance", announced.Signatures[0].Type);
         Assert.Equal("operation the action's new branch: records the intent to push the exact head, before its scan", announced.Signatures[1].Describe());
-        // The checks were still running at the first observation: the second is announced, with why, before it asks.
-        PresenceNotice added = Assert.Single(notices, n => n.Kind == "added");
-        Assert.Equal(3, added.Signatures.Count);
-        Assert.Equal(25, added.Count);
-        Assert.Contains("needs 3 more signatures than it announced, 25 in all, because the pull request's checks are still running, so it is observed again", added.Text, StringComparison.Ordinal);
+        // The repeated checks and the audit are each announced before their first prompt.
+        PresenceNotice[] added = [.. notices.Where(n => n.Kind == "added")];
+        Assert.Collection(added,
+            check =>
+            {
+                Assert.Equal(3, check.Signatures.Count);
+                Assert.Equal(25, check.Count);
+                Assert.Contains("needs 3 more signatures than it announced, 25 in all, because the pull request's checks are still running, so it is observed again", check.Text, StringComparison.Ordinal);
+            },
+            audit =>
+            {
+                Assert.Equal(3, audit.Signatures.Count);
+                Assert.Equal(28, audit.Count);
+            });
         PresenceNotice[] prompts = [.. notices.Where(n => n.Kind == "prompt")];
-        Assert.Equal(Enumerable.Range(1, 25), prompts.Select(p => p.Index!.Value));
-        Assert.True(prompts[12].Sequence < added.Sequence && added.Sequence < prompts[13].Sequence);
-        Assert.All(prompts, p => Assert.Equal(p.Index <= 13 ? 22 : 25, p.Count));
+        Assert.Equal(Enumerable.Range(1, 28), prompts.Select(p => p.Index!.Value));
+        Assert.True(prompts[12].Sequence < added[0].Sequence && added[0].Sequence < prompts[13].Sequence);
+        Assert.True(prompts[24].Sequence < added[1].Sequence && added[1].Sequence < prompts[25].Sequence);
+        Assert.All(prompts, p => Assert.Equal(p.Index <= 13 ? 22 : p.Index <= 25 ? 25 : 28, p.Count));
         // CODE-80: each prompt of a record names the record's short hash, which the helper's own label shows.
         Assert.All(prompts, p => Assert.Matches("^[0-9a-f]{12}$", p.ShortHash));
         Assert.DoesNotContain(notices, n => n.Kind == "revised");
-        Assert.Equal("Signed 25 of 25.", notices[^1].Text);
+        Assert.Equal("Signed 28 of 28.", notices[^1].Text);
         // The count is exactly what the action signed with the operator's device, each with its reason in custody's prompt.
-        Assert.Equal(25, f.Service.Session.Load().Records.Count(r => !before.Contains(r.Id) && r.Signatures.Any(s => s.Device == f.Device)));
-        Assert.Equal(25, custody.Reasons.Count);
-        Assert.StartsWith("sign Vericairn signature 25 of 25: operation ", custody.Reasons[^1], StringComparison.Ordinal);
+        Assert.Equal(28, f.Service.Session.Load().Records.Count(r => !before.Contains(r.Id) && r.Signatures.Any(s => s.Device == f.Device)));
+        Assert.Equal(28, custody.Reasons.Count);
+        Assert.StartsWith("sign Vericairn signature 28 of 28: operation ", custody.Reasons[^1], StringComparison.Ordinal);
     }
 
     // An extra observation renews the list with the action's remainder and another check.
@@ -2183,13 +2278,13 @@ public sealed class OperatorRecordPollingTests
         Assert.True(result.Ok, result.Message);
         Assert.Equal(2, helpers.Count);
         Assert.Empty(custody.Reasons);
-        Assert.Equal(25, helpers.Sum(h => h.SignedHashes.Count));
+        Assert.Equal(28, helpers.Sum(h => h.SignedHashes.Count));
         IReadOnlyList<PresenceNotice> notices = f.Service.PresencePrompts(new(start)).Notices;
         PresenceNotice renewal = Assert.Single(notices, n => n.Kind == "renewed" && n.Text.Contains("renews its presence session", StringComparison.Ordinal));
         Assert.Equal("the action needs a signature its list does not cover", renewal.Session!.Reason);
         Assert.Equal(System.Text.Encoding.UTF8.GetString(helpers[1].Terms[0]), renewal.Session.Terms);
         Assert.Contains("because the action needs a signature its list does not cover", renewal.Text, StringComparison.Ordinal);
-        Assert.Equal("Signed 25 of 25 with 2 presence checks.", notices[^1].Text);
+        Assert.Equal("Signed 28 of 28 with 2 presence checks.", notices[^1].Text);
         // The renewal lists the action's recorded operations as references, which the rest supersede and observe.
         Assert.NotEmpty(PresenceSessionRules.ReadTerms(helpers[1].Terms[0]).References);
     }

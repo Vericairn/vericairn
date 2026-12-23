@@ -7,8 +7,10 @@ using System.Text.Json.Nodes;
 using Vericairn.Cli;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
 using Vericairn.Runtime.Policies;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Cli.Tests;
@@ -25,13 +27,15 @@ namespace Vericairn.Cli.Tests;
 public class ReleaseFlowJourneyTests
 {
     private const string Commit = "0123456789abcdef0123456789abcdef01234567";
-    private const string Version = "0.2.0";
+    private const string Version = "0.9.5";
     private const string Repository = "Example/widget";
     private const string Product = """{"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}]}""";
     private static readonly string[] GitOptions = ["-c", "core.autocrlf=false", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"];
 
-    [Fact]
-    public void J49_AReleaseGoalRunsOnTheReleaseFlowFromItsActivationToItsSponsorsAcceptanceWithATestProvider()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void J49_AReleaseGoalRunsOnTheReleaseFlowFromItsActivationToItsSponsorsAcceptanceWithATestProvider(bool legacyPublication)
     {
         string root = CliHarness.TempDirectory("release-flow");
         string scratch = CliHarness.TempDirectory("release-flow-scratch");
@@ -104,7 +108,7 @@ public class ReleaseFlowJourneyTests
             Assert.Equal(("request", "accept"), (accepting.GetProperty("outcome").GetString(), accepting.GetProperty("step").GetString()));
             Assert.Contains(accept, CliHarness.Ok("--estate", root, "operator", "list").Out, StringComparison.Ordinal);
             Assert.DoesNotContain("--draft=false", CliHarness.Ok("--estate", root, "goal", "show", goal).Out, StringComparison.Ordinal);
-            CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidate}:{candidateHash}", "--body", CliHarness.WriteJson(scratch, "accept.json", """{"statement":"Accepted 0.2.0 from the recorded evidence.","basis":[],"self":true}"""));
+            CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidate}:{candidateHash}", "--body", CliHarness.WriteJson(scratch, "accept.json", """{"statement":"Accepted 0.9.5 from the recorded evidence.","basis":[],"self":true}"""));
             Assert.Equal("done", State(root, goal, "accept"));
 
             // Publication is next: its request carries the provider's stable-channel command, which the operator runs and observes.
@@ -112,12 +116,63 @@ public class ReleaseFlowJourneyTests
             Assert.Equal(("request", "publish"), (publishing.GetProperty("outcome").GetString(), publishing.GetProperty("step").GetString()));
             Assert.Contains($"gh release edit v{Version} -R {Repository} --draft=false --latest && vericairn release observe {Version} --by <operator-id>", CliHarness.Ok("--estate", root, "operator", "list").Out, StringComparison.Ordinal);
             provider.Publish(Repository, "v" + Version);
-            Assert.Equal("published", CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", Version, "--repository", Repository, "--by", op).Json.GetProperty("status").GetString());
+            string[] observe = ["--estate", root, "--json", "release", "observe", "--version", Version, "--provider", provider.Provider, "--repository", Repository];
+            string? legacy = null;
+            if (legacyPublication)
+            {
+                // Recreate the release manager's earlier publication with the same bound evidence the current candidate requires.
+                EstateModel recorded = EstateLoader.Load(root);
+                RecordEnvelope accepted = recorded.ById[candidate];
+                string operationId = built.Json.GetProperty("operation").GetProperty("id").GetString()!;
+                ReleaseObservation live = provider.ObserveRelease(Repository, "v" + Version, Assert.Single(provider.Dispatches).Settings)!;
+                JsonObject published = ReleaseFlow.PublishedBody(recorded, accepted, recorded.ById[operationId], live, out byte[]? observation);
+                using (EstateService service = EstateService.Open(root))
+                {
+                    service.Session.Objects.Put(Assert.IsType<byte[]>(observation));
+                }
+                legacy = CliHarness.Ok("--estate", root, "--json", "records", "new", "release", "--by", builder,
+                    "--subject", $"product:{product}", "--supersedes", candidate, "--expected", candidateHash,
+                    "--body", CliHarness.WriteJson(scratch, "legacy-publication.json", published.ToJsonString())).Id;
+                Assert.Equal("stopped", State(root, goal, "publish"));
+            }
+
+            CliHarness.Outcome denied = CliHarness.Run([.. observe, "--by", builder]);
+            Assert.True(denied.Code != 0, denied.Out);
+            EstateModel beforeObservation = EstateLoader.Load(root);
+            string? operatorName = EstateModel.BodyString(beforeObservation.CurrentPrincipal(op)!, "name");
+            string refusal = denied.Json.GetProperty("message").GetString()!;
+            Assert.Contains($"{operatorName} ({op})", refusal, StringComparison.Ordinal);
+            string[] messageParts = refusal.Split('`');
+            Assert.Equal(3, messageParts.Length);
+            string command = messageParts[1];
+            Assert.Equal($"vericairn release observe --version {Version} --provider {provider.Provider} --repository {Repository} --by {op}", command);
+            Assert.Equal(legacy ?? candidate, Assert.Single(beforeObservation.Current("release")).Id);
+
+            CliHarness.Outcome observed = CliHarness.Ok(["--estate", root, "--json", .. command["vericairn ".Length..].Split(' ')]);
+            Assert.Equal("published", observed.Json.GetProperty("status").GetString());
+            EstateModel model = EstateLoader.Load(root);
+            RecordEnvelope current = Assert.Single(model.Current("release"));
+            if (legacy is not null)
+            {
+                Assert.Equal(legacy, current.Id);
+                RecordEnvelope attestation = Assert.Single(model.About(legacy, "observation"));
+                Assert.Equal((op, current.Reference), (attestation.By, attestation.Subject));
+                Assert.Contains(attestation.Id, observed.Json.GetProperty("message").GetString(), StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Equal(op, current.By);
+                Assert.Equal(candidate, current.Supersedes);
+            }
+
+            CliHarness.Outcome repeated = CliHarness.Ok([.. observe, "--by", op]);
+            Assert.Contains("nothing to observe", repeated.Json.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Equal(legacy is null ? 0 : 1, EstateLoader.Load(root).About(current.Id, "observation").Count());
             Assert.Equal(("done", "done", "done", "done"), (State(root, goal, "publish"), State(root, goal, "observe"), State(root, goal, "review"), State(root, goal, "accept")));
 
             // Nothing the publication made due is open, and the operator closes the carrier: the run is complete.
             Assert.Equal(("done", "stopped"), (State(root, goal, "docs-after"), State(root, goal, "close")));
-            CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"work-order:{carrier}:{HashOf(root, carrier)}", "--body", CliHarness.WriteJson(scratch, "close.json", """{"statement":"Release 0.2.0 is published and nothing it made due is open.","basis":[],"self":true}"""));
+            CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"work-order:{carrier}:{HashOf(root, carrier)}", "--body", CliHarness.WriteJson(scratch, "close.json", """{"statement":"Release 0.9.5 is published and nothing it made due is open.","basis":[],"self":true}"""));
             Assert.Contains("the run is complete", CliHarness.Ok("--estate", root, "goal", "show", goal).Out, StringComparison.Ordinal);
 
             // The runtime's verdicts stand on the carrier's closing and the published release; the notes wait for the evaluator, who
@@ -132,7 +187,7 @@ public class ReleaseFlowJourneyTests
             // Neither the release manager nor the evaluator accepts the goal; its sponsor does, on that evaluation.
             Refused(root, "A goal is accepted by its sponsor", "goal", "accept", goal, "--by", builder, "--statement", "Released.");
             Refused(root, "never accepted by its evaluator", "goal", "accept", goal, "--by", reviewer, "--statement", "Released.");
-            CliHarness.Ok("--estate", root, "--json", "goal", "accept", goal, "--by", op, "--statement", "Widget 0.2.0 is released on the flow, its notes describe it, and its carrier is closed.");
+            CliHarness.Ok("--estate", root, "--json", "goal", "accept", goal, "--by", op, "--statement", "Widget 0.9.5 is released on the flow, its notes describe it, and its carrier is closed.");
             Assert.Equal("achieved", CliHarness.Ok("--estate", root, "--json", "goal", "show", goal).Json.GetProperty("status").GetString());
             CliHarness.Outcome check = CliHarness.Run("--estate", root, "estate", "check");
             Assert.True(check.Code == 0, check.Out);

@@ -86,7 +86,7 @@ public sealed partial class ReleaseWorkspace
             return Task.CompletedTask;
         ClearRecoveryPreview();
         var request = new ReleaseObserveRequest(row.Version, row.Repository, by, Product: row.Product, Provider: row.Provider) { Resume = recovery.StopOperation };
-        return AnswerAsync(() => api.ReleaseObserveAsync(request, cancellationToken));
+        return AnswerAsync(() => api.ReleaseObserveAsync(request, cancellationToken), BoundPublicationTarget());
     }
 
     /// <summary>Reconcile the possible handoff of the selected release and record its candidate when the provider proves the draft.</summary>
@@ -99,6 +99,6 @@ public sealed partial class ReleaseWorkspace
         string signingState = string.IsNullOrWhiteSpace(Signing) ? "unsigned developer build" : Signing.Trim();
         var request = new ReleaseObserveRequest(row.Version, row.Repository, by, Lines(Qualified), Lines(Limitations), signingState,
             Product: row.Product, Provider: row.Provider) { Reconcile = true };
-        return AnswerAsync(() => api.ReleaseObserveAsync(request, cancellationToken));
+        return AnswerAsync(() => api.ReleaseObserveAsync(request, cancellationToken), BoundPublicationTarget());
     }
 }

@@ -177,6 +177,7 @@ public static class OpenApiDocument
         ("POST", "/v1/changes/open"),
         ("POST", "/v1/changes/merge"),
         ("POST", "/v1/changes/observe"),
+        ("POST", "/v1/changes/audit"),
         ("POST", "/v1/packages/observe"),
         ("POST", "/v1/packages/unlist"),
         ("POST", "/v1/packages/deprecate"),
@@ -1015,10 +1016,11 @@ public static class OpenApiDocument
         answerSelection["required"] = new JsonArray("ask", "recommendation");
         answerSelection["properties"]!["ask"] = SchemaReference("OperatorClosePin");
         JsonObject answerItem = Object(("ask", "object"), ("to", "string"), ("recommendation", "string"), ("recommendationHash", "string"), ("question", "string"),
-            ("consequence", "string"), ("options", "array"), ("state", "string"));
+            ("consequence", "string"), ("options", "array"), ("state", "string"), ("subjectEvidence", "array"));
         answerItem["required"] = new JsonArray("ask", "to", "recommendation", "recommendationHash", "question", "consequence", "options", "state");
         answerItem["properties"]!["ask"] = SchemaReference("OperatorClosePin");
         answerItem["properties"]!["options"]!["items"] = new JsonObject { ["type"] = "string" };
+        answerItem["properties"]!["subjectEvidence"]!["items"] = new JsonObject { ["type"] = "string" };
         JsonObject answerRequest = Object(("by", "string"), ("selection", "array"), ("all", "boolean"), ("stake", "string"));
         answerRequest["required"] = new JsonArray("by", "selection");
         answerRequest["properties"]!["selection"]!["items"] = SchemaReference("OperatorAnswerSelection");
@@ -1032,7 +1034,10 @@ public static class OpenApiDocument
 
         JsonObject actItem = Object(("id", "string"), ("kind", "string"), ("by", "string"), ("title", "string"), ("records", "string"), ("recordType", "string"),
             ("subjectType", "string"), ("subject", "object"), ("basis", "array"), ("self", "boolean"), ("dismissable", "boolean"), ("question", "string"),
-            ("recommendation", "string"), ("recommendationHash", "string"), ("reviews", "array"), ("key", "string"), ("publicationDestination", "string"));
+            ("recommendation", "string"), ("recommendationHash", "string"), ("reviews", "array"), ("key", "string"),
+            ("subjectEvidence", "array"), ("publicationDestination", "string"));
+        actItem["properties"]!["subjectEvidence"]!["description"] = "For an answer, evidence shown from the ask's exact pinned subject.";
+        actItem["properties"]!["subjectEvidence"]!["items"] = new JsonObject { ["type"] = "string" };
         actItem["properties"]!["publicationDestination"]!["description"] = "The publication's intended destination. The signing choice supplies the observed link.";
         actItem["properties"]!["reviews"]!["items"] = SchemaReference("OperatorActReview");
         actItem["required"] = new JsonArray("id", "kind", "by", "title", "records", "recordType", "subjectType", "subject", "basis", "self", "dismissable");
@@ -1380,6 +1385,7 @@ public static class OpenApiDocument
             ["ChangesOpenRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("title", "string"), ("body", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string")),
             ["ChangesMergeRequest"] = Object(("product", "string"), ("pullRequest", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string")),
             ["ChangesObserveRequest"] = Object(("operation", "string"), ("by", "string"), ("cancel", "string"), ("resume", "boolean")),
+            ["ChangesAuditRequest"] = Required(Object(("product", "string"), ("by", "string"), ("repository", "string"), ("from", "string")), "product", "by"),
             ["PackagesObserveRequest"] = Object(("by", "string"), ("product", "string"), ("version", "string"), ("operation", "string"), ("reserved", "boolean")),
             ["PackagesUnlistRequest"] = Object(("product", "string"), ("version", "string"), ("package", "string"), ("by", "string"), ("reserved", "boolean")),
             ["PackagesDeprecateRequest"] = Object(("product", "string"), ("version", "string"), ("package", "string"), ("by", "string"), ("reasons", "array"), ("message", "string"), ("alternatePackage", "string"), ("alternateRange", "string"), ("reserved", "boolean")),
@@ -1393,7 +1399,7 @@ public static class OpenApiDocument
             ["ObserversResponse"] = Object(("ok", "boolean"), ("message", "string"), ("asOf", "string"), ("observers", "array"), ("problem", "object")),
             ["SecurityReportsResponse"] = Object(("ok", "boolean"), ("message", "string"), ("reads", "array"), ("reports", "array"), ("held", "boolean"), ("triage", "object"), ("problem", "object")),
             ["PackagesResponse"] = Object(("ok", "boolean"), ("status", "string"), ("message", "string"), ("packages", "array"), ("intent", "object"), ("operation", "object"), ("instruction", "string"), ("problem", "object")),
-            ["ChangeResponse"] = Object(("identity", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("operation", "object"), ("observation", "object"), ("ask", "object"), ("pullRequest", "string"), ("head", "string"), ("mergeCommit", "string"), ("checkStatus", "string"), ("problem", "object")),
+            ["ChangeResponse"] = Object(("identity", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("operation", "object"), ("observation", "object"), ("ask", "object"), ("pullRequest", "string"), ("head", "string"), ("mergeCommit", "string"), ("checkStatus", "string"), ("audit", "object"), ("auditAsk", "object"), ("problem", "object")),
             ["ReleaseWithdrawRequest"] = Object(("release", "string"), ("by", "string"), ("expected", "string"), ("provider", "string"), ("reason", "string"), ("settings", "object")),
             ["ReleaseReviewAssignRequest"] = Object(("by", "string"), ("expected", "string"), ("product", "string"), ("decision", "string")),
             ["ReleaseReviewBriefResponse"] = Object(("text", "string"), ("hash", "string"), ("brief", "object"), ("reviewer", "string"), ("assignment", "object"), ("problem", "object"), ("requestedProgress", "string"), ("ok", "boolean")),
@@ -1564,6 +1570,7 @@ public static class OpenApiDocument
         "/v1/changes/open" => "ChangesOpenRequest",
         "/v1/changes/merge" => "ChangesMergeRequest",
         "/v1/changes/observe" => "ChangesObserveRequest",
+        "/v1/changes/audit" => "ChangesAuditRequest",
         "/v1/packages/observe" => "PackagesObserveRequest",
         "/v1/packages/unlist" => "PackagesUnlistRequest",
         "/v1/packages/deprecate" => "PackagesDeprecateRequest",
@@ -1742,7 +1749,8 @@ public static class OpenApiDocument
         ("POST", "/v1/operator/record") => "Sign the operator's own record on their admitted device, commit that record alone on a new estate branch, and scan, push, open, wait and merge through recorded changes operations. Requires a clean repository-synced estate at record format 3 and declared checks. Identical input resumes the original action; uncertain effects are observed before retry. waitSeconds bounds each check phase from 0 to 240 (default 120). Synchronous only; not exposed through MCP.",
         ("POST", "/v1/changes/open") => "Record intent and open a pull request from an exact head with a recorded successful scanned push. Repository is required for products with multiple entries.",
         ("POST", "/v1/changes/merge") => "Record intent and checks, refuse missing or unsuccessful checks, merge pinned to the head, and observe the target run. Repository is required for products with multiple entries. A failed target run raises an operator ask.",
-        ("POST", "/v1/changes/observe") => "Observe a change at its original provider and head, cancel its intent, or resume a stopped intent with a rendered operator approval.",
+        ("POST", "/v1/changes/observe") => "Observe a change at its original provider and head, recover an exact audit's ask, cancel an intent, or resume a stopped intent with a rendered operator approval.",
+        ("POST", "/v1/changes/audit") => "Record the declared target's first-parent history against checked merges and raise an operator ask for discrepancies. The operator can name the exact starting commit.",
         ("POST", "/v1/packages/observe") => "Record nuget.org public API state and response digests for a product's packages or an original account-holder intent. An absent version is not found, never unlisted.",
         ("POST", "/v1/packages/unlist") => "Record unlisting intent and return the exact nuget.org step for the account holder. An identical rerun keeps the original intent; no registry write or API key is used.",
         ("POST", "/v1/security-reports/poll") => "Read every repository a product's security-reports declaration names now, through its reader, as the operator; nothing is recorded or posted. Keeps each advisory's identifier, state, severity and response hash on this machine, never its text.",

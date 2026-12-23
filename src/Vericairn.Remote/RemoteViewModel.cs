@@ -746,7 +746,7 @@ public sealed partial class RemoteViewModel : Observable
             text += queued == 1 ? "\n1 more ask waits in the queue." : $"\n{queued} more asks wait in the queue.";
         if (!string.IsNullOrWhiteSpace(ask.Subject))
             text += "\nSubject: " + ask.Subject;
-        return text;
+        return text + string.Concat((ask.SubjectEvidence ?? []).Select(finding => "\nPinned evidence: " + finding));
     }
 
     private void SetClient(RemoteEstate estate, IEstateApi? client)
