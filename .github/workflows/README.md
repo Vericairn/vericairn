@@ -350,6 +350,16 @@ xUnit's per-test execution timeout. A crashed host, an aborted run, or any other
 error, such as a fixture's, is ineligible for a retry. The whole CLI examples journey
 keeps its own retry.
 
+The retry has two known limits:
+
+- A failed case can be absent from the retry while another case with the same
+  shortened name passes. The retry then clears the failure, because the runner tells
+  cases apart by assembly, target framework and shown name. A failure stays when
+  several rows of one run share the name.
+- A timed-out test whose display name contains a line break is not retried when its
+  canceled token also causes a cleanup error. The report writes the two names
+  differently, so the error matches no test and the step fails.
+
 When the Windows watchdog expires, the step's log and summary list the test cases
 still running, along with their elapsed times. The watchdog attempts to capture
 filtered thread stacks, register contexts, the function tables of compiled code,
