@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Providers.GitHub;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
@@ -18,6 +19,73 @@ namespace Vericairn.Runtime.Tests;
 public sealed class RepositoryPublicationPolicyTests
 {
     private static readonly string Refs = ContentHash.Sha256("advertised refs"u8);
+
+    [Theory]
+    [InlineData("PUBLIC", true)]
+    [InlineData("PRIVATE", false)]
+    [InlineData("INTERNAL", false)]
+    [InlineData(null, false)]
+    public void PublicRegistrationRequiresTheHostsCurrentVisibility(string? answer, bool accepted)
+    {
+        using var fixture = new ChangesFlowTests.Fixture();
+        List<string[]> reads = [];
+        RegisterGitHubHost(fixture.Service.Providers, "Example/shared", answer, reads);
+
+        WriteOutcome registration = Register(fixture, "github", "Example/shared", "public");
+
+        Assert.Equal(accepted, registration.Ok);
+        Assert.Equal(new[] { "repo", "view", "github.com/Example/shared", "--json", "nameWithOwner,visibility" }, Assert.Single(reads));
+        if (accepted)
+        {
+            RecordEnvelope registered = fixture.Estate.Load().ById[registration.Written!.Id];
+            Assert.Equal("public", EstateModel.BodyString(registered, "visibility"));
+        }
+        else
+        {
+            Assert.Equal(answer is null ? "change.visibility-unavailable" : "change.visibility-mismatch", registration.Problem?.Code);
+            Assert.Contains(answer?.ToLowerInvariant() ?? "could not read", registration.Problem!.Message, StringComparison.Ordinal);
+            Assert.Contains("Register the repository as private", registration.Problem.Message, StringComparison.Ordinal);
+            Assert.Single(fixture.Estate.Load().Current("resource"));
+        }
+        Assert.Empty(fixture.Adapter.HistoryObservations);
+    }
+
+    [Fact]
+    public void ANewPublicRegistrationCannotReplaceAnExistingNonpublicRecordForTheDestination()
+    {
+        using var fixture = new ChangesFlowTests.Fixture();
+        List<string[]> reads = [];
+        RegisterGitHubHost(fixture.Service.Providers, "Example/shared", "PUBLIC", reads);
+        WriteOutcome existing = Register(fixture, "github", "Example/shared", "private");
+        Assert.True(existing.Ok, existing.Problem?.Message);
+        Assert.Empty(reads);
+
+        WriteOutcome registration = Register(fixture, "url", "https://github.com/example/SHARED.git", "public");
+
+        Assert.False(registration.Ok);
+        Assert.Equal("change.visibility-mismatch", registration.Problem?.Code);
+        Assert.Contains(existing.Written!.Id, registration.Problem!.Message, StringComparison.Ordinal);
+        Assert.Contains("Scan its history and revise that resource", registration.Problem.Message, StringComparison.Ordinal);
+        Assert.Single(reads);
+        Assert.Equal(2, fixture.Estate.Load().Current("resource").Count());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PublicRegistrationRefusesWhenTheInstalledProvidersCannotReadTheHost(bool installPack)
+    {
+        using var fixture = new ChangesFlowTests.Fixture(checkedCompatibility: installPack);
+        SoftwareGuardDestinations.Register(fixture.Service.Providers);
+
+        WriteOutcome registration = Register(fixture, "github", "Example/shared", "public");
+
+        Assert.False(registration.Ok);
+        Assert.Equal("change.visibility-unavailable", registration.Problem?.Code);
+        Assert.Contains(installPack ? "No installed provider" : "No installed policy", registration.Problem!.Message, StringComparison.Ordinal);
+        Assert.Contains("Register the repository as private", registration.Problem.Message, StringComparison.Ordinal);
+        Assert.Single(fixture.Estate.Load().Current("resource"));
+    }
 
     [Fact]
     public void PublicationUsesTheLocationDeclaredByTheProvider()
@@ -127,6 +195,28 @@ public sealed class RepositoryPublicationPolicyTests
 
     private static RepositoryHistoryScan PassingScan(IReadOnlyList<PushedCommit> messages) =>
         new(Refs, new("fixture-scanner", "1.2.3", Refs, "passed", 0), messages);
+
+    internal static void RegisterGitHubHost(ProviderRegistry registry, string name, string? answer, List<string[]>? reads = null)
+    {
+        registry.RegisterIfAbsent(new GitHubGuardDestination());
+        registry.Register(new GitHubPullRequestProvider(info =>
+        {
+            reads?.Add(info.ArgumentList.ToArray());
+            return answer is null
+                ? new(ProcessOutcome.Exited, true, 1, "", "")
+                : new(ProcessOutcome.Exited, true, 0, JsonSerializer.Serialize(new { nameWithOwner = name, visibility = answer }), "");
+        }));
+    }
+
+    private static WriteOutcome Register(ChangesFlowTests.Fixture fixture, string locationField, string destination, string visibility) =>
+        fixture.Service.NewRecord(new("resource", fixture.Estate.OperatorId, JsonSerializer.SerializeToElement(new
+        {
+            kind = "repository",
+            name = "Shared source",
+            role = "Source",
+            location = new Dictionary<string, string> { [locationField] = destination },
+            visibility,
+        })));
 
     private static WriteOutcome Publish(EstateService service, string author, RecordEnvelope repository)
     {

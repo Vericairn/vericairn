@@ -4,11 +4,13 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Vericairn.Cli;
+using Vericairn.Providers.GitHub;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Policies;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 
 namespace Vericairn.Cli.Tests;
 
@@ -127,6 +129,44 @@ public class SoftwareJourneyTests
         }
     }
 
+    [Theory]
+    [InlineData("PUBLIC", true)]
+    [InlineData("PRIVATE", false)]
+    public void SourcesAdoptChecksTheHostBeforeRecordingPublicVisibility(string visibility, bool accepted)
+    {
+        string root = CliHarness.TempDirectory("adopt-host");
+        string repo = CliHarness.TempDirectory("adopt-clone");
+        try
+        {
+            string op = Init(root);
+            Git(repo, "init", "-q", "-b", "main");
+            RepositoryProgramProbe.MakePrivateCheckout(repo);
+            Git(repo, "commit", "-q", "--allow-empty", "-m", "First commit");
+            Git(repo, "remote", "add", "origin", "https://github.com/Example/widget.git");
+            List<string[]> reads = [];
+            using EstateService service = TestVisibilityHost(root, visibility, reads);
+
+            CliHarness.Outcome adoption = CliHarness.RunWithApi(service, null, "--estate", root, "--json", "sources", "adopt", repo,
+                "--by", op, "--name", "Widget", "--role", "Source", "--visibility", "public");
+
+            Assert.Equal(accepted, adoption.Code == 0);
+            Assert.Contains("github.com/Example/widget", Assert.Single(reads));
+            RecordEnvelope[] registrations = [.. service.Session.Load().Current("resource")];
+            if (accepted)
+            {
+                Assert.Equal("public", EstateModel.BodyString(Assert.Single(registrations), "visibility"));
+                Assert.Single(service.Session.Load().Current("observation"));
+            }
+            else
+            {
+                Assert.Contains("The host reports private visibility", CliHarness.Unfold(adoption.Err), StringComparison.Ordinal);
+                Assert.Empty(registrations);
+                Assert.Empty(service.Session.Load().Current("observation"));
+            }
+        }
+        finally { CliHarness.Delete(root, repo); }
+    }
+
     [Fact]
     public void J04_DirectDownloadRoute_IntentBeforeEffectAndManualPublication()
     {
@@ -142,7 +182,11 @@ public class SoftwareJourneyTests
             string decision = CliHarness.Ok("--estate", root, "--json", "records", "new", "decision", "--by", builder, "--body", CliHarness.WriteJson(scratch, "decision.json", $$"""{"title":"Delegate","stake":"low","notAuthorized":[],"statement":"Engineer.","summary":"Delegation.","synthesis":"Standing delegation.","effects":["builder engineers"],"affects":[],"decidedBy":"{{op}}","decidedAt":"2026-10-13T12:00:00Z"}""")).Id;
             CliHarness.Ok("--estate", root, "--json", "records", "new", "authority", "--by", op, "--body", CliHarness.WriteJson(scratch, "authority.json", $$"""{"grantee":"{{builder}}","scope":["local-engineering"],"reserved":["publication"],"conditions":["label self-review"],"basis":"{{decision}}"}"""));
             string product = CliHarness.Ok("--estate", root, "--json", "records", "new", "product", "--by", op, "--body", CliHarness.WriteJson(scratch, "product.json", Product)).Id;
-            string resource = CliHarness.Ok("--estate", root, "--json", "records", "new", "resource", "--by", op, "--body", CliHarness.WriteJson(scratch, "resource.json", """{"kind":"repository","name":"Widget","role":"source","location":{"github":"Example/widget"},"visibility":"public"}""")).Id;
+            using EstateService registration = TestVisibilityHost(root, "PUBLIC", []);
+            CliHarness.Outcome registered = CliHarness.RunWithApi(registration, null, "--estate", root, "--json", "records", "new", "resource", "--by", op, "--body",
+                CliHarness.WriteJson(scratch, "resource.json", """{"kind":"repository","name":"Widget","role":"source","location":{"github":"Example/widget"},"visibility":"public"}"""));
+            Assert.Equal(0, registered.Code);
+            string resource = registered.Id;
 
             // The operator dispatches the workflow. The builder records the provider's observations.
             CliHarness.Outcome submitted = ReleaseJourney.OkHeld(provider.HeadSha, "--estate", root, "--json", "release", "submit", "--provider", "github-releases", "--product", product, "--version", "0.2.0", "--repository", "Example/widget", "--by", op);
@@ -366,6 +410,19 @@ public class SoftwareJourneyTests
             Commands.ReleaseProvider = previous;
             CliHarness.Delete(root, scratch);
         }
+    }
+
+    private static EstateService TestVisibilityHost(string root, string visibility, List<string[]> reads)
+    {
+        EstateService service = EstateService.Open(root);
+        service.Providers = new();
+        Composition.Register(service.Providers);
+        service.Providers.Register(new GitHubPullRequestProvider(info =>
+        {
+            reads.Add(info.ArgumentList.ToArray());
+            return new(ProcessOutcome.Exited, true, 0, JsonSerializer.Serialize(new { nameWithOwner = "Example/widget", visibility }), "");
+        }));
+        return service;
     }
 
     private static string Init(string root) =>

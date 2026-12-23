@@ -6,6 +6,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
+using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Service;
@@ -27,6 +28,9 @@ public sealed partial class EstateService
         if (RepositoryPublication.RequestForClose(proposed, record) is not null && !SignatureChecks.IsAuthentic(proposed, record))
             return new("operator-request.repository-publication", "An admitted signing device must sign the repository publication outcome.", []);
         if (hasHostJudgment || !RepositoryPublication.NeedsHostWriteJudgment(proposed, record)) return null;
+        if (RepositoryPublication.IsPublicRegistration(record))
+            return new(ChangeVisibility.UnavailableCode,
+                "No installed policy can read the repository host's visibility. Register the repository as private until its host can be read.", []);
 
         string code = record.Type switch
         {

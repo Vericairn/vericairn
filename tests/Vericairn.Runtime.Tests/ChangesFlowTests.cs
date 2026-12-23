@@ -1404,7 +1404,10 @@ public sealed class ChangesFlowTests
             (string locationKey, string destination) = repositoryLocation ?? ("github", "Example/widget");
             Provider.Locations = [locationKey];
             var location = new JsonObject { [locationKey] = destination };
-            RecordEnvelope repository = Estate.Add("resource", Estate.OperatorId, $$"""{"kind":"repository","name":"Widget","role":"Source","location":{{location.ToJsonString()}},"visibility":"{{visibility}}"}""");
+            string repositoryBody = $$"""{"kind":"repository","name":"Widget","role":"Source","location":{{location.ToJsonString()}},"visibility":"{{visibility}}"}""";
+            RecordEnvelope repository = visibility == "public"
+                ? RegisterPublicRepository(repositoryBody, destination)
+                : Estate.Add("resource", Estate.OperatorId, repositoryBody);
             JsonObject product = JsonNode.Parse($$"""
                 {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
                  "changes":{"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":{{JsonSerializer.Serialize(required ?? Required)}} } }
@@ -1415,6 +1418,16 @@ public sealed class ChangesFlowTests
             Service = OpenService();
             Provider.Memory.Checks = Checks(Head);
             Provider.Memory.SetTarget("Example/widget", new("main", Merged, Checks(Merged)));
+        }
+
+        private RecordEnvelope RegisterPublicRepository(string body, string destination)
+        {
+            using EstateService registration = OpenService();
+            RepositoryPublicationPolicyTests.RegisterGitHubHost(registration.Providers, destination, "PUBLIC");
+            using JsonDocument document = JsonDocument.Parse(body);
+            WriteOutcome written = registration.NewRecord(new("resource", Estate.OperatorId, document.RootElement));
+            Assert.True(written.Ok, written.Problem?.Message);
+            return Estate.Load().ById[written.Written!.Id];
         }
 
         internal JsonObject Entry(string key)

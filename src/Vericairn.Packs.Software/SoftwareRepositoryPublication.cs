@@ -36,6 +36,9 @@ internal static class SoftwareRepositoryPublication
 
     private static Problem? JudgePublication(EstateService runtime, EstateModel current, EstateModel proposed, RecordEnvelope record)
     {
+        if (RepositoryPublication.IsPublicRegistration(record))
+            return JudgePublicRegistration(runtime, current, record);
+
         if (RepositoryPublication.IsRequest(record) && record.Supersedes is null
             && (!current.ById.TryGetValue(record.Subject!.Id, out RecordEnvelope? requested) || !current.IsCurrent(requested)
                 || PublicationDestination(runtime, current, requested) is not { } intended
@@ -80,6 +83,48 @@ internal static class SoftwareRepositoryPublication
         try { return runtime.RepositoryHistoryDestination(model, repository); }
         catch (ProviderRefusedException) { return null; }
     }
+
+    private static Problem? JudgePublicRegistration(EstateService runtime, EstateModel model, RecordEnvelope repository)
+    {
+        const string registerPrivate = " Register the repository as private until its host can be read.";
+        EstateService.HistoryDestination destination;
+        try { destination = runtime.RepositoryHistoryDestination(model, repository); }
+        catch (ProviderRefusedException)
+        {
+            return new(ChangeVisibility.UnavailableCode,
+                "No installed provider could identify and read the repository host's visibility." + registerPrivate, []);
+        }
+
+        if (destination.Provider is not { } provider
+            || !provider.Descriptor.Operations.Contains("observe-visibility", StringComparer.Ordinal)
+            || runtime.Providers.GuardDestination(destination.ProviderId) is not { } locations)
+            return new(ChangeVisibility.UnavailableCode,
+                "No installed provider can read the repository host's visibility." + registerPrivate, []);
+
+        RepositoryVisibility observed = ChangeVisibility.Observe(provider, destination.Name, recordedPublic: true).Host;
+        JsonElement location = RepositoryLocation(repository);
+        RecordEnvelope? conflict = model.Current("resource").FirstOrDefault(resource =>
+            EstateModel.BodyString(resource, "visibility") != "public"
+            && locations.LocationsMatch(location, RepositoryLocation(resource)));
+        if (conflict is not null)
+            return new(ChangeVisibility.MismatchCode,
+                $"Resource {conflict.Id} already records this destination as nonpublic. Scan its history and revise that resource to public.", []);
+
+        return observed switch
+        {
+            RepositoryVisibility.Public => null,
+            RepositoryVisibility.Private => NotPublic("private"),
+            RepositoryVisibility.Internal => NotPublic("internal"),
+            _ => new(ChangeVisibility.UnavailableCode,
+                "The provider could not read the repository host's visibility." + registerPrivate, []),
+        };
+
+        static Problem NotPublic(string visibility) => new(ChangeVisibility.MismatchCode,
+            $"The host reports {visibility} visibility. Register the repository as private, then scan its history before revising it to public.", []);
+    }
+
+    private static JsonElement RepositoryLocation(RecordEnvelope repository) =>
+        repository.Body.TryGetProperty("location", out JsonElement location) ? location : default;
 
     private static int HistoryMessageFindings(EstateModel model, IReadOnlyList<PushedCommit> commits)
     {

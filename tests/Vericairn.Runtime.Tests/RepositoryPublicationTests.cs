@@ -178,9 +178,11 @@ public sealed class RepositoryPublicationTests
     }
 
     [Fact]
-    public void RegisteringAnAlreadyPublicRepositoryDoesNotRequireAHistoryScan()
+    public void RegistrationReadsPublicVisibilityAndTheFirstPushStillRequiresAHistoryScan()
     {
         using var f = new ChangesFlowTests.Fixture();
+        List<string[]> reads = [];
+        RepositoryPublicationPolicyTests.RegisterGitHubHost(f.Service.Providers, "Example/already-public", "PUBLIC", reads);
         JsonElement body = JsonSerializer.SerializeToElement(new
         {
             kind = "repository", name = "Already public", role = "Public source",
@@ -190,6 +192,7 @@ public sealed class RepositoryPublicationTests
         WriteOutcome registration = f.Service.NewRecord(new("resource", f.Estate.OperatorId, body));
 
         Assert.True(registration.Ok, registration.Problem?.Message);
+        Assert.Single(reads);
         Assert.Equal("public", EstateModel.BodyString(f.Estate.Load().ById[registration.Written!.Id], "visibility"));
         Assert.Empty(f.Adapter.HistoryObservations);
         Assert.Empty(f.Estate.Load().OfType("operation"));

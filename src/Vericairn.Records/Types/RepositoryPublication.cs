@@ -18,6 +18,10 @@ public static class RepositoryPublication
     /// <summary>Whether the request asks the operator to publish a repository.</summary>
     public static bool IsRequest(RecordEnvelope request) => request is { Type: "operator-request", Subject.Type: "resource" };
 
+    internal static bool IsPublicRegistration(RecordEnvelope record) => record.Supersedes is null
+        && record.Type == "resource" && EstateModel.BodyString(record, "kind") == "repository"
+        && EstateModel.BodyString(record, "visibility") == "public";
+
     /// <summary>Whether both revisions carry the same repository location.</summary>
     public static bool SameLocation(RecordEnvelope previous, RecordEnvelope next) =>
         previous.Body.TryGetProperty("location", out JsonElement before) && before.ValueKind == JsonValueKind.Object
@@ -58,7 +62,7 @@ public static class RepositoryPublication
 
     internal static bool NeedsHostWriteJudgment(EstateModel model, RecordEnvelope record)
     {
-        if (IsRequest(record) && record.Supersedes is null
+        if (IsPublicRegistration(record) || IsRequest(record) && record.Supersedes is null
             || EstateModel.BodyString(record, "outcome") == "done" && RequestForClose(model, record) is not null)
             return true;
 
