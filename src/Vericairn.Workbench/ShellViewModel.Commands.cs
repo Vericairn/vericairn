@@ -13,9 +13,11 @@ public sealed partial class ShellViewModel
 {
     private CancellationTokenSource? currentRequest;
     private bool isBusy;
+    private bool actingRefreshPending;
     private string requestState = "idle";
     private ClientFailure? lastFailure;
     private readonly List<string> uncertainOutcomes = [];
+    private readonly Dictionary<(string? Target, string Kind, string Identity), ClientFailure> uncertainDrafts = [];
 
     /// <summary>Whether an application command is waiting for the runtime. Editing and cancellation remain available.</summary>
     public bool IsBusy { get => isBusy; private set { if (Set(ref isBusy, value)) { RefreshCommand.NotifyCanExecuteChanged(); CancelCommand.NotifyCanExecuteChanged(); } } }
@@ -108,6 +110,17 @@ public sealed partial class ShellViewModel
             }
             finally
             {
+                while (actingRefreshPending)
+                {
+                    actingRefreshPending = false;
+                    // Renew the acting line even when the command's own read was canceled.
+                    try { await DescribeActingAsync(CancellationToken.None).ConfigureAwait(true); }
+                    catch (Exception exception) when (ReviewWorkspace.IsReadFailure(exception))
+                    {
+                        Log("Read acting principal: " + (ClientFailure.FromException(exception)?.Message ?? exception.Message));
+                    }
+                }
+
                 currentRequest = null;
                 source.Dispose();
                 if (RequestState == "busy") RequestState = "idle";
@@ -121,13 +134,15 @@ public sealed partial class ShellViewModel
 
     private Task<bool> SelectRegionAsync(Region region) => RunCommandAsync("Open " + region.Name, token => ShowRegionAsync(region, token));
 
-    private Task<bool> RefreshActingAsync() => RunCommandAsync("Read acting principal", async token =>
+    private Task<bool> RefreshActingAsync() => RunCommandAsync("Read acting principal", ReadActingAsync);
+
+    private async Task ReadActingAsync(CancellationToken token)
     {
         await DescribeActingAsync(token).ConfigureAwait(true);
         await RefreshCommunicationAsync(token).ConfigureAwait(true);
         foreach (HandoffDocument page in Documents.OfType<HandoffDocument>())
             await page.ReadRemoteHandoffsAsync(token).ConfigureAwait(true);
-    });
+    }
 
     private Task<bool> RefreshCommunicationCommandAsync() => RunCommandAsync("Read communication settings", token => RefreshCommunicationAsync(token));
 
@@ -254,7 +269,8 @@ public sealed partial class ShellViewModel
     public Task<CommunicationDocument?> OpenCommunicationAsync(CancellationToken cancellationToken) => RunCommandAsync("Open Communication", token => OpenCommunicationCoreAsync(token), cancellationToken);
 
     private Task DocumentCommandAsync(Document? page, string label, Func<CancellationToken, Task> action, bool refresh = true,
-        bool submission = false, bool signs = false, CancellationToken cancellationToken = default)
+        bool submission = false, bool signs = false, bool followPresence = true, Func<bool>? refreshWhenWritten = null,
+        CancellationToken cancellationToken = default)
     {
         if (page is null) return Task.CompletedTask;
         return RunCommandAsync(label, async token =>
@@ -266,15 +282,23 @@ public sealed partial class ShellViewModel
                 Status = unresolved.Message;
                 return;
             }
-            try { await WithPresenceAsync(submission || signs ? Api : null, action, token).ConfigureAwait(true); }
+            try
+            {
+                if (followPresence) await WithPresenceAsync(submission || signs ? Api : null, action, token).ConfigureAwait(true);
+                else await action(token).ConfigureAwait(true);
+            }
             catch (Exception exception) when (ClientFailure.FromException(exception) is ClientFailure)
             {
                 ClientFailure failure = ClientFailure.FromException(exception)!;
-                if (failure.OutcomeUnknown) page.UncertainEffect = failure;
+                if (failure.OutcomeUnknown)
+                {
+                    page.UncertainEffect = failure;
+                    if (page.IsBoundDraft) uncertainDrafts[DraftIdentity(page)] = failure;
+                }
                 switch (page)
                 {
                     case AssignmentComposer composer: composer.Status = failure.Message; break;
-                    case ReviewWorkspace review: review.Status = failure.Message; break;
+                    case ReviewWorkspace review: review.ShowNotice(review.UncertainEffect is not null ? review.UncertainNotice : failure.Message); break;
                     case ReleaseWorkspace release: release.Status = failure.Message; break;
                     case LivingDocumentsWorkspace document: document.Status = failure.Message; break;
                     case CommunicationDocument communicationPage: communicationPage.Note = failure.Message; break;
@@ -294,7 +318,9 @@ public sealed partial class ShellViewModel
                 _ => string.Empty,
             };
             Status = outcome;
-            if (refresh) await RefreshCoreAsync(cancellationToken: token).ConfigureAwait(true);
+            // The assignment and review tabs keep their receipt or refusal in view.
+            if (refresh && (refreshWhenWritten?.Invoke() ?? true))
+                await RefreshCoreAsync(showRegion: refreshWhenWritten is null, cancellationToken: token).ConfigureAwait(true);
             Status = outcome;
         }, cancellationToken);
     }
@@ -315,7 +341,8 @@ public sealed partial class ShellViewModel
     /// From 0.9.4 (CODE-80) a presence session's list is shown from its terms with the runtime's descriptions labeled as its own, the
     /// fingerprint its check's dialog shows is computed here and shown in the status, and so is each signature under the session.
     /// </summary>
-    private async Task WithPresenceAsync(IEstateApi? api, Func<CancellationToken, Task> action, CancellationToken token)
+    private async Task WithPresenceAsync(IEstateApi? api, Func<CancellationToken, Task> action, CancellationToken token,
+        Func<CancellationToken, Task<bool>>? preflight = null)
     {
         long? start = null;
         if (api is not null)
@@ -332,6 +359,7 @@ public sealed partial class ShellViewModel
         }
 
         PresencePrompt = string.Empty;
+        if (preflight is not null && !await preflight(token).ConfigureAwait(true)) return;
         if (start is not long position)
         {
             await action(token).ConfigureAwait(true);
@@ -341,10 +369,12 @@ public sealed partial class ShellViewModel
         long cursor = position;
         var reader = new PresenceNoticeReader();
         using var following = CancellationTokenSource.CreateLinkedTokenSource(token);
+        // A review's preflight ends with the review list. Dispatch before the first presence poll.
+        Task? dispatched = preflight is not null ? action(token) : null;
         Task follow = FollowAsync(following.Token);
         try
         {
-            await action(token).ConfigureAwait(true);
+            await (dispatched ?? action(token)).ConfigureAwait(true);
         }
         finally
         {
@@ -391,24 +421,86 @@ public sealed partial class ShellViewModel
     }
 
     /// <summary>Sends an assignment and refreshes the views, preserving the composer's result.</summary>
-    public Task SubmitAssignmentAsync(AssignmentComposer? page, CancellationToken cancellationToken = default) =>
-        DocumentCommandAsync(page, "Send assignment for " + page?.WorkOrderKey, token => page!.SubmitAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, submission: true);
+    public Task SubmitAssignmentAsync(AssignmentComposer? page, CancellationToken cancellationToken = default)
+    {
+        if (page is null || IsBusy) return Task.CompletedTask;
+        IEstateApi? api = Api;
+        string? author = page.OpenedPrincipal;
+        string? lastReceipt = page.WrittenId;
+        IEstateConnection? target = page.OpenedConnection;
+        return DocumentCommandAsync(page, "Send assignment for " + page.WorkOrderKey, async token =>
+        {
+            if (Matches()) await WithPresenceAsync(api, t => Matches() ? page.SubmitAsync(api!, author, t) : Task.CompletedTask,
+                token).ConfigureAwait(true);
+        }, submission: true, followPresence: false, refreshWhenWritten: () => lastReceipt != page.WrittenId, cancellationToken: cancellationToken);
+
+        bool Matches()
+        {
+            string? mismatch = DraftMismatch(page, target, api, author);
+            if (mismatch is null) return true;
+            page.Status = mismatch;
+            return false;
+        }
+    }
 
     /// <summary>Sends a review after rechecking its pinned subject.</summary>
     public Task SubmitReviewAsync(ReviewWorkspace? page, CancellationToken cancellationToken = default) =>
-        DocumentCommandAsync(page, "Send review", token => page!.SubmitReviewAsync(AvailableApi, token), cancellationToken: cancellationToken, submission: true);
+        SubmitReviewDraftAsync(page, "review", cancellationToken);
 
     /// <summary>Sends an acceptance after rechecking its pinned subject.</summary>
     public Task SubmitAcceptanceAsync(ReviewWorkspace? page, CancellationToken cancellationToken = default) =>
-        DocumentCommandAsync(page, "Send acceptance", token => page!.SubmitAcceptanceAsync(AvailableApi, token), cancellationToken: cancellationToken, submission: true);
+        SubmitReviewDraftAsync(page, "acceptance", cancellationToken);
+
+    private Task SubmitReviewDraftAsync(ReviewWorkspace? page, string type, CancellationToken cancellationToken)
+    {
+        if (page is null || IsBusy) return Task.CompletedTask;
+        IEstateApi? api = Api;
+        ReviewWorkspace.Submission? submission = api is null ? null : page.Capture(api, type);
+        string? lastReceipt = page.WrittenId;
+        return DocumentCommandAsync(page, "Send " + type, async token =>
+        {
+            if (!Matches()) return;
+            await WithPresenceAsync(api, t => Matches() ? page.SendAsync(submission!, t) : Task.CompletedTask,
+                token, t => page.CheckSubmissionAsync(submission!, t)).ConfigureAwait(true);
+        }, submission: true, followPresence: false, refreshWhenWritten: () => lastReceipt != page.WrittenId, cancellationToken: cancellationToken);
+
+        bool Matches()
+        {
+            string? mismatch = DraftMismatch(page, submission?.Connection, api, submission?.Record.By);
+            if (mismatch is null) return true;
+            page.ShowNotice(mismatch);
+            return false;
+        }
+    }
+
+    private string? DraftMismatch(Document page, IEstateConnection? target, IEstateApi? api, string? author)
+    {
+        string? currentAuthor = ActingPrincipalId;
+        if (target is not null && ReferenceEquals(target, connection) && api is not null && ReferenceEquals(api, Api)
+            && Equals(page.OpenedRuntime, RuntimeIdentity(connection, api))
+            && (author ?? string.Empty) == (currentAuthor ?? string.Empty)) return null;
+        string openedAs = page.OpenedPrincipalName ?? ActingName(author);
+        string currentAs = ActingName(currentAuthor);
+        return $"This tab was opened over {target?.Root ?? "no runtime"} as {openedAs}. The current runtime is {connection?.Root ?? "unavailable"} and the acting principal is {currentAs}. Return to the intended runtime, select the intended principal and reopen the subject. Your draft is kept and nothing was sent.";
+    }
 
     /// <summary>Rechecks a prepared subject without sending its draft.</summary>
     public Task CheckPreparedAsync(ReviewWorkspace? page, CancellationToken cancellationToken = default) =>
         RunCommandAsync("Check prepared subject", async token =>
         {
             if (page is null) return;
-            await page.CheckPreparedAsync(AvailableApi, token).ConfigureAwait(true);
-            Status = page.PreparedState;
+            IEstateApi? api = Api;
+            string? mismatch = DraftMismatch(page, page.OpenedConnection, api, page.ActingPrincipal);
+            if (mismatch is not null)
+            {
+                page.ShowNotice(mismatch);
+                Status = mismatch;
+                return;
+            }
+
+            await page.CheckPreparedAsync(api!, token).ConfigureAwait(true);
+            Status = page.UncertainEffect is null ? page.PreparedState : page.UncertainNotice;
+            if (page.UncertainEffect is not null) page.ShowNotice(Status);
         }, cancellationToken);
 
     /// <summary>Checks a release form without submitting or requiring signing presence.</summary>

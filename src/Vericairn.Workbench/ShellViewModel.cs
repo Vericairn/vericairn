@@ -48,6 +48,8 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     private DeviceRow? selectedActing;
     private bool choosingActing;
     private string actingRole = string.Empty;
+    private string? describedPrincipal;
+    private string? describedPrincipalName;
     private string freshness = "no view yet";
     private string lastPersonObservation = "Last observed by a person: unknown.";
     private ShellLayout layout;
@@ -206,7 +208,8 @@ public sealed partial class ShellViewModel : Observable, IDisposable
 
                 ClearRemoteHandoffViews();
                 RefreshHeldPreviewAccess();
-                _ = RefreshActingAsync();
+                if (IsBusy) actingRefreshPending = true;
+                else _ = RefreshActingAsync();
             }
         }
     }
@@ -476,7 +479,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     /// reported as any failed status read is.
     /// </summary>
     private async Task RefreshCoreAsync(bool rediscover = true, StatusResponse? openingStatus = null, ExceptionDispatchInfo? openingFailure = null,
-        CancellationToken cancellationToken = default)
+        bool showRegion = true, CancellationToken cancellationToken = default)
     {
         if (connection is null)
         {
@@ -602,7 +605,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             Raise(nameof(EstateName));
             Raise(nameof(Pin));
             Raise(nameof(History));
-            await ShowRegionAsync(SelectedRegion, cancellationToken: cancellationToken).ConfigureAwait(true);
+            if (showRegion) await ShowRegionAsync(SelectedRegion, cancellationToken: cancellationToken).ConfigureAwait(true);
         }
         catch (Exception exception) when ((exception is IOException or InvalidOperationException or HttpRequestException or JsonException) && ClientFailure.FromException(exception) is null)
         {
@@ -649,6 +652,8 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             Log("principal lookup failed: " + exception.Message);
         }
 
+        describedPrincipal = id;
+        describedPrincipalName = name;
         ActingPrincipal = connection is PairedEstateConnection paired
             ? $"{name} (device {paired.Connection.Device})"
             : selectedActing is not null && selectedActing.Principal == id
@@ -1245,19 +1250,19 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     /// <summary>Opens the assignment composer for a work order.</summary>
     private async Task<AssignmentComposer?> OpenComposerCoreAsync(string workOrderKey, CancellationToken cancellationToken = default)
     {
-        if (connection?.Api is null)
-        {
-            return null;
-        }
+        if (connection is not { Api: { } api } target) return null;
+        string? actor = ActingPrincipalId;
+        string actorName = ActingName(actor);
 
         var contributors = new List<ContributorRow>();
-        foreach (RecordResponse principal in (await TryAsync(async () => (await connection.Api.RecordsAsync("principal", cancellationToken: cancellationToken).ConfigureAwait(true))).ConfigureAwait(true)) ?? [])
+        foreach (RecordResponse principal in (await TryAsync(async () => (await api.RecordsAsync("principal", cancellationToken: cancellationToken).ConfigureAwait(true))).ConfigureAwait(true)) ?? [])
         {
             JsonElement body = principal.Envelope.TryGetProperty("body", out JsonElement b) ? b : default;
             contributors.Add(new ContributorRow(principal.Id, Str(body, "name") ?? principal.Id, Str(body, "kind") ?? "?"));
         }
 
         var composer = new AssignmentComposer(workOrderKey, contributors);
+        BindDraft(composer, target, api, actor, actorName);
         Open(composer);
         return composer;
     }
@@ -1273,14 +1278,14 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     /// <summary>Opens the review and decision workspace for a result or a work order revision.</summary>
     private async Task<ReviewWorkspace?> OpenReviewCoreAsync(string recordId, CancellationToken cancellationToken = default)
     {
-        if (connection?.Api is null)
-        {
-            return null;
-        }
+        if (connection is not { Api: { } api } target) return null;
+        string? actor = ActingPrincipalId;
+        string actorName = ActingName(actor);
+        string role = actingRole;
 
         try
         {
-            RecordResponse? record = (await connection.Api.RecordAsync(recordId, cancellationToken: cancellationToken).ConfigureAwait(true));
+            RecordResponse? record = await api.RecordAsync(recordId, cancellationToken: cancellationToken).ConfigureAwait(true);
             if (record is null)
             {
                 Open(new TextDocument(recordId, $"No record '{recordId}'.", "missing"));
@@ -1291,19 +1296,22 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             string heading = record.Type == "result" ? $"Review result {record.Id[..12]}" : $"Review {record.Type} {record.Id[..12]}";
             string original = record.Type == "result" ? RenderResult(record, body) + "\n\nComplete original record:\n" + JsonSerializer.Serialize(record.Envelope, Pretty) : JsonSerializer.Serialize(record.Envelope, Pretty);
             string summary = CommunicationPresentation.Protected((await ResultCommunicationAsync(record, cancellationToken: cancellationToken).ConfigureAwait(true)), record.Type == "result" ? "result" : "decision", record.Id + " at " + record.Hash, Str(body, "summary") ?? heading, original);
-            var reviews = new List<ReviewRow>();
-            foreach (RecordResponse review in (await TryAsync(async () => (await connection.Api.RecordsAsync("review", cancellationToken: cancellationToken).ConfigureAwait(true))).ConfigureAwait(true)) ?? [])
+            string facts = await ReviewWorkspace.ReadFactsAsync(api, record.Id, cancellationToken).ConfigureAwait(true);
+            IReadOnlyList<ReviewRow> reviews;
+            try
             {
-                JsonElement rb = review.Envelope.TryGetProperty("body", out JsonElement x) ? x : default;
-                string? subjectId = review.Envelope.TryGetProperty("subject", out JsonElement s) && s.ValueKind == JsonValueKind.Object ? Str(s, "id") : null;
-                if (subjectId == record.Id)
-                {
-                    reviews.Add(new ReviewRow(review.Id, Str(review.Envelope, "by") ?? "?", Str(rb, "independence") ?? "?", Str(rb, "outcome") ?? "?", Str(rb, "summary") ?? string.Empty,
-                        rb.TryGetProperty("findings", out JsonElement findings) ? findings : default));
-                }
+                reviews = await ReviewWorkspace.ReadReviewsAsync(api, record.Id, cancellationToken).ConfigureAwait(true);
+            }
+            catch (Exception exception) when (ReviewWorkspace.IsReadFailure(exception))
+            {
+                Status = "The reviews could not be read. Open the subject again to read its reviews. Any open draft is kept.";
+                Log(Status);
+                return null;
             }
 
-            var workspace = new ReviewWorkspace(record, (await SubjectFacts.AboutAsync(connection.Api, record.Id, cancellationToken: cancellationToken).ConfigureAwait(true)), heading, summary, reviews, ActingPrincipalId ?? string.Empty, actingRole);
+            var workspace = new ReviewWorkspace(record, ReviewWorkspace.IncludeFacts(facts, reviews.Select(review => review.Id)),
+                heading, summary, reviews, actor ?? string.Empty, role);
+            BindDraft(workspace, target, api, actor, actorName);
             Open(workspace);
             return workspace;
         }
@@ -1511,22 +1519,55 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         }
     }
 
-    /// <summary>Opens a document, replacing one with the same title.</summary>
+    /// <summary>Opens a document of this kind and identity, keeping any draft for the same estate target.</summary>
     public void Open(Document document)
     {
         ArgumentNullException.ThrowIfNull(document);
-        Document? existing = Documents.FirstOrDefault(d => d.Title == document.Title);
-        if (existing is not null)
+        if (document.IsBoundDraft && document.OpenedConnection is null)
         {
-            Documents[Documents.IndexOf(existing)] = document;
+            BindDraft(document, connection, Api, ActingPrincipalId, ActingName(ActingPrincipalId));
         }
-        else
+
+        Document? existing = Documents.FirstOrDefault(page => DraftIdentity(page) == DraftIdentity(document));
+        if (existing is not null && !ReferenceEquals(document, existing)) document.TakeDraft(existing);
+        if (document.IsBoundDraft && uncertainDrafts.TryGetValue(DraftIdentity(document), out ClientFailure? unresolved))
         {
-            Documents.Add(document);
+            document.UncertainEffect = unresolved;
+            if (document is ReviewWorkspace review) review.ShowNotice(review.UncertainNotice);
+            if (document is AssignmentComposer composer) composer.Status = unresolved.Message;
         }
+
+        if (existing is null) Documents.Add(document);
+        else if (!ReferenceEquals(document, existing)) Documents[Documents.IndexOf(existing)] = document;
 
         SelectedDocument = document;
     }
+
+    private static void BindDraft(Document document, IEstateConnection? target, IEstateApi? api, string? actor, string actorName)
+    {
+        document.OpenedConnection = target;
+        document.OpenedRuntime = RuntimeIdentity(target, api);
+        document.OpenedPrincipal = actor;
+        document.OpenedPrincipalName = actorName;
+    }
+
+    // Refresh can replace a client without changing which runtime serves the open target.
+    private static object? RuntimeIdentity(IEstateConnection? target, IEstateApi? api) => target switch
+    {
+        DaemonConnection local => local.Where,
+        PairedEstateConnection paired => (paired.Connection.Id, paired.Connection.Estate, paired.Connection.Identity),
+        _ => api,
+    };
+
+    private static (string? Target, string Kind, string Identity) DraftIdentity(Document page) =>
+        (page.IsBoundDraft ? DraftTarget(page.OpenedConnection) : null, page.Kind, page.PageIdentity);
+
+    private static string? DraftTarget(IEstateConnection? target) => target is PairedEstateConnection paired
+        ? paired.Connection.Id : target?.Root;
+
+    private string ActingName(string? principal) => principal is null ? "no acting principal"
+        : ActingCandidates.FirstOrDefault(device => device.Principal == principal)?.PrincipalName
+            ?? (describedPrincipal == principal ? describedPrincipalName : null) ?? principal;
 
     private void Log(string line) => Activity.Insert(0, $"{DateTime.UtcNow:HH:mm:ss}  {line}");
 

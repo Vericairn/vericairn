@@ -287,7 +287,7 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Enter on a list inside a document: the inbox opens the review workspace; an assignment opens its latest result's review.</summary>
+    /// <summary>Enter on a document list, including an inbox result or the selected attempt's result.</summary>
     private bool EnterOnDocumentList()
     {
         if (FocusManager?.GetFocusedElement() is not Visual focused)
@@ -318,10 +318,9 @@ public partial class MainWindow : Window
             return true;
         }
 
-        if (list?.DataContext is AssignmentDocument && list.SelectedItem is AttemptView attempt && attempt.ResultId is not null)
+        if (list?.DataContext is AssignmentDocument && list.SelectedItem is AttemptView attempt)
         {
-            _ = shell.OpenReviewAsync(attempt.ResultId);
-            return true;
+            return OpenAttemptResult(attempt);
         }
 
         if (list?.DataContext is ReleaseWorkspace && list.SelectedItem is DestinationRow destination)
@@ -805,11 +804,7 @@ public partial class MainWindow : Window
     {
         if (DocumentOf<AssignmentDocument>(sender) is AssignmentDocument page)
         {
-            if (page.SelectedAttempt?.ResultId is string selected)
-            {
-                _ = shell.OpenReviewAsync(selected);
-            }
-            else if (page.LatestResultId is string latest)
+            if (page.LatestResultId is string latest)
             {
                 _ = shell.OpenReviewAsync(latest);
             }
@@ -818,6 +813,25 @@ public partial class MainWindow : Window
                 shell.Status = "This assignment has no result yet.";
             }
         }
+    }
+
+    private void OnReviewAttempt(object? sender, RoutedEventArgs e)
+    {
+        if (sender is ListBox { SelectedItem: AttemptView attempt })
+        {
+            e.Handled = OpenAttemptResult(attempt);
+        }
+    }
+
+    private bool OpenAttemptResult(AttemptView attempt)
+    {
+        if (attempt.ResultId is not string result)
+        {
+            return false;
+        }
+
+        _ = shell.OpenReviewAsync(result);
+        return true;
     }
 
     private void OnReviewSelectedAssignment(object? sender, RoutedEventArgs e)
@@ -846,14 +860,36 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void OnSubmitReview(object? sender, RoutedEventArgs e) =>
-        await shell.SubmitReviewAsync(DocumentOf<ReviewWorkspace>(sender)).ConfigureAwait(true);
+    private async void OnSubmitReview(object? sender, RoutedEventArgs e)
+    {
+        if (shell.IsBusy || DocumentOf<ReviewWorkspace>(sender) is not { } page) return;
+        await shell.SubmitReviewAsync(page).ConfigureAwait(true);
+        FocusReviewNotice(page);
+    }
 
-    private async void OnSubmitAcceptance(object? sender, RoutedEventArgs e) =>
-        await shell.SubmitAcceptanceAsync(DocumentOf<ReviewWorkspace>(sender)).ConfigureAwait(true);
+    private async void OnSubmitAcceptance(object? sender, RoutedEventArgs e)
+    {
+        if (shell.IsBusy || DocumentOf<ReviewWorkspace>(sender) is not { } page) return;
+        await shell.SubmitAcceptanceAsync(page).ConfigureAwait(true);
+        FocusReviewNotice(page);
+    }
 
-    private async void OnCheckPrepared(object? sender, RoutedEventArgs e) =>
-        await shell.CheckPreparedAsync(DocumentOf<ReviewWorkspace>(sender)).ConfigureAwait(true);
+    private async void OnCheckPrepared(object? sender, RoutedEventArgs e)
+    {
+        if (shell.IsBusy || DocumentOf<ReviewWorkspace>(sender) is not { } page) return;
+        await shell.CheckPreparedAsync(page).ConfigureAwait(true);
+        FocusReviewNotice(page);
+    }
+
+    private void FocusReviewNotice(ReviewWorkspace page)
+    {
+        if (!page.NeedsAttention || !ReferenceEquals(shell.SelectedDocument, page)) return;
+        DocumentTabs.UpdateLayout();
+        var notice = DocumentTabs.GetVisualDescendants().OfType<SelectableTextBlock>().FirstOrDefault(text =>
+            ReferenceEquals(text.DataContext, page) && Avalonia.Automation.AutomationProperties.GetAutomationId(text) == "ReviewStatus");
+        notice?.BringIntoView();
+        notice?.Focus(NavigationMethod.Tab);
+    }
 
     private void OnOpenRelease(object? sender, RoutedEventArgs e)
     {

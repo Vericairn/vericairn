@@ -450,7 +450,7 @@
                     <SelectableTextBlock MinHeight="24" Text="{Binding BriefText}" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" TextWrapping="Wrap" />
                     <Button Content="Review the latest result" MinHeight="28" Click="OnReviewLatestResult" />
                     <TextBlock Text="Attempts (Enter opens the attempt's result for review)" FontWeight="SemiBold" />
-                    <ListBox ItemsSource="{Binding Attempts}" SelectedItem="{Binding SelectedAttempt}" Focusable="True" MaxHeight="320" AutomationProperties.Name="Attempts" DoubleTapped="OnReviewLatestResult">
+                    <ListBox ItemsSource="{Binding Attempts}" SelectedItem="{Binding SelectedAttempt}" Focusable="True" MaxHeight="320" AutomationProperties.Name="Attempts" DoubleTapped="OnReviewAttempt">
                       <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="local:AttemptView">
                           <StackPanel MinHeight="32">
@@ -579,7 +579,9 @@
                     <TextBlock Text="Acceptance" FontWeight="SemiBold" />
                     <TextBox Text="{Binding AcceptanceStatement}" AcceptsReturn="True" MinHeight="48" AutomationProperties.Name="Acceptance statement" />
                     <Button Content="Send the acceptance" MinHeight="32" IsEnabled="{Binding CanSubmit}" Click="OnSubmitAcceptance" />
-                    <SelectableTextBlock MinHeight="24" Text="{Binding Status}" TextWrapping="Wrap" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" />
+                    <SelectableTextBlock MinHeight="24" Text="{Binding Status}" Focusable="True" AutomationProperties.AutomationId="ReviewStatus"
+                                         AutomationProperties.Name="{Binding Status}" AutomationProperties.LiveSetting="Polite"
+                                         TextWrapping="Wrap" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" />
                     <TextBlock Text="{Binding PreparedState}" TextWrapping="Wrap" Opacity="0.8" />
                   </StackPanel>
                 </ScrollViewer>
