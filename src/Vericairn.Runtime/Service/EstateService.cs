@@ -2079,6 +2079,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                         && finding.Location == missingInventory.ExpectedPath))))
                 return (null, new Problem("invalid", "The estate has errors; resolve them before upgrading.", ToFindings(model.Findings, "not upgraded").Findings));
 
+            RepositoryObservation? restoreRepository = model.Manifest!.Profile == "repository-synced" ? RestoreRepository(session.Root) : null;
+            if (RefuseUncommittedUpgradePin(model, restoreRepository) is { } uncommittedPin)
+                return (null, uncommittedPin);
+
             UpgradePlan plan;
             AuthoredRecord? dependency = null;
             try
@@ -2141,7 +2145,6 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                  .. instructionRequestNeeded ? ["record:operator-request/instruction-review"] : Array.Empty<string>(),
                  .. conversionRequestsNeeded && plan.Release.Type != "release" ? ["record:operator-request/checked-change-conversion"] : Array.Empty<string>(),
                  .. global::Vericairn.Records.History.SignedHistory.Adopted(model) ? ["record:history-checkpoint"] : Array.Empty<string>()]);
-            RepositoryObservation? restoreRepository = model.Manifest!.Profile == "repository-synced" ? RestoreRepository(session.Root) : null;
             string[] legacyEstateFiles = [.. regenerated.Select(member => member.Path).Append(EstateLayout.ManifestPath)
                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
             var response = new UpgradeResponse(plan.FromPin, plan.ToPin, plan.FromFormat, plan.ToFormat, plan.Migrations, plan.Release.Id, plan.Artifacts, false, null, plan.Anchored.Count == 0 ? null : [.. plan.Anchored.Select(a => a.Id)])

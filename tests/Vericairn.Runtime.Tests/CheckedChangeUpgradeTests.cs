@@ -393,8 +393,11 @@ public sealed partial class CheckedChangeUpgradeTests
         if (clockSkew) f.Estate.SetClock(at);
         var (_, restore) = MovePinAs095(f, signer, commit, clean: false);
         Assert.Contains("live.db", restore.Files);
+        CommitInstalledManifest(f);
 
         using EstateService service = EstateService.OpenForUpgrade(f.Estate.Root);
+        service.Providers = new();
+        service.Providers.Register(new GitCommandAdapter());
         var apply = new UpgradeRequest("0.9.7", f.Estate.OperatorId, false);
         if (clockSkew)
         {
@@ -447,6 +450,7 @@ public sealed partial class CheckedChangeUpgradeTests
         CommitEstate(f, "Version holding different product bytes");
         string commit = Git(f.Estate.Root, "rev-parse", "HEAD");
         var (migration, _) = MovePinAs095(f, signer, commit, clean: true);
+        CommitInstalledManifest(f);
         File.WriteAllBytes(path, held);
 
         using EstateService service = EstateService.OpenForUpgrade(f.Estate.Root);
@@ -539,6 +543,7 @@ public sealed partial class CheckedChangeUpgradeTests
         Git(f.Estate.Root, "init", "--initial-branch=main");
         CommitEstate(f, "0.9.5 permits shared legacy declarations");
         var (migration, _) = MovePinAs095(f, signer, Git(f.Estate.Root, "rev-parse", "HEAD"), clean: true);
+        CommitInstalledManifest(f);
 
         using EstateService service = EstateService.OpenForUpgrade(f.Estate.Root);
         service.Providers.Register(new GitCommandAdapter());
@@ -829,6 +834,14 @@ public sealed partial class CheckedChangeUpgradeTests
     {
         Git(fixture.Estate.Root, "add", "--", "records", "estate");
         Git(fixture.Estate.Root, "commit", "-m", message);
+    }
+
+    // Recovery starts at the committed installed pin. Commit only the fixture's manifest so that the earlier restore basis and
+    // unrelated working records still reproduce the inventory cases. The legacy fixture pin names no release observation.
+    private static void CommitInstalledManifest(EstateLineFixture fixture)
+    {
+        Git(fixture.Estate.Root, "add", "--", EstateLayout.ManifestPath);
+        Git(fixture.Estate.Root, "commit", "-m", "Commit the installed release pin");
     }
 
     private static string Git(string directory, params string[] arguments)

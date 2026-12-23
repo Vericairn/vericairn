@@ -8,10 +8,13 @@ using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
+using Vericairn.Providers.GitHub.Releases;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
+using Vericairn.Records.Updates;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Upgrade;
@@ -721,6 +724,64 @@ public sealed class UpgradeReturnTests
         Assert.Equal((commit, false, liveStore), (point.Commit, point.Clean, point.Files.Contains("live.db")));
         Assert.Contains(applied.Return.Steps, step => step.Contains("The working tree has uncommitted changes.", StringComparison.Ordinal));
         Assert.Contains(applied.Return.Steps, step => step.Contains("the stash holds those files", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("manifest", true)]
+    [InlineData("manifest", false)]
+    [InlineData("observation", true)]
+    [InlineData("observation", false)]
+    [InlineData("unborn", true)]
+    [InlineData("unborn", false)]
+    public async Task ARepositoryUpgradeRefusesAnUncommittedPresentPinBeforeWriting(string dirty, bool check)
+    {
+        TestPrerequisites.RequireGit();
+        using var scratch = new TestEstate();
+        using var previous = new PublishedReleaseFixture("9.1.0");
+        VerifiedRelease oldRelease = await previous.VerifyAsync();
+        string root = Path.Combine(scratch.Root, "dependent");
+        var initialized = EstateInitializer.Initialize(root, new EstateInitialization("Example", "example", "Use a published dependency.",
+            "Operator", "Example", null, VerifiedRelease.Repository, PublishedReleaseFixture.Commit) { Release = oldRelease });
+        EstateModel current = EstateLoader.Load(root);
+        string observation = Assert.Single(current.OfType("observation")).ExpectedPath;
+        string changed = dirty == "observation" ? observation : EstateLayout.ManifestPath;
+
+        Git(root, "init", "-q", "-b", "main");
+        Git(root, "config", "core.autocrlf", "false");
+        Git(root, "add", "-A");
+        if (dirty == "observation") Git(root, "rm", "--cached", "--", observation);
+        if (dirty != "unborn")
+            Git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "The estate before the upgrade");
+        if (dirty == "manifest")
+        {
+            string path = Path.Combine(root, EstateLayout.ManifestPath);
+            JsonNode manifest = JsonNode.Parse(File.ReadAllBytes(path))!;
+            manifest["vericairn"]!["channel"] = "prerelease";
+            File.WriteAllBytes(path, CanonicalJson.SerializePrettyUtf8(JsonSerializer.SerializeToElement(manifest)));
+        }
+        Assert.False(EstateLoader.Load(root).Findings.HasErrors);
+
+        using var fixture = new PublishedReleaseFixture();
+        using var client = new HttpClient(fixture);
+        using EstateService service = EstateService.OpenForUpgrade(root);
+        service.DependencyBuild = fixture.Build;
+        service.DependencyPlatform = "linux-x64";
+        service.Providers = new() { VericairnReleases = new GitHubReleaseSource(client) };
+        service.Providers.Register(new GitCommandAdapter());
+        string clone = Path.GetDirectoryName(service.Session.Live.Path)!;
+        string[] before = Snapshot(root, exclude: [".git"]);
+        string[] state = Directory.Exists(clone) ? StateSnapshot(clone) : [];
+        (UpgradeResponse? response, Problem? refusal) = service.Upgrade(new(PublishedReleaseFixture.Version,
+            check ? null : initialized.Operator.Id, check) { OneWay = true });
+
+        Assert.Null(response);
+        Assert.NotNull(refusal);
+        Assert.Equal("refused", refusal.Code);
+        Assert.Contains($"Commit {changed}", refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(before, Snapshot(root, exclude: [".git"]));
+        Assert.Equal(state, Directory.Exists(clone) ? StateSnapshot(clone) : []);
+        Assert.False(Directory.Exists(Path.Combine(clone, UpgradeReturns.RestorePointsDirectory)));
+        Assert.Empty(fixture.Requests);
     }
 
     // The clone's state, leaving out shared-memory files, which a reader of a database held open may rewrite.
