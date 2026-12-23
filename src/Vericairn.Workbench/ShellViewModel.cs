@@ -775,9 +775,10 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         };
 
         cancellationToken.ThrowIfCancellationRequested();
-        await RefreshCoreAsync(rediscover: false, openingStatus: status, openingFailure: statusFailure, cancellationToken: cancellationToken)
+        // If the start failed, another daemon may have begun serving since the launcher checked.
+        await RefreshCoreAsync(rediscover: !outcome.Ok, openingStatus: status, openingFailure: statusFailure, cancellationToken: cancellationToken)
             .ConfigureAwait(true);
-        if (failure is not null)
+        if (failure is not null && (outcome.Ok || connection.Api is null))
         {
             string startDetail = string.IsNullOrWhiteSpace(outcome.Output) ? string.Empty : $" Start reported: {outcome.Output}";
             Status = $"Workbench could not connect to a daemon from its start request for {connection.Root}. {failure}{startDetail}";

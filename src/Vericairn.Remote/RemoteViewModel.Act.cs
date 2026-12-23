@@ -9,21 +9,28 @@ using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Sdk;
 
 namespace Vericairn.Remote;
 
 /// <summary>One ready operator item and the person's choice for it: sign it, leave it waiting, or, for a request, dismiss it with a reason.</summary>
 public sealed class RemoteActChoice(OperatorActItem item, bool waitForReview = false) : Observable
 {
-    // Release approvals and acceptances wait until the person selects them.
-    private string choice = item.IsAcceptance || waitForReview ? "wait" : "sign";
+    // Answers and action requests start chosen to sign. Acceptances, publication requests and release approvals start waiting.
+    private string choice = item.IsAcceptance || item.PublicationDestination is not null || waitForReview ? "wait" : "sign";
     private string reason = string.Empty;
 
     /// <summary>The item as the runtime listed it, with what its signature records and its exact subject and basis.</summary>
     public OperatorActItem Item { get; } = item;
 
     /// <summary>What may be chosen: only a request may be dismissed.</summary>
-    public IReadOnlyList<string> Choices { get; } = item.Dismissable ? ["sign", "wait", "dismiss"] : ["sign", "wait"];
+    public IReadOnlyList<string> Choices { get; } = (item.PublicationDestination is not null, item.Dismissable) switch
+    {
+        (true, true) => ["wait", "dismiss"],
+        (true, false) => ["wait"],
+        (false, true) => ["sign", "wait", "dismiss"],
+        _ => ["sign", "wait"],
+    };
 
     /// <summary>sign, wait or dismiss.</summary>
     public string Choice { get => choice; set { if (Choices.Contains(value)) Set(ref choice, value); } }
@@ -36,7 +43,10 @@ public sealed class RemoteActChoice(OperatorActItem item, bool waitForReview = f
     {
         get
         {
-            var text = new StringBuilder($"[{Item.Kind}] {Item.Title}\nSigns: {Item.Records}\nSubject: {Item.SubjectType} {Item.Subject.Id} at {Item.Subject.Hash}");
+            string? destination = Item.PublicationDestination;
+            string Show(string value) => destination is null ? value : PresenceNoticeReader.Sanitize(value);
+            var text = new StringBuilder($"[{Item.Kind}] {Show(Item.Title)}\nSigns: {Show(Item.Records)}\nSubject: {Item.SubjectType} {Item.Subject.Id} at {Item.Subject.Hash}");
+            if (destination is not null) text.Append("\nIntended destination: ").Append(Show(destination));
             foreach (OperatorClosePin basis in Item.Basis) text.Append("\nBasis: ").Append(basis.Id).Append(" at ").Append(basis.Hash);
             foreach (OperatorActReview review in Item.Reviews ?? [])
                 text.Append("\nReview ").Append(review.Id).Append(" at ").Append(review.Hash).Append(" by ").Append(review.By).Append(": ").Append(review.Outcome).Append(", ").Append(review.Independence).Append(", of ").Append(review.SubjectHash);

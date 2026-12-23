@@ -3,6 +3,7 @@
 
 using System.CommandLine;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Cli;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
@@ -22,7 +23,7 @@ public sealed class OperatorActCommandTests
     {
         RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
         Command act = Assert.IsType<OperatorActCommand>(root.Subcommands.Single(c => c.Name == "operator").Subcommands.Single(c => c.Name == "act"));
-        Assert.Equal(["--ready", "--all", "--select", "--skip", "--dismiss", "--by", "--stake", "--from", "--review-request", "--device", "--out", "--replay-items", "--encoded-args"], act.Options.Select(o => o.Name));
+        Assert.Equal(["--ready", "--all", "--select", "--skip", "--dismiss", "--link", "--by", "--stake", "--from", "--review-request", "--device", "--out", "--replay-items", "--encoded-args"], act.Options.Select(o => o.Name));
         Assert.Empty(root.Parse(["operator", "act", "--ready"]).Errors);
         Assert.Empty(root.Parse(["operator", "act", "--ready", "--all", "--skip", "a", "--dismiss", "b=gone", "--by", "operator"]).Errors);
     }
@@ -68,6 +69,81 @@ public sealed class OperatorActCommandTests
         EstateModel model = f.Estate.Load();
         Assert.Equal("open", Asks.State(model, ask).State);
         Assert.Equal("No longer needed.", EstateModel.BodyString(Assert.Single(model.OfType("operator-request-close")), "reason"));
+    }
+
+    [Fact]
+    public void PublicationLinksFollowTheirListedRequestsInOneAct()
+    {
+        using var f = new OperatorCloseFixture();
+        RecordEnvelope first = OperatorActTests.Request(f, "publication");
+        RecordEnvelope second = OperatorActTests.Request(f, "publication");
+        string listing = Save(f);
+        using var saved = JsonDocument.Parse(File.ReadAllText(listing));
+        Assert.All(new[] { first, second }, request =>
+        {
+            JsonElement item = Assert.Single(saved.RootElement.GetProperty("items").EnumerateArray(),
+                row => row.GetProperty("id").GetString() == "request:" + request.Id);
+            Assert.Equal(EstateModel.BodyString(request, "destination"), item.GetProperty("publicationDestination").GetString());
+        });
+        const string firstLink = "https://example.test/books?edition=print&region=us";
+        const string secondLink = "https://example.test/music?edition=live";
+
+        CliHarness.Outcome outcome = Run(f, "--ready", "--by", f.Estate.OperatorId, "--from", listing, "--all", "--json",
+            "--link", $"REQUEST:{second.Id}={secondLink}", "--link", $"request:{first.Id}={firstLink}");
+
+        Assert.Equal(0, outcome.Code);
+        Assert.Equal(2, outcome.Json.GetProperty("written").GetArrayLength());
+        Assert.Contains($"Observed link: {firstLink}", outcome.Err, StringComparison.Ordinal);
+        Assert.Contains($"Observed link: {secondLink}", outcome.Err, StringComparison.Ordinal);
+        RecordEnvelope[] closes = [.. f.Estate.Load().OfType("operator-request-close")];
+        Assert.Equal(2, closes.Length);
+        Assert.Equal(firstLink, EstateModel.BodyString(Assert.Single(closes, close => close.Subject == first.Reference), "link"));
+        Assert.Equal(secondLink, EstateModel.BodyString(Assert.Single(closes, close => close.Subject == second.Reference), "link"));
+    }
+
+    [Fact]
+    public void ASelectedPublicationWithoutOneObservedLinkRefusesTheWholeCliAct()
+    {
+        using var f = new OperatorCloseFixture();
+        RecordEnvelope first = OperatorActTests.Request(f, "publication");
+        RecordEnvelope second = OperatorActTests.Request(f, "publication");
+        string listing = Save(f);
+
+        CliHarness.Outcome outcome = Run(f, "--ready", "--by", f.Estate.OperatorId, "--from", listing, "--all", "--json",
+            "--link", $"request:{first.Id}=https://example.test/observed");
+
+        Assert.Equal(CommandContext.HasErrors, outcome.Code);
+        Assert.Empty(outcome.Json.GetProperty("written").EnumerateArray());
+        Assert.Contains($"--link request:{second.Id}", outcome.Json.GetProperty("problem").GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Empty(f.Estate.Load().OfType("operator-request-close"));
+    }
+
+    [Fact]
+    public void ACorrectedSameFileCommandKeepsTheObservedPublicationLink()
+    {
+        using var f = new OperatorCloseFixture();
+        RecordEnvelope request = OperatorActTests.Request(f, "publication");
+        string listing = Save(f), id = "request:" + request.Id;
+        string link = id + "=https://example.test/record?edition=first&format=audio";
+
+        CliHarness.Outcome outcome = Run(f, "--by", f.Estate.OperatorId, "--from", listing, "--select", id, "--link", link);
+
+        Assert.Equal(2, outcome.Code);
+        string replay = Assert.Single(outcome.Err.Split('\n'), line => line.StartsWith("Run: ", StringComparison.Ordinal));
+        Assert.Contains(OperatorShellCommand.QuoteOption("--from", listing, OperatingSystem.IsWindows(), out _), replay, StringComparison.Ordinal);
+        Assert.Contains(OperatorShellCommand.QuoteOption("--link", link, OperatingSystem.IsWindows(), out _), replay, StringComparison.Ordinal);
+        Assert.Empty(f.Estate.Load().OfType("operator-request-close"));
+
+        JsonObject revision = JsonNode.Parse(request.Body.GetRawText())!.AsObject();
+        revision["destination"] = "Another publication destination.";
+        f.Estate.Add("operator-request", request.By, revision.ToJsonString(), request.Subject, request.Id);
+
+        CliHarness.Outcome stale = Run(f, "--by", f.Estate.OperatorId, "--from", listing, "--select", id, "--link", link);
+
+        Assert.Equal(2, stale.Code);
+        Assert.Contains("supply its observed link again", stale.Err, StringComparison.Ordinal);
+        Assert.DoesNotContain("then: ", stale.Err, StringComparison.Ordinal);
+        Assert.Empty(f.Estate.Load().OfType("operator-request-close"));
     }
 
     [Fact]

@@ -147,6 +147,68 @@ public sealed class CheckedPushStatusTests
     }
 
     [Fact]
+    public void AStatusIntentStoppedAfterSigningSettlesWithoutRequestingTheHostUpdate()
+    {
+        using var fixture = new Fixture();
+        _ = PlanPresence(fixture, out IRecordSigner signer);
+        string product = Declare(fixture, signer: signer);
+        var clock = new ClientClock();
+        TimeSpan deadline = TimeSpan.FromMinutes(1);
+        RecordEnvelope? signedIntent = null;
+        Action<RecordEnvelope>? onWritten = fixture.Service.Session.Written;
+        fixture.Service.Session.Written = record =>
+        {
+            onWritten?.Invoke(record);
+            if (signedIntent is not null || record.Type != "operation" || Field(record, "observation") != "push-status") return;
+            signedIntent = record;
+            Assert.NotEmpty(record.Signatures);
+            Assert.Equal("not-started", EstateModel.BodyString(record, "status"));
+            clock.Elapse(deadline + ClientOperation.StallLimit);
+            Assert.True(ClientOperationActivity.StopRequested);
+        };
+
+        ChangeResponse pushed;
+        using (ClientOperationActivity.Serving(deadline, clock))
+            pushed = fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product });
+
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Equal("observed-success", pushed.Status);
+        Assert.Contains("deadline passed before the host update was requested", pushed.Message, StringComparison.Ordinal);
+        RecordWritten push = Assert.IsType<RecordWritten>(pushed.Operation);
+        RecordEnvelope intent = Assert.IsType<RecordEnvelope>(signedIntent);
+        Assert.Equal(push.Id, Field(intent, "operation"));
+        Assert.Empty(fixture.Provider.CheckedPushRequests);
+        RecordEnvelope stopped = fixture.Service.Session.Load().Latest(intent);
+
+        ChangeResponse direct = fixture.Service.ChangesObserve(new(intent.Id, fixture.Estate.OperatorId));
+        Assert.False(direct.Ok);
+        Assert.Contains("Name a recorded push, opening or merge operation.", direct.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.Provider.CheckedPushRequests);
+
+        ChangeResponse retried = fixture.Service.ChangesObserve(new(push.Id, fixture.Estate.OperatorId));
+        Assert.True(retried.Ok, retried.Message);
+        Assert.Equal(push, retried.Operation);
+        Assert.Equal(1, fixture.Adapter.Pushes);
+        Assert.Equal(new[] { (Destination, Head) }, fixture.Provider.CheckedPushRequests);
+        Assert.Equal("observed-success", EstateModel.BodyString(StatusObservation(fixture), "status"));
+        EstateModel model = fixture.Service.Session.Load();
+        Assert.Equal(stopped.Reference, model.Latest(intent).Reference);
+        Assert.DoesNotContain(model.Chain(stopped).Select(id => model.ById[id]),
+            record => record.Body.TryGetProperty("dispatchedAt", out _));
+
+        Assert.Equal("known-failure", EstateModel.BodyString(stopped, "status"));
+        Assert.Equal(intent.Id, stopped.Supersedes);
+        Assert.NotEmpty(stopped.Signatures);
+        Assert.Equal("unconfirmed", Field(stopped, "state"));
+        Assert.Equal("false", Field(stopped, "complete"));
+        Assert.Contains("deadline passed before the host update was requested",
+            stopped.Body.GetProperty("observed").GetProperty("summary").GetString(), StringComparison.Ordinal);
+        string retry = $"vericairn changes observe --operation {push.Id} --by {fixture.Estate.OperatorId}";
+        Assert.Contains(retry, Evidence(stopped), StringComparison.Ordinal);
+        Assert.Contains(retry, pushed.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AFailedStatusPreservesThePushAndObservationSetsItAgainWithoutPushingAgain()
     {
         using var fixture = new Fixture();
