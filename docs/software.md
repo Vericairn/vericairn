@@ -1314,9 +1314,17 @@ balanced by each test class's measured duration, with six on Windows, four on ma
 `ci-gate`, the one `ci.yml` check the branch rulesets require beside `secret-scan`, passes only when every job
 the event runs passed, and for every event but a pull request it requires the full gate whatever the run
 planned, with every share the shard plan gives each platform. A run that failed only because GitHub's runners
-did, killed or lost while still setting up, is re-run once by `retry.yml`; a test failure, a timeout or a
-cancellation never is, and the pull request of a queue group that only its runners failed is queued again by
-the builder's queue script instead. This is the repository's own workflow, not a product behavior.
+did, killed or lost while still setting up, is re-run once by `retry.yml`. The builder's queue script queues
+the pull request of a group that failed only because of its runners again. Within a test step, CI retries
+when the run's xUnit reports account for every failure and hold at most five, counting each theory row and a
+timed-out test's own cleanup error. CI runs each affected method once more, including those that reached
+their own time limit. The retry's reports must show that each failed case passed, under a full display name
+that no other row shares. The Windows launcher invoked
+by `ci.yml` bounds its share to 40 minutes from launcher start, including hang diagnostics. A timeout fails
+the job and the gate. The log and job summary show the tests still running and their elapsed times. The
+existing test-reports artifact keeps validated dumps rebuilt from thread stacks, register contexts and
+their debugger metadata for 14 days. See
+[CI workflow details](../.github/workflows/README.md) for the test step and runner retry rules.
 
 The self-contained publishes restore locked from committed runtime-specific lock files:
 `packages.distributable.lock.json` beside each `packages.lock.json` of the projects the command line and
