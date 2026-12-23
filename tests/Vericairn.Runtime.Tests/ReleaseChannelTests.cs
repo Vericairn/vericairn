@@ -218,6 +218,97 @@ public class ReleaseChannelTests
         }
     }
 
+    [Theory]
+    [InlineData("deleted", "release.draft-missing", "accepted draft")]
+    [InlineData("rebuilt", "release.publication-identity", "commit")]
+    [InlineData("tag", "release.publication-identity", "tag")]
+    [InlineData("added", "release.publication-assets", "extra.zip")]
+    [InlineData("removed", "release.publication-assets", "missing")]
+    [InlineData("hash changed", "release.publication-assets", "hash")]
+    [InlineData("size changed", "release.publication-assets", "byte size")]
+    [InlineData("digest unreadable", "release.publication-assets", "digest")]
+    [InlineData("checksum unreadable", "release.publication-assets", "SHA256SUMS")]
+    [InlineData("checksum incomplete", "release.publication-assets", "SHA256SUMS")]
+    [InlineData("checksum repeated", "release.publication-assets", "SHA256SUMS")]
+    [InlineData("run unreadable", "release.draft-proof", "run")]
+    [InlineData("listing unreadable", "provider", "listing")]
+    public void AnAcceptedCandidateOnlyGivesTheCommandForItsProvenDraft(string difference, string code, string detail)
+    {
+        using var f = new Fixture();
+        (ReleaseObserveRequest observe, RecordEnvelope candidate) = RecordAcceptedCandidate(f);
+        string repository = observe.Repository!;
+        string tag = "v" + observe.Version;
+        EstateModel before = f.Api.Session.Load();
+        RecordEnvelope operation = Assert.Single(before.Current("operation"), record => EstateModel.BodyString(record, "status") == "observed-success");
+        string run = operation.Body.GetProperty("target").GetProperty("run").GetString()!;
+        Assert.NotNull(f.Api.ReleaseObserve(observe).Publish);
+
+        if (difference == "deleted")
+            f.Provider.DeleteDraft(repository, tag);
+        if (difference == "rebuilt")
+        {
+            f.Provider.HeadSha = new string('f', 40);
+            DispatchReceipt replacement = f.Provider.Dispatch(f.Provider.Dispatches[0]);
+            f.Provider.CompleteRun(repository, replacement.RunId!, true, observe.Version);
+        }
+
+        f.Api.Providers.Register(new LegacyProvider(f.Provider, ChangeDraft,
+            readRun: difference != "run unreadable", readRelease: difference != "listing unreadable", readPresence: () =>
+            {
+                if (difference == "listing unreadable")
+                    throw new ProviderRefusedException("The release listing could not be read.");
+            }));
+        int dispatches = f.Provider.Dispatches.Count;
+        ReleaseResponse refusal = f.Api.ReleaseObserve(observe);
+        Assert.Null(refusal.Publish);
+        Assert.False(refusal.Ok, refusal.Message);
+        Assert.Equal(code, refusal.Problem?.Code);
+        Assert.Contains(detail, refusal.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("nothing was published by Vericairn", refusal.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(dispatches, f.Provider.Dispatches.Count);
+        AssertSameRecords();
+
+        f.Api.Providers.Register(f.Provider);
+        if (difference is "deleted" or "rebuilt")
+            f.Provider.CompleteRun(repository, run, true, observe.Version);
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            ReleaseResponse restored = f.Api.ReleaseObserve(observe);
+            Assert.True(restored.Ok, restored.Message);
+            Assert.Equal(f.Provider.ManualPublicationCommand(repository, tag), restored.Publish);
+            Assert.Contains(restored.Publish!, restored.Message, StringComparison.Ordinal);
+            AssertSameRecords();
+        }
+
+        ReleaseObservation ChangeDraft(ReleaseObservation draft)
+        {
+            ReleaseAsset first = draft.Assets.First(asset => asset.Hash is not null);
+            return difference switch
+            {
+                "tag" => draft with { Tag = "v1.1.1" },
+                "added" => draft with { Assets = [.. draft.Assets, first with { Name = "extra.zip" }], ChecksumNames = [.. draft.ChecksumNames!, "extra.zip"] },
+                "removed" => draft with { Assets = [.. draft.Assets.Where(asset => asset != first)], ChecksumNames = [.. draft.ChecksumNames!.Where(name => name != first.Name)] },
+                "hash changed" => draft with { Assets = ChangeAsset(first with { Hash = "sha256:" + new string('e', 64) }) },
+                "size changed" => draft with { Assets = ChangeAsset(first with { Bytes = first.Bytes + 1 }) },
+                "digest unreadable" => draft with { Assets = ChangeAsset(first with { Hash = null }) },
+                "checksum unreadable" => draft with { ChecksumNames = null },
+                "checksum incomplete" => draft with { ChecksumNames = [.. draft.ChecksumNames!.Where(name => name != first.Name)] },
+                "checksum repeated" => draft with { ChecksumNames = [.. draft.ChecksumNames!, first.Name] },
+                _ => draft,
+            };
+
+            ReleaseAsset[] ChangeAsset(ReleaseAsset replacement) => [.. draft.Assets.Select(asset => asset == first ? replacement : asset)];
+        }
+
+        void AssertSameRecords()
+        {
+            EstateModel after = f.Api.Session.Load();
+            Assert.Equal(before.Records.Select(record => (record.Id, record.ComputedHash)).Order(), after.Records.Select(record => (record.Id, record.ComputedHash)).Order());
+            Assert.Equal(candidate.ComputedHash, after.Latest(candidate).ComputedHash);
+            Assert.Equal(operation.ComputedHash, after.Latest(operation).ComputedHash);
+        }
+    }
+
     private static (ReleaseObserveRequest Observe, RecordEnvelope Candidate) RecordAcceptedCandidate(Fixture fixture, bool legacyEvidence = false)
     {
         ReleaseSubmitRequest request = fixture.Request;
@@ -383,20 +474,25 @@ public class ReleaseChannelTests
     }
 
     private sealed class LegacyProvider(FakeReleaseProvider? inner = null, Func<ReleaseObservation, ReleaseObservation>? transform = null,
-        Func<RunObservation, RunObservation>? transformRun = null) : IReleaseProvider
+        Func<RunObservation, RunObservation>? transformRun = null, bool readRun = true, bool readRelease = true, Action? readPresence = null) : IReleaseProvider
     {
         public string Provider => inner?.Provider ?? "fixture-releases";
         public ProviderDescriptor Descriptor => inner?.Descriptor ?? new FakeReleaseProvider(Provider).Descriptor;
         public DispatchReceipt Dispatch(DispatchRequest request) => inner?.Dispatch(request) ?? throw new InvalidOperationException("No dispatch expected.");
         public RunObservation? ObserveRun(string destination, string runId)
         {
-            RunObservation? run = inner?.ObserveRun(destination, runId);
+            RunObservation? run = readRun ? inner?.ObserveRun(destination, runId) : null;
             return run is not null && transformRun is not null ? transformRun(run) : run;
         }
         public ReleaseObservation? ObserveRelease(string destination, string tag, IReadOnlyDictionary<string, string> settings)
         {
-            ReleaseObservation? release = inner?.ObserveRelease(destination, tag, settings);
+            ReleaseObservation? release = readRelease ? inner?.ObserveRelease(destination, tag, settings) : null;
             return release is not null && transform is not null ? transform(release) : release;
+        }
+        public ReleaseObservation? ObserveReleasePresence(string destination, string tag, IReadOnlyDictionary<string, string> settings)
+        {
+            readPresence?.Invoke();
+            return inner?.ObserveRelease(destination, tag, settings);
         }
         public string ManualPublicationCommand(string destination, string tag) => inner?.ManualPublicationCommand(destination, tag) ?? "Publish the stable fixture.";
         public byte[]? ReadAsset(string destination, string tag, string name) => inner?.ReadAsset(destination, tag, name);

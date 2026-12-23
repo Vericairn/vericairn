@@ -678,7 +678,7 @@
                       <Button Content="Observe the run, the draft and the publication" MinHeight="32" Click="OnObserveRelease" />
                       <Button Content="Accept the candidate…" MinHeight="32" Click="OnAcceptCandidate" />
                     </StackPanel>
-                    <TextBlock Text="Publish by hand (Workbench never runs this):" FontWeight="SemiBold" />
+                    <TextBlock Text="Observe again immediately before publishing by hand" FontWeight="SemiBold" />
                     <SelectableTextBlock MinHeight="24" Text="{Binding Publish}" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" TextWrapping="Wrap" />
                     <TextBlock Text="Release records (Enter opens one for acceptance)" FontWeight="SemiBold" />
                     <ListBox ItemsSource="{Binding Releases}" Focusable="True" MaxHeight="200" AutomationProperties.Name="Release records">

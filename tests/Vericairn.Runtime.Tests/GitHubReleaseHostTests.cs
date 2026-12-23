@@ -41,6 +41,8 @@ public sealed class GitHubReleaseHostTests
     [InlineData(null, true, true, false)]
     [InlineData("[]", true, false, false)]
     [InlineData("[]", false, true, false)]
+    [InlineData("[", true, true, false)]
+    [InlineData("""[{"tag_name":"","draft":true}]""", true, true, false)]
     [InlineData("""[{"tag_name":"v1.0.0","draft":true,"assets":[{"name":"unreadable"}]}]""", true, false, true)]
     [InlineData("""[{"tag_name":"v1.0.0","draft":true},{"tag_name":"v1.0.0","draft":true}]""", true, true, false)]
     public void DraftAbsenceRequiresACompleteExactList(string? listing, bool push, bool refused, bool present)

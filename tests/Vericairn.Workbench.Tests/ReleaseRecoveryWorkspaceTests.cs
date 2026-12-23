@@ -323,16 +323,57 @@ public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
         Assert.DoesNotContain("different-workflow", page.RecoveryPreview, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("no command")]
+    [InlineData("refused")]
+    [InlineData("unavailable")]
+    public async Task AnObservationWithoutAFreshCommandClearsThePreviousCommand(string outcome)
+    {
+        const string identity = "fixture:destination:v0.9.7";
+        const string command = "fixture publish v0.9.7";
+        var page = new ReleaseWorkspace([], [])
+        {
+            Selected = new(identity, "0.9.7", "destination", "operation", "observed-success", null, null, "candidate",
+                "intent recorded", "run dispatched", "draft observed", "candidate recorded", "fixture", "product"),
+        };
+        IEstateApi api = DispatchProxy.Create<IEstateApi, RecoveryApi>();
+        var fake = (RecoveryApi)api;
+        fake.Response = new(identity, "candidate", "The draft matches.", true, Publish: command);
+        CancellationToken token = TestContext.Current.CancellationToken;
+        await page.ObserveAsync(api, "operator", token);
+        Assert.Equal(command, page.Publish);
+
+        switch (outcome)
+        {
+            case "no command":
+                fake.Response = new(identity, "candidate", "No publication command.", true);
+                await page.ObserveAsync(api, "operator", token);
+                break;
+            case "refused":
+                fake.Response = new(identity, "candidate", "The draft differs.", false,
+                    Problem: new("release.publication-assets", "The draft differs.", []));
+                await page.ObserveAsync(api, "operator", token);
+                break;
+            case "unavailable":
+                fake.Failure = new HttpRequestException("The connection was lost.");
+                await Assert.ThrowsAsync<HttpRequestException>(() => page.ObserveAsync(api, "operator", token));
+                break;
+        }
+
+        Assert.Empty(page.Publish);
+    }
+
     public class RecoveryApi : DispatchProxy
     {
         internal ReleaseResponse Response { get; set; } = null!;
+        internal Exception? Failure { get; set; }
         internal List<ReleaseObserveRequest> Requests { get; } = [];
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             Assert.Equal(nameof(IEstateApi.ReleaseObserveAsync), targetMethod?.Name);
             Requests.Add(Assert.IsType<ReleaseObserveRequest>(args![0]));
-            return Task.FromResult(Response);
+            return Failure is { } failure ? Task.FromException<ReleaseResponse>(failure) : Task.FromResult(Response);
         }
     }
 

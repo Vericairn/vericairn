@@ -30,11 +30,16 @@ public sealed partial class GitHubReleaseProvider
     public bool RequiresDraftProof => true;
 
     /// <inheritdoc />
-    public ReleaseDispatchObservation? ObserveDispatch(DispatchRequest request)
+    public ReleaseDispatchObservation? ObserveDispatch(DispatchRequest request) => ObserveReconciliationProof(request, null).Proof;
+
+    ReleaseDispatchEvidence IReleaseDispatchProof.ObserveReconciliationProof(DispatchRequest request, string? recordedRunId) =>
+        ObserveReconciliationProof(request, recordedRunId);
+
+    private ReleaseDispatchEvidence ObserveReconciliationProof(DispatchRequest request, string? recordedRunId)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (ProofProfile(request) != FirstPartyProofProfile)
-            return null;
+            return new(Pending: "The declared release proof requires the original dispatch receipt.");
 
         string repository = request.Destination;
         string workflow = request.Setting("workflow", "release.yml");
@@ -42,42 +47,92 @@ public sealed partial class GitHubReleaseProvider
         if (!RepositoryName(repository) || !FileName(workflow[WorkflowDirectory.Length..]) ||
             request.ExpectedCommit is not { } commit || !Patterns.Commit.IsMatch(commit) ||
             request.Inputs.Count != 1 || !request.Inputs.TryGetValue("version", out string? version) || !FileName(version))
-            return null;
+            return new(Pending: "The original release dispatch settings or inputs are missing or unreadable.");
 
         var requests = new Requests(this, request.Settings);
+        string tag = ReleaseFlow.Tag(version);
+        string evidence = $"The draft for release tag {tag}";
         try
         {
-            string tag = ReleaseFlow.Tag(version);
-            if (FindRelease(requests, repository, tag) is not { } selected ||
-                Number(selected, "id") is not { } releaseId ||
-                requests.GetJson($"repos/{repository}/releases/{releaseId}") is not { } draft ||
-                Number(draft, "id") != releaseId || Field(draft, "draft").ValueKind != JsonValueKind.True ||
-                Text(draft, "target_commitish") != commit || Text(draft, "tag_name") != tag ||
-                RunFromDraftNotes(Text(draft, "body"), version, commit) is not { } runId)
-                return null;
+            var (draft, draftRefusal) = ReadDraftEvidence(requests, repository, tag);
+            if (draftRefusal is not null) return draftRefusal;
+
+            evidence = $"The draft commit evidence for release tag {tag}";
+            var (_, targetRefusal) = ProveDraftTarget(requests, repository, draft, tag, commit, allowSymbolicTarget: false);
+            if (targetRefusal is not null) return targetRefusal;
+
+            if (RunFromDraftNotes(Text(draft, "body"), version, commit) is not { } runId)
+                return new(Pending: $"The draft notes for {tag} do not identify an exact release build run.");
+            string runNumber = runId.ToString(CultureInfo.InvariantCulture);
+            if (recordedRunId is not null && recordedRunId != runNumber)
+                return new(Pending: $"The draft notes for {tag} do not identify the recorded release build run.");
 
             string reference = request.Setting("ref", "main");
-            string runPath = $"repos/{repository}/actions/runs/{runId}";
-            if (requests.GetJson(runPath) is not { } run || !MatchesRun(run, runId, repository, workflow, reference, commit) ||
-                !HasVersionArtifact(requests, runPath, version) ||
+            string runPath = $"repos/{repository}/actions/runs/{runNumber}";
+            evidence = $"The release build run {runNumber}";
+            if (requests.GetJson(runPath) is not { } run)
+                return new(Pending: $"{evidence} is missing or unreadable on GitHub.");
+            if (!MatchesRun(run, runId, repository, workflow, reference, commit) ||
+                ExactHtmlUrl(Text(run, "html_url"), $"/{repository}/actions/runs/{runNumber}") is not { } runUrl)
+                return new(Pending: $"{evidence} does not prove a successful build of the exact release.");
+            evidence = $"The release artifact and run checksums for run {runNumber}";
+            if (!HasVersionArtifact(requests, runPath, version) ||
                 RunChecksums(requests, runPath, repository, runId, commit) is not { } checksums)
-                return null;
+                return new(Pending: $"{evidence} are missing, unreadable or ambiguous.");
 
             string checksumName = request.Setting("checksums", "SHA256SUMS");
-            var (release, _) = ExactDraft(requests, repository, draft, tag, commit, checksumName, checksums);
-            if (release is null || ExactHtmlUrl(Text(run, "html_url"), $"/{repository}/actions/runs/{runId}") is not { } runUrl)
-                return null;
+            evidence = $"The draft checksum file {checksumName}";
+            var (release, pending, mismatch) = ExactDraft(requests, repository, draft, tag, commit, checksumName, checksums);
+            if (release is null) return new(Pending: pending, Mismatch: mismatch);
 
-            var observation = new RunObservation(runId.ToString(CultureInfo.InvariantCulture), "completed", "success", commit, runUrl,
+            var observation = new RunObservation(runNumber, "completed", "success", commit, runUrl,
                 RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), "github-actions",
                 new Dictionary<string, string>(StringComparer.Ordinal) { ["runner"] = "github-hosted" });
-            return new(observation, release with { Redirects = requests.Redirects });
+            return new(Proof: new(observation, release with { Redirects = requests.Redirects }));
         }
-        catch (JsonException)
+        catch (ProviderRefusedException refusal) when (!refusal.DestinationDenied)
         {
-            // Unreadable or unavailable evidence cannot establish either an exact match or an absence of dispatch.
-            return null;
+            return new(Pending: $"{evidence} is unreadable. {refusal.Message}");
         }
+    }
+
+    private static (JsonElement Draft, ReleaseDispatchEvidence? Refusal) ReadDraftEvidence(Requests requests, string repository, string tag)
+    {
+        string evidence = $"The draft for release tag {tag}";
+        if (FindRelease(requests, repository, tag) is not { } selected)
+            return (default, new(Pending: $"{evidence} is missing, unreadable or ambiguous on GitHub."));
+        if (Number(selected, "id") is not (> 0 and { } releaseId) ||
+            requests.GetJson($"repos/{repository}/releases/{releaseId.ToString(CultureInfo.InvariantCulture)}") is not { } draft ||
+            Number(draft, "id") is not { } observedId || Text(draft, "tag_name") is not { Length: > 0 } observedTag)
+            return (default, new(Pending: $"{evidence} does not have readable GitHub release identity and tag evidence."));
+        if (observedId != releaseId)
+            return (default, new(Pending: $"{evidence} has a different GitHub release identity from the listing.", Mismatch: ReleaseDraftMismatch.Identity));
+        if (observedTag != tag)
+            return (default, new(Pending: $"{evidence} has a different tag in the GitHub release details.", Mismatch: ReleaseDraftMismatch.Identity));
+        if (Field(draft, "draft").ValueKind != JsonValueKind.True)
+            return (default, new(Pending: $"Release {tag} was not observed as a draft."));
+        return (draft, null);
+    }
+
+    private static (bool RequiresExplicitTarget, ReleaseDispatchEvidence? Refusal) ProveDraftTarget(Requests requests,
+        string repository, JsonElement draft, string tag, string commit, bool allowSymbolicTarget)
+    {
+        string evidence = $"The draft commit evidence for release tag {tag}";
+        if (Text(draft, "target_commitish") is not { Length: > 0 } target ||
+            target.Any(character => char.IsWhiteSpace(character) || char.IsControl(character)))
+            return (false, new(Pending: $"{evidence} is missing or unreadable."));
+        bool exactTarget = target.Length == commit.Length && target.All(char.IsAsciiHexDigit);
+        StringComparison comparison = allowSymbolicTarget ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if ((exactTarget || !allowSymbolicTarget) && !target.Equals(commit, comparison))
+            return (false, new(Pending: $"{evidence} does not match the submitted commit.", Mismatch: ReleaseDraftMismatch.Identity));
+
+        // A symbolic target is allowed only for the receipt proof. An existing tag controls publication even for an exact target.
+        string? taggedCommit = ResolveTagCommit(requests, repository, TagPrefix + tag, out bool missingTag);
+        if (!missingTag && taggedCommit is null)
+            return (false, new(Pending: $"The GitHub release tag {tag} cannot be read as an exact commit."));
+        if (taggedCommit is not null && taggedCommit != commit)
+            return (false, new(Pending: $"The GitHub release tag {tag} does not point to the submitted commit.", Mismatch: ReleaseDraftMismatch.Identity));
+        return (missingTag && !exactTarget, null);
     }
 
     string IReleaseDispatchProof.ProofProfile(DispatchRequest request) => ProofProfile(request);
@@ -173,22 +228,20 @@ public sealed partial class GitHubReleaseProvider
         return checksums.Count > 0 ? checksums : null;
     }
 
-    private static (ReleaseObservation? Draft, string? Pending) ExactDraft(Requests requests, string repository,
+    private static (ReleaseObservation? Draft, string? Pending, ReleaseDraftMismatch? Mismatch) ExactDraft(Requests requests, string repository,
         JsonElement draft, string tag, string commit, string checksumName, Dictionary<string, string>? runChecksums = null)
     {
         if (Field(draft, "assets").ValueKind != JsonValueKind.Array)
-            return (null, "The draft asset list is missing or unreadable.");
+            return (null, "The draft asset list is missing or unreadable.", null);
         JsonElement[] assets = [.. Items(draft, "assets")];
         JsonElement[] manifests = [.. assets.Where(asset => Text(asset, "name") == checksumName)];
         if (manifests.Length == 0)
-            return (null, $"The checksum file is missing from the draft ({checksumName}).");
+            return (null, $"The checksum file is missing from the draft ({checksumName}).", ReleaseDraftMismatch.Assets);
         if (manifests.Length != 1)
-            return (null, $"The draft checksum file {checksumName} is ambiguous because it is attached more than once.");
-        if (runChecksums is not null && assets.Length != runChecksums.Count + 1)
-            return (null, "The draft asset list differs from the run's checksum list.");
+            return (null, $"The draft checksum file {checksumName} is ambiguous because it is attached more than once.", ReleaseDraftMismatch.Assets);
         if (Number(manifests[0], "size") is not > 0 ||
             Download(requests, repository, manifests[0], MaximumChecksumBytes) is not { } bytes)
-            return (null, $"The draft checksum file {checksumName} is unreadable or does not match its GitHub digest.");
+            return (null, $"The draft checksum file {checksumName} is unreadable or does not match its GitHub digest.", null);
 
         string checksumHash = ContentHash.Sha256(bytes);
         var verified = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -196,14 +249,14 @@ public sealed partial class GitHubReleaseProvider
         while (reader.ReadLine() is { } line)
         {
             if (!ChecksumEntry(line, out string name, out string hash))
-                return (null, $"The draft checksum file {checksumName} is unreadable because it contains an invalid entry.");
+                return (null, $"The draft checksum file {checksumName} is unreadable because it contains an invalid entry.", null);
             if (!verified.TryAdd(name, hash) || name == checksumName)
-                return (null, $"The draft checksum file {checksumName} lists a duplicate or its own name ({name}).");
+                return (null, $"The draft checksum file {checksumName} lists a duplicate or its own name ({name}).", ReleaseDraftMismatch.Assets);
             if (runChecksums is not null && (!runChecksums.TryGetValue(name, out string? runHash) || runHash != hash))
-                return (null, $"The draft checksum file {checksumName} differs from the run's checksum for {name}.");
+                return (null, $"The draft checksum file {checksumName} differs from the run's checksum for {name}.", ReleaseDraftMismatch.Assets);
         }
-        if (runChecksums is not null && verified.Count != runChecksums.Count)
-            return (null, "The draft checksum list differs from the run's checksum list.");
+        if (runChecksums?.Keys.FirstOrDefault(name => !verified.ContainsKey(name)) is { } omitted)
+            return (null, $"The draft checksum file {checksumName} omits {omitted}, which the run's checksum list names.", ReleaseDraftMismatch.Assets);
 
         string[] checksumNames = [.. (runChecksums ?? verified).Keys];
         verified.Add(checksumName, checksumHash);
@@ -214,27 +267,27 @@ public sealed partial class GitHubReleaseProvider
         {
             if (Text(asset, "name") is not { } name || !FileName(name) ||
                 Number(asset, "size") is not long size || size < 0 || Text(asset, "state") != "uploaded")
-                return (null, "The draft has an unreadable asset or one that has not finished uploading.");
+                return (null, "The draft has an unreadable asset or one that has not finished uploading.", null);
             if (!verified.Remove(name, out string? hash))
-                return (null, $"Draft asset {name} has no checksum or is attached more than once.");
+                return (null, $"Draft asset {name} has no checksum or is attached more than once.", ReleaseDraftMismatch.Assets);
             string? digest = Text(asset, "digest");
-            if (name != checksumName && digest is null)
-                return (null, $"Draft asset {name} lacks a readable GitHub digest.");
+            if (name != checksumName && !ContentHash.IsValid(digest))
+                return (null, $"Draft asset {name} lacks a readable GitHub digest.", null);
             if (name != checksumName && digest != hash)
-                return (null, $"The GitHub digest does not match the checksum for draft asset {name}.");
+                return (null, $"The GitHub digest does not match the checksum for draft asset {name}.", ReleaseDraftMismatch.Assets);
             observed.Add(new(name, size, name == checksumName && digest is null ? null : hash));
         }
 
         if (verified.Count > 0)
-            return (null, $"The checksum file {checksumName} lists a file the draft does not attach ({verified.Keys.First()}).");
+            return (null, $"The checksum file {checksumName} lists a file the draft does not attach ({verified.Keys.First()}).", ReleaseDraftMismatch.Assets);
         if (checksumNames.Length == 0)
-            return (null, $"The checksum file {checksumName} lists no release files.");
+            return (null, $"The checksum file {checksumName} lists no release files.", ReleaseDraftMismatch.Assets);
 
         return (new(tag, true, ExactHtmlUrl(Text(draft, "html_url"), $"/{repository}/releases/tag/{tag}"), commit, null,
             observed.OrderBy(asset => asset.Name, StringComparer.Ordinal).ToList(), RecordParser.FormatTimestamp(DateTimeOffset.UtcNow))
         {
             ChecksumNames = checksumNames,
-        }, null);
+        }, null, null);
     }
 
     private static bool ChecksumEntry(ReadOnlySpan<char> line, out string name, out string hash)

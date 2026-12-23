@@ -318,6 +318,7 @@ public sealed class ProviderReleaseReconciliationTests
     [InlineData("published")]
     [InlineData("different draft commit")]
     [InlineData("different draft version")]
+    [InlineData("different release tag commit")]
     [InlineData("ambiguous notes")]
     [InlineData("different run")]
     [InlineData("different repository")]
@@ -344,6 +345,11 @@ public sealed class ProviderReleaseReconciliationTests
             case "published": Replace(Draft, value => value["draft"] = false); break;
             case "different draft commit": Replace(Draft, value => value["target_commitish"] = new string('b', 40)); break;
             case "different draft version": Replace(Draft, value => value["tag_name"] = "v1.0.1"); break;
+            case "different release tag commit":
+                string wrongCommit = new('b', 40);
+                hosted[$"repos/{Repository}/git/ref/tags/v{Version}"] =
+                    $$$"""{"ref":"refs/tags/v{{{Version}}}","object":{"type":"commit","sha":"{{{wrongCommit}}}"}}""";
+                break;
             case "ambiguous notes": Replace(Draft, value => value["body"] = value["body"]!.GetValue<string>() + "\nEvidence: workflow run 101 built and tested on another runner."); break;
             case "different run": Replace(Run, value => value["id"] = 101); break;
             case "different repository": Replace(Run, value => value["repository"]!["full_name"] = "Example/other"); break;
@@ -383,6 +389,51 @@ public sealed class ProviderReleaseReconciliationTests
             change(data);
             hosted[key] = data.ToJsonString();
         }
+    }
+
+    [Theory]
+    [InlineData("added attachment", "extra.txt")]
+    [InlineData("missing attachment", Archive)]
+    [InlineData("missing checksum", "extra.txt")]
+    public void FirstPartyProofNamesTheFileThatDiffers(string difference, string name)
+    {
+        var hosted = Hosted();
+        JsonObject draft = JsonNode.Parse(hosted[Draft])!.AsObject();
+        JsonArray assets = draft["assets"]!.AsArray();
+        string digest = ContentHash.Sha256("Additional archive"u8);
+        switch (difference)
+        {
+            case "added attachment":
+                assets.Add(JsonSerializer.SerializeToNode(new { id = 502, name, state = "uploaded", size = 18, digest }));
+                break;
+            case "missing attachment":
+                assets.RemoveAt(1);
+                break;
+            case "missing checksum":
+                hosted[Log] += $"2026-12-14T19:31:26.1234567Z {digest[7..]}  {name}\n";
+                break;
+        }
+        hosted[Draft] = draft.ToJsonString();
+        IReleaseDispatchProof provider = Provider(hosted);
+
+        ReleaseDispatchEvidence evidence = provider.ObserveReconciliationProof(Request(), "100");
+
+        Assert.Null(evidence.Proof);
+        Assert.Equal(ReleaseDraftMismatch.Assets, evidence.Mismatch);
+        Assert.Contains(name, evidence.Pending, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FirstPartyProofDoesNotReadAnotherRunNamedInChangedDraftNotes()
+    {
+        var reads = new List<string>();
+        IReleaseDispatchProof provider = Provider(Hosted(), reads);
+
+        ReleaseDispatchEvidence evidence = provider.ObserveReconciliationProof(Request(), "101");
+
+        Assert.Null(evidence.Proof);
+        Assert.Contains("recorded release build run", evidence.Pending, StringComparison.Ordinal);
+        Assert.DoesNotContain(reads, read => read.Contains("/actions/runs/", StringComparison.Ordinal));
     }
 
     [Theory]

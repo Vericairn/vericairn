@@ -240,12 +240,20 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
             !StringComparer.OrdinalIgnoreCase.Equals(Text(repository, "full_name"), destination) ||
             Field(Field(repository, "permissions"), "push").ValueKind != JsonValueKind.True)
             throw new ProviderRefusedException($"GitHub did not verify push access at {ApiHost} to observe draft release presence.");
-        if (requests.Pages($"repos/{destination}/releases?per_page=100") is not { } pages ||
-            pages.Any(page => page.ValueKind != JsonValueKind.Array))
+        List<JsonElement>? pages;
+        try
+        {
+            pages = requests.Pages($"repos/{destination}/releases?per_page=100");
+        }
+        catch (ProviderRefusedException refusal) when (!refusal.DestinationDenied)
+        {
+            throw new ProviderRefusedException($"The GitHub release listing at {ApiHost} could not be read. {refusal.Message}", refusal);
+        }
+        if (pages is null || pages.Any(page => page.ValueKind != JsonValueKind.Array))
             throw new ProviderRefusedException($"GitHub did not return a complete listing at {ApiHost} to establish release presence.");
 
         JsonElement[] releases = [.. pages.SelectMany(page => page.EnumerateArray())];
-        if (releases.Any(release => Text(release, "tag_name") is null))
+        if (releases.Any(release => string.IsNullOrWhiteSpace(Text(release, "tag_name"))))
             throw new ProviderRefusedException($"GitHub returned an unreadable release listing at {ApiHost}.");
         JsonElement[] matches = [.. releases.Where(release => Text(release, "tag_name") == tag)];
         if (matches.Length == 0) return null;
@@ -271,6 +279,18 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
             "prerelease" or "nightly" => "--prerelease",
             _ => throw new ArgumentOutOfRangeException(nameof(channel), channel, "Unknown release channel."),
         });
+    }
+
+    /// <inheritdoc />
+    public string ManualPublicationCommand(string destination, string tag, string channel, string acceptedCommit, ReleaseObservation draft)
+    {
+        string command = ManualPublicationCommand(destination, tag, channel);
+        if (!draft.RequiresExplicitPublicationTarget) return command;
+        if (!Patterns.Commit.IsMatch(acceptedCommit))
+            throw new ArgumentException("The publication target must be an exact commit.", nameof(acceptedCommit));
+
+        // GitHub creates a missing tag from the release target. A branch can move after the recorded run.
+        return command + " --target " + acceptedCommit;
     }
 
     /// <inheritdoc />

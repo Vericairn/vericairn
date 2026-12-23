@@ -1235,6 +1235,7 @@ public sealed partial class ReleaseWorkspace : Document
 
     private async Task AnswerAsync(Func<Task<ReleaseResponse>> call)
     {
+        Publish = string.Empty;
         try
         {
             LastResponse = null;
@@ -1247,9 +1248,9 @@ public sealed partial class ReleaseWorkspace : Document
                     $"\nBasis size: {check.BasisBytes} bytes; nothing retained.";
             if (response.Policies is { } policies) Status += "\n" + policies.Text;
             foreach (string hash in response.BasisEvidence ?? []) Status += "\nRetained evidence: vericairn release basis " + hash;
-            if (response.Publish is not null)
+            if (response is { Ok: true, Publish: { } command })
             {
-                Publish = response.Publish;
+                Publish = command;
             }
         }
         catch (Exception exception) when (ClientFailure.FromException(exception) is not null)

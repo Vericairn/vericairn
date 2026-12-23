@@ -25,6 +25,8 @@ public sealed class GitHubProductReleaseProofTests
     private const string RefName = "reviewed-" + Version;
     private const string DispatchRef = "refs/tags/" + RefName;
     private const string Commit = "0123456789abcdef0123456789abcdef01234567";
+    private const string OtherCommit = "1123456789abcdef0123456789abcdef01234567";
+    private const string PublishCommand = "gh release edit " + Tag + " -R github.com/" + Repository + " --draft=false --latest";
     private const string Checksums = "widget-checksums.txt";
     private const string Artifact = "widget.zip";
     private const string OtherArtifact = "widget-manual.txt";
@@ -39,6 +41,7 @@ public sealed class GitHubProductReleaseProofTests
 
     [Theory]
     [InlineData(1, Commit, true)]
+    [InlineData(1, Commit, false)]
     [InlineData(2, RefName, true)]
     [InlineData(1, "main", false)]
     public void AProductsOwnWorkflowProvesItsDraftAndTheAcceptedCandidateIsPublished(int attempt, string target, bool tagExists)
@@ -55,11 +58,13 @@ public sealed class GitHubProductReleaseProofTests
         ReleaseResponse submitted = fixture.Dispatch();
         Assert.Equal(ReceiptRun, submitted.Run);
         // Reopen the estate so observation has to read the stored dispatch receipt.
-        fixture.Estate.Reopen();
+        fixture.Reopen();
         ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
 
         Assert.True(observed.Ok, observed.Message);
         Assert.Equal(ReceiptRun, observed.Run);
+        string command = target == "main" && !tagExists ? PublishCommand + " --target " + Commit : PublishCommand;
+        Assert.Equal(command, observed.Publish);
         var candidate = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(observed.Candidate).Id];
         Assert.Equal(Commit, candidate.Body.GetProperty("commit").GetString());
         JsonElement[] artifacts = candidate.Body.GetProperty("artifacts").EnumerateArray().ToArray();
@@ -69,19 +74,96 @@ public sealed class GitHubProductReleaseProofTests
         Assert.Equal([RunPath], fixture.Reads.Where(IsRunLookup).Distinct());
         Assert.DoesNotContain(fixture.Reads, path => path.Contains("/jobs", StringComparison.Ordinal) || path.Contains("/artifacts", StringComparison.Ordinal));
 
-        WriteOutcome accepted = fixture.Service.NewRecord(new("acceptance", fixture.Observe.By,
-            RunEstate.Json("""{"statement":"Accept the exact Widget draft.","basis":[],"self":true}"""),
-            $"release:{candidate.Id}:{candidate.ComputedHash}"));
-        Assert.True(accepted.Ok, accepted.Problem?.Message);
-        // This changes the hosted fixture as a manual publication would. The runtime only observes it.
-        fixture.Draft["draft"] = false;
-        fixture.Draft["published_at"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow);
+        fixture.Accept(candidate);
+        var before = fixture.RecordPins();
+        int firstRead = fixture.Reads.Count;
+        ReleaseResponse rechecked = fixture.Service.ReleaseObserve(fixture.Observe);
+        ReleaseResponse repeated = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.True(rechecked.Ok, rechecked.Message);
+        Assert.True(repeated.Ok, repeated.Message);
+        Assert.Equal(command, rechecked.Publish);
+        Assert.Equal(command, repeated.Publish);
+        Assert.Equal([RunPath, RunPath], fixture.Reads.Skip(firstRead).Where(IsRunLookup));
+        Assert.Equal(before, fixture.RecordPins());
+
+        // The branch moved after draft acceptance. Only an explicit target still creates the right tag in that row.
+        fixture.PublishByHand(Assert.IsType<string>(repeated.Publish), OtherCommit);
+        int firstPublishedRead = fixture.Reads.Count;
         ReleaseResponse published = fixture.Service.ReleaseObserve(fixture.Observe);
 
+        string[] publishedReads = [RunPath, ChecksumPath, $"{RepoPath}/releases/tags/{Tag}", $"{RepoPath}/git/ref/tags/{Tag}"];
+        Assert.Equal(publishedReads.Order(StringComparer.Ordinal), fixture.Reads.Skip(firstPublishedRead).Order(StringComparer.Ordinal));
         Assert.True(published.Ok, published.Message);
         Assert.Equal("published", published.Status);
         RecordEnvelope release = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(published.Release).Id];
         Assert.True(ReleaseType.IsPublicationOf(candidate, release));
+        Assert.Equal(1, fixture.Dispatches);
+    }
+
+    [Theory]
+    [InlineData("wrong symbolic target", "tag", "release.publication-identity")]
+    [InlineData("existing tag moved", "tag", "release.publication-identity")]
+    [InlineData("another draft commit", "commit", "release.publication-identity")]
+    [InlineData("another tag", "tag", "release.publication-identity")]
+    [InlineData("added release asset", "added.txt", "release.publication-assets")]
+    [InlineData("removed release asset", OtherArtifact, "release.publication-assets")]
+    [InlineData("changed release asset", Artifact, "release.publication-assets")]
+    [InlineData("changed asset size", Artifact, "release.publication-assets")]
+    [InlineData("no reported digest", "lacks a readable GitHub digest", null)]
+    [InlineData("unreadable checksum file", Checksums, null)]
+    [InlineData("missing run", "run is missing or unreadable", null)]
+    [InlineData("unfinished", "has not completed", null)]
+    [InlineData("failed rerun", "finished with failure", null)]
+    [InlineData("unreadable release listing", "listing", null)]
+    [InlineData("no draft", "accepted draft", null)]
+    public void ARecordedCandidateWithholdsPublicationWhenHostedEvidenceChanges(string difference, string detail, string? code)
+    {
+        using var fixture = new Fixture();
+        fixture.Dispatch();
+        ReleaseResponse admitted = fixture.Service.ReleaseObserve(fixture.Observe);
+        RecordEnvelope candidate = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(admitted.Candidate).Id];
+        fixture.Accept(candidate);
+        var before = fixture.RecordPins();
+        fixture.ChangeEvidence(difference);
+
+        ReleaseResponse refused = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.Null(refused.Publish);
+        Assert.Null(refused.Candidate);
+        Assert.Null(refused.Release);
+        Assert.Contains(detail, refused.Message, StringComparison.OrdinalIgnoreCase);
+        if (difference == "no draft")
+            Assert.Contains("published by Vericairn", refused.Message, StringComparison.OrdinalIgnoreCase);
+        else
+            Assert.DoesNotContain("accepted draft is not there", refused.Message, StringComparison.OrdinalIgnoreCase);
+        if (code is not null)
+        {
+            Assert.False(refused.Ok);
+            Assert.Equal(code, refused.Problem?.Code);
+        }
+        Assert.Equal(before, fixture.RecordPins());
+        Assert.Equal(1, fixture.Dispatches);
+    }
+
+    [Fact]
+    public void RestoredDraftAndReorderedChecksumsProveTheRecordedCandidateAgain()
+    {
+        using var fixture = new Fixture();
+        fixture.Dispatch();
+        ReleaseResponse admitted = fixture.Service.ReleaseObserve(fixture.Observe);
+        RecordEnvelope candidate = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(admitted.Candidate).Id];
+        fixture.Accept(candidate);
+        var before = fixture.RecordPins();
+        fixture.ChangeEvidence("changed release asset");
+        Assert.Null(fixture.Service.ReleaseObserve(fixture.Observe).Publish);
+
+        fixture.RestoreArtifactWithReorderedChecksums();
+        ReleaseResponse restored = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.True(restored.Ok, restored.Message);
+        Assert.Equal(PublishCommand, restored.Publish);
+        Assert.Equal(before, fixture.RecordPins());
         Assert.Equal(1, fixture.Dispatches);
     }
 
@@ -209,10 +291,11 @@ public sealed class GitHubProductReleaseProofTests
 
     private static bool IsRunLookup(string path) => path.Contains("/runs", StringComparison.Ordinal);
 
-    private sealed class Fixture : IDisposable
+    public sealed class Fixture : IDisposable
     {
-        public RunEstate Estate { get; } = new(recordFormat: 3, keepOperatorKey: true);
+        private RunEstate Estate { get; } = new(recordFormat: 3, keepOperatorKey: true);
         public EstateService Service => Estate.Service;
+        public string Root => Estate.Estate.Root;
         public ReleaseSubmitRequest Submit { get; }
         public ReleaseObserveRequest Observe { get; }
         public List<string> Reads { get; } = [];
@@ -222,7 +305,9 @@ public sealed class GitHubProductReleaseProofTests
         public bool ReleaseListed { get; set; } = true;
         public bool DraftTagExists { get; set; } = true;
         private bool anotherDraft;
-        private bool draftTagMoved;
+        private bool unreadableReleaseListing;
+        private bool runMissing;
+        private string tagCommit = Commit;
         private string? manifest = Manifest;
         private JsonArray Assets => Draft["assets"]!.AsArray();
 
@@ -271,6 +356,39 @@ public sealed class GitHubProductReleaseProofTests
             return submitted;
         }
 
+        public void Accept(RecordEnvelope candidate)
+        {
+            WriteOutcome accepted = Service.NewRecord(new("acceptance", Observe.By,
+                RunEstate.Json("""{"statement":"Accept the exact Widget draft.","basis":[],"self":true}"""),
+                $"release:{candidate.Id}:{candidate.ComputedHash}"));
+            Assert.True(accepted.Ok, accepted.Problem?.Message);
+        }
+
+        public (string Id, string Hash)[] RecordPins() =>
+            [.. Service.Session.Load().ById.Values.OrderBy(record => record.Id, StringComparer.Ordinal)
+                .Select(record => (record.Id, record.ComputedHash))];
+
+        public void PublishByHand(string command, string branchCommit)
+        {
+            string[] words = command.Split(' ');
+            Assert.Contains("--draft=false", words);
+            int targetArgument = Array.IndexOf(words, "--target");
+            string target = targetArgument < 0 ? Draft["target_commitish"]!.GetValue<string>() : words[targetArgument + 1];
+            if (!DraftTagExists)
+                tagCommit = target == "main" ? branchCommit : target;
+            DraftTagExists = true;
+            Draft["target_commitish"] = target;
+            Draft["draft"] = false;
+            Draft["published_at"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow);
+        }
+
+        public void RestoreArtifactWithReorderedChecksums()
+        {
+            Assets[1]!["digest"] = ArtifactHash;
+            int firstLineEnd = Manifest.IndexOf('\n') + 1;
+            ChangeManifest(Manifest[firstLineEnd..] + Manifest[..firstLineEnd]);
+        }
+
         public void ChangeEvidence(string difference)
         {
             switch (difference)
@@ -293,7 +411,26 @@ public sealed class GitHubProductReleaseProofTests
                 case "another tag": Draft["tag_name"] = "v1.0.1"; break;
                 case "another draft ID": Draft["id"] = 251; break;
                 case "another draft commit": Draft["target_commitish"] = new string('a', 40); break;
-                case "wrong symbolic target": Draft["target_commitish"] = RefName; draftTagMoved = true; break;
+                case "wrong symbolic target": Draft["target_commitish"] = RefName; tagCommit = OtherCommit; break;
+                case "existing tag moved": tagCommit = OtherCommit; break;
+                case "added release asset":
+                    string digest = ContentHash.Sha256("Another release asset"u8);
+                    Assets.Add(JsonSerializer.SerializeToNode(new { id = 503, name = "added.txt", state = "uploaded", size = 80, digest }));
+                    ChangeManifest(Manifest + digest[7..] + "  added.txt\n");
+                    break;
+                case "removed release asset":
+                    Assets.RemoveAt(2);
+                    ChangeManifest(Manifest[..(Manifest.IndexOf('\n') + 1)]);
+                    break;
+                case "changed release asset":
+                    string changed = ContentHash.Sha256("Rebuilt Widget archive"u8);
+                    Assets[1]!["digest"] = changed;
+                    ChangeManifest(Manifest.Replace(ArtifactHash[7..], changed[7..], StringComparison.Ordinal));
+                    break;
+                case "changed asset size": Assets[1]!["size"] = 41; break;
+                case "missing run": runMissing = true; break;
+                case "failed rerun": Run["conclusion"] = "failure"; Run["run_attempt"] = 2; break;
+                case "unreadable release listing": unreadableReleaseListing = true; break;
                 case "missing checksum file": Assets.RemoveAt(0); break;
                 case "unreadable checksum file": manifest = null; break;
                 case "bad checksum line": ChangeManifest("checksum data missing\n"); break;
@@ -312,6 +449,13 @@ public sealed class GitHubProductReleaseProofTests
             manifest = changed;
             Assets[0]!["size"] = changed.Length;
             Assets[0]!["digest"] = ContentHash.Sha256(Encoding.UTF8.GetBytes(changed));
+        }
+
+        private string ReleaseListing()
+        {
+            var listed = Draft.DeepClone().AsObject();
+            listed["tag_name"] = Tag;
+            return new JsonArray(listed).ToJsonString();
         }
 
         private HttpResponseMessage Respond(HttpRequestMessage http, bool receipt)
@@ -333,9 +477,8 @@ public sealed class GitHubProductReleaseProofTests
             Reads.Add(path);
             if (path == $"{RepoPath}/git/ref/tags/{Tag}")
             {
-                if (!DraftTagExists && Draft["draft"]!.GetValue<bool>()) return GitHubReleaseStandIn.Missing();
-                string releaseCommit = draftTagMoved ? new string('a', 40) : Commit;
-                return GitHubReleaseStandIn.Ok($$"""{"ref":"refs/tags/{{Tag}}","object":{"type":"commit","sha":"{{releaseCommit}}"} }""");
+                if (!DraftTagExists) return GitHubReleaseStandIn.Missing();
+                return GitHubReleaseStandIn.Ok($$"""{"ref":"refs/tags/{{Tag}}","object":{"type":"commit","sha":"{{tagCommit}}"} }""");
             }
             if (path == $"{RepoPath}/git/ref/tags/{RefName}"
                 || path.StartsWith($"{RepoPath}/commits/", StringComparison.Ordinal)
@@ -344,18 +487,23 @@ public sealed class GitHubProductReleaseProofTests
 
             return path switch
             {
+                RepoPath => GitHubReleaseStandIn.Ok($$$"""{"full_name":"{{{Repository}}}","permissions":{"push":true}}"""),
+                RunPath when runMissing => GitHubReleaseStandIn.Missing(),
                 RunPath => GitHubReleaseStandIn.Ok(Run.ToJsonString()),
                 RunPath + "/attempts/1/jobs?per_page=100" or RunPath + "/attempts/2/jobs?per_page=100" =>
                     GitHubReleaseStandIn.Ok("""{"total_count":1,"jobs":[{"name":"Build and upload Widget","conclusion":"success"}]}"""),
+                RepoPath + "/releases?per_page=100" when unreadableReleaseListing => new(HttpStatusCode.ServiceUnavailable),
                 RepoPath + "/releases?per_page=100" when !ReleaseListed => GitHubReleaseStandIn.Ok("[]"),
                 RepoPath + "/releases?per_page=100" when anotherDraft => GitHubReleaseStandIn.Ok($$"""[{"id":250,"tag_name":"{{Tag}}"},{"id":251,"tag_name":"{{Tag}}"}]"""),
-                RepoPath + "/releases?per_page=100" => GitHubReleaseStandIn.Ok($$"""[{"id":250,"tag_name":"{{Tag}}"}]"""),
+                RepoPath + "/releases?per_page=100" => GitHubReleaseStandIn.Ok(ReleaseListing()),
                 RepoPath + "/releases/tags/" + Tag when Draft["draft"]!.GetValue<bool>() => GitHubReleaseStandIn.Missing(),
                 RepoPath + "/releases/tags/" + Tag or DraftPath => GitHubReleaseStandIn.Ok(Draft.ToJsonString()),
                 ChecksumPath when manifest is not null => GitHubReleaseStandIn.Ok(manifest),
                 _ => GitHubReleaseStandIn.Missing(),
             };
         }
+
+        public void Reopen() => Estate.Reopen();
 
         public void Dispose() => Estate.Dispose();
     }

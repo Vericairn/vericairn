@@ -526,8 +526,19 @@ The release as intent, then observed effect:
    judged. For an ordinary intent, `--cancel <reason>` records its disposition when the runtime has verified
    non-dispatch.
 3. The operator accepts the exact candidate (`vericairn records new acceptance --by <operator id> --subject release:<id>:<hash> --body <file>`,
-   whose body states `statement`, `basis` and `self`) and publishes by hand with the command the CLI printed
-   (for GitHub, `gh release edit vX -R <owner/name> --draft=false --latest`). Nothing in Vericairn publishes.
+   whose body states `statement`, `basis` and `self`). Run `vericairn release observe` again immediately before publishing.
+   The runtime repeats the original dispatch's draft proof and compares the proven tag, commit, and recorded
+   artifact names, hashes, and byte sizes with the candidate. A missing, changed, or unreadable draft yields
+   no publish command. If you restore the accepted draft at its recorded destination, observe it again. To release
+   a different build, follow the corrective release procedure with a new version.
+
+   The GitHub proof requires the draft's checksum manifest to list exactly the recorded artifacts. The candidate
+   records their hashes. A manifest with the same valid lines in a different order still matches.
+   When a GitHub draft names a branch and its release tag does not exist, the returned command sets
+   `--target` to the accepted commit. An exact draft target or an existing tag at that commit needs no additional option.
+
+   Publish by hand using the command from that observation. Vericairn's comparison covers the draft at observation
+   time. The draft can change between observation and publication.
 4. `vericairn release observe` again records the observed publication as the `published` revision of the
    candidate. An absent operator acceptance gives `release.unaccepted`. When publication observation
    follows redirects in a format-3 estate, it signs
@@ -646,7 +657,8 @@ checks the version-tracking guides and records each check's outcome as a verific
 it. Both supersede their earlier verification of the same check and version, so the latest outcome is the current one
 ([CLI](cli.md#vericairn-docs-pass---before-092)). Accepting, publishing and deleting a withdrawn draft remain the operator's:
 each waits as an operator request whose exact command appears only when the step is next, and only records an operator signed
-complete it.
+complete it. A shipped flow's publish request carries a command rendered from its template without checking the current draft.
+Run `vericairn release observe` first and use the command it returns after comparing the draft.
 
 ### Verifying the release commit in 1.0.1
 
@@ -863,7 +875,8 @@ Supply each output's hash and media type. Use that exact checkout commit and the
 
 When a submission's receipt is uncertain, observe that same identity before trying again. The reviewer uses their MCP
 session to read the candidate with `record_get`, then records an operator review of its exact hash. The decider accepts that candidate
-with the passing review as the basis. The publication command appears once `publish` is next.
+with the passing review as the basis. The flow requests publication once `publish` is next. The operator runs
+`vericairn release observe` immediately before publishing and uses the command from that observation.
 
 To withdraw in the agents variant, delete the draft at the provider and close the request. Copy the withdrawal operation's
 body, set its status to `dispatched` and set `dispatchedAt` to the actual dispatch time. Record that successor and observe

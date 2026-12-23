@@ -69,6 +69,9 @@ public sealed record ReleaseObservation(string Tag, bool Draft, string? Url, str
     /// </summary>
     public IReadOnlyList<string>? ChecksumNames { get; init; }
 
+    /// <summary>Whether the provider's proven draft needs the accepted commit set explicitly at publication.</summary>
+    public bool RequiresExplicitPublicationTarget { get; init; }
+
     /// <summary>The provider redirects followed while observing this release.</summary>
     public IReadOnlyList<ProviderRedirect> Redirects { get; init; } = [];
 }
@@ -89,10 +92,15 @@ internal interface IReleaseDispatchProof
 
     // Null selects the provider's existing reconciliation, including when the receipt lacks a run.
     ReleaseDispatchEvidence? ObserveReceiptProof(DispatchRequest request, string? recordedRunId);
+
+    ReleaseDispatchEvidence ObserveReconciliationProof(DispatchRequest request, string? recordedRunId);
 }
 
-/// <summary>Evidence from a receipt, a completed failure, or the reason proof is still pending.</summary>
-internal sealed record ReleaseDispatchEvidence(ReleaseDispatchObservation? Proof = null, RunObservation? FailedRun = null, string? Pending = null);
+internal enum ReleaseDraftMismatch { Identity, Assets }
+
+/// <summary>Evidence from a receipt, a completed failure, or the reason proof could not be made.</summary>
+internal sealed record ReleaseDispatchEvidence(ReleaseDispatchObservation? Proof = null, RunObservation? FailedRun = null,
+    string? Pending = null, ReleaseDraftMismatch? Mismatch = null);
 
 /// <summary>
 /// The release provider contract, version 1: a release is built by a dispatched build on a ref of a destination, observed as a
@@ -162,7 +170,10 @@ public interface IReleaseProvider
     /// </summary>
     ReleaseObservation? ObserveRelease(string destination, string tag, IReadOnlyDictionary<string, string> settings);
 
-    /// <summary>Observes whether the exact release exists independently of whether its assets are readable.</summary>
+    /// <summary>
+    /// Observes whether the exact release exists independently of whether its assets are readable.
+    /// Return null only when the provider can establish absence. Refuse when release presence cannot be read.
+    /// </summary>
     ReleaseObservation? ObserveReleasePresence(string destination, string tag, IReadOnlyDictionary<string, string> settings)
         => ObserveRelease(destination, tag, settings);
 
@@ -176,6 +187,10 @@ public interface IReleaseProvider
     string ManualPublicationCommand(string destination, string tag, string channel) => channel == "stable"
         ? ManualPublicationCommand(destination, tag)
         : throw new NotSupportedException($"The release provider does not support publication on channel '{channel}'.");
+
+    /// <summary>Renders the manual command for the proven draft and its accepted commit.</summary>
+    string ManualPublicationCommand(string destination, string tag, string channel, string acceptedCommit, ReleaseObservation draft)
+        => ManualPublicationCommand(destination, tag, channel);
 
     /// <summary>
     /// Reads one asset of a release by its name; null when the release or the asset does not exist, or when the implementation reads

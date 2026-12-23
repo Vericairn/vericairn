@@ -47,6 +47,30 @@
 >
 > Workbench and Remote keep the exact release recovery action visible while provider proof or candidate recording is pending. Workbench offers the available action on the dispatching runtime. Remote can hand the exact operation and request to the desktop.
 
+### In "Release procedure", replace the acceptance and publication instructions before the paragraph beginning "The published revision is refused"
+
+> Before publishing, the operator accepts the exact candidate and observes its draft again.
+>
+> ```sh
+> vericairn records new acceptance --by <operator-id> --subject release:<candidate-id>:<candidate-hash> --body accept-release.json
+> vericairn release observe --version <version> --product <product-id> --by <operator-id>
+> ```
+>
+> From 0.9.7, the runtime repeats the original draft proof and checks the tag, commit, artifact names, hashes, and sizes against the candidate. It gives no publish command if the draft is missing, differs, or cannot be proven. For GitHub, the checksum manifest must list exactly the recorded artifacts. A manifest with the same valid lines in a different order still matches. If the draft names a branch and the tag does not exist, the command sets the accepted commit as the target.
+>
+> Run the command returned by that observation by hand. The draft can change after the comparison, so observe again immediately before running the command. If you can restore the accepted draft at its recorded destination, observe it again. For another build, use the corrective release procedure for a new version.
+>
+> After publishing, observe again to record the publication.
+>
+> ```sh
+> vericairn release observe --version <version> --product <product-id> --by <operator-id>
+> vericairn release list
+> ```
+
+### In "The software release and upgrade flows (0.9.2)", replace the guidance beginning "The shipped flow's publish request"
+
+> The shipped flow's publish request renders that command from its template without comparing it with the current draft. Before publishing, run `vericairn release observe --version <version> --product <product-id> --by <operator-id>` and use the command it returns after the draft comparison.
+
 ## docs/limitations-and-platforms.md
 
 ### In "Release dispatch and bounded commands", replace the paragraph beginning "FIX-15 claims"

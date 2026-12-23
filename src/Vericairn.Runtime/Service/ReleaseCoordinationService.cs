@@ -1042,62 +1042,27 @@ internal sealed partial class ReleaseCoordinationService(
         bool waitingForCandidate = missingReceipt || status is "dispatched" or "uncertain" || status == "observed-success" && recorded is null;
         bool needExactProof = (releaseStop is not null && (status != "observed-success" || recorded is null))
             || waitingForCandidate && (runId is null || provider.RequiresDraftProof);
+        DispatchRequest original = DispatchFor(destination, settings, request.Version, pinnedCommit);
+        if (status == "observed-success" && !needExactProof)
+            return ObservePublication(request, identity, product, current, recorded, original, runId, tag, provider, checksums);
+
         string? waitingForExactProof = null;
         (ReleaseRecordFormat Formats, string Evidence, bool Stated, IReadOnlyList<ProviderRedirect> Redirects)? candidateFormats = null;
         try
         {
             if (needExactProof)
             {
-                DispatchRequest original = DispatchFor(destination, settings, request.Version, pinnedCommit);
-                string? receiptRunId = null;
-                ReleaseDispatchEvidence? receiptProof = null;
-                if (provider is IReleaseDispatchProof receiptProvider)
-                {
-                    receiptRunId = runId is null ? null : RecordedDispatchRun(session.Load(), current, runId);
-                    receiptProof = receiptProvider.ObserveReceiptProof(original, receiptRunId);
-                }
-
-                // Keep the existing receipt-only failure observation for providers using their original reconciliation.
-                RunObservation? preliminary = receiptProof is null && releaseStop is null && status == "dispatched" && runId is not null && pinnedCommit is not null
-                    ? provider.ObserveRun(destination, runId, settings)
-                    : null;
-                RunObservation? possibleFailure = receiptProof is null ? preliminary : receiptProof.FailedRun;
-                string? expectedFailureRun = receiptProof is null ? runId : receiptRunId;
-                if (possibleFailure is { Status: "completed", Conclusion: { Length: > 0 } conclusion }
-                    && conclusion != "success" && possibleFailure.RunId == expectedFailureRun && possibleFailure.HeadSha == pinnedCommit)
-                {
-                    // A candidate write can be interrupted after its successful operation is signed.
-                    // That operation is terminal, and the candidate still requires fresh successful proof.
-                    if (status == "observed-success")
-                        waitingForExactProof = $"The latest attempt of run {possibleFailure.RunId} finished with {conclusion}. The candidate still needs a successful attempt.";
-                    run = waitingForExactProof is null ? possibleFailure : null;
-                    release = null;
-                }
+                ReleaseDispatchEvidence evidence = ReadDraftProof(provider, original, current, runId, dispatched: status == "dispatched", ordinary: releaseStop is null);
+                if (evidence.FailedRun is { } failure && status == "observed-success")
+                    waitingForExactProof = FailedDraftRun(failure) + " The candidate still needs a successful attempt.";
                 else
-                {
-                    ReleaseDispatchObservation? proof = receiptProof is not null ? receiptProof.Proof
-                        : pinnedCommit is null ? null : provider.ObserveDispatch(original);
-                    if (receiptProof is null && proof is null && pinnedCommit is not null && runId is not null && status == "dispatched" && !provider.RequiresDraftProof
-                        && provider.ObserveRun(destination, runId, settings) is { } receiptRun
-                        && provider.ObserveRelease(destination, tag, settings) is { } receiptDraft)
-                        proof = new(receiptRun, receiptDraft);
-                    if (proof is null || !ExactRecoveredDraft(original, proof) || runId is not null && runId != proof.Run.RunId)
-                    {
-                        waitingForExactProof = receiptProof?.Pending ?? "The original provider has not proved the exact run and draft.";
-                        run = null;
-                        release = null;
-                    }
-                    else
-                    {
-                        run = proof.Run with { Redirects = [.. (preliminary?.Redirects ?? []), .. proof.Run.Redirects] };
-                        release = proof.Draft;
-                    }
-                }
+                    waitingForExactProof = evidence.Pending;
+                run = waitingForExactProof is null ? evidence.FailedRun ?? evidence.Proof?.Run : null;
+                release = evidence.Proof?.Draft;
             }
             else
             {
-                run = runId is null ? null : provider.ObserveRun(destination, runId, settings);
-                release = provider.ObserveRelease(destination, tag, settings);
+                (run, release) = ReadRelease(provider, original, runId, tag);
             }
 
             // The documentation archive is also a hosted read. Judge its route before recording an outcome.
@@ -1162,8 +1127,6 @@ internal sealed partial class ReleaseCoordinationService(
 
         switch (status)
         {
-            case "observed-success" when !needExactProof:
-                return ObservePublication(request, identity, product, recorded, run, release, destination, tag, provider, checksums);
             case "dispatched" or "uncertain" or "observed-success":
             {
                 JsonObject revisionBody;
@@ -1276,10 +1239,15 @@ internal sealed partial class ReleaseCoordinationService(
                     return ReleaseProblem(identity, newStatus, candidate.Problem!) with { Recovery = recovery };
                 }
 
-                string? publish = PublicationCommand(provider, destination, tag, Element(candidateBody));
+                JsonElement candidateRecord = Element(candidateBody);
+                (string Code, string Detail)? draftDifference = DraftDifference(candidateRecord, release, tag, commit, checksums);
+                string? publish = draftDifference is null
+                    ? PublicationCommand(provider, destination, tag, candidateRecord, commit, release)
+                    : null;
                 string formatNote = stated ? string.Empty : $" The draft states no record formats, so the candidate carries this runtime's ({formats.Describe()}); a superseding revision corrects them if the release's differ.";
-                string publication = publish is null ? UnsupportedPublication(Element(candidateBody))
-                    : $"Publication is the operator's: after accepting candidate {candidate.Written!.Id} at its exact hash, publish with '{publish}', then observe again to record the observed publication.";
+                string publication = draftDifference is { } difference ? DraftRefusalMessage(difference.Detail)
+                    : publish is null ? UnsupportedPublication(candidateRecord)
+                    : $"Publication is the operator's. Accept candidate {candidate.Written!.Id} at its exact hash, then observe again immediately before publishing. The command for the draft just checked is '{publish}'.";
                 return new ReleaseResponse(identity, newStatus, $"{identity}: observed-success; release {request.Version} recorded as a candidate at commit {commit[..12]}.{formatNote} {publication}", true, revision.Written, candidate.Written, Run: run?.RunId, Publish: publish, Url: release.Url);
             }
 
@@ -1350,34 +1318,104 @@ internal sealed partial class ReleaseCoordinationService(
         return (own, $"The draft states no record formats, since {why}; recorded are those of the Vericairn {EstateService.Version.Split('+')[0]} that observed it, {own.Describe()}, and a superseding revision corrects them if the release's differ.", false, redirects);
     }
 
-    private ReleaseResponse ObservePublication(ReleaseObserveRequest request, string identity, string product, RecordEnvelope? recorded,
-        RunObservation? run, ReleaseObservation? release, string destination, string tag, IReleaseProvider provider, string checksums)
+    private static (RunObservation? Run, ReleaseObservation? Release) ReadRelease(IReleaseProvider provider,
+        DispatchRequest original, string? runId, string tag) =>
+        (ReadReleaseRun(provider, original, runId), provider.ObserveRelease(original.Destination, tag, original.Settings));
+
+    private static RunObservation? ReadReleaseRun(IReleaseProvider provider, DispatchRequest original, string? runId) =>
+        runId is null ? null : provider.ObserveRun(original.Destination, runId, original.Settings);
+
+    private ReleaseDispatchEvidence ReadDraftProof(IReleaseProvider provider, DispatchRequest original, RecordEnvelope current,
+        string? runId, bool dispatched, bool ordinary)
     {
-        string where = release?.Url ?? destination;
-        if (recorded is null)
+        var proofProvider = provider as IReleaseDispatchProof;
+        string? receiptRunId = proofProvider is not null && runId is not null
+            ? RecordedDispatchRun(session.Load(), current, runId) : null;
+        ReleaseDispatchEvidence? receiptProof = proofProvider?.ObserveReceiptProof(original, receiptRunId);
+
+        // Keep receipt-only failure observation for providers using their original reconciliation.
+        RunObservation? preliminary = receiptProof is null && dispatched && ordinary && original.ExpectedCommit is not null
+            ? ReadReleaseRun(provider, original, runId) : null;
+        RunObservation? possibleFailure = receiptProof is null ? preliminary : receiptProof.FailedRun;
+        string? expectedFailureRun = receiptProof is null ? runId : receiptRunId;
+        if (possibleFailure is { Status: "completed", Conclusion: { Length: > 0 } conclusion }
+            && conclusion != "success" && possibleFailure.RunId == expectedFailureRun && possibleFailure.HeadSha == original.ExpectedCommit)
+            return new(FailedRun: possibleFailure);
+
+        ReleaseDispatchEvidence? evidence = receiptProof;
+        if (evidence is null && original.ExpectedCommit is not null)
         {
-            return ReleaseProblem(identity, "observed-success", "refused", $"Release {request.Version} was observed as built but no release record exists; observe it again after the operation is recorded, or record the candidate.");
+            evidence = proofProvider is null ? new(Proof: provider.ObserveDispatch(original))
+                : proofProvider.ObserveReconciliationProof(original, runId);
+            if (evidence.Proof is null && dispatched && runId is not null && !provider.RequiresDraftProof
+                && ReadRelease(provider, original, runId, ReleaseFlow.Tag(original.Inputs["version"])) is ({ } receiptRun, { } receiptDraft))
+                evidence = new(Proof: new(receiptRun, receiptDraft));
         }
+
+        if (evidence?.Proof is not { } proof || !ExactRecoveredDraft(original, proof) || runId is not null && runId != proof.Run.RunId)
+            return new(Pending: evidence?.Pending ?? "The original provider has not proved the exact run and draft.", Mismatch: evidence?.Mismatch);
+
+        RunObservation run = proof.Run with { Redirects = [.. (preliminary?.Redirects ?? []), .. proof.Run.Redirects] };
+        return new(Proof: proof with { Run = run });
+    }
+
+    private const string RestoreDraft =
+        "Restore the accepted draft at the destination and observe again, or withdraw this candidate and submit a new release version for a new candidate.";
+
+    private static string DraftRefusalMessage(string reason) =>
+        $"{reason} Nothing was published by Vericairn. {RestoreDraft}";
+
+    private static string FailedDraftRun(RunObservation run) =>
+        $"The latest attempt of run {run.RunId} finished with {run.Conclusion}.";
+
+    private ReleaseResponse ObservePublication(ReleaseObserveRequest request, string identity, string product,
+        RecordEnvelope operation, RecordEnvelope? recorded, DispatchRequest original, string? runId, string tag,
+        IReleaseProvider provider, string checksums)
+    {
+        if (recorded is null)
+            return ReleaseProblem(identity, "observed-success", "refused", $"Release {request.Version} was observed as built but no release record exists; observe it again after the operation is recorded, or record the candidate.");
 
         string status = EstateModel.BodyString(recorded, "status") ?? "candidate";
-        if (status == "published")
+        string destination = original.Destination;
+        ReleaseObservation? release;
+        RunObservation? run = null;
+        try
         {
-            return new ReleaseResponse(identity, "published", $"release {request.Version} is published ({recorded.Id}); nothing to observe.", true, ReleaseId: recorded.Id, Url: release?.Url);
+            if (provider.RequiresDraftProof && status == "candidate")
+            {
+                try
+                {
+                    release = provider.ObserveRelease(destination, tag, original.Settings);
+                }
+                catch (Exception exception) when (exception is ProviderRefusedException { DestinationDenied: false } or ProviderUncertainException)
+                {
+                    // A failed read of the release's details cannot establish absence.
+                    return ObserveDraft(null, null, exception.Message);
+                }
+            }
+            else
+                (run, release) = ReadRelease(provider, original, runId, tag);
+
+            if (status == "published")
+                return new ReleaseResponse(identity, "published", $"release {request.Version} is published ({recorded.Id}); nothing to observe.", true, ReleaseId: recorded.Id, Url: release?.Url);
+
+            if (status == "withdrawn")
+                return new ReleaseResponse(identity, "withdrawn", $"Release {request.Version} is withdrawn. Observe its draft-deletion intent with --withdrawal; a withdrawal is never published by this observation.", true, ReleaseId: recorded.Id, Url: release?.Url);
+
+            if (release is null || release.Draft || release.PublishedAt is null)
+                return ObserveDraft(release, run);
+            if (provider.RequiresDraftProof)
+                run = ReadReleaseRun(provider, original, runId);
         }
-
-        if (status == "withdrawn")
-            return new ReleaseResponse(identity, "withdrawn", $"Release {request.Version} is withdrawn. Observe its draft-deletion intent with --withdrawal; a withdrawal is never published by this observation.", true, ReleaseId: recorded.Id, Url: release?.Url);
-
-        if (release is null || release.Draft || release.PublishedAt is null)
+        catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException)
         {
-            string? publish = PublicationCommand(provider, destination, tag, recorded.Body);
-            string unsupported = publish is null ? " " + UnsupportedPublication(recorded.Body) : string.Empty;
-            return new ReleaseResponse(identity, status, $"release {request.Version} is recorded as {status} and observed as {(release is null ? "absent" : "a draft")} at {where}; publication is the operator's manual step after accepting the candidate.{unsupported}", true, ReleaseId: recorded.Id, Publish: publish, Url: release?.Url);
+            return status == "candidate" ? RefuseDraft("provider", exception.Message)
+                : ReleaseProblem(identity, "observed-success", "provider", exception.Message);
         }
 
         if (release.Tag != tag || release.TargetCommit != EstateModel.BodyString(recorded, "commit"))
             return ReleaseProblem(identity, status, "release.publication-identity", "The published release's tag and commit must match the recorded candidate.");
-        if (!MatchesCandidateAssets(recorded, release, checksums))
+        if (!MatchesCandidateAssets(recorded.Body, release, checksums, out _))
             return ReleaseProblem(identity, status, "release.publication-assets", "The published release's artifact names, hashes and byte sizes must match the recorded candidate.");
 
         string[] redirects = [.. (run?.Redirects ?? []).Concat(release.Redirects).Select(ReleaseFlow.DescribeRedirect)];
@@ -1387,6 +1425,83 @@ internal sealed partial class ReleaseCoordinationService(
 
         string redirectEvidence = string.Concat(redirects.Select(hop => " " + hop));
         return new ReleaseResponse(identity, "published", $"release {request.Version} observed published at {release.PublishedAt}: {release.Url}{redirectEvidence}", true, Release: published.Written, ReleaseId: recorded.Id, PublishedAt: release.PublishedAt, Url: release.Url);
+
+        ReleaseResponse ObserveDraft(ReleaseObservation? draft, RunObservation? draftRun, string? readProblem = null)
+        {
+            ReleaseObservation? presence = draft ?? provider.ObserveReleasePresence(destination, tag, original.Settings);
+            if (presence is null)
+                return RefuseDraft("release.draft-missing", $"The accepted draft {tag} is not there at {destination}.");
+            if (!presence.Draft)
+                return RefuseDraft("release.draft-proof", readProblem ?? $"Release {tag} is no longer a draft, and its publication could not be verified.");
+
+            if (provider.RequiresDraftProof)
+            {
+                ReleaseDispatchEvidence evidence = ReadDraftProof(provider, original, operation, runId, dispatched: false, ordinary: true);
+                if (evidence.Proof is not { } proof)
+                {
+                    string code = evidence.Mismatch switch
+                    {
+                        ReleaseDraftMismatch.Identity => "release.publication-identity",
+                        ReleaseDraftMismatch.Assets => "release.publication-assets",
+                        _ => "release.draft-proof",
+                    };
+                    string reason = evidence.FailedRun is { } failure ? FailedDraftRun(failure)
+                        : evidence.Pending ?? "The original provider has not proved the exact run and draft.";
+                    return RefuseDraft(code, reason);
+                }
+                draft = proof.Draft;
+            }
+            else
+            {
+                if (draftRun is null || draftRun.RunId != runId)
+                    return RefuseDraft("release.draft-proof", $"The recorded run {runId ?? "(unknown)"} could not be read.");
+                if (draftRun is not { Status: "completed", Conclusion: "success" })
+                    return RefuseDraft("release.draft-proof", $"The recorded run {runId} does not show a completed successful attempt.");
+                if (draftRun.HeadSha != EstateModel.BodyString(recorded, "commit"))
+                    return RefuseDraft("release.publication-identity", $"The recorded run {runId} no longer reports the candidate's commit.");
+                if (draft is null)
+                    return RefuseDraft("release.publication-assets", $"The files or digests of draft {tag} could not be read.");
+            }
+
+            string commit = EstateModel.BodyString(recorded, "commit")!;
+            if (DraftDifference(recorded.Body, draft, tag, commit, checksums) is { } difference)
+                return RefuseDraft(difference.Code, difference.Detail);
+
+            string? publish = PublicationCommand(provider, destination, tag, recorded.Body, commit, draft);
+            string instruction = publish is null ? UnsupportedPublication(recorded.Body)
+                : $"After accepting the candidate, publish with '{publish}', then observe again to record the publication.";
+            return new ReleaseResponse(identity, status, $"Release {request.Version} is a draft at {draft.Url ?? destination} and matches candidate {recorded.Id}. {instruction}",
+                true, ReleaseId: recorded.Id, Publish: publish, Url: draft.Url);
+        }
+
+        ReleaseResponse RefuseDraft(string code, string reason) =>
+            ReleaseProblem(identity, status, code, DraftRefusalMessage(reason)) with { ReleaseId = recorded.Id };
+    }
+
+    private static (string Code, string Detail)? DraftDifference(JsonElement candidate, ReleaseObservation draft,
+        string tag, string commit, string checksums)
+    {
+        if (!draft.Draft || draft.Tag != tag)
+            return ("release.publication-identity", $"The draft tag must be {tag}. The provider returned release {draft.Tag}{(draft.Draft ? "" : " as published")}.");
+        if (draft.TargetCommit != commit)
+            return ("release.publication-identity", $"Draft {tag} does not report the candidate's commit {commit}.");
+        if (!MatchesCandidateAssets(candidate, draft, checksums, out string difference))
+            return ("release.publication-assets", difference);
+
+        if (!draft.Assets.Any(asset => asset.Name == checksums))
+            return ("release.publication-assets", $"Draft {tag} does not attach the checksum file {checksums}.");
+        if (draft.ChecksumNames is not { } listed)
+            return ("release.publication-assets", $"The checksum file {checksums} could not be read.");
+        HashSet<string> names = draft.Assets.Where(asset => asset.Name != checksums).Select(asset => asset.Name).ToHashSet(StringComparer.Ordinal);
+        string? different = listed.FirstOrDefault(name => !names.Contains(name));
+        if (different is not null)
+            return ("release.publication-assets", $"The checksum file {checksums} lists {different}, which is not a candidate file.");
+        string? omitted = names.Except(listed, StringComparer.Ordinal).Order(StringComparer.Ordinal).FirstOrDefault();
+        if (omitted is not null)
+            return ("release.publication-assets", $"The checksum file {checksums} is missing {omitted}.");
+        if (listed.Count != names.Count)
+            return ("release.publication-assets", $"The checksum file {checksums} lists a candidate file more than once.");
+        return null;
     }
 
     private WriteOutcome WriteObservedPublication(ReleaseObserveRequest request, string product, RecordEnvelope candidate,
@@ -1492,10 +1607,11 @@ internal sealed partial class ReleaseCoordinationService(
             && evidence.Any(item => ReleasePin(item, "summary")?.StartsWith($"Release build run {run} on commit {commit} succeeded: ", StringComparison.Ordinal) == true);
     }
 
-    private static bool MatchesCandidateAssets(RecordEnvelope candidate, ReleaseObservation release, string checksums)
+    private static bool MatchesCandidateAssets(JsonElement candidate, ReleaseObservation release, string checksums, out string difference)
     {
+        difference = "The recorded candidate does not specify exact artifact names, hashes and byte sizes.";
         var expected = new Dictionary<string, ReleaseAsset>(StringComparer.Ordinal);
-        foreach (JsonElement artifact in RunExposure.Items(RunExposure.Child(candidate.Body, "artifacts")))
+        foreach (JsonElement artifact in RunExposure.Items(RunExposure.Child(candidate, "artifacts")))
         {
             JsonElement bytes = RunExposure.Child(artifact, "bytes");
             if (ReleasePin(artifact, "name") is not { } name || ReleasePin(artifact, "hash") is not { } hash
@@ -1503,13 +1619,41 @@ internal sealed partial class ReleaseCoordinationService(
                 || !expected.TryAdd(name, new(name, size, hash)))
                 return false;
         }
-        if (expected.Count == 0 || release.Assets.Count(asset => asset.Name == checksums) > 1
-            || ReleaseProfile.Unattached(release, checksums).Count > 0)
-            return false;
+        if (expected.Count == 0) return false;
 
         // The checksum manifest proves the artifact hashes. Format-3 candidates store the artifacts themselves.
-        return release.Assets.Where(asset => asset.Name != checksums).All(asset => expected.Remove(asset.Name, out ReleaseAsset? recorded) && asset == recorded)
-            && expected.Count == 0;
+        foreach (ReleaseAsset asset in release.Assets.Where(asset => asset.Name != checksums))
+        {
+            if (!expected.Remove(asset.Name, out ReleaseAsset? recorded))
+                difference = $"The release includes an additional or repeated file, {asset.Name}.";
+            else if (asset.Hash is null)
+                difference = $"The digest for {asset.Name} could not be read.";
+            else if (asset.Hash != recorded.Hash)
+                difference = $"The hash of {asset.Name} differs from the candidate.";
+            else if (asset.Bytes != recorded.Bytes)
+                difference = $"The byte size of {asset.Name} differs from the candidate.";
+            else
+                continue;
+            return false;
+        }
+        if (expected.Count > 0)
+        {
+            difference = $"The release is missing {string.Join(", ", expected.Keys.Order(StringComparer.Ordinal))}.";
+            return false;
+        }
+        if (release.Assets.Count(asset => asset.Name == checksums) > 1)
+        {
+            difference = $"The release attaches {checksums} more than once.";
+            return false;
+        }
+        IReadOnlyList<string> unattached = ReleaseProfile.Unattached(release, checksums);
+        if (unattached.Count > 0)
+        {
+            difference = $"The release does not attach {ReleaseFlow.Unattached(unattached, checksums)}.";
+            return false;
+        }
+        difference = "";
+        return true;
     }
 
     /// <summary>The current release operation a request names: by provider and destination, by product and version, or by a destination that one operation alone matches.</summary>

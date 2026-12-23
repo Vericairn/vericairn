@@ -72,36 +72,27 @@ public sealed partial class GitHubReleaseProvider
                 return new(FailedRun: observedRun);
 
             evidence = $"The draft for release tag {tag}";
-            if (FindRelease(requests, repository, tag) is not { } selected)
-                return new(Pending: $"{evidence} is missing, unreadable or ambiguous on GitHub.");
-            if (Number(selected, "id") is not (> 0 and { } releaseId) ||
-                requests.GetJson($"repos/{repository}/releases/{releaseId.ToString(CultureInfo.InvariantCulture)}") is not { } draft ||
-                Number(draft, "id") != releaseId || Text(draft, "tag_name") != tag)
-                return new(Pending: $"{evidence} does not have matching GitHub release identity and tag evidence.");
-            if (Field(draft, "draft").ValueKind != JsonValueKind.True)
-                return new(Pending: $"Release {tag} was not observed as a draft.");
+            var (draft, draftRefusal) = ReadDraftEvidence(requests, repository, tag);
+            if (draftRefusal is not null) return draftRefusal;
 
             // As in 0.9.6, the successful run supplies the candidate commit. A symbolic target can remain until
             // GitHub creates the tag, but an existing release tag or an exact draft target must agree with that commit.
             evidence = $"The draft commit evidence for release tag {tag}";
-            if (Text(draft, "target_commitish") is not { Length: > 0 } target || target.Any(character => char.IsWhiteSpace(character) || char.IsControl(character)))
-                return new(Pending: $"{evidence} is missing or unreadable.");
-            if (target.Length == commit.Length && target.All(char.IsAsciiHexDigit) && !target.Equals(commit, StringComparison.OrdinalIgnoreCase))
-                return new(Pending: $"{evidence} does not match the submitted commit.");
-            string? taggedCommit = ResolveTagCommit(requests, repository, TagPrefix + tag, out bool missingTag);
-            if (!missingTag && taggedCommit is null)
-                return new(Pending: $"The GitHub release tag {tag} cannot be read as an exact commit.");
-            if (taggedCommit is not null && taggedCommit != commit)
-                return new(Pending: $"The GitHub release tag {tag} does not point to the submitted commit.");
+            var (requiresTarget, targetRefusal) = ProveDraftTarget(requests, repository, draft, tag, commit, allowSymbolicTarget: true);
+            if (targetRefusal is not null) return targetRefusal;
 
             string checksumName = request.Setting("checksums", "SHA256SUMS");
             if (!FileName(checksumName))
                 return new(Pending: "The declared checksum file name is unreadable.");
             evidence = $"The draft checksum file {checksumName}";
-            var (release, pending) = ExactDraft(requests, repository, draft, tag, commit, checksumName);
+            var (release, pending, mismatch) = ExactDraft(requests, repository, draft, tag, commit, checksumName);
             if (release is null)
-                return new(Pending: pending);
-            return new(Proof: new(observedRun, release with { Redirects = requests.Redirects.Skip(observedRun.Redirects.Count).ToArray() }));
+                return new(Pending: pending, Mismatch: mismatch);
+            return new(Proof: new(observedRun, release with
+            {
+                RequiresExplicitPublicationTarget = requiresTarget,
+                Redirects = requests.Redirects.Skip(observedRun.Redirects.Count).ToArray(),
+            }));
         }
         catch (ProviderRefusedException refusal) when (!refusal.DestinationDenied)
         {
