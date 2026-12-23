@@ -20,14 +20,28 @@ public sealed class ReleaseType : IRecordType
     /// <summary>Keys a published revision may change relative to the candidate it supersedes; everything else must be identical.</summary>
     private static readonly string[] PublicationKeys = ["status", "publishedAt", "url"];
 
-    /// <summary>Checks whether the release bodies are an unbound candidate and its publication.</summary>
-    public static bool IsPublicationOf(RecordEnvelope candidate, RecordEnvelope latest) => IsPublicationOf(null, candidate, latest);
+    /// <summary>
+    /// True when <paramref name="latest"/> directly supersedes <paramref name="candidate"/> and keeps its contents apart from
+    /// publication facts, as the two records alone show it. From record format 3 both name the same product record, and a candidate
+    /// that pins its build operation is published by a revision that keeps the pin and adds the observation it hashes: the operation,
+    /// the URL and the time. The check that takes the estate also follows product revisions and confirms that the operation counts and
+    /// that the observation is retained.
+    /// </summary>
+    public static bool IsPublicationOf(RecordEnvelope candidate, RecordEnvelope latest) => IsPublication(null, candidate, latest);
 
     /// <summary>
     /// True when <paramref name="latest"/> directly supersedes <paramref name="candidate"/> and keeps its contents apart from
-    /// publication facts. The estate resolves product revisions and, for a bound candidate, the exact operation and retained observation.
+    /// publication facts, as <paramref name="model"/> judges it. From record format 3 both describe one product, across its revisions.
+    /// A candidate that pins its build operation needs that exact counted operation, for the same product, version and destination, and
+    /// the publication observation retained among the estate's objects.
     /// </summary>
-    internal static bool IsPublicationOf(EstateModel? model, RecordEnvelope candidate, RecordEnvelope latest)
+    public static bool IsPublicationOf(EstateModel model, RecordEnvelope candidate, RecordEnvelope latest)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        return IsPublication(model, candidate, latest);
+    }
+
+    private static bool IsPublication(EstateModel? model, RecordEnvelope candidate, RecordEnvelope latest)
     {
         ArgumentNullException.ThrowIfNull(candidate);
         ArgumentNullException.ThrowIfNull(latest);
@@ -37,8 +51,8 @@ public sealed class ReleaseType : IRecordType
         }
 
         if (latest.Format >= 3 && (EstateModel.BodyString(candidate, "status") != "candidate"
-            || candidate.Subject is not { Type: "product" } || latest.Subject?.Type != "product"
-            || (model is not null && !PolicyRecords.ReleaseMatchesProduct(model, candidate, latest.Subject.Id))))
+            || candidate.Subject is not { Type: "product" } product || latest.Subject?.Type != "product"
+            || !(model is null ? product.Id == latest.Subject.Id : PolicyRecords.ReleaseMatchesProduct(model, candidate, latest.Subject.Id))))
         {
             return false;
         }
@@ -46,7 +60,7 @@ public sealed class ReleaseType : IRecordType
         var build = ReleaseDestinationBinding.BuildEvidence(candidate).Take(2).ToArray();
         var publication = ReleaseDestinationBinding.PublicationEvidence(latest).Take(2).ToArray();
         bool bound = build.Length > 0 || publication.Length > 0 || ReleaseDestinationBinding.BuildEvidence(latest).Any();
-        if (bound && (model is null || candidate.Subject != latest.Subject || build.Length != 1 || publication.Length != 1
+        if (bound && (candidate.Subject != latest.Subject || build.Length != 1 || publication.Length != 1
             || !PublicationEvidenceMatches(model, candidate, latest, build[0], publication[0])))
         {
             return false;
@@ -68,21 +82,29 @@ public sealed class ReleaseType : IRecordType
         return left.Count == right.Count && left.All(pair => right.TryGetValue(pair.Key, out string? value) && value == pair.Value);
     }
 
-    private static bool PublicationEvidenceMatches(EstateModel model, RecordEnvelope candidate, RecordEnvelope latest,
+    private static bool PublicationEvidenceMatches(EstateModel? model, RecordEnvelope candidate, RecordEnvelope latest,
         System.Text.Json.JsonElement build, System.Text.Json.JsonElement publication)
     {
         string? url = EstateModel.BodyString(latest, "url"), at = EstateModel.BodyString(latest, "publishedAt");
-        if (url is null || at is null || ReleaseDestinationBinding.Resolve(model, build) is not { } operation
-            || ReleaseDestinationBinding.FromOperation(operation) is not { } binding || !binding.MatchesRelease(model, candidate)
-            || PolicyRecords.Text(publication, "location") != ReleaseDestinationBinding.PublicationLocation + operation.Id
+        string operation = ReleaseDestinationBinding.OperationOf(build);
+        if (url is null || at is null || PolicyRecords.Text(build, "hash") is not { } operationHash
+            || PolicyRecords.Text(publication, "location") != ReleaseDestinationBinding.PublicationLocation + operation
             || PolicyRecords.Text(publication, "summary") != ReleaseDestinationBinding.PublicationSummary(url, at))
         {
             return false;
         }
 
-        byte[] expected = ReleaseDestinationBinding.PublicationObservation(operation, url, at);
+        byte[] expected = ReleaseDestinationBinding.PublicationObservation(operation, operationHash, url, at);
         string hash = ContentHash.Sha256(expected);
-        if (PolicyRecords.Text(publication, "hash") != hash || !RetainedObservationMatches(model, hash, expected)) return false;
+        if (PolicyRecords.Text(publication, "hash") != hash) return false;
+
+        // The estate alone shows that the pinned operation counts, what it built and that the observation is held.
+        if (model is not null && (ReleaseDestinationBinding.Resolve(model, build) is not { } resolved
+            || ReleaseDestinationBinding.FromOperation(resolved) is not { } binding || !binding.MatchesRelease(model, candidate)
+            || !RetainedObservationMatches(model, hash, expected)))
+        {
+            return false;
+        }
 
         var earlierEvidence = PolicyRecords.Items(PolicyRecords.Property(candidate.Body, "evidence")).ToArray();
         var latestEvidence = PolicyRecords.Items(PolicyRecords.Property(latest.Body, "evidence")).ToArray();
@@ -102,7 +124,7 @@ public sealed class ReleaseType : IRecordType
         }
     }
 
-    internal static bool HasOperatorAcceptance(EstateModel model, RecordEnvelope candidate) => model.OfType("acceptance").Any(
+    private static bool HasOperatorAcceptance(EstateModel model, RecordEnvelope candidate) => model.OfType("acceptance").Any(
         acceptance => acceptance.Subject?.Id == candidate.Id && acceptance.Subject.Hash == candidate.ComputedHash
             && model.HasRoleAt(acceptance.By, Roles.Operator, acceptance));
 

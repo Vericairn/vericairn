@@ -149,20 +149,99 @@ public sealed class ReleaseRetirementReproductionTests
         Assert.Equal(0, fixture.Api.Validate().Errors);
     }
 
+    [Theory]
+    [InlineData("1.0.0", "2.0.0-rc.1", "Keep. Then preserve the drafts.")]
+    [InlineData("1.0.0", "2.0.0-rc.1", "")]
+    [InlineData("1.0.0", "2.0.0", "1.Keep the drafts.")]
+    [InlineData("1.0.0-beta.2", "1.0.0-rc.1", " Keep.both-drafts.")]
+    [InlineData("1.0.0-rc", "1.0.0-rc.1", " Keep both drafts.")]
+    [InlineData("1.0.0-alpha-1.x", "2.0.0-rc-1.2", "Keep-the.drafts.")]
+    public void TheOpeningNamesThePairedCarriersVersionWhateverTextFollowsIt(string earlier, string successor, string following)
+    {
+        using var fixture = new EditionFixture(3, earlier, successor);
+        fixture.Prepare(earlier, Alpha);
+        fixture.Accept(fixture.Observe(earlier, Alpha));
+        RecordWritten decision = fixture.SelectSuccessor();
+        fixture.SetStatus(fixture.EarlierCarrier, "retired", $"Retired under decision {decision.Id}; successor {successor}.{following}");
+        fixture.SetStatus(fixture.SuccessorCarrier, "active", $"Active under decision {decision.Id}; succeeds {earlier}.{following}");
+
+        ReleaseResponse historical = fixture.Observe(earlier, Alpha);
+        Assert.Equal("retired", historical.Status);
+        Assert.Null(historical.Publish);
+        ReleaseDestinationStatus retired = fixture.Destination(earlier);
+        Assert.Equal("retired", retired.EditionStatus);
+        Assert.Equal(successor, retired.ActiveVersion);
+
+        fixture.Prepare(successor, Alpha);
+        RecordWritten next = fixture.Accept(fixture.Observe(successor, Alpha));
+        ReleaseResponse authorized = fixture.Observe(successor, Alpha);
+        Assert.Equal("candidate", authorized.Status);
+        Assert.Equal(next.Id, authorized.ReleaseId);
+        Assert.NotNull(authorized.Publish);
+        Assert.Equal("active", fixture.Destination(successor).EditionStatus);
+        Assert.Equal(0, fixture.Api.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData("2.0.0-rc.10.")]
+    [InlineData("2.0.0-rc.")]
+    [InlineData("2.0.0-rc.1-Keep.")]
+    [InlineData("2.0.0-RC.1.")]
+    [InlineData("2.0.0-rc.1")]
+    [InlineData("2.0.0-rc.1, then keep the drafts.")]
+    [InlineData("2.0.0.")]
+    public void AnOpeningThatDoesNotNameThePairedCarriersVersionChangesNothing(string named)
+    {
+        using var fixture = new EditionFixture(3, successor: "2.0.0-rc.1");
+        fixture.Prepare(Earlier, Alpha);
+        RecordWritten candidate = fixture.Accept(fixture.Observe(Earlier, Alpha));
+        RecordWritten decision = fixture.SelectSuccessor();
+        fixture.SetStatus(fixture.EarlierCarrier, "retired", $"Retired under decision {decision.Id}; successor {named}");
+        fixture.SetStatus(fixture.SuccessorCarrier, "active", $"Active under decision {decision.Id}; succeeds {Earlier}.");
+
+        ReleaseResponse observation = fixture.Observe(Earlier, Alpha);
+        Assert.Equal("candidate", observation.Status);
+        Assert.Equal(candidate.Id, observation.ReleaseId);
+        Assert.NotNull(observation.Publish);
+        Assert.Null(fixture.Destination(Earlier).EditionStatus);
+        Assert.Equal(0, fixture.Api.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnOpeningNamesTheLongerOfTwoCarriersOfItsDecision(bool activateTheNamedCarrier)
+    {
+        using var fixture = new EditionFixture(3, successor: "2.0.0-rc.1");
+        // This version followed by a period is the start of the successor's version, and it is planned under the same decision.
+        RecordWritten shorter = fixture.AddCarrier("REL-3", "2.0.0-rc");
+        fixture.Prepare(Earlier, Alpha);
+        fixture.Accept(fixture.Observe(Earlier, Alpha));
+        RecordWritten decision = fixture.SelectSuccessor(also: shorter);
+        fixture.SetStatus(fixture.EarlierCarrier, "retired", $"Retired under decision {decision.Id}; successor 2.0.0-rc.1.");
+        fixture.SetStatus(activateTheNamedCarrier ? fixture.SuccessorCarrier : shorter, "active", $"Active under decision {decision.Id}; succeeds {Earlier}.");
+
+        ReleaseResponse observation = fixture.Observe(Earlier, Alpha);
+        Assert.Equal(activateTheNamedCarrier ? "retired" : "candidate", observation.Status);
+        Assert.Equal(activateTheNamedCarrier ? "2.0.0-rc.1" : null, fixture.Destination(Earlier).ActiveVersion);
+    }
+
     private sealed class EditionFixture : IDisposable
     {
         private readonly RunEstate run;
         private readonly RecordWritten product;
+        private readonly long format;
 
-        internal EditionFixture(long format)
+        internal EditionFixture(long format, string earlier = Earlier, string successor = Successor)
         {
+            this.format = format;
             run = new RunEstate(recordFormat: format, keepOperatorKey: true);
             Api.Providers.Register(Provider);
             ReleaseGateSource.Prepare(Api, Alpha, Provider.HeadSha);
             ReleaseGateSource.Prepare(Api, Beta, Provider.HeadSha);
             product = RunEstate.Ok(Api.NewRecord(new("product", By, JsonSerializer.SerializeToElement(ReleaseLineFixture.ProductBody()))));
-            EarlierCarrier = Carrier("REL-1", Earlier, format);
-            SuccessorCarrier = Carrier("REL-2", Successor, format);
+            EarlierCarrier = AddCarrier("REL-1", earlier);
+            SuccessorCarrier = AddCarrier("REL-2", successor);
         }
 
         private string By => run.Estate.OperatorId;
@@ -180,6 +259,10 @@ public sealed class ReleaseRetirementReproductionTests
 
         internal ReleaseResponse Observe(string version, string destination) =>
             Api.ReleaseObserve(new(version, destination, By, Product: product.Id, Provider: Provider.Provider));
+
+        internal ReleaseDestinationStatus Destination(string version) => Assert.IsType<ReleaseDestinationStatus>(
+            Assert.Single(Api.Records("operation"), record => record.Envelope.GetProperty("body").TryGetProperty("target", out JsonElement target)
+                && target.TryGetProperty("version", out JsonElement named) && named.GetString() == version).ReleaseDestination);
 
         internal void Prepare(string version, string destination, IReadOnlyList<string>? unattached = null)
         {
@@ -202,7 +285,7 @@ public sealed class ReleaseRetirementReproductionTests
             return candidate;
         }
 
-        internal RecordWritten SelectSuccessor(bool withhold = false) => RunEstate.Ok(Api.NewRecord(new("decision", By, JsonSerializer.SerializeToElement(new
+        internal RecordWritten SelectSuccessor(bool withhold = false, RecordWritten? also = null) => RunEstate.Ok(Api.NewRecord(new("decision", By, JsonSerializer.SerializeToElement(new
         {
             title = "Select the first public edition",
             statement = withhold
@@ -213,7 +296,7 @@ public sealed class ReleaseRetirementReproductionTests
             effects = new[] { withhold
                 ? "Keep both carriers' existing release authority."
                 : "Retire the version 1 release carrier and activate the version 2 carrier." },
-            affects = new[] { EarlierCarrier.Id, SuccessorCarrier.Id },
+            affects = also is null ? new[] { EarlierCarrier.Id, SuccessorCarrier.Id } : new[] { EarlierCarrier.Id, SuccessorCarrier.Id, also.Id },
             decidedBy = By,
             decidedAt = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
             stake = "low",
@@ -223,7 +306,7 @@ public sealed class ReleaseRetirementReproductionTests
         internal void SetStatus(RecordWritten carrier, string status, string note) => RunEstate.Ok(Api.NewRecord(new("work-status", By,
             JsonSerializer.SerializeToElement(new { status, note }), $"work-order:{carrier.Id}:{carrier.Hash}")));
 
-        private RecordWritten Carrier(string key, string version, long format)
+        internal RecordWritten AddCarrier(string key, string version)
         {
             var body = new JsonObject
             {

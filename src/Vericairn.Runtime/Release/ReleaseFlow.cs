@@ -318,7 +318,7 @@ public static class ReleaseFlow
             if (ReleaseDestinationBinding.Resolve(model, pin)?.Id != operation.Id)
                 throw new InvalidOperationException("Publication must be observed under the candidate's exact build operation.");
             string url = release.Url ?? string.Empty;
-            observation = ReleaseDestinationBinding.PublicationObservation(operation, url, release.PublishedAt!);
+            observation = ReleaseDestinationBinding.PublicationObservation(operation.Id, operation.ComputedHash, url, release.PublishedAt!);
             body["evidence"]!.AsArray().Add(new JsonObject
             {
                 ["summary"] = ReleaseDestinationBinding.PublicationSummary(url, release.PublishedAt!),

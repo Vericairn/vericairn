@@ -77,10 +77,10 @@ internal sealed record ReleaseDestinationBinding(string Product, string Version,
 
     internal static string PublicationSummary(string url, string at) => $"Observed public at {url} on {at}.";
 
-    internal static byte[] PublicationObservation(RecordEnvelope operation, string url, string publishedAt) =>
+    internal static byte[] PublicationObservation(string operation, string operationHash, string url, string publishedAt) =>
         CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(new
         {
-            operation = new { id = operation.Id, hash = operation.ComputedHash },
+            operation = new { id = operation, hash = operationHash },
             url,
             publishedAt,
         }));
@@ -89,11 +89,11 @@ internal sealed record ReleaseDestinationBinding(string Product, string Version,
         PolicyRecords.Items(PolicyRecords.Property(release.Body, "evidence"))
             .Where(evidence => PolicyRecords.Text(evidence, "location")?.StartsWith(locationPrefix, StringComparison.Ordinal) == true);
 
-    internal static RecordEnvelope? Resolve(EstateModel model, JsonElement evidence)
-    {
-        string id = PolicyRecords.Text(evidence, "location")![EvidenceLocation.Length..];
-        return model.ById.GetValueOrDefault(id) is { Type: "operation" } operation
+    /// <summary>The operation a build pin names.</summary>
+    internal static string OperationOf(JsonElement evidence) => PolicyRecords.Text(evidence, "location")![EvidenceLocation.Length..];
+
+    internal static RecordEnvelope? Resolve(EstateModel model, JsonElement evidence) =>
+        model.ById.GetValueOrDefault(OperationOf(evidence)) is { Type: "operation" } operation
             && model.Counts(operation) && PolicyRecords.Text(evidence, "hash") == operation.ComputedHash
             && EstateModel.BodyString(operation, "status") == "observed-success" ? operation : null;
-    }
 }

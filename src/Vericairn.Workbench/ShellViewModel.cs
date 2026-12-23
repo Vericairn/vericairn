@@ -1071,6 +1071,8 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         bool legacy = recordFormat is < 3;
         IReadOnlyList<RecordResponse>? unprojectedReleases = api is not null && recordFormat is 3
             ? await TryAsync(() => api.RecordsAsync("release", cancellationToken)).ConfigureAwait(true) : null;
+        EarlierRuntimeEditions? editions = api is not null && unprojectedReleases is not null
+            ? await TryAsync(() => EarlierRuntimeEditions.ReadAsync(api, cancellationToken)).ConfigureAwait(true) : null;
         var products = page.Products.Select(product => product.Id).ToHashSet(StringComparer.Ordinal);
         foreach ((RecordResponse operation, JsonElement body, JsonElement target) in releaseOperations)
         {
@@ -1142,11 +1144,14 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             string version, string provider, string destination, string identity)
         {
             // The earlier Runtime looks up an explicit operation identity and then the product/version release.
-            // Verify both joins from its existing records before forwarding an observation.
-            if (unprojectedReleases is null || string.IsNullOrWhiteSpace(product) || ProductSubject(operation) != product
+            // Verify both joins from its existing records before forwarding an observation. It judges no edition authority,
+            // so an edition the records may retire is held, as every edition is when they cannot be read.
+            if (unprojectedReleases is null || editions is null || string.IsNullOrWhiteSpace(product) || ProductSubject(operation) != product
                 || string.IsNullOrWhiteSpace(destination) || provider == "?" || version == "?"
                 || identity != $"{provider}:{destination}:v{version}" || Property(target, "priorReleaseIntent").ValueKind != JsonValueKind.Undefined)
                 return default;
+
+            if (editions.MayRetire(products, product, version)) return default;
 
             string? destinationSetting = page.Providers.FirstOrDefault(row => row.Provider == provider)?.Destination;
             if (destinationSetting is not null && Str(target, destinationSetting) != destination)
@@ -1168,9 +1173,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             };
         }
 
-        // Distinct current product records identify separate products. An older revision may belong to either product.
-        bool CouldBeSameProduct(string? other, string product) =>
-            other == product || other is null || !products.Contains(other) || !products.Contains(product);
+        bool CouldBeSameProduct(string? other, string product) => EarlierRuntimeEditions.CouldBeSameProduct(products, other, product);
 
         static JsonElement Property(JsonElement parent, string name) =>
             parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out JsonElement value) ? value : default;

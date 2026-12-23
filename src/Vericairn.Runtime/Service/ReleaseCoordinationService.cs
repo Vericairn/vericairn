@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
@@ -23,7 +24,7 @@ internal sealed partial class ReleaseCoordinationService(
     EstateRecordAccess recordAccess,
     Func<ProviderRegistry> providers,
     Func<string, RecordResponse?> readRecord,
-    Func<NewRecordRequest, WriteOutcome> writeRecord,
+    Func<NewRecordRequest, ImmutableArray<byte[]>, WriteOutcome> writeRecord,
     Func<EstateModel, string, string, string?, IReadOnlySet<string>, string?, ReleasePolicyAssessment> assessPolicies,
     Func<ReleasePolicyAssessment, IReadOnlyList<string>, IReadOnlyList<RecordReference>, byte[]> serializeBasis,
     Func<ReleasePolicyAssessment, IReadOnlyList<string>, IReadOnlyList<RecordReference>, string> retainBasis,
@@ -44,7 +45,8 @@ internal sealed partial class ReleaseCoordinationService(
     /// <summary>
     /// Writes release evidence through the record boundary, which announces its prompt and signs the record itself, once (FIX-124). In
     /// record format 3 it is written only when the acting principal's admitted device held here would sign it, which is found without
-    /// signing: the stored record's own signature proves the device could sign it, so no trial signature precedes it (FIX-130).
+    /// signing: the stored record's own signature proves the device could sign it, so no trial signature precedes it (FIX-130). The
+    /// observation a publication pins is judged with the record and stored with it, so a refused publication retains nothing (FIX-201).
     /// </summary>
     private WriteOutcome WriteRecord(NewRecordRequest request, byte[]? publicationObservation = null)
     {
@@ -53,22 +55,7 @@ internal sealed partial class ReleaseCoordinationService(
             EstateModel model = session.Load();
             if (model.Manifest?.RecordFormat >= 3 && recordAccess.HeldSigner(new RecordDraft(request.Type, request.By, request.Body), model) is { Device: null } held)
                 return WriteOutcome.Fail(new("refused", held.Refusal ?? "The acting principal has no admitted held signing device for the release evidence; retain and reconcile the original identity.", []));
-            if (publicationObservation is not null
-                && request.Supersedes is string prior && model.ById.GetValueOrDefault(prior) is { Type: "release" } candidate
-                && model.IsCurrent(candidate) && ReleaseType.HasOperatorAcceptance(model, candidate)
-                && (model.HasRole(request.By, Roles.Operator) || model.HasScope(request.By, Scopes.LocalEngineering)))
-            {
-                if (recordAccess.RequestDeviceRefusal(model) is { } denied) return WriteOutcome.Fail(denied);
-                try
-                {
-                    session.Objects.Put(publicationObservation);
-                }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
-                {
-                    return WriteOutcome.Fail(new("refused", "The provider publication observation could not be retained.", []));
-                }
-            }
-            return writeRecord(request);
+            return writeRecord(request, publicationObservation is null ? [] : [publicationObservation]);
         }
     }
 

@@ -128,6 +128,185 @@ public partial class ReleaseJourneyTests
         });
     }
 
+    [Theory]
+    [InlineData("2.0.0", "")]
+    [InlineData("2.0.0-rc.1", "Keep. Then preserve the drafts.")]
+    public async Task AnOlderFormatThreeRuntimeCannotAdvanceAnEditionTheRecordsRetire(string successor, string following)
+    {
+        (string root, string op, string builder, string product, FakeReleaseProvider provider) =
+            PrepareDestinationRows(publishAlpha: false, singleDestination: true);
+        using (var setup = new ServiceConnection(root))
+        {
+            SetDestinationProvider(setup.Service!, provider);
+            RetireEdition(setup.Service!, op, product, successor, following: following);
+            string run = SubmitDestination(setup.Service!, provider, product, op, successor, AlphaDestination);
+            provider.CompleteRun(AlphaDestination, run, true, successor, ["new-alpha-linux-x64.zip"]);
+        }
+
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
+            new Preferences(DestinationTemp("prefs-retired-older-runtime")));
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(root, cancellationToken);
+            var api = (OlderReleaseApi)shell.Api!;
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
+            DestinationRow retired = page.Destinations.Single(row => row.Version == DestinationVersion);
+            page.Selected = retired;
+            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            Assert.Null(api.Observation);
+            Assert.Null(page.LastResponse);
+            Assert.Empty(page.Publish);
+            Assert.False(page.CanAcceptDestination);
+            Assert.Equal("destination evidence unavailable", retired.Availability);
+            Assert.Contains("did not supply the destination evidence", page.Status, StringComparison.Ordinal);
+
+            // The edition the decision selected is an ordinary single destination.
+            page.Selected = page.Destinations.Single(row => row.Version == successor);
+            Assert.True(page.CanAcceptDestination);
+            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            Assert.Equal(successor, Assert.IsType<ReleaseObserveRequest>(api.Observation).Version);
+            Assert.True(page.LastResponse?.Ok, page.Status);
+        });
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task RetiringAnEditionWithdrawsTheCommandAnOlderFormatThreeRuntimeNamed(bool refresh, bool selected)
+    {
+        (string root, string op, string builder, string product, FakeReleaseProvider provider) =
+            PrepareDestinationRows(publishAlpha: false, singleDestination: true);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
+            new Preferences(DestinationTemp("prefs-retired-after-observation")));
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(root, cancellationToken);
+            var api = (OlderReleaseApi)shell.Api!;
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
+            page.Selected = Assert.Single(page.Destinations);
+            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            Assert.Contains(AlphaDestination, page.Publish, StringComparison.Ordinal);
+            Assert.NotNull(api.Observation);
+            api.Observation = null;
+
+            // Without a selected row, the form's product and version name the same release.
+            page.Product = page.Products.Single(row => row.Id == product);
+            page.Version = DestinationVersion;
+            RetireEdition((EstateService)api.Target, op, product, "2.0.0");
+            if (refresh)
+            {
+                await shell.RefreshAsync(cancellationToken: cancellationToken);
+                Assert.True(Assert.Single(page.Destinations).EvidenceUnavailable);
+                Assert.Empty(page.Publish);
+            }
+
+            if (!selected) page.Selected = null;
+            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            Assert.Null(api.Observation);
+            Assert.Empty(page.Publish);
+            Assert.Contains("did not supply the destination evidence", page.Status, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData("statuses")]
+    [InlineData("carrier")]
+    public async Task AnOlderFormatThreeRuntimeHoldsWhenItsEditionRecordsCannotBeRead(string unreadable)
+    {
+        (string root, string op, string builder, string product, FakeReleaseProvider provider) =
+            PrepareDestinationRows(publishAlpha: false, singleDestination: true);
+        using (var setup = new ServiceConnection(root)) RetireEdition(setup.Service!, op, product, "2.0.0");
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
+            new Preferences(DestinationTemp("prefs-unreadable-edition")));
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(root, cancellationToken);
+            var api = (OlderReleaseApi)shell.Api!;
+            api.Unreadable = unreadable == "statuses" ? "work-status" : "work-order";
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
+            page.Selected = Assert.Single(page.Destinations);
+            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            Assert.Null(api.Observation);
+            Assert.Empty(page.Publish);
+            Assert.True(page.Selected.EvidenceUnavailable);
+        });
+    }
+
+    [Theory]
+    [InlineData("ordinary retirement")]
+    [InlineData("no successor status")]
+    [InlineData("other decision")]
+    [InlineData("other successor")]
+    [InlineData("other product")]
+    public async Task AnOlderFormatThreeRuntimeStillObservesWhenNoEditionIsRetired(string statuses)
+    {
+        (string root, string op, string builder, string product, FakeReleaseProvider provider) =
+            PrepareDestinationRows(publishAlpha: false, singleDestination: true);
+        using (var setup = new ServiceConnection(root))
+        {
+            EstateService service = setup.Service!;
+            string subject = statuses == "other product" ? service.Records("product").Single(record => record.Id != product).Id : product;
+            RetireEdition(service, op, subject, "2.0.0", statuses);
+        }
+
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
+            new Preferences(DestinationTemp("prefs-unretired-edition")));
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(root, cancellationToken);
+            var api = (OlderReleaseApi)shell.Api!;
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
+            page.Selected = Assert.Single(page.Destinations);
+            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            Assert.NotNull(api.Observation);
+            Assert.Equal("candidate", page.LastResponse?.Status);
+            Assert.Contains(AlphaDestination, page.Publish, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task ARetirementStaysInForceForAnOlderFormatThreeRuntimeAfterItsStatusIsSuperseded()
+    {
+        (string root, string op, string builder, string product, FakeReleaseProvider provider) =
+            PrepareDestinationRows(publishAlpha: false, singleDestination: true);
+        using (var setup = new ServiceConnection(root))
+        {
+            EstateService service = setup.Service!;
+            SetDestinationProvider(service, provider);
+            RetireEdition(service, op, product, "2.0.0");
+            foreach (RecordResponse status in service.Records("work-status"))
+            {
+                JsonElement subject = status.Envelope.GetProperty("subject");
+                WriteOutcome revised = service.NewRecord(new NewRecordRequest("work-status", op, Seed.Json("""{"status":"active","note":"Correct the note."}"""),
+                    $"work-order:{subject.GetProperty("id").GetString()}:{subject.GetProperty("hash").GetString()}", status.Id));
+                Assert.True(revised.Ok, revised.Problem?.Message);
+            }
+
+            // The Runtime that reads edition authority keeps the retirement, so the fallback keeps it too.
+            Assert.Equal("retired", service.ReleaseObserve(new ReleaseObserveRequest(DestinationVersion, AlphaDestination, builder,
+                Product: product, Provider: provider.Provider)).Status);
+        }
+
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
+            new Preferences(DestinationTemp("prefs-superseded-status")));
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(root, cancellationToken);
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
+            page.Selected = Assert.Single(page.Destinations);
+            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            Assert.Null(((OlderReleaseApi)shell.Api!).Observation);
+            Assert.Empty(page.Publish);
+        });
+    }
+
     [Fact]
     public async Task DestinationRowsKeepTheEarlierEditionHistoricalAlongsideTheAuthorizedEdition()
     {
@@ -192,11 +371,29 @@ public partial class ReleaseJourneyTests
         });
     }
 
-    private static void RetireEdition(EstateService service, string op, string product, string successor)
+    private static void RetireEdition(EstateService service, string op, string product, string successor, string statuses = "paired", string following = "")
     {
         RecordWritten earlier = Carrier("REL-1", DestinationVersion);
         RecordWritten next = Carrier("REL-2", successor);
-        RecordWritten decision = Write(new NewRecordRequest("decision", op, JsonSerializer.SerializeToElement(new
+        RecordWritten decision = Decide();
+        string retired = $"Retired under decision {decision.Id}; successor {successor}.{following}";
+        string active = $"Active under decision {decision.Id}; succeeds {DestinationVersion}.{following}";
+        switch (statuses)
+        {
+            case "ordinary retirement":
+                retired = active = "Prepare the next edition.";
+                break;
+            case "other decision":
+                active = $"Active under decision {Decide().Id}; succeeds {DestinationVersion}.";
+                break;
+            case "other successor":
+                retired = $"Retired under decision {decision.Id}; successor 2.1.0.";
+                break;
+        }
+        Status(earlier, "retired", retired);
+        if (statuses != "no successor status") Status(next, "active", active);
+
+        RecordWritten Decide() => Write(new NewRecordRequest("decision", op, JsonSerializer.SerializeToElement(new
         {
             title = "Select the first public edition",
             statement = "Retire version 1 and select version 2 as the first public edition.",
@@ -209,8 +406,6 @@ public partial class ReleaseJourneyTests
             stake = "low",
             notAuthorized = Array.Empty<string>(),
         })));
-        Status(earlier, "retired", $"Retired under decision {decision.Id}; successor {successor}.");
-        Status(next, "active", $"Active under decision {decision.Id}; succeeds {DestinationVersion}.");
 
         RecordWritten Carrier(string key, string version)
         {
@@ -332,7 +527,10 @@ public partial class ReleaseJourneyTests
 
     public class OlderReleaseApi : FirstLaunchTests.ApiMeter
     {
-        public ReleaseObserveRequest? Observation { get; private set; }
+        public ReleaseObserveRequest? Observation { get; set; }
+
+        /// <summary>A record type this Runtime fails to read, by its list or by one record.</summary>
+        public string? Unreadable { get; set; }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
@@ -340,7 +538,17 @@ public partial class ReleaseJourneyTests
                 return OperationsWithoutProjection(cancellationToken);
             if (targetMethod?.Name == nameof(IEstateApi.ReleaseObserveAsync) && args is [ReleaseObserveRequest request, _])
                 Observation = request;
+            if (Unreadable is not null && targetMethod?.Name == nameof(IEstateApi.RecordsAsync) && args?[0] is string type && type == Unreadable)
+                return Task.FromException<IReadOnlyList<RecordResponse>>(new IOException("fixture records unavailable"));
+            if (Unreadable is not null && targetMethod?.Name == nameof(IEstateApi.RecordAsync) && args is [string id, CancellationToken token])
+                return ReadableRecord(id, token);
             return base.Invoke(targetMethod, args);
+        }
+
+        private async Task<RecordResponse?> ReadableRecord(string id, CancellationToken cancellationToken)
+        {
+            RecordResponse? record = await Target.RecordAsync(id, cancellationToken).ConfigureAwait(false);
+            return record?.Type == Unreadable ? throw new IOException("fixture record unavailable") : record;
         }
 
         private async Task<IReadOnlyList<RecordResponse>> OperationsWithoutProjection(CancellationToken cancellationToken)

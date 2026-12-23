@@ -70,7 +70,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         session.MatchExternalEvidence = (name, record, criteria, reads) => Providers.MatchExternalEvidence(name, record, criteria, reads);
         runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
         recordAccess.Sessions = PresenceSessions;
-        releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecord,
+        releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecordWith,
             AssessReleasePolicies, SerializeReleaseBasis, RetainReleaseBasis, () => PolicyClock.GetUtcNow(), boundary => ReleaseBoundary?.Invoke(boundary),
             SecurityReportObjections, () => ReleaseBasisBound, SetOutwardExposure, EnsureOutwardExposureRequest);
     }
@@ -489,7 +489,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     }
 
     /// <inheritdoc />
-    public WriteOutcome NewRecord(NewRecordRequest request)
+    public WriteOutcome NewRecord(NewRecordRequest request) => NewRecordWith(request, []);
+
+    // From 0.9.7 (FIX-201) a record that pins evidence the Runtime observed carries that evidence with it, so both are stored or neither is.
+    private WriteOutcome NewRecordWith(NewRecordRequest request, ImmutableArray<byte[]> objects)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (SuppliesPairingEvidence(request.Type, request.Body)) return Refuse(PairingEvidenceOnly);
@@ -530,7 +533,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return Refuse("An explicit id must be a ULID.");
         }
 
-        var draft = new RecordDraft(request.Type, request.By, request.Body, subject, request.Supersedes, at, request.Id);
+        var draft = new RecordDraft(request.Type, request.By, request.Body, subject, request.Supersedes, at, request.Id) { Objects = objects };
         if (request.Type == "history-checkpoint" && (request.At is not null || request.Id is not null))
         {
             return Refuse("A history checkpoint is written at the runtime's time with a fresh identity; it states no earlier time.");
@@ -3132,6 +3135,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             return WriteOutcome.Fail(unread);
         }
+
+        // The judgments of this write read the objects the draft pins. They are stored with the record, and only then (FIX-201).
+        using IDisposable? staged = session.Stage(draft.Objects);
 
         // A write outside an operator action states its own batch's presence prompts before the first (FIX-124): the record, and the
         // checkpoint or closing it carries. Inside an action, the action has stated them.

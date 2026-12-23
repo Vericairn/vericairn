@@ -1243,7 +1243,16 @@ public sealed class ReleaseWorkspace : Document
 
         if (MissingDestinationEvidence)
         {
-            Status = "The runtime did not supply the destination evidence. Refresh the estate or connect to a runtime that can identify this release operation.";
+            Status = MissingDestinationEvidenceStatus;
+            return;
+        }
+
+        // The operator can retire an edition after this page was read, and an earlier Runtime does not refuse it.
+        if ((Selected?.EarlierRuntimeBinding ?? Destinations.Any(row => row.EarlierRuntimeBinding))
+            && await MayBeRetiredAsync(api, Selected is null ? Product!.Id : Selected.Product, targetVersion, cancellationToken).ConfigureAwait(true))
+        {
+            SetPublication(string.Empty, null, null);
+            Status = MissingDestinationEvidenceStatus;
             return;
         }
 
@@ -1255,6 +1264,22 @@ public sealed class ReleaseWorkspace : Document
         PublicationTarget? target = Selected?.UsesDestinationBinding == true || Destinations.Any(row => row.UsesDestinationBinding)
             ? CurrentPublicationTarget() : null;
         await AnswerAsync(() => api.ReleaseObserveAsync(request, cancellationToken: cancellationToken), target).ConfigureAwait(true);
+    }
+
+    private const string MissingDestinationEvidenceStatus =
+        "The runtime did not supply the destination evidence. Refresh the estate or connect to a runtime that can identify this release operation.";
+
+    private async Task<bool> MayBeRetiredAsync(IEstateApi api, string? subject, string named, CancellationToken cancellationToken)
+    {
+        try
+        {
+            EarlierRuntimeEditions editions = await EarlierRuntimeEditions.ReadAsync(api, cancellationToken).ConfigureAwait(true);
+            return subject is null || editions.MayRetire(Products.Select(known => known.Id).ToHashSet(StringComparer.Ordinal), subject, named);
+        }
+        catch (Exception exception) when ((exception is IOException or InvalidOperationException or HttpRequestException or JsonException) && ClientFailure.FromException(exception) is null)
+        {
+            return true;
+        }
     }
 
     private void RebuildSettings()

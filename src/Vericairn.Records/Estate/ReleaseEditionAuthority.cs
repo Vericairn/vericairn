@@ -13,6 +13,15 @@ internal sealed partial class ReleaseEditionAuthority
 {
     internal sealed record Edition(string State, string? ActiveVersion, RecordEnvelope Decision);
 
+    /// <summary>
+    /// The fixed opening of a carrier status note: the decision it cites, and the note from the version it names. A version can hold the
+    /// period that ends the opening, so only the version of a carrier it can name says where the named version stops.
+    /// </summary>
+    internal readonly record struct Opening(string Decision, string Named)
+    {
+        internal bool Names(string version) => Named.StartsWith(version + ".", StringComparison.Ordinal);
+    }
+
     private sealed record CarrierStatus(RecordEnvelope Decision, string Product, string Version, string State, string OtherVersion);
 
     private sealed record Successor(string Version, RecordEnvelope Decision);
@@ -77,26 +86,41 @@ internal sealed partial class ReleaseEditionAuthority
             !model.ById.TryGetValue(reference.Id, out RecordEnvelope? carrier) ||
             (reference.Hash is not null && reference.Hash != carrier.ComputedHash) ||
             Plan(model, carrier) is not { } plan || !GoalRules.Before(carrier, status) ||
-            EstateModel.BodyString(status, "note") is not { } note) return null;
+            ReadOpening(state, EstateModel.BodyString(status, "note")) is not { } opening) return null;
 
-        Match citation = (state == "retired" ? RetiredCitation() : ActiveCitation()).Match(note);
-        if (!citation.Success || !model.ById.TryGetValue(citation.Groups["decision"].Value, out RecordEnvelope? decision)
+        if (!model.ById.TryGetValue(opening.Decision, out RecordEnvelope? decision)
             || decision is not { Type: "decision", Format: >= 3 } || !model.Counts(decision)
-            || !GoalRules.Before(decision, status) || !Affects(model, decision, carrier, plan)
+            || !GoalRules.Before(decision, status)) return null;
+
+        // The decision affects both carriers, so the version it names is one of theirs: the longest, when one continues another.
+        var affected = Affected(model, decision).ToArray();
+        IReadOnlyList<string> revisions = model.Chain(carrier);
+        if (!affected.Any(entry => entry.Plan == plan && revisions.Contains(entry.Id, StringComparer.Ordinal))
+            || affected.Where(entry => entry.Plan.Product == plan.Product).Select(entry => entry.Plan.Version)
+                .Where(opening.Names).MaxBy(version => version.Length) is not { } other
             || EstateModel.BodyString(decision, "decidedBy") is not string decider
             || !PolicyAuthority.OperatorAt(model, decider, decision.At, decision)
             || !FlowPosition.IsReservedAct(model, decision) || !FlowPosition.IsReservedAct(model, status)) return null;
 
-        return new(decision, plan.Product, plan.Version, state, citation.Groups["version"].Value);
+        return new(decision, plan.Product, plan.Version, state, other);
     }
 
-    private static bool Affects(EstateModel model, RecordEnvelope decision, RecordEnvelope carrier, (string Product, string Version) plan)
+    /// <summary>Reads the opening of a retired or active status note, or null when the note has only its ordinary meaning.</summary>
+    internal static Opening? ReadOpening(string? state, string? note)
     {
-        IReadOnlyList<string> revisions = model.Chain(carrier);
-        return PolicyRecords.Items(PolicyRecords.Property(decision.Body, "affects")).Any(entry =>
-            entry.ValueKind == JsonValueKind.String && entry.GetString() is string id
-            && revisions.Contains(id, StringComparer.Ordinal) && model.ById.TryGetValue(id, out RecordEnvelope? affected)
-            && GoalRules.Before(affected, decision) && Plan(model, affected) == plan);
+        if (note is null || state is not ("retired" or "active")) return null;
+        Match citation = (state == "retired" ? RetiredCitation() : ActiveCitation()).Match(note);
+        return citation.Success ? new(citation.Groups["decision"].Value, note[citation.Length..]) : null;
+    }
+
+    /// <summary>The typed release carriers a decision affects, as they were planned before it.</summary>
+    private static IEnumerable<(string Id, (string Product, string Version) Plan)> Affected(EstateModel model, RecordEnvelope decision)
+    {
+        foreach (JsonElement entry in PolicyRecords.Items(PolicyRecords.Property(decision.Body, "affects")))
+        {
+            if (entry.ValueKind == JsonValueKind.String && entry.GetString() is string id && model.ById.TryGetValue(id, out RecordEnvelope? carrier)
+                && GoalRules.Before(carrier, decision) && Plan(model, carrier) is { } plan) yield return (id, plan);
+        }
     }
 
     private static (string Product, string Version)? Plan(EstateModel model, RecordEnvelope carrier)
@@ -109,13 +133,12 @@ internal sealed partial class ReleaseEditionAuthority
             ? (LivingDocuments.ProductIdentity(model, product), version) : null;
     }
 
-    // Only the fixed opening in a work-status note can carry release authority.
+    // Only the fixed opening in a work-status note can carry release authority. The version that ends it is matched against the carriers.
     private const string DecisionOpening = @" under decision (?<decision>[0-7][0-9A-HJKMNP-TV-Z]{25}); ";
-    private const string VersionEnding = @" (?<version>" + Patterns.SemanticVersionValue + @")\.";
 
-    [GeneratedRegex(@"\ARetired" + DecisionOpening + "successor" + VersionEnding)]
+    [GeneratedRegex(@"\ARetired" + DecisionOpening + "successor ")]
     private static partial Regex RetiredCitation();
 
-    [GeneratedRegex(@"\AActive" + DecisionOpening + "succeeds" + VersionEnding)]
+    [GeneratedRegex(@"\AActive" + DecisionOpening + "succeeds ")]
     private static partial Regex ActiveCitation();
 }
