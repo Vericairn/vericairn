@@ -1507,6 +1507,69 @@ public sealed class OperatorRecordTests
     }
 
     [Fact]
+    public void FinishingAReusedGapUsesCoverageEstablishedAfterItsPassingTargetRun()
+    {
+        using var f = new Fixture();
+        const string destination = "Example/widget";
+        string laterMerge = new('e', 40);
+        bool earlierComplete = false;
+        f.Remote.ReadTargetHistory = (baseline, through) =>
+        {
+            string endpoint = through ?? laterMerge;
+            if (endpoint == Merged && earlierComplete)
+                return new(Merged, [new(Merged, false, baseline)]) { CommitHistoryRead = true };
+            return new(endpoint, [new(endpoint, false, baseline)], Complete: false, Reason: "The target history read was interrupted.")
+                { CommitHistoryRead = false };
+        };
+        f.Remote.Memory.SetTarget(destination, new("main", Merged, []));
+        OperatorRecordResponse waiting = f.Run();
+        Assert.Equal("pending", waiting.Change?.CheckStatus);
+        f.Remote.Memory.SetTarget(destination, new("main", Merged, Checks(Merged)));
+        OperatorRecordResponse first = f.Service.OperatorFinish(new(f.Estate.OperatorId, 0), TestContext.Current.CancellationToken);
+        Assert.True(first.Ok, first.Message);
+        Assert.NotNull(first.Change?.AuditAsk);
+
+        RecordEnvelope order = f.Estate.Add("work-order", f.Estate.OperatorId,
+            """{"key":"M-2","kind":"milestone","title":"The next milestone","intent":"Finish.","scope":["work"],"exitQuestion":"Done?","inputs":[],"deliverables":["result"]}""");
+        f.Estate.Add("work-status", f.Estate.OperatorId, """{"status":"submitted","note":"Ready."}""", order.Reference);
+        f.Local.Switch("main", Merged);
+        f.Local.NextHead = Next;
+        f.Remote.Memory.MergeCommit = laterMerge;
+        f.Remote.Memory.Checks = Checks(Next);
+        f.Remote.AlternateTargetCommit = laterMerge;
+        f.Remote.Memory.SetTarget(destination, new("main", laterMerge, Checks(laterMerge)));
+        f.Reopen();
+        f.Service.BeforeSigningRecord = () =>
+        {
+            if (f.Service.OperatorUnfinished().Action?.CheckStatus == "passed")
+                throw new IOException("The automatic audit write was interrupted.");
+        };
+        OperatorRecordRequest next = f.Request with { Subject = $"work-order:{order.Id}:{order.ComputedHash}" };
+        OperatorRecordResponse interrupted = f.Service.OperatorRecord(next, TestContext.Current.CancellationToken);
+        Assert.False(interrupted.Ok);
+        Assert.True(interrupted.Change?.CheckStatus == "passed", interrupted.Message + " " + interrupted.NextStep);
+        Assert.Null(interrupted.Change?.Audit);
+        f.Service.BeforeSigningRecord = null;
+
+        earlierComplete = true;
+        ChangeResponse covered = f.Service.ChangesObserve(new(first.Change!.Operation!.Id, f.Estate.OperatorId));
+        Assert.True(covered.Ok, covered.Message);
+        Assert.Null(covered.AuditAsk);
+
+        ChangeResponse gap = f.Service.ChangesAudit(new(f.Product, f.Estate.OperatorId) { From = Merged });
+        Assert.Equal("uncertain", gap.Status);
+        Assert.NotNull(gap.Ask);
+        OperatorRecordResponse finished = f.Service.OperatorFinish(new(f.Estate.OperatorId, 0), TestContext.Current.CancellationToken);
+        Assert.True(finished.Ok, finished.Message);
+        Assert.Equal(gap.Observation, finished.Change?.Audit);
+        Assert.Equal(gap.Ask, finished.Change?.AuditAsk);
+        Assert.Equal(interrupted.Change!.Observation, finished.Change?.Observation);
+        Assert.Null(f.Service.OperatorUnfinished().Action);
+        Assert.True(f.Service.OperatorRecord(next, TestContext.Current.CancellationToken).Ok);
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Fact]
     public void TheNextActionFinishesAMergedActionWhoseTargetRunLaterPassedAndThenProceeds()
     {
         using var f = new Fixture();
@@ -2133,6 +2196,7 @@ public sealed class OperatorRecordTests
         internal string? LoseReceipt { get; set; }
         internal string? RemoteHead { get; set; }
         internal string? PushTargetHead { get; set; }
+        internal string? AlternateTargetCommit { get; set; }
         internal int Pushes { get; private set; }
         internal string CommitMessage { get; set; } = "Record the operator action.";
         internal Func<PullRequestObservation, PullRequestObservation>? Read { get; set; }
@@ -2184,7 +2248,11 @@ public sealed class OperatorRecordTests
         public ChangeReceipt Merge(string destination, string number, string head)
         { fixture.Step("merge"); Assert.Equal(fixture.Local.Head, head); ChangeReceipt receipt = Memory.Merge(destination, number, head); Receipt("merge"); return receipt; }
         public TargetObservation ObserveTarget(string destination, string branch, string commit)
-        { fixture.Step("target"); Assert.Equal(Merged, commit); return Memory.ObserveTarget(destination, branch, commit); }
+        {
+            fixture.Step("target");
+            if (commit != AlternateTargetCommit) Assert.Equal(Merged, commit);
+            return Memory.ObserveTarget(destination, branch, commit);
+        }
         public MergeQueueObservation ObserveQueue(string destination, string number) => Memory.ObserveQueue(destination, number);
         // The process stops right after the enqueue was sent, before anything records its outcome.
         internal bool StopAfterEnqueue { get; set; }

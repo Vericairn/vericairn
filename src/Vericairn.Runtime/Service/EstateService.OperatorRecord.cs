@@ -1052,7 +1052,8 @@ public sealed partial class EstateService
             && ChangeText(observed, "observedTarget") == configuration.Target
             && TargetVerdict(merge, observation, configuration.Declaration) == "passed"
             // Historical completed checkpoints predate audit receipts. New completions must pin their evidence.
-            && (!requireAudit && completed.Audit is null && completed.AuditAsk is null || MergeAuditRecorded(model, merge, completed));
+            && (!requireAudit && completed.Audit is null && completed.AuditAsk is null
+                || MergeAuditRecorded(model, merge, completed, checkCurrentBaseline: requireAudit));
     }
 
     private string PullChecks(RecordWritten observation, ChangeConfiguration configuration, string branch, string pullRequest, string head,

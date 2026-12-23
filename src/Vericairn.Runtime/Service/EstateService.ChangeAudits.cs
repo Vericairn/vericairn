@@ -253,7 +253,7 @@ public sealed partial class EstateService
     private static string? AuditEndpoint(RecordEnvelope receipt) =>
         ChangeAuditProfile.Fact(receipt, "through") ?? ChangeAuditProfile.Fact(receipt, "observedHead");
 
-    private bool MergeAuditRecorded(EstateModel model, RecordEnvelope merge, ChangeResponse response)
+    private bool MergeAuditRecorded(EstateModel model, RecordEnvelope merge, ChangeResponse response, bool checkCurrentBaseline)
     {
         if (response.Audit is not { } saved || !model.ById.TryGetValue(saved.Id, out RecordEnvelope? receipt)
             || receipt.ComputedHash != saved.Hash || !ValidAuditReceipt(model, receipt)) return false;
@@ -261,10 +261,11 @@ public sealed partial class EstateService
         {
             // An unchanged gap may already be pinned by another audit of this exact target and endpoint.
             ChangeAuditScope scope = AuditScope(ChangeConfigurationForOperation(model, merge));
-            RecordEnvelope? run = AuditRun(model, response);
-            ChangeAuditRange? range = AuditProfile.Range(model, scope, merge, run, before: run);
+            ChangeAuditRange? range = AuditProfile.Range(model, scope, merge, AuditRun(model, response));
             if (range is null || !NamesGap(receipt) || !AuditProfile.MatchesTarget(model, scope, receipt)
-                || ChangeAuditProfile.Fact(receipt, "baseline") != range.Baseline || AuditEndpoint(receipt) != range.Through) return false;
+                || AuditEndpoint(receipt) != range.Through) return false;
+            // Completion checks the current range. Replay uses the receipt and ask the completed action pinned.
+            if (checkCurrentBaseline && ChangeAuditProfile.Fact(receipt, "baseline") != range.Baseline) return false;
         }
         return !ChangeAuditProfile.NeedsAsk(receipt) || AuditProfile.Ask(model, receipt) is { } ask
             && response.AuditAsk is { } recordedAsk && ask.Id == recordedAsk.Id && ask.ComputedHash == recordedAsk.Hash;
