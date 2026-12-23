@@ -374,10 +374,18 @@ file from the destination settings, `SHA256SUMS` by default. List every other at
 with its SHA-256. The provider compares the list and hashes to GitHub's attachments and reported
 digests. The exact successful run supplies the candidate commit. An exact draft target or an
 existing release tag must agree with it. The workflow can use its own notes, jobs and packaging.
-Missing or ambiguous evidence holds the release. A completed unsuccessful run is recorded as a
-failure. A receipt without a run number cannot prove a general release. Keep the original identity
+Missing or ambiguous evidence holds the release. A receipt without a run number cannot prove a general release. Keep the original identity
 held and use the existing release disposition after reconciliation establishes the outcome.
 Cancellation requires verified non-dispatch.
+
+The general proof establishes the run, its commit, its successful finish and the draft's matching
+checksums. It does not establish that the run produced the files. Someone who can write to the
+repository can replace the files and their checksum manifest before the first observation.
+
+A completed unsuccessful run is recorded as a failure. If you rerun that same GitHub run under the
+general proof, observe the release again. A successful latest attempt with a proven draft can
+produce a candidate. The checked path allows only one dispatch of a version, even after a failed
+build. For Vericairn's own repository, the strict proof accepts only the first attempt of the run.
 
 API metadata and pagination stay on `api.github.com`. The runtime checks each HTTPS hop in a job log or
 release asset download against the recorded hosts for that kind of download. Redirect evidence contains

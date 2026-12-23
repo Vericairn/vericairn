@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Providers.GitHub;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
@@ -266,6 +267,102 @@ public sealed class GitHubProductReleaseProofTests
     }
 
     [Fact]
+    public void ASuccessfulRerunAfterARecordedFailureProducesOneCandidate()
+    {
+        using var fixture = new Fixture();
+        RecordEnvelope failure = fixture.RecordFailedRun();
+        fixture.Reopen();
+        fixture.Run["run_attempt"] = 2;
+        fixture.Run["conclusion"] = "success";
+        fixture.ReleaseListed = true;
+        int firstRead = fixture.Reads.Count;
+
+        ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.True(observed.Ok, observed.Message + " " + string.Join(" ", observed.Problem?.Findings.Select(finding => finding.Message) ?? []));
+        Assert.Equal("observed-success", observed.Status);
+        Assert.Equal(ReceiptRun, observed.Run);
+        Assert.Equal(PublishCommand, observed.Publish);
+        var records = fixture.Service.Session.Load();
+        RecordEnvelope success = records.Latest(failure);
+        Assert.Equal(Assert.IsType<RecordWritten>(observed.Operation).Id, success.Id);
+        Assert.Equal("observed-success", EstateModel.BodyString(success, "status"));
+        RecordEnvelope uncertain = records.ById[Assert.IsType<string>(success.Supersedes)];
+        Assert.Equal("uncertain", EstateModel.BodyString(uncertain, "status"));
+        Assert.Equal(failure.Id, uncertain.Supersedes);
+        RecordEnvelope candidate = Assert.Single(records.ById.Values, record => record.Type == "release");
+        Assert.Equal(Assert.IsType<RecordWritten>(observed.Candidate).Id, candidate.Id);
+        Assert.Equal("candidate", EstateModel.BodyString(candidate, "status"));
+        Assert.Equal([RunPath], fixture.Reads.Skip(firstRead).Where(IsRunLookup));
+        Assert.Contains(ChecksumPath, fixture.Reads.Skip(firstRead));
+        Assert.Equal(1, fixture.Dispatches);
+    }
+
+    [Fact]
+    public void AnUnfinishedRerunAfterARecordedFailureHoldsWithoutWriting()
+    {
+        using var fixture = new Fixture();
+        fixture.RecordFailedRun();
+        fixture.Run["run_attempt"] = 2;
+        fixture.Run["status"] = "in_progress";
+        fixture.Run["conclusion"] = null;
+        var before = fixture.RecordPins();
+        int firstRead = fixture.Reads.Count;
+
+        ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.Equal("held", observed.Status);
+        Assert.True(observed.Ok, observed.Message);
+        Assert.Equal(ReceiptRun, observed.Run);
+        Assert.Contains("has not completed", observed.Message, StringComparison.Ordinal);
+        Assert.Null(observed.Candidate);
+        Assert.Null(observed.Publish);
+        Assert.Equal(before, fixture.RecordPins());
+        Assert.Equal([RunPath], fixture.Reads.Skip(firstRead));
+        Assert.Equal(1, fixture.Dispatches);
+    }
+
+    [Fact]
+    public void ARunThatStillFailsLeavesTheRecordedFailureAndFencesSubmission()
+    {
+        using var fixture = new Fixture();
+        fixture.RecordFailedRun();
+        var before = fixture.RecordPins();
+
+        ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
+        ReleaseResponse submitted = fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "The run failed." });
+
+        Assert.Equal("known-failure", observed.Status);
+        Assert.Contains("Dispatch remains fenced", observed.Message, StringComparison.Ordinal);
+        Assert.Null(observed.Candidate);
+        Assert.Null(observed.Publish);
+        Assert.False(submitted.Ok, submitted.Message);
+        Assert.Equal(before, fixture.RecordPins());
+        Assert.Equal(1, fixture.Dispatches);
+    }
+
+    [Fact]
+    public void StrictProofKeepsTheRecordedFailureWithoutAnotherRequest()
+    {
+        using var fixture = new Fixture(strictProof: true);
+        fixture.RecordFailedRun();
+        fixture.Run["run_attempt"] = 2;
+        fixture.Run["conclusion"] = "success";
+        var before = fixture.RecordPins();
+        int firstRead = fixture.Reads.Count;
+
+        ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.Equal("known-failure", observed.Status);
+        Assert.Equal(ReceiptRun, observed.Run);
+        Assert.Contains("Dispatch remains fenced", observed.Message, StringComparison.Ordinal);
+        Assert.Null(observed.Candidate);
+        Assert.Equal(before, fixture.RecordPins());
+        Assert.Empty(fixture.Reads.Skip(firstRead));
+        Assert.Equal(1, fixture.Dispatches);
+    }
+
+    [Fact]
     public void AFailedRerunHoldsACandidateWhenOnlyTheEarlierSuccessWasRecorded()
     {
         using var fixture = new Fixture();
@@ -311,7 +408,7 @@ public sealed class GitHubProductReleaseProofTests
         private string? manifest = Manifest;
         private JsonArray Assets => Draft["assets"]!.AsArray();
 
-        public Fixture(bool receipt = true)
+        public Fixture(bool receipt = true, bool strictProof = false)
         {
             Run = JsonSerializer.SerializeToNode(new
             {
@@ -335,12 +432,13 @@ public sealed class GitHubProductReleaseProofTests
             Service.Providers.Register(new GitHubReleaseStandIn(http => Respond(http, receipt)).Provider());
             ReleaseGateSource.Prepare(Service, Repository, Commit);
             string by = Estate.Estate.OperatorId;
+            string proofSetting = strictProof ? ",\"proof-profile\":\"vericairn-release-v1\"" : "";
             RecordWritten product = RunEstate.Ok(Service.NewRecord(new("product", by, RunEstate.Json($$"""
                 {"name":"Widget","slug":"widget","summary":"A configuration tool.",
                  "editions":[{"name":"Community","slug":"community","summary":"Free."}],
                  "surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}],
                  "release":{"destination":{"provider":"github-releases",
-                   "settings":{"repository":"{{Repository}}","workflow":"{{Workflow}}","checksums":"{{Checksums}}"} } } }
+                   "settings":{"repository":"{{Repository}}","workflow":"{{Workflow}}","checksums":"{{Checksums}}"{{proofSetting}}} } } }
                 """))));
             Submit = new(product.Id, Version, Repository, by, DispatchRef, Commit: Commit, Expected: product.Hash)
                 { ClientBuild = EstateService.Version };
@@ -354,6 +452,21 @@ public sealed class GitHubProductReleaseProofTests
             Assert.Equal(submitted.Run is null ? "uncertain" : "dispatched", submitted.Status);
             Assert.Equal(1, Dispatches);
             return submitted;
+        }
+
+        public RecordEnvelope RecordFailedRun()
+        {
+            ReleaseResponse dispatched = Dispatch();
+            Run["conclusion"] = "failure";
+            ReleaseListed = false;
+            ReleaseResponse observed = Service.ReleaseObserve(Observe);
+            Assert.Equal("known-failure", observed.Status);
+            Assert.Equal(ReceiptRun, observed.Run);
+            Assert.Null(observed.Candidate);
+            RecordEnvelope failure = Service.Session.Load().ById[Assert.IsType<RecordWritten>(observed.Operation).Id];
+            Assert.Equal(dispatched.Operation!.Id, failure.Supersedes);
+            Assert.True(failure.HasSignatures);
+            return failure;
         }
 
         public void Accept(RecordEnvelope candidate)

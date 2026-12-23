@@ -420,8 +420,11 @@ public sealed partial class ShellViewModel
         DocumentCommandAsync(page, "Submit release " + page?.Version, token => page!.SubmitAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, submission: true);
 
     /// <summary>Observes the original release identity; it does not resubmit a release.</summary>
-    public Task ObserveReleaseAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default) =>
-        DocumentCommandAsync(page, "Observe release " + page?.Version, token => page!.ObserveAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, signs: true);
+    public Task ObserveReleaseAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default)
+    {
+        page?.ClearPublication();
+        return DocumentCommandAsync(page, "Observe release " + page?.Version, token => page!.ObserveAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, signs: true);
+    }
 
     /// <summary>Opens the selected release recovery's exact rendering without writing or dispatching.</summary>
     public Task PreviewReleaseRecoveryAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default) =>

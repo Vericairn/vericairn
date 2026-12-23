@@ -327,6 +327,8 @@ public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
     [InlineData("no command")]
     [InlineData("refused")]
     [InlineData("unavailable")]
+    [InlineData("no principal")]
+    [InlineData("no release chosen")]
     public async Task AnObservationWithoutAFreshCommandClearsThePreviousCommand(string outcome)
     {
         const string identity = "fixture:destination:v0.9.7";
@@ -358,9 +360,97 @@ public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
                 fake.Failure = new HttpRequestException("The connection was lost.");
                 await Assert.ThrowsAsync<HttpRequestException>(() => page.ObserveAsync(api, "operator", token));
                 break;
+            case "no principal":
+                await page.ObserveAsync(api, null, token);
+                Assert.Single(fake.Requests);
+                Assert.Contains("No acting principal", page.Status, StringComparison.Ordinal);
+                break;
+            case "no release chosen":
+                page.Selected = null;
+                await page.ObserveAsync(api, "operator", token);
+                Assert.Single(fake.Requests);
+                Assert.Contains("Select a destination", page.Status, StringComparison.Ordinal);
+                break;
         }
 
         Assert.Empty(page.Publish);
+        if (outcome is "no principal" or "no release chosen") Assert.Null(page.LastResponse);
+    }
+
+    [Fact]
+    public async Task AShellObservationWithoutARuntimeClearsThePreviousCommand()
+    {
+        const string identity = "fixture:destination:v0.9.7";
+        const string command = "fixture publish v0.9.7";
+        var page = new ReleaseWorkspace([], [])
+        {
+            Selected = new(identity, "0.9.7", "destination", "operation", "observed-success", null, null, "candidate",
+                "intent recorded", "run dispatched", "draft observed", "candidate recorded", "fixture", "product"),
+        };
+        IEstateApi api = DispatchProxy.Create<IEstateApi, RecoveryApi>();
+        ((RecoveryApi)api).Response = new(identity, "candidate", $"The draft matches. Run {command}.", true, Publish: command);
+        using var shell = new ShellViewModel(_ => throw new InvalidOperationException("No estate is open."), new FakeRuntimeManager(),
+            new Preferences(Seed.Temp("wb-release-no-runtime-prefs")));
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await fixture.UiAsync(async () =>
+        {
+            await page.ObserveAsync(api, "operator", token);
+            Assert.Equal(command, page.Publish);
+            Assert.Contains(command, page.Status, StringComparison.Ordinal);
+            Assert.NotNull(page.LastResponse);
+            Assert.Null(shell.Api);
+
+            await shell.ObserveReleaseAsync(page, token);
+
+            Assert.Empty(page.Publish);
+            Assert.Null(page.LastResponse);
+            Assert.Equal("The runtime is unavailable.", page.Status);
+            Assert.Equal("unavailable", shell.LastFailure?.Code);
+        });
+    }
+
+    [Fact]
+    public async Task RefreshAfterASuccessfulObservationKeepsTheFreshCommand()
+    {
+        const string version = "0.9.7";
+        const string provider = "fixture";
+        const string destination = "example/product";
+        const string identity = $"{provider}:{destination}:v{version}";
+        const string command = "fixture publish v0.9.7";
+        const string run = "fixture-run";
+        string root = Seed.Temp("wb-release-observe-refresh");
+        string operatorId = Seed.Init(root);
+        using var runtime = new ServiceConnection(root);
+        IEstateApi api = DispatchProxy.Create<IEstateApi, ReleaseNavigationApi>();
+        var transport = (ReleaseNavigationApi)api;
+        transport.Target = runtime.Api!;
+        transport.Operations =
+        [
+            new("fixture", Ulid.NewUlid().Value, "operation", new string('a', 64), true, JsonSerializer.SerializeToElement(new
+            {
+                body = new { action = "dispatch-release-workflow", identity, provider, status = "observed-success", target = new { version, run } },
+            })),
+        ];
+        transport.Preview = new(identity, "candidate", "The draft matches.", true, Publish: command);
+        using var shell = new ShellViewModel(_ => new ReleaseNavigationConnection(runtime, api), new FakeRuntimeManager(),
+            new Preferences(Seed.Temp("wb-release-observe-refresh-prefs"))) { ActingOverride = operatorId };
+        CancellationToken token = TestContext.Current.CancellationToken;
+
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(root, cancellationToken: token);
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(token));
+            DestinationRow selected = Assert.IsType<DestinationRow>(page.Selected);
+            page.Selected = selected with { Run = null };
+
+            await shell.ObserveReleaseAsync(page, token);
+
+            Assert.Single(transport.Requests);
+            Assert.Equal(selected, page.Selected);
+            Assert.Equal(command, page.Publish);
+            Assert.Equal("The draft matches.", page.Status);
+        });
     }
 
     public class RecoveryApi : DispatchProxy
@@ -389,9 +479,9 @@ public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
 
     public class ReleaseNavigationApi : FirstLaunchTests.ApiMeter
     {
-        internal RecordResponse Candidate { get; set; } = null!;
+        internal RecordResponse? Candidate { get; set; }
         internal IReadOnlyList<RecordResponse> Operations { get; set; } = [];
-        internal StatusResponse Status { get; set; } = null!;
+        internal StatusResponse? Status { get; set; }
         internal ReleaseResponse Preview { get; set; } = null!;
         internal List<ReleaseObserveRequest> Requests { get; } = [];
 
@@ -399,10 +489,12 @@ public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
         {
             switch (targetMethod?.Name)
             {
-                case nameof(IEstateApi.StatusAsync): return Task.FromResult(Status);
+                case nameof(IEstateApi.StatusAsync) when Status is { } status: return Task.FromResult(status);
                 case nameof(IEstateApi.RecordsAsync) when Equals(args![0], "operation"): return Task.FromResult(Operations);
-                case nameof(IEstateApi.RecordsAsync) when Equals(args![0], "release"): return Task.FromResult<IReadOnlyList<RecordResponse>>([Candidate]);
-                case nameof(IEstateApi.RecordAsync) when Equals(args![0], Candidate.Id): return Task.FromResult<RecordResponse?>(Candidate);
+                case nameof(IEstateApi.RecordsAsync) when Candidate is { } candidate && Equals(args![0], "release"):
+                    return Task.FromResult<IReadOnlyList<RecordResponse>>([candidate]);
+                case nameof(IEstateApi.RecordAsync) when Candidate is { } record && Equals(args![0], record.Id):
+                    return Task.FromResult<RecordResponse?>(record);
                 case nameof(IEstateApi.ReleaseObserveAsync):
                     Requests.Add(Assert.IsType<ReleaseObserveRequest>(args![0]));
                     return Task.FromResult(Preview);

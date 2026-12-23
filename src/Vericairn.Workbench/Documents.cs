@@ -1196,6 +1196,7 @@ public sealed partial class ReleaseWorkspace : Document
     /// <summary>Observes the selected destination (or the form's product and version): the run, the draft, the publication; or cancels with the reason given.</summary>
     public async Task ObserveAsync(IEstateApi api, string? by, CancellationToken cancellationToken = default)
     {
+        ClearPublication();
         ArgumentNullException.ThrowIfNull(api);
         if (string.IsNullOrWhiteSpace(by))
         {
@@ -1231,6 +1232,14 @@ public sealed partial class ReleaseWorkspace : Document
         {
             Settings.Add(new SettingField(setting, declared is not null && declared.TryGetValue(setting.Name, out string? value) ? value : null));
         }
+    }
+
+    /// <summary>Clears the earlier publication command and answer before an observation can stop.</summary>
+    internal void ClearPublication()
+    {
+        Publish = string.Empty;
+        LastResponse = null;
+        Status = string.Empty;
     }
 
     private async Task AnswerAsync(Func<Task<ReleaseResponse>> call)

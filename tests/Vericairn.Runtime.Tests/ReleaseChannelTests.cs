@@ -309,6 +309,42 @@ public class ReleaseChannelTests
         }
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void AnOrdinaryDraftGetsTheCommandWithABranchTargetOrWithoutChecksumNames(bool branchTarget, bool laterObservation)
+    {
+        using var f = new Fixture();
+        ReleaseSubmitRequest request = f.Request;
+        string repository = request.Repository!;
+        string tag = "v" + request.Version;
+        ReleaseResponse submitted = f.Api.ReleaseSubmit(request);
+        Assert.True(submitted.Ok, submitted.Message);
+        f.Provider.CompleteRun(repository, submitted.Run!, true, request.Version);
+        f.Api.Providers.Register(new LegacyProvider(f.Provider, draft => branchTarget
+            ? draft with { TargetCommit = "main" }
+            : draft with { ChecksumNames = null }));
+        var observe = new ReleaseObserveRequest(request.Version, repository, request.By, Provider: f.Provider.Provider);
+
+        ReleaseResponse admitted = f.Api.ReleaseObserve(observe);
+        Assert.True(admitted.Ok, admitted.Message);
+        RecordEnvelope candidate = f.Api.Session.Load().ById[Assert.IsType<RecordWritten>(admitted.Candidate).Id];
+        Assert.Equal(request.Commit, EstateModel.BodyString(candidate, "commit"));
+
+        ReleaseResponse observed = laterObservation ? f.Api.ReleaseObserve(observe) : admitted;
+
+        Assert.True(observed.Ok, observed.Message);
+        Assert.Equal(f.Provider.ManualPublicationCommand(repository, tag), observed.Publish);
+        if (branchTarget)
+        {
+            Assert.Contains("does not report the commit it will tag", observed.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("checks the commit after publication", observed.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.Single(f.Provider.Dispatches);
+    }
+
     [Fact]
     public void ADraftReconciledWithoutAReceiptUsesTheRunFromItsSignedObservation()
     {

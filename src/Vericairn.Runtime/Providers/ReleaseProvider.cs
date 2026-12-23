@@ -147,7 +147,11 @@ public interface IReleaseProvider
     /// <summary>Canonical destination for comparing aliases at the provider's uniqueness boundary.</summary>
     string CanonicalDestination(string destination) => destination;
 
-    /// <summary>Whether the provider requires its exact reconciliation proof even when the dispatch returned a run id.</summary>
+    /// <summary>
+    /// Whether the provider requires its exact reconciliation proof even when the dispatch returned a run ID.
+    /// A provider that leaves this false forgoes repeating its original admission proof before publication.
+    /// Vericairn compares the recorded run and the draft using the evidence the provider reports.
+    /// </summary>
     bool RequiresDraftProof => false;
 
     /// <summary>Observes a run, or null when no such run exists.</summary>
