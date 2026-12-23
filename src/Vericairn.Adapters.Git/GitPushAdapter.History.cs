@@ -49,7 +49,7 @@ public sealed partial class GitPushAdapter
 
                 // Compare the installed refs with the observation before reading. A different snapshot must never be recorded as this one.
                 VerifySnapshot(control, advertised);
-                List<PushedCommit> commits = HistoryMessages(control);
+                List<PushedCommit> commits = IncludeHistoryText(control, advertised.Keys);
                 IncludeNonCommitObjects(control);
                 SecretScan secrets = history.ScanHistory(control, digest);
                 if (digest != RefDigest(Observe()))
@@ -123,33 +123,59 @@ public sealed partial class GitPushAdapter
             throw new ProviderRefusedException("The remote advertised a shallow history. A whole-history scan requires complete history.");
     }
 
-    private List<PushedCommit> HistoryMessages(string control)
+    private List<PushedCommit> IncludeHistoryText(string control, IEnumerable<string> names)
     {
-        string output = HistoryRead(Invoke(control, ["-c", "i18n.logOutputEncoding=UTF-8", "log", "--all", "--no-show-signature", "--no-mailmap",
-            "--no-notes", "-z", "--format=%H%n%B"], textRun));
-        var commits = new List<PushedCommit>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string entry in output.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        string[] commits = HistoryRead(Invoke(control, ["rev-list", "--all"], textRun)).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var messages = new List<PushedCommit>(commits.Length);
+        const string MetadataRef = "refs/vericairn/history-text";
+        using GitHardening hardening = Harden();
+        using GitBlobBatch? source = commits.Length == 0 ? null : GitBlobBatch.Start(Local(control, hardening, ["cat-file", "--batch"]));
+        using var input = new FileStream(Path.Combine(control, "history-text"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
+            4096, FileOptions.DeleteOnClose);
+        var paths = new List<string>();
+        foreach (string candidate in commits)
         {
-            int split = entry.IndexOf('\n', StringComparison.Ordinal);
-            if (split < 0 || !Patterns.Commit.IsMatch(entry[..split]) || !seen.Add(entry[..split]))
-                throw new ProviderRefusedException(HistoryError);
-            if (entry.Contains('\uFFFD', StringComparison.Ordinal))
-                throw new ProviderRefusedException("An advertised commit message could not be read as UTF-8.");
-            commits.Add(new(entry[..split], entry[(split + 1)..]));
+            string commit = candidate.TrimEnd('\r');
+            if (!Patterns.Commit.IsMatch(commit)) throw new ProviderRefusedException(HistoryError);
+            if (source is null || GitCommitText.Read(source, commit) is not { } text)
+                throw new ProviderRefusedException($"Git could not read the complete metadata for commit {commit}. Check that commit on the remote, then run the history scan again.");
+
+            Blob("message-" + commit, text.Message.Span);
+            Blob("author-name-" + commit, text.AuthorName.Span);
+            Blob("author-address-" + commit, text.AuthorAddress.Span);
+            Blob("committer-name-" + commit, text.CommitterName.Span);
+            Blob("committer-address-" + commit, text.CommitterAddress.Span);
+            messages.Add(new(commit, text.MessageEncoding.GetString(text.Message.Span)));
         }
 
-        string count = HistoryRead(Invoke(control, ["rev-list", "--count", "--all"])).Trim();
-        if (count != commits.Count.ToString(CultureInfo.InvariantCulture)) throw new ProviderRefusedException(HistoryError);
-        // Git's pretty formatter treats a NUL in a commit as the end of its text. Check the underlying objects before trusting it.
-        foreach (PushedCommit[] batch in commits.Chunk(256))
+        foreach (string name in names.Where(IsNamedBranchOrTag))
+            Blob("ref-" + paths.Count.ToString(CultureInfo.InvariantCulture), Encoding.UTF8.GetBytes(name));
+
+        if (paths.Count == 0) return messages;
+
+        // A disposable root presents each field as an added file to the same diff scanner, with the same rules, as repository files.
+        // Fast-import writes the blobs and the tree in one isolated process. Its length-delimited data is byte-for-byte source data.
+        Write($"commit {MetadataRef}\ncommitter Vericairn <history@example.invalid> 0 +0000\ndata 0\n\n");
+        for (int index = 0; index < paths.Count; index++)
+            Write("M 100644 :" + (index + 1).ToString(CultureInfo.InvariantCulture) + " " + paths[index] + "\n");
+        Write("\ndone\n");
+        input.Position = 0;
+        if (GitFileSource.Run(Local(control, hardening, ["fast-import", "--quiet", "--done"]), out _, input) != 0)
+            throw new ProviderRefusedException("Git could not prepare the advertised metadata for scanning. Check the temporary directory and run the history scan again.");
+        return messages;
+
+        void Blob(string path, ReadOnlySpan<byte> bytes)
         {
-            string input = string.Concat(batch.Select(commit => commit.Commit + "\n"));
-            if (WorkspaceGitCommand.RunWithInput(control, out string raw, TimeSpan.FromMinutes(2), input,
-                    "--no-replace-objects", "cat-file", "--batch") != 0 || raw.Contains('\0', StringComparison.Ordinal))
-                throw new ProviderRefusedException("An advertised commit contains unreadable message data.");
+            paths.Add(path);
+            Write("blob\nmark :" + paths.Count.ToString(CultureInfo.InvariantCulture) + "\ndata " + bytes.Length.ToString(CultureInfo.InvariantCulture) + "\n");
+            input.Write(bytes);
+            input.WriteByte((byte)'\n');
         }
-        return commits;
+
+        void Write(string command) => input.Write(Encoding.ASCII.GetBytes(command));
+
+        static bool IsNamedBranchOrTag(string name) =>
+            name.StartsWith("refs/heads/", StringComparison.Ordinal) || name.StartsWith("refs/tags/", StringComparison.Ordinal);
     }
 
     private void IncludeNonCommitObjects(string control)

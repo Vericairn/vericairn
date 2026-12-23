@@ -280,14 +280,21 @@ public sealed partial class GitFileSource : IDocumentSource
     /// Runs git as <see cref="StartInfo"/> prepared it, with the caller's additions, and reads its bounded output; -1 when git could not
     /// run. The hardening the start was prepared with must outlive this call.
     /// </summary>
-    internal static int Run(ProcessStartInfo info, out byte[] output)
+    internal static int Run(ProcessStartInfo info, out byte[] output, Stream? input = null)
     {
         try
         {
+            if (input is not null)
+            {
+                info.RedirectStandardInput = true;
+                info.StandardInputEncoding = new UTF8Encoding(false);
+            }
+
             using Process process = Start(info);
             using var buffer = new MemoryStream();
             Task copy = CopyBounded(process.StandardOutput.BaseStream, buffer);
             Task<string> error = process.StandardError.ReadToEndAsync();
+            Task feed = input is null ? Task.CompletedTask : FeedInput(input, process.StandardInput);
             if (!process.WaitForExit(30_000))
             {
                 // Gone before the caller removes the view it read (FIX-212).
@@ -296,7 +303,7 @@ public sealed partial class GitFileSource : IDocumentSource
                 return -1;
             }
 
-            try { copy.GetAwaiter().GetResult(); }
+            try { Task.WhenAll(copy, feed).GetAwaiter().GetResult(); }
             catch (IOException) { output = []; return -1; }
             _ = error.Result;
             output = buffer.ToArray();
@@ -307,6 +314,11 @@ public sealed partial class GitFileSource : IDocumentSource
             output = [];
             return -1;
         }
+    }
+
+    private static async Task FeedInput(Stream source, StreamWriter destination)
+    {
+        using (destination) await source.CopyToAsync(destination.BaseStream).ConfigureAwait(false);
     }
 
     // Every git process of this adapter starts from these exact arguments and environment: no shell, no replacement objects, no

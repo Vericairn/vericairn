@@ -3,7 +3,12 @@
 
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
+using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
 using Vericairn.Records.Hashing;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -105,14 +110,8 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
     [InlineData("standalone blob")]
     public void GitleaksScansContentReachableOnlyFromTheAdvertisedRef(string location)
     {
-        string? gitleaks = Environment.GetEnvironmentVariable("VERICAIRN_TEST_GITLEAKS");
-        Assert.SkipWhen(string.IsNullOrWhiteSpace(gitleaks), "Set VERICAIRN_TEST_GITLEAKS to an installed gitleaks of at least 8.25.0.");
+        GitleaksScanner scanner = InstalledScanner();
         string basis = Start();
-        var scanner = new GitleaksScanner(info =>
-        {
-            if (info.FileName == "gitleaks") info.FileName = gitleaks!;
-            return BoundedProcess.Run(info, TestTiming.HangTimeout, GitleaksScanner.OutputLimit);
-        });
         GitPushAdapter adapter = Adapter();
         RepositoryHistoryScan clean = adapter.ScanHistory(Clone, Remote, scanner);
         Assert.Equal("passed", clean.Secrets.Verdict);
@@ -152,6 +151,101 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         Assert.Equal(1, result.Secrets.FindingCount);
     }
 
+    [Theory]
+    [InlineData("message")]
+    [InlineData("author name")]
+    [InlineData("author address")]
+    [InlineData("committer name")]
+    [InlineData("committer address")]
+    [InlineData("branch name")]
+    [InlineData("tag name")]
+    [InlineData("message with non-UTF-8 bytes")]
+    [InlineData("message with a replacement character")]
+    public void ASecretInAdvertisedMetadataPreventsPublication(string field)
+    {
+        GitleaksScanner scanner = InstalledScanner();
+        string basis = Start();
+        string material = SecretScanConfigurationTests.Token();
+        string refName = "refs/heads/metadata";
+        string commit = basis;
+        switch (field)
+        {
+            case "message":
+                commit = CommitFrom(basis, "Fixture content: " + material);
+                break;
+            case "author name":
+                commit = CommitFrom(basis, "Fixture metadata", identity: ("GIT_AUTHOR_NAME", material));
+                break;
+            case "author address":
+                commit = CommitFrom(basis, "Fixture metadata", identity: ("GIT_AUTHOR_EMAIL", material + "@example.invalid"));
+                break;
+            case "committer name":
+                commit = CommitFrom(basis, "Fixture metadata", identity: ("GIT_COMMITTER_NAME", material));
+                break;
+            case "committer address":
+                commit = CommitFrom(basis, "Fixture metadata", identity: ("GIT_COMMITTER_EMAIL", material + "@example.invalid"));
+                break;
+            case "branch name":
+                refName = "refs/heads/" + material;
+                break;
+            case "tag name":
+                refName = "refs/tags/" + material;
+                break;
+            default:
+                byte[] line = field == "message with non-UTF-8 bytes" ? [0xe9, (byte)'\n'] : Encoding.UTF8.GetBytes("\uFFFD\n");
+                commit = CommitWithRawMessage(basis, [.. line, .. Encoding.ASCII.GetBytes(material + "\n")]);
+                break;
+        }
+
+        Git(Source, "push", "--", Remote, commit + ":" + refName);
+        using var fixture = new ChangesFlowTests.Fixture(clone: Clone);
+        fixture.Provider.Remote = Remote;
+        fixture.Service.Providers.PushAdapter = Adapter();
+        fixture.Service.Providers.SecretScanner = scanner;
+        fixture.Estate.AdmitFileSigner();
+
+        ChangeResponse scan = fixture.Service.ChangesScan(new(fixture.Product, fixture.Estate.OperatorId));
+
+        Assert.False(scan.Ok);
+        Assert.Equal("known-failure", scan.Status);
+        Assert.Contains("found material requiring review", scan.Message, StringComparison.Ordinal);
+        Assert.False(scan.Message.Contains(material, StringComparison.Ordinal));
+        EstateModel model = fixture.Estate.Load();
+        RecordEnvelope observation = model.ById[Assert.IsType<RecordWritten>(scan.Operation).Id];
+        Assert.Equal("findings", observation.Body.GetProperty("scan").GetProperty("verdict").GetString());
+        Assert.Equal(1, observation.Body.GetProperty("scan").GetProperty("findingCount").GetInt32());
+        Assert.False(observation.Body.GetRawText().Contains(material, StringComparison.Ordinal));
+
+        RecordEnvelope repository = Assert.Single(model.Current("resource"));
+        JsonObject updated = JsonNode.Parse(repository.Body.GetRawText())!.AsObject();
+        updated["visibility"] = "public";
+        WriteOutcome publication = fixture.Service.NewRecord(new("resource", fixture.Estate.OperatorId, JsonSerializer.SerializeToElement(updated), Supersedes: repository.Id));
+        Assert.False(publication.Ok);
+        Assert.Equal("change.public-unscanned", publication.Problem?.Code);
+        Assert.False(publication.Problem!.Message.Contains(material, StringComparison.Ordinal));
+    }
+
+    private static GitleaksScanner InstalledScanner()
+    {
+        string? gitleaks = Environment.GetEnvironmentVariable("VERICAIRN_TEST_GITLEAKS");
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(gitleaks), "Set VERICAIRN_TEST_GITLEAKS to an installed gitleaks of at least 8.25.0.");
+        return new GitleaksScanner(info =>
+        {
+            if (info.FileName == "gitleaks") info.FileName = gitleaks!;
+            return BoundedProcess.Run(info, TestTiming.HangTimeout, GitleaksScanner.OutputLimit);
+        });
+    }
+
+    private string CommitWithRawMessage(string basis, byte[] message)
+    {
+        string body = Git(Source, "cat-file", "commit", basis);
+        int split = body.IndexOf("\n\n", StringComparison.Ordinal);
+        Assert.True(split >= 0);
+        string input = Path.Combine(root, "raw-commit");
+        File.WriteAllBytes(input, [.. Encoding.ASCII.GetBytes(body[..(split + 2)]), .. message]);
+        return Git(Source, "hash-object", "-w", "-t", "commit", "--", input);
+    }
+
     private string Start()
     {
         TestPrerequisites.RequireGit();
@@ -171,17 +265,18 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         return commit;
     }
 
-    private string CommitFrom(string basis, string message, string content = "Fixture content.\n")
+    private string CommitFrom(string basis, string message, string content = "Fixture content.\n",
+        (string Name, string Value)? identity = null)
     {
         Git(Source, "checkout", "--quiet", "--detach", basis);
-        return Commit(message, content);
+        return Commit(message, content, identity);
     }
 
-    private string Commit(string message, string content)
+    private string Commit(string message, string content, (string Name, string Value)? identity = null)
     {
         File.WriteAllText(Path.Combine(Source, "fixture.txt"), content);
         Git(Source, "add", "--", "fixture.txt");
-        Git(Source, "commit", "--quiet", "-m", message);
+        Git(Source, identity, "commit", "--quiet", "-m", message);
         return Git(Source, "rev-parse", "HEAD");
     }
 
@@ -193,10 +288,13 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         return BoundedProcess.Run(info, TestTiming.HangTimeout);
     });
 
-    private string Git(string directory, params string[] arguments)
+    private string Git(string directory, params string[] arguments) => Git(directory, null, arguments);
+
+    private string Git(string directory, (string Name, string Value)? identity, params string[] arguments)
     {
         var info = new ProcessStartInfo("git") { WorkingDirectory = directory, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
         Configure(info);
+        if (identity is { } field) info.Environment[field.Name] = field.Value;
         foreach (string setting in new[] { "user.name=Test", "user.email=test@example.invalid", "commit.gpgsign=false", "tag.gpgSign=false", "core.autocrlf=false" })
         {
             info.ArgumentList.Add("-c");
