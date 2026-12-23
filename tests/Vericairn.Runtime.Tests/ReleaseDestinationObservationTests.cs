@@ -233,6 +233,9 @@ public class ReleaseDestinationObservationTests
         fixture.Provider.Publish(destination, "v" + Version);
         string observation = ContentHash.Sha256(fixture.PublicationObservation(candidate, Version, destination));
         string held = Path.Combine(fixture.Service.Root, EstateLayout.ObjectsDirectory, observation[ContentHash.Prefix.Length..]);
+        // The name under which the file store writes these bytes before it moves them into place.
+        string temporary = Path.Combine(Path.GetDirectoryName(held)!,
+            "." + Path.GetFileName(held) + ".tmp-" + Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
         string staging = Path.Combine(fixture.Service.Root, ".vericairn", "record-staging");
         string[] records = fixture.Records(), objects = fixture.Objects();
 
@@ -250,7 +253,8 @@ public class ReleaseDestinationObservationTests
                 File.WriteAllText(staging, "not a directory");
                 break;
             case "object store":
-                Directory.CreateDirectory(held);
+                // Validation passes, as it reads the staged bytes. Then the store cannot create its temporary file where a folder sits.
+                fixture.Service.BeforeSigningRecord = () => Directory.CreateDirectory(temporary);
                 break;
             case "corrupt object":
                 Directory.CreateDirectory(Path.GetDirectoryName(held)!);
@@ -264,7 +268,13 @@ public class ReleaseDestinationObservationTests
         Assert.False(refused.Ok, refused.Message);
         Assert.Null(refused.Release);
         Assert.Equal("candidate", refused.Status);
-        if (refusal == "object store") Assert.DoesNotContain(fixture.Service.Root, refused.Message + refused.Problem?.Message, StringComparison.Ordinal);
+        if (refusal == "object store")
+        {
+            // Only the write to the object store refuses in these words, and they name no path on this machine.
+            Assert.Contains("The evidence the record pins could not be retained; no record was written.", refused.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain(fixture.Service.Root, refused.Message + refused.Problem?.Message, StringComparison.Ordinal);
+        }
+
         Assert.Equal(records, fixture.Records());
         Assert.Equal(objects, fixture.Objects());
         ReleaseRow current = Assert.Single(fixture.Service.Releases());
@@ -274,7 +284,7 @@ public class ReleaseDestinationObservationTests
         fixture.Service.BeforeSigningRecord = null;
         fixture.Service.BeforeValidatingRecords = null;
         if (refusal == "record store") File.Delete(staging);
-        if (refusal == "object store") Directory.Delete(held);
+        if (refusal == "object store") Directory.Delete(temporary);
         if (refusal == "corrupt object") File.Delete(held);
 
         ReleaseResponse published = fixture.Observe(Version, destination);
