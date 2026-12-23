@@ -162,9 +162,10 @@ public sealed class GeneratedMemberUpgradeTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AnUnverifiableEstateFileIsRefusedBeforeTheReturnStepsNameIt(bool unsafePath)
+    [InlineData("copy")]
+    [InlineData("inventory")]
+    [InlineData("path list")]
+    public void AnUnverifiableEstateFileIsRefusedBeforeTheReturnStepsNameIt(string altered)
     {
         using var f = new EstateLineFixture();
         f.Follow(version: "0.9.3");
@@ -176,9 +177,15 @@ public sealed class GeneratedMemberUpgradeTests
         {
             if (stage != "restore-point") return;
             string point = Assert.Single(Directory.EnumerateDirectories(points));
-            if (!unsafePath)
+            if (altered == "copy")
             {
                 ChangeOneByte(Path.Combine(point, "estate-files", EstateLayout.ManifestPath));
+                return;
+            }
+
+            if (altered == "path list")
+            {
+                File.WriteAllText(Path.Combine(point, UpgradeReturns.EstatePathsFileName), "estate/manifest.json\n../outside.json\n");
                 return;
             }
 

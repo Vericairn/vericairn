@@ -2141,25 +2141,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                  .. instructionRequestNeeded ? ["record:operator-request/instruction-review"] : Array.Empty<string>(),
                  .. conversionRequestsNeeded && plan.Release.Type != "release" ? ["record:operator-request/checked-change-conversion"] : Array.Empty<string>(),
                  .. global::Vericairn.Records.History.SignedHistory.Adopted(model) ? ["record:history-checkpoint"] : Array.Empty<string>()]);
-            // Migrations stage their files first; nothing is written until every step succeeded.
-            var context = new MigrationContext(session.Root, model);
-            foreach (IRecordFormatMigration step in pending is null ? EstateUpgrade.Steps(plan) : [])
-            {
-                try
-                {
-                    step.Apply(context);
-                }
-                catch (Exception exception) when (exception is InvalidOperationException or IOException or ArgumentException or JsonException)
-                {
-                    return (null, new Problem("refused", $"Migration {step.Name} failed and nothing changed: {exception.Message}", []));
-                }
-            }
-
             RepositoryObservation? restoreRepository = model.Manifest!.Profile == "repository-synced" ? RestoreRepository(session.Root) : null;
-            string[] estateFiles = [.. context.Staged.Keys.Concat(regenerated.Select(member => member.Path))
-                .Append(EstateLayout.ManifestPath).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+            string[] legacyEstateFiles = [.. regenerated.Select(member => member.Path).Append(EstateLayout.ManifestPath)
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
             var response = new UpgradeResponse(plan.FromPin, plan.ToPin, plan.FromFormat, plan.ToFormat, plan.Migrations, plan.Release.Id, plan.Artifacts, false, null, plan.Anchored.Count == 0 ? null : [.. plan.Anchored.Select(a => a.Id)])
-                { Line = plan.Line, Channel = plan.Channel, Regenerated = [.. regenerated.Select(m => m.Path)], Return = ReturnOf(readability, plan, restoreRepository, estateFiles), CheckedChangeRecovery = recoveryPlan };
+                { Line = plan.Line, Channel = plan.Channel, Regenerated = [.. regenerated.Select(m => m.Path)], Return = ReturnOf(readability, plan, restoreRepository, legacyEstateFiles), CheckedChangeRecovery = recoveryPlan };
             if (request.Check)
             {
                 return (response, null);
@@ -2267,6 +2253,22 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 if (RecordConversionRequests(request, plan.ToPin, pending) is Problem conversionRefusal) return (null, conversionRefusal);
                 return (response with { Applied = true, Migration = new RecordWritten(pending.ExpectedPath, pending.Id, pending.ComputedHash), Regenerated = [], Return = null }, null);
             }
+
+            // Migrations stage their files first; nothing is written until every step succeeded.
+            var context = new MigrationContext(session.Root, model);
+            foreach (IRecordFormatMigration step in EstateUpgrade.Steps(plan))
+            {
+                try
+                {
+                    step.Apply(context);
+                }
+                catch (Exception exception) when (exception is InvalidOperationException or IOException or ArgumentException or JsonException)
+                {
+                    return (null, new Problem("refused", $"Migration {step.Name} failed and nothing changed: {exception.Message}", []));
+                }
+            }
+
+            string[] estateFiles = [.. legacyEstateFiles.Concat(context.Staged.Keys).Distinct(StringComparer.Ordinal)];
 
             // From 0.9.4 (FIX-145): the restore point is recorded before anything is written; without it nothing is applied.
             RestorePoint? captured = null;

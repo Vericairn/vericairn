@@ -14,7 +14,7 @@ public sealed partial class EstateService
     internal const string DirtyUpgradeWarning = "The working tree has uncommitted changes. Commit or stash your own work before upgrading if you want it kept apart from the upgrade. Commit the upgrade by itself.";
 
     // The applied response adds the restore point's identity to the same instructions the check showed.
-    private UpgradeReturn ReturnOf(UpgradeReadability readability, UpgradePlan plan, RepositoryObservation? repository, IReadOnlyList<string> estateFiles)
+    private UpgradeReturn ReturnOf(UpgradeReadability readability, UpgradePlan plan, RepositoryObservation? repository, IReadOnlyList<string> legacyEstateFiles)
     {
         bool windows = OperatingSystem.IsWindows();
         bool synced = session.Manifest.Profile == "repository-synced";
@@ -52,18 +52,44 @@ public sealed partial class EstateService
 
         if (!synced)
         {
+            string legacyNames = string.Join(windows ? ", " : " ", legacyEstateFiles.Select(path => ReturnQuote(path, windows)));
             Step("For a local-only estate, select the files from before the upgrade. New restore points hold the exact manifest and other replaced estate files. Older restore points have no saved manifest. For an older point, enter the root of your complete pre-upgrade estate folder backup, which must contain the exact estate/manifest.json for the previous pin. If you lack that backup, stop here and recover it before moving any files.",
                 windows
-                    ? """
-                      $estateBefore = Join-Path $point 'estate-files'
-                      if (!(Test-Path -LiteralPath $estateBefore -PathType Container)) { $estateBefore = Read-Host 'Pre-upgrade estate folder backup' }
-                      if (!(Test-Path -LiteralPath (Join-Path $estateBefore 'estate/manifest.json') -PathType Leaf)) { throw 'Pre-upgrade estate/manifest.json missing' }
-                      """
-                    : """
-                      estateBefore="$point/estate-files"
-                      if ! test -d "$estateBefore"; then printf '%s\n' 'Pre-upgrade estate folder backup:'; IFS= read -r estateBefore; fi
-                      if ! test -n "$estateBefore" || ! test -f "$estateBefore/estate/manifest.json"; then printf '%s\n' 'Pre-upgrade estate/manifest.json missing' >&2; false; fi
-                      """);
+                    ? $$"""
+                        $estateBefore = Join-Path $point 'estate-files'
+                        if (Test-Path -LiteralPath $estateBefore -PathType Container) {
+                            $returnNames = @(Get-Content -LiteralPath (Join-Path $point '{{UpgradeReturns.EstatePathsFileName}}') -Encoding UTF8 -ErrorAction Stop)
+                        } else {
+                            $estateBefore = Read-Host 'Pre-upgrade estate folder backup'
+                            $returnNames = @({{legacyNames}})
+                        }
+                        if (!$estateBefore -or 'estate/manifest.json' -cnotin $returnNames -or !(Test-Path -LiteralPath (Join-Path $estateBefore 'estate/manifest.json') -PathType Leaf)) { throw 'Pre-upgrade estate/manifest.json missing' }
+                        foreach ($name in $returnNames) {
+                            if (!$name -or $name -match '[:\\\x00-\x1f\x7f]') { throw 'Unsafe restore file path' }
+                            foreach ($part in $name.Split('/')) {
+                                if (!$part -or $part.TrimEnd([char[]]' .') -cne $part) { throw 'Unsafe restore file path' }
+                            }
+                        }
+                        """
+                    : $$"""
+                        estateBefore="$point/estate-files"
+                        if test -d "$estateBefore"; then
+                            returnNames=$(cat "$point/{{UpgradeReturns.EstatePathsFileName}}")
+                        else
+                            printf '%s\n' 'Pre-upgrade estate folder backup:'
+                            IFS= read -r estateBefore
+                            returnNames=$(printf '%s\n' {{legacyNames}})
+                        fi
+                        if ! test -n "$estateBefore" || ! test -f "$estateBefore/estate/manifest.json" ||
+                            ! printf '%s\n' "$returnNames" | grep -Fx 'estate/manifest.json' >/dev/null; then
+                            printf '%s\n' 'Pre-upgrade estate/manifest.json missing' >&2
+                            false
+                        else
+                            printf '%s\n' "$returnNames" | while IFS= read -r name; do
+                                case "/$name/" in */../*|*/./*|*//*|*'\'*|*:*) printf '%s\n' 'Unsafe restore file path' >&2; exit 1 ;; esac
+                            done
+                        fi
+                        """);
         }
         else if (repository is not null)
         {
@@ -99,7 +125,7 @@ public sealed partial class EstateService
         if (!synced)
         {
             Step("Put back the estate files from before the upgrade. First save the present versions in after-upgrade/estate-files inside the restore point.",
-                RestoreEstateFiles(root, estateFiles, windows));
+                RestoreEstateFiles(root, windows));
         }
 
         Step("Put back the exported local state, except the event journal and its sidecars. The earlier runtime starts a new journal, so a client holding a cursor from before the return must refresh its view. A repository-synced estate with no exported live store rebuilds it from its records.",
@@ -248,12 +274,10 @@ public sealed partial class EstateService
                 """;
     }
 
-    private static string RestoreEstateFiles(string root, IReadOnlyList<string> paths, bool windows)
-    {
-        string names = string.Join(windows ? ", " : " ", paths.Select(path => ReturnQuote(path, windows)));
-        return windows
+    private static string RestoreEstateFiles(string root, bool windows) =>
+        windows
             ? $$"""
-                foreach ($name in @({{names}})) {
+                foreach ($name in $returnNames) {
                     $part = $name
                     while ($part) {
                         foreach ($folder in @({{root}}, $estateBefore)) {
@@ -263,7 +287,7 @@ public sealed partial class EstateService
                         $part = Split-Path $part -Parent
                     }
                 }
-                foreach ($name in @({{names}})) {
+                foreach ($name in $returnNames) {
                     $present = Join-Path {{root}} $name
                     $original = Join-Path $estateBefore $name
                     $held = Join-Path (Join-Path $saved 'estate-files') $name
@@ -279,7 +303,7 @@ public sealed partial class EstateService
                 """
             : $$"""
                 (
-                    for name in {{names}}; do
+                    printf '%s\n' "$returnNames" | ( while IFS= read -r name; do
                         part="$name"
                         while :; do
                             if test -L {{root}}/"$part" || test -L "$estateBefore/$part"; then
@@ -288,17 +312,16 @@ public sealed partial class EstateService
                             fi
                             case "$part" in */*) part="${part%/*}" ;; *) break ;; esac
                         done
-                    done
-                    for name in {{names}}; do
+                    done ) &&
+                    printf '%s\n' "$returnNames" | ( while IFS= read -r name; do
                         present={{root}}/"$name"
                         original="$estateBefore/$name"
                         held="$saved/estate-files/$name"
                         if test -e "$present" || test -L "$present"; then mkdir -p "${held%/*}" && mv "$present" "$held" || exit; fi
                         if test -f "$original"; then mkdir -p "${present%/*}" && cp -p "$original" "$present" || exit; fi
-                    done
+                    done )
                 )
                 """;
-    }
 
     private static string CopyReturnState(string clone, bool windows) =>
         windows

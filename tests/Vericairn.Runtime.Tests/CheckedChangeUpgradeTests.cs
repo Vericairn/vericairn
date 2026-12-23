@@ -809,6 +809,7 @@ public sealed partial class CheckedChangeUpgradeTests
             metadata.Remove("estateFilesHash");
             File.WriteAllText(description, metadata.ToJsonString());
             Directory.Delete(Path.Combine(restore.Directory, "estate-files"), recursive: true);
+            File.Delete(Path.Combine(restore.Directory, UpgradeReturns.EstatePathsFileName));
             restore = new(restore.Id, restore.CreatedAt, restore.Commit, restore.Clean, restore.Directory, restore.StateDirectory, restore.StateHash, restore.Files);
         }
 

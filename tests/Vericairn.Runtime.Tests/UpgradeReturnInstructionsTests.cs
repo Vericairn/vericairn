@@ -19,6 +19,7 @@ using Vericairn.Runtime.Objects;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Store;
+using Vericairn.Runtime.Upgrade;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -90,8 +91,9 @@ public sealed class UpgradeReturnInstructionsTests
         }
 
         var commands = new ReturnShell(scratch.Root, root);
-        string notes = Path.Combine(root, "operator notes.txt");
-        if (withDocumentEdit) File.WriteAllText(notes, "Work already in progress.");
+        string notes = Path.Combine(root, FileMigration.ExistingFile);
+        byte[] notesBefore = "Work already in progress.\r\nSecond line.\n"u8.ToArray();
+        if (withDocumentEdit) File.WriteAllBytes(notes, notesBefore);
         string? earlierFiles = null;
         if (legacy)
         {
@@ -101,8 +103,24 @@ public sealed class UpgradeReturnInstructionsTests
             File.Copy(manifest, backup);
         }
 
+        bool stageFiles = withDocumentEdit && !legacy;
+        var migration = new FileMigration();
+        using IDisposable? migrations = stageFiles ? EstateUpgrade.UseMigrations([migration]) : null;
+        string created = Path.Combine(root, FileMigration.NewFile);
         UpgradeReturn preview = Upgrade(root, op, check: true);
+        if (stageFiles)
+        {
+            Assert.Equal(notesBefore, File.ReadAllBytes(notes));
+            Assert.False(File.Exists(created));
+        }
+
         UpgradeReturn applied = Upgrade(root, op, check: false);
+        if (stageFiles)
+        {
+            Assert.Equal(FileMigration.UpdatedBytes, File.ReadAllBytes(notes));
+            Assert.Equal(FileMigration.CreatedBytes, File.ReadAllBytes(created));
+        }
+
         string point = applied.RestorePoint!.Directory;
         if (legacy)
         {
@@ -112,6 +130,7 @@ public sealed class UpgradeReturnInstructionsTests
             Assert.True(metadata.Remove("estateFiles"));
             Assert.True(metadata.Remove("estateFilesHash"));
             File.WriteAllText(description, metadata.ToJsonString());
+            File.Delete(Path.Combine(point, UpgradeReturns.EstatePathsFileName));
             Directory.Delete(Path.Combine(point, "estate-files"), recursive: true);
         }
         RecordWritten later;
@@ -143,9 +162,18 @@ public sealed class UpgradeReturnInstructionsTests
         await commands.Follow(applied, earlierFiles);
         Assert.Equal(preview.Steps, applied.Steps);
         Assert.Equal(originalManifest, File.ReadAllBytes(manifest));
-        if (withDocumentEdit) Assert.Equal("Work already in progress.", File.ReadAllText(notes));
+        if (withDocumentEdit) Assert.Equal(notesBefore, File.ReadAllBytes(notes));
         Assert.False(File.Exists(Path.Combine(clone, EventJournal.FileName)));
         string retained = Path.Combine(point, "after-upgrade");
+        if (stageFiles)
+        {
+            Assert.False(File.Exists(created));
+            string copies = Path.Combine(retained, "estate-files");
+            Assert.Equal(FileMigration.UpdatedBytes, File.ReadAllBytes(Path.Combine(copies, FileMigration.ExistingFile)));
+            Assert.Equal(FileMigration.CreatedBytes, File.ReadAllBytes(Path.Combine(copies, FileMigration.NewFile)));
+            Assert.Equal(1, migration.Applied);
+        }
+
         Assert.True(File.Exists(Path.Combine(retained, EventJournal.FileName)));
         foreach (string companion in companions)
         {
@@ -378,6 +406,27 @@ public sealed class UpgradeReturnInstructionsTests
         finally
         {
             if (!process.HasExited) process.Kill(entireProcessTree: true);
+        }
+    }
+
+    private sealed class FileMigration : IRecordFormatMigration
+    {
+        internal const string ExistingFile = "operator notes.txt";
+        internal const string NewFile = "docs/new directory/new upgrade file.txt";
+
+        internal static byte[] UpdatedBytes => "Notes rewritten by the upgrade.\n"u8.ToArray();
+        internal static byte[] CreatedBytes => "A file added by the upgrade.\n"u8.ToArray();
+
+        public string Name => "stage-upgrade-return-files";
+        public long FromFormat => 2;
+        public long ToFormat => 3;
+        internal int Applied { get; private set; }
+
+        public void Apply(MigrationContext context)
+        {
+            Applied++;
+            context.Stage(ExistingFile, UpdatedBytes);
+            context.Stage(NewFile, CreatedBytes);
         }
     }
 

@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Records.Canonical;
@@ -63,6 +64,7 @@ public static class UpgradeReturns
     public const string RestorePointsDirectory = "restore-points";
 
     internal const string EstateFilesDirectory = "estate-files";
+    internal const string EstatePathsFileName = "estate-paths";
 
     /// <summary>
     /// Of what an upgrade itself can add, each manifest field and each kind of record it writes, with the first published release that reads
@@ -316,8 +318,7 @@ public static class UpgradeReturns
             ["format"] = RestorePointFormat, ["id"] = id, ["createdAt"] = createdAt, ["estate"] = session.Manifest.Estate,
             ["fromPin"] = fromPin, ["toPin"] = toPin, ["commit"] = commit, ["clean"] = clean, ["state"] = inventory.DeepClone(), ["stateHash"] = stateHash,
         };
-        string estateFilesHash = DescribeEstateFiles(description, estateFiles);
-        WriteDescription(directory, description);
+        string estateFilesHash = WriteEstateInventory(directory, description, estateFiles);
         var restore = new RestorePoint(id, createdAt, commit, clean, directory, state, stateHash, names) { EstateFilesHash = estateFilesHash };
         VerifyEstateFiles(restore, session.Root, verifyOriginal: true);
         return restore;
@@ -334,8 +335,7 @@ public static class UpgradeReturns
 
         ValidateEstatePaths(files.Select(file => file.Path).Concat(additional));
         IReadOnlyList<RestoreEstateFile> copies = CaptureEstateFiles(session.Root, restore.Directory, additional);
-        string hash = DescribeEstateFiles(description, files.Concat(copies));
-        WriteDescription(restore.Directory, description);
+        string hash = WriteEstateInventory(restore.Directory, description, files.Concat(copies));
         RestorePoint extended = restore with { EstateFilesHash = hash };
         VerifyEstateFiles(extended, session.Root, verifyOriginal: true);
         return extended;
@@ -377,16 +377,23 @@ public static class UpgradeReturns
         return files;
     }
 
-    private static string DescribeEstateFiles(JsonObject description, IEnumerable<RestoreEstateFile> files)
+    private static string WriteEstateInventory(string directory, JsonObject description, IEnumerable<RestoreEstateFile> files)
     {
+        RestoreEstateFile[] ordered = [.. files.OrderBy(file => file.Path, StringComparer.Ordinal)];
         var inventory = new JsonArray();
-        foreach (RestoreEstateFile file in files.OrderBy(file => file.Path, StringComparer.Ordinal))
+        foreach (RestoreEstateFile file in ordered)
             inventory.Add(new JsonObject { ["path"] = file.Path, ["bytes"] = file.Bytes, ["sha256"] = file.Hash });
         string hash = InventoryHash(inventory);
         description["estateFiles"] = inventory;
         description["estateFilesHash"] = hash;
+        OwnerOnlyState.WriteAllBytes(Path.Combine(directory, EstatePathsFileName), EstatePaths(ordered));
+        WriteDescription(directory, description);
         return hash;
     }
+
+    // The return steps can read these exact UTF-8 lines with the platform shell, including paths with no earlier file to copy back.
+    private static byte[] EstatePaths(RestoreEstateFile[] files) =>
+        Encoding.UTF8.GetBytes(string.Join('\n', files.Select(file => file.Path)) + "\n");
 
     private static string InventoryHash(JsonArray inventory)
     {
@@ -426,6 +433,11 @@ public static class UpgradeReturns
                 throw new UpgradeRestorePointException($"The restore point has no copy of '{EstateLayout.ManifestPath}'.");
             if (InventoryHash(inventory) != declaredHash || restore.EstateFilesHash is { } expectedHash && expectedHash != declaredHash)
                 throw new UpgradeRestorePointException("The restore point's estate file inventory hash does not match.");
+
+            byte[] expectedPaths = EstatePaths(files);
+            using FileStream? paths = EstateFiles.TryOpen(clone, $"{point}/{EstatePathsFileName}", exactCase: true, singleLink: true);
+            if (paths is null || paths.Length != expectedPaths.Length || !EstateFiles.ReadAllBytes(paths).AsSpan().SequenceEqual(expectedPaths))
+                throw new UpgradeRestorePointException("The restore point's estate path list does not match its inventory.");
 
             string copies = $"{point}/{EstateFilesDirectory}";
             string[] expected = [.. files.Where(file => file.WasPresent).Select(file => $"{copies}/{file.Path}").Order(StringComparer.Ordinal)];
