@@ -83,7 +83,8 @@ message rules. An exemption pattern can use `*` within a branch-name segment and
 `**` across segments. A pattern that
 matches the target is refused. The Git provider uses `settings.workflows` to select
 its [workflow policy](#workflow-policy-097) before a push. The Software Domain Pack
-supplies the default workflow allow-list path. See the
+supplies the default workflow allow-list path. CODE-99 applies the host-status setting
+on the checked push, checked merge, observation, and presence-planning paths. See the
 [checked-push host status](#checked-push-host-status-097) for the host status setting.
 
 Record each looser setting once in the entry's `relaxations` array. Each item

@@ -39,7 +39,8 @@ device it waits on, and a push from a clone that has not fetched its target is r
 An estate check, a read or a signed record write reads each pinned commit once: on a copy of an estate with many records,
 checks and reads finish well within their limits, and signed writes are expected to fit their deadlines, to be confirmed
 on the first signed write. An estate's bootstrap, once refreshed for the patch, unpacks on Windows without `unzip`.
-It adds nothing else; the work planned for 0.9.6 before this patch moves to 0.9.7.
+It adds nothing else. On December 12, 2026, the work displaced by the patch moved to 0.9.7. On December 14, 2026,
+later placements moved MCP-09, FIX-211 and FIX-200 to 0.9.8.
 
 ## 0.9.7 — planned
 

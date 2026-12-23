@@ -10,7 +10,9 @@
 > The push keeps its confirmed outcome. When the clone has no handoff
 > receipt, the retry requires the signed chain that proves the completed push
 > and a fresh observation of its exact remote branch head. A held status
-> intent records the exposure facts and review guidance. List-form
+> intent records the exposure facts and review guidance. If the command's
+> deadline stops a signed status intent before dispatch, the runtime records
+> a known failure and names the original push to observe again. List-form
 > declarations require the status by default. CODE-99 permits a relaxation
 > in an operator-signed product revision with the reader marker, its reason
 > and the recorded decision. Operator recovery requests a fresh exact host

@@ -46,7 +46,14 @@ public static class OperatorActs
     }
 
     /// <summary>The body of an act's close of a request: done, or dismissed with the operator's reason.</summary>
-    public static JsonObject RequestClose(string? dismissReason) => dismissReason is null
-        ? new JsonObject { ["outcome"] = "done" }
-        : new JsonObject { ["outcome"] = "dismissed", ["reason"] = dismissReason };
+    public static JsonObject RequestClose(string? dismissReason) => RequestClose(dismissReason, link: null);
+
+    /// <summary>The body of a request close, with the observed link when a publication is done.</summary>
+    public static JsonObject RequestClose(string? dismissReason, string? link)
+    {
+        if (dismissReason is not null) return new JsonObject { ["outcome"] = "dismissed", ["reason"] = dismissReason };
+        var body = new JsonObject { ["outcome"] = "done" };
+        if (link is not null) body["link"] = link;
+        return body;
+    }
 }
