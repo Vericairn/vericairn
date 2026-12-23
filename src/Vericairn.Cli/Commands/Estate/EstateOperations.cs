@@ -500,7 +500,7 @@ internal sealed class EstateOperations(CommandContext context)
                     _ => $"previous release unconfirmed: {string.Join("; ", back.Reasons)}",
                 });
                 if (back.RestorePoint is { } point)
-                    context.Output.WriteLine($"restore point {point.Id}: {(point.Commit is null ? "no repository commit" : "commit " + point.Commit + (point.Clean ? string.Empty : " (with uncommitted changes)"))}; local state {point.Directory} ({point.StateHash})");
+                    context.Output.WriteLine($"restore point {point.Id}: {(point.Commit is null ? "no repository commit" : "commit " + point.Commit + (point.Clean ? string.Empty : " (working tree not confirmed clean)"))}; local state {point.Directory} ({point.StateHash})");
                 context.Output.WriteLine(plan.Applied ? $"way back to {back.PreviousPin}:" : "restore point and way back:");
                 for (int step = 0; step < back.Steps.Count; step++)
                     context.Output.WriteLine($"  {step + 1}. {back.Steps[step]}");

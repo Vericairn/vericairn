@@ -738,6 +738,88 @@ public sealed class UpgradeReturnTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task ACommittedPinInAnEstateTwoFoldersDownAllowsTheUpgrade(bool check) =>
+        UpgradeWithCommittedPin("nested", check);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task ALargeUnrelatedWorkingEditDoesNotRefuseACommittedPin(bool check) =>
+        UpgradeWithCommittedPin("large-edit", check);
+
+    [Theory]
+    [InlineData("bad-blob")]
+    [InlineData("bad-ref")]
+    public Task AnUnreadableCommittedPinSaysWhyItCouldNotBeRead(string damage) =>
+        UpgradeWithCommittedPin(damage, check: true);
+
+    private static async Task UpgradeWithCommittedPin(string layout, bool check)
+    {
+        TestPrerequisites.RequireGit();
+        using var scratch = new TestEstate();
+        using var previous = new PublishedReleaseFixture("9.1.0");
+        VerifiedRelease oldRelease = await previous.VerifyAsync();
+        string repository = Path.Combine(scratch.Root, "repository");
+        string root = layout == "nested" ? Path.Combine(repository, "groups", "one estate") : repository;
+        var initialized = EstateInitializer.Initialize(root, new EstateInitialization("Example", "example", "Use a published dependency.",
+            "Operator", "Example", null, VerifiedRelease.Repository, PublishedReleaseFixture.Commit) { Release = oldRelease });
+        string ordinaryFile = Path.Combine(root, "docs", "ordinary.md");
+        Directory.CreateDirectory(Path.GetDirectoryName(ordinaryFile)!);
+        File.WriteAllText(ordinaryFile, "Ordinary working file.\n");
+        Git(repository, "init", "-q", "-b", "main");
+        Git(repository, "config", "core.autocrlf", "false");
+        Git(repository, "add", "-A");
+        Git(repository, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "The estate before the upgrade");
+        string commit = Git(repository, "rev-parse", "HEAD");
+        if (layout == "large-edit")
+        {
+            using FileStream edit = File.OpenWrite(ordinaryFile);
+            edit.SetLength(64 * 1024 * 1024 + 1);
+        }
+        if (layout == "bad-blob")
+        {
+            string id = Git(repository, "rev-parse", $"HEAD:{EstateLayout.ManifestPath}");
+            string blob = Path.Combine(repository, ".git", "objects", id[..2], id[2..]);
+            File.SetAttributes(blob, FileAttributes.Normal);
+            File.WriteAllText(blob, "Unreadable blob.\n");
+        }
+        if (layout == "bad-ref")
+            File.WriteAllText(Path.Combine(repository, ".git", "refs", "heads", "main"), "Unreadable branch ref.\n");
+
+        using var fixture = new PublishedReleaseFixture();
+        using var client = new HttpClient(fixture);
+        using EstateService service = EstateService.OpenForUpgrade(root);
+        service.DependencyBuild = fixture.Build;
+        service.DependencyPlatform = "linux-x64";
+        service.Providers = new() { VericairnReleases = new GitHubReleaseSource(client) };
+        service.Providers.Register(new GitCommandAdapter());
+        (UpgradeResponse? response, Problem? problem) = service.Upgrade(new(PublishedReleaseFixture.Version,
+            check ? null : initialized.Operator.Id, check) { OneWay = true });
+
+        if (layout is "bad-blob" or "bad-ref")
+        {
+            Assert.Null(response);
+            Assert.Equal("refused", problem?.Code);
+            string reason = layout == "bad-blob" ? $"could not read the committed blob for {EstateLayout.ManifestPath}"
+                : "could not read the checked-out commit";
+            Assert.Contains(reason, problem!.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("must be committed", problem.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(fixture.Requests);
+            return;
+        }
+
+        Assert.True(problem is null, problem?.Message);
+        Assert.NotNull(response);
+        Assert.Equal(!check, response.Applied);
+        Assert.Contains($"pre-upgrade commit {commit}", response.Return!.Steps[0], StringComparison.Ordinal);
+        if (layout == "large-edit")
+            Assert.Contains("uncommitted changes", response.Return.Steps[0], StringComparison.Ordinal);
+        if (!check) Assert.Equal(commit, response.Return.RestorePoint!.Commit);
+    }
+
+    [Theory]
     [InlineData("manifest", true)]
     [InlineData("manifest", false)]
     [InlineData("observation", true)]

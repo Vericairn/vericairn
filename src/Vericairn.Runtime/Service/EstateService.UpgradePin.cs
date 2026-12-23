@@ -10,28 +10,57 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
-    private Problem? RefuseUncommittedUpgradePin(EstateModel model, RepositoryObservation? repository)
+    private sealed record UpgradeRepository(string Commit, bool? Clean);
+
+    private Problem? CheckUpgradePin(EstateModel model, out string? commit)
     {
+        commit = null;
         if (model.Manifest is not { Profile: "repository-synced" } manifest) return null;
-        if (repository is null)
-        {
-            // The adapter observes repositories with a commit. An estate in an unborn repository still needs its pin committed.
-            string metadata = Path.Combine(session.Root, ".git");
-            return File.Exists(metadata) || Directory.Exists(metadata) ? Commit(EstateLayout.ManifestPath) : null;
-        }
 
         ISourceAdapter? source = Providers.Source("git");
-        if (!Committed(EstateLayout.ManifestPath)) return Commit(EstateLayout.ManifestPath);
-        if (manifest.Release is { } release && model.ById.TryGetValue(release.Id, out RecordEnvelope? observation)
-            && !Committed(observation.ExpectedPath)) return Commit(observation.ExpectedPath);
-        return null;
+        if (source is not ISourceHeadFiles committedFiles)
+        {
+            for (DirectoryInfo? directory = new(session.Root); directory is not null; directory = directory.Parent)
+            {
+                string marker = Path.Combine(directory.FullName, ".git");
+                if (File.Exists(marker) || Directory.Exists(marker))
+                    return Unreadable("The installed Git adapter cannot read the checked-out pin");
+            }
+            return null;
+        }
 
-        // Compare with the same commit the restore point will name. The index and other working files may contain separate work.
-        bool Committed(string path) => source?.FileAtCommit(session.Root, repository.Commit, path) is { } committed
-            && EstateFiles.TryReadAllBytes(session.Root, path, exactCase: true) is { } current
-            && current.AsSpan().SequenceEqual(committed);
+        var paths = new List<string> { EstateLayout.ManifestPath };
+        if (manifest.Release is { } release && model.ById.TryGetValue(release.Id, out RecordEnvelope? observation))
+            paths.Add(observation.ExpectedPath);
+
+        SourceHeadFiles? head;
+        try
+        {
+            head = committedFiles.ReadFilesAtHead(session.Root, paths);
+            if (head is null) return null;
+            if (head.Commit is null) return Commit(EstateLayout.ManifestPath);
+
+            // Compare with the exact commit the restore point will name. A separate working-tree observation supplies only the warning.
+            foreach (string path in paths)
+            {
+                if (!head.Files.TryGetValue(path, out byte[]? saved)) return Commit(path);
+                byte[]? current = EstateFiles.TryReadAllBytes(session.Root, path, exactCase: true);
+                if (current is null) return Unreadable($"The working file {path} is absent");
+                if (!current.AsSpan().SequenceEqual(saved)) return Commit(path);
+            }
+        }
+        catch (Exception error) when (error is ProviderRefusedException or IOException or UnauthorizedAccessException)
+        {
+            return Unreadable(error.Message.TrimEnd('.'));
+        }
+
+        commit = head.Commit;
+        return null;
 
         static Problem Commit(string path) => new("refused",
             $"The present release pin must be committed before upgrading. Commit {path}, then run the upgrade again. Nothing changed.", []);
+
+        static Problem Unreadable(string reason) => new("refused",
+            $"Could not verify the present release pin before upgrading. {reason}. Nothing changed.", []);
     }
 }

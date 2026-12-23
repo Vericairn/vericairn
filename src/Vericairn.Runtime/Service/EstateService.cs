@@ -2079,9 +2079,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                         && finding.Location == missingInventory.ExpectedPath))))
                 return (null, new Problem("invalid", "The estate has errors; resolve them before upgrading.", ToFindings(model.Findings, "not upgraded").Findings));
 
-            RepositoryObservation? restoreRepository = model.Manifest!.Profile == "repository-synced" ? RestoreRepository(session.Root) : null;
-            if (RefuseUncommittedUpgradePin(model, restoreRepository) is { } uncommittedPin)
-                return (null, uncommittedPin);
+            if (CheckUpgradePin(model, out string? pinCommit) is { } pinProblem)
+                return (null, pinProblem);
+            UpgradeRepository? restoreRepository = pinCommit is null ? null : RestoreRepository(pinCommit);
 
             UpgradePlan plan;
             AuthoredRecord? dependency = null;

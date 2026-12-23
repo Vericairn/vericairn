@@ -267,7 +267,7 @@ internal sealed class AcquisitionGitView
         return bytes;
     }
 
-    private static string? FindRoot(string path)
+    internal static string? FindRoot(string path)
     {
         for (var current = new DirectoryInfo(path); current.Exists; current = current.Parent!)
         {

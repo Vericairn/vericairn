@@ -13,7 +13,7 @@ public sealed partial class EstateService
     internal const string DirtyUpgradeWarning = "The working tree has uncommitted changes. The return keeps them on the saved branch. Commit or stash your own work before upgrading if you want to keep it apart from the upgrade.";
 
     // The applied response adds the restore point's identity to the same instructions the check showed.
-    private UpgradeReturn ReturnOf(UpgradeReadability readability, UpgradePlan plan, RepositoryObservation? repository, IReadOnlyList<string> legacyEstateFiles)
+    private UpgradeReturn ReturnOf(UpgradeReadability readability, UpgradePlan plan, UpgradeRepository? repository, IReadOnlyList<string> legacyEstateFiles)
     {
         bool windows = OperatingSystem.IsWindows();
         bool localOnly = session.Manifest.Profile != "repository-synced";
@@ -27,7 +27,12 @@ public sealed partial class EstateService
         Step($"Applying records a restore point before it writes anything. {(repository is null
             ? "The point names no repository commit."
             : $"The point names pre-upgrade commit {repository.Commit}.")}"
-            + (repository is { Clean: false } ? " " + DirtyUpgradeWarning : string.Empty));
+            + (repository?.Clean switch
+            {
+                false => " " + DirtyUpgradeWarning,
+                null when repository is not null => " The working tree could not be checked for uncommitted changes. The return keeps any such changes on the saved branch.",
+                _ => string.Empty,
+            }));
         string setup = SelectReturnPoint(root, windows);
         if (repository is not null)
             setup += "\n" + GitReturnSetup(git, repository.Commit, windows);
@@ -95,16 +100,17 @@ public sealed partial class EstateService
         return new UpgradeReturn(plan.FromPin, readability.Readability, readability.Reasons, steps);
     }
 
-    // The estate repository's checked-out commit and working tree, read without changing it.
-    private RepositoryObservation? RestoreRepository(string root)
+    // The warning is best-effort. A working-tree read cannot invalidate the independently verified pin.
+    private UpgradeRepository RestoreRepository(string commit)
     {
         try
         {
-            return Providers.Source("git") is { } git && git.IsRepository(root) ? git.Inspect(root) : null;
+            RepositoryObservation? observed = Providers.Source("git")?.Inspect(session.Root);
+            return new UpgradeRepository(commit, observed is not null && observed.Commit == commit ? observed.Clean : null);
         }
         catch (ProviderRefusedException)
         {
-            return null;
+            return new UpgradeRepository(commit, null);
         }
     }
 
