@@ -69,23 +69,29 @@ internal static class ChangeOperationRules
             context.BodyError("operation.change-head", "A repository operation pins its exact head.");
         string? productId = Text(target, "product");
         RecordEnvelope? product = context.Find(productId);
-        if (product is not { Type: "product" } || product.ComputedHash != Text(target, "productHash"))
-            context.Error("operation.change-product", "A repository operation pins the product declaration by id and hash.");
-        else if (Declaration(product, target) is { } declaration)
+        bool resourceScan = history && productId is null;
+        if (!resourceScan)
         {
-            if (declaration.Repository != Text(target, "repository") || declaration.Target != Text(target, "target")
-                || declaration.Provider != EstateModel.BodyString(context.Record, "provider"))
-                context.Error("operation.change-product", "The repository, target and provider must match the pinned declaration.");
-            if (required is null || !declaration.RequiredChecks.SequenceEqual(required, StringComparer.Ordinal))
-                context.Error("operation.change-checks", "Required checks must match the pinned declaration.");
+            if (product is not { Type: "product" } || product.ComputedHash != Text(target, "productHash"))
+                context.Error("operation.change-product", "A repository operation pins the product declaration by id and hash.");
+            else if (Declaration(product, target) is { } declaration)
+            {
+                if (declaration.Repository != Text(target, "repository") || declaration.Target != Text(target, "target")
+                    || declaration.Provider != EstateModel.BodyString(context.Record, "provider"))
+                    context.Error("operation.change-product", "The repository, target and provider must match the pinned declaration.");
+                if (required is null || !declaration.RequiredChecks.SequenceEqual(required, StringComparer.Ordinal))
+                    context.Error("operation.change-checks", "Required checks must match the pinned declaration.");
+            }
+            else context.Error("operation.change-product", "The operation must match the named entry and canonical hash in its pinned product revision. Only a single-form declaration admits a historical operation without entry pins.");
         }
-        else context.Error("operation.change-product", "The operation must match the named entry and canonical hash in its pinned product revision. Only a single-form declaration admits a historical operation without entry pins.");
 
         RecordEnvelope? repository = context.Find(Text(target, "repository"));
         if (repository is not { Type: "resource" } || repository.ComputedHash != Text(target, "repositoryHash")
             || history && EstateModel.BodyString(repository, "kind") != "repository"
             || !repository.Body.TryGetProperty("location", out JsonElement location) || location.ValueKind != JsonValueKind.Object
-            || !location.EnumerateObject().Any(p => p.Value.ValueKind == JsonValueKind.String && p.Value.GetString() == Text(target, "destination")))
+            || (resourceScan
+                ? context.Record.Subject != repository.Reference || string.IsNullOrWhiteSpace(Text(target, "destination")) || required is not null
+                : !location.EnumerateObject().Any(p => p.Value.ValueKind == JsonValueKind.String && p.Value.GetString() == Text(target, "destination"))))
             context.Error("operation.change-repository", "A repository operation pins its repository and a destination declared by that resource.");
 
         string? status = EstateModel.BodyString(context.Record, "status");
@@ -141,12 +147,15 @@ internal static class ChangeOperationRules
         IReadOnlyList<BodyReader>? checks, string? status)
     {
         if (context.Record.Supersedes is not null || status is not ("observed-success" or "known-failure")
-            || target.ValueKind != JsonValueKind.Object || Text(target, "declaration") is null
+            || target.ValueKind != JsonValueKind.Object
+            || (Text(target, "product") is null
+                ? target.EnumerateObject().Any(p => p.Name is "product" or "productHash" or "target" or "declaration" or "declarationHash")
+                : Text(target, "declaration") is null)
             || target.EnumerateObject().Any(p => p.Name is not ("product" or "productHash" or "repository" or "repositoryHash"
                 or "destination" or "target" or "declaration" or "declarationHash" or ScanRepository or ScanRepositoryHash))
             || checks is not null || context.Record.Body.TryGetProperty("dispatchedAt", out _)
             || context.Record.Body.TryGetProperty("evidence", out JsonElement evidence) && evidence.ValueKind == JsonValueKind.Array && evidence.GetArrayLength() != 0)
-            context.BodyError("operation.history-scan", "A history scan is one settled observation of a pinned repository declaration.");
+            context.BodyError("operation.history-scan", "A history scan is one settled observation of a pinned repository.");
 
         if (target.ValueKind == JsonValueKind.Object
             && (target.TryGetProperty(ScanRepository, out _) || target.TryGetProperty(ScanRepositoryHash, out _))

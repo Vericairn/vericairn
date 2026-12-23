@@ -15,11 +15,11 @@ public sealed partial class EstateService
     private const string PublicUnscanned = "change.public-unscanned";
 
     internal RecordEnvelope? MatchingPublicationHistoryReceipt(EstateModel model, RecordEnvelope repository,
-        IPullRequestProvider provider, string destination)
+        HistoryDestination destination)
     {
         IReadOnlyList<HistoryReceipt> passing = PassingHistoryReceipts(model, ChangeCloneResources(model, repository),
-            provider.Provider, destination);
-        return ObserveMatchingHistoryReceipt(passing, () => provider.PushRemote(destination));
+            destination.ProviderId, destination.Name);
+        return ObserveMatchingHistoryReceipt(passing, () => destination.Remote);
     }
 
     private static Problem? PublicationWriteCustody(EstateModel proposed, RecordEnvelope record, bool hasHostJudgment)

@@ -16,6 +16,9 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
+    internal sealed record HistoryDestination(IPullRequestProvider? Provider, string ProviderId, string Name, string Remote,
+        ChangeConfiguration? Configuration);
+
     /// <summary>Scans advertised repository history and records an aggregate observation signed on the runtime's machine.</summary>
     public ChangeResponse ChangesScan(ChangesScanRequest request)
     {
@@ -29,7 +32,7 @@ public sealed partial class EstateService
 
         try
         {
-            ChangeConfiguration configuration;
+            (RecordEnvelope Repository, HistoryDestination Destination) selection;
             string directory;
             IRepositoryHistoryAdapter adapter;
             ISecretScanner scanner;
@@ -38,8 +41,9 @@ public sealed partial class EstateService
                 RequireChangeAuthority(request.By);
                 if (session.Manifest.RecordFormat < 3)
                     return Fail("A repository history scan requires record format 3.");
-                configuration = ChangeConfigurationFor(session.Load(), request.Product, request.Repository, currentDeclaration: true);
-                directory = ChangeClone(configuration);
+                EstateModel model = session.Load();
+                selection = SelectHistoryRepository(model, request);
+                directory = HistoryClone(model, selection.Repository, selection.Destination);
                 adapter = Providers.PushAdapter as IRepositoryHistoryAdapter
                     ?? throw new ProviderRefusedException("No repository history adapter is registered.");
                 scanner = Providers.SecretScanner ?? throw new ProviderRefusedException("No secret scanner is registered.");
@@ -48,8 +52,7 @@ public sealed partial class EstateService
             if (ClientOperationActivity.StopRequested)
                 return Fail("The scan stopped before observing the remote.");
             ClientOperationActivity.Report("scanning the advertised remote history");
-            string remote = configuration.Provider.PushRemote(configuration.Destination);
-            RepositoryHistoryScan result = adapter.ScanHistory(directory, remote, scanner);
+            RepositoryHistoryScan result = adapter.ScanHistory(directory, selection.Destination.Remote, scanner);
             if (!ContentHash.IsValid(result.RefsDigest) || result.Secrets.Range != result.RefsDigest
                 || result.Commits.Any(commit => string.IsNullOrWhiteSpace(commit.Commit) || commit.Message is null))
                 return Fail("The repository adapter did not return complete evidence for the advertised refs.");
@@ -60,8 +63,16 @@ public sealed partial class EstateService
                     return Fail("The scan stopped before recording its observation.");
                 RequireChangeAuthority(request.By);
                 EstateModel model = session.Load();
-                RequireCurrentChangeDeclaration(model, configuration);
-                return RecordHistoryScan(model, configuration, request.By, result, policy);
+                var current = SelectHistoryRepository(model, request);
+                if (current.Repository.Reference != selection.Repository.Reference
+                    || current.Destination.ProviderId != selection.Destination.ProviderId
+                    || !ReferenceEquals(current.Destination.Provider, selection.Destination.Provider)
+                    || current.Destination.Name != selection.Destination.Name
+                    || current.Destination.Remote != selection.Destination.Remote
+                    || HistoryClone(model, current.Repository, current.Destination) != directory)
+                    return Fail("The repository, provider, or registered clone changed during the scan. Run the scan again.");
+                if (selection.Destination.Configuration is { } declared) RequireCurrentChangeDeclaration(model, declared);
+                return RecordHistoryScan(model, selection.Repository, selection.Destination, request.By, result, policy);
             }
         }
         catch (ProviderRefusedException exception)
@@ -78,8 +89,65 @@ public sealed partial class EstateService
         }
     }
 
+    private (RecordEnvelope Repository, HistoryDestination Destination) SelectHistoryRepository(EstateModel model, ChangesScanRequest request)
+    {
+        if (request.Product is { } product)
+        {
+            ChangeConfiguration declared = ChangeConfigurationFor(model, product, request.Repository, currentDeclaration: true);
+            return (declared.EffectiveRepository, DeclaredHistoryDestination(declared));
+        }
+
+        if (request.Repository is not { } id || !model.ById.TryGetValue(id, out RecordEnvelope? named) || named.Type != "resource")
+            throw new ProviderRefusedException("Name a registered repository resource ID with --repository, or select a declaration with --product.");
+        RecordEnvelope repository = model.Latest(named);
+        if (!model.IsCurrent(repository) || EstateModel.BodyString(repository, "kind") != "repository")
+            throw new ProviderRefusedException("The selected repository resource is unavailable.");
+        return (repository, RepositoryHistoryDestination(model, repository));
+    }
+
+    internal HistoryDestination RepositoryHistoryDestination(EstateModel model, RecordEnvelope repository)
+    {
+        IReadOnlyList<string> lineage = model.Chain(repository);
+        var matches = new List<(RecordEnvelope Product, ProductChangeDeclaration Entry)>();
+        foreach (RecordEnvelope product in model.Current("product"))
+        {
+            foreach (ProductChangeDeclaration entry in ProductChanges.Read(product.Body) ?? [])
+            {
+                if (lineage.Contains(entry.Repository) && model.ById.GetValueOrDefault(entry.Repository) is { } pinned
+                    && SameChangeRepositoryLocation(pinned, repository))
+                    matches.Add((product, entry));
+            }
+        }
+        // One provider can have several declarations of the same resource at the same destination.
+        if (matches.Count > 0 && matches.All(match => match.Entry.Provider == matches[0].Entry.Provider))
+        {
+            (RecordEnvelope product, ProductChangeDeclaration entry) = matches[0];
+            return DeclaredHistoryDestination(ChangeConfigurationFor(model, product.Id, entry.Key, currentDeclaration: true));
+        }
+
+        try
+        {
+            (GuardDestination destination, IGuardDestinationProvider capability) = UndeclaredGuardRemote(GuardLocation(repository));
+            return new(Providers.PullRequests(capability.Provider), capability.Provider,
+                destination.VisibilityKey ?? destination.DeclarationKey ?? destination.Address, destination.Address, null);
+        }
+        catch (GuardRefusedException error)
+        {
+            throw new ProviderRefusedException(error.Message);
+        }
+    }
+
+    private static HistoryDestination DeclaredHistoryDestination(ChangeConfiguration configuration) =>
+        new(configuration.Provider, configuration.Provider.Provider, configuration.Destination,
+            configuration.Provider.PushRemote(configuration.Destination), configuration);
+
+    private string HistoryClone(EstateModel model, RecordEnvelope repository, HistoryDestination destination) =>
+        destination.Configuration is { } configuration ? ChangeClone(configuration)
+            : RegisteredChangeClone(ChangeCloneResources(model, repository))
+                ?? throw new ProviderRefusedException("The repository has no registered clone. Register its clone before scanning history.");
+
     // Each remote scan is an observation with its own identity. It never dispatches a change on the host.
-    private ChangeResponse RecordHistoryScan(EstateModel model, ChangeConfiguration configuration, string by,
+    private ChangeResponse RecordHistoryScan(EstateModel model, RecordEnvelope effective, HistoryDestination destination, string by,
         RepositoryHistoryScan result, RepositoryHistoryPolicy policy)
     {
         SecretScan evidence = result.Secrets;
@@ -96,7 +164,8 @@ public sealed partial class EstateService
         }
 
         bool passed = verdict == "passed";
-        string identity = $"change-scan:{configuration.Repository.Id}:{Ulid.NewUlid().Value}";
+        ChangeConfiguration? configuration = destination.Configuration;
+        string identity = $"change-scan:{configuration?.Repository.Id ?? effective.Id}:{Ulid.NewUlid().Value}";
         string status = passed ? "observed-success" : "known-failure";
         string summary = passed ? "The advertised history scan passed."
             : verdict == "findings" ? "The advertised history scan found material requiring review."
@@ -110,8 +179,11 @@ public sealed partial class EstateService
             ["verdict"] = verdict,
         };
         if (count is int total) scan["findingCount"] = total;
-        JsonObject target = ChangeTarget(configuration);
-        RecordEnvelope effective = configuration.EffectiveRepository;
+        JsonObject target = configuration is not null ? ChangeTarget(configuration) : new()
+        {
+            ["repository"] = effective.Id, ["repositoryHash"] = effective.ComputedHash,
+            ["destination"] = destination.Name,
+        };
         if (passed && EstateModel.BodyString(effective, "visibility") != "public")
         {
             target[ChangeOperationRules.ScanRepository] = effective.Id;
@@ -119,20 +191,21 @@ public sealed partial class EstateService
         }
         var body = new JsonObject
         {
-            ["provider"] = configuration.Provider.Provider,
+            ["provider"] = destination.ProviderId,
             ["action"] = ChangeOperationRules.HistoryScan,
             ["identity"] = identity,
             ["intent"] = "Scan the full history reachable from the repository's advertised refs.",
             ["status"] = status,
             ["target"] = target,
-            ["requiredChecks"] = new JsonArray(configuration.Required.Select(n => (JsonNode)n).ToArray()),
             ["evidence"] = new JsonArray(),
             ["scan"] = scan,
             ["observed"] = new JsonObject { ["summary"] = message, ["at"] = Now() },
         };
 
+        if (configuration is not null)
+            body["requiredChecks"] = new JsonArray(configuration.Required.Select(n => (JsonNode)n).ToArray());
         WriteOutcome saved = WriteRuntimeRecordLocked(new RecordDraft("operation", by, EstateServiceValues.Element(body),
-            configuration.Product.Reference), model);
+            configuration?.Product.Reference ?? effective.Reference), model);
         if (!saved.Ok)
             return new(identity, "not-started", saved.Problem!.Message + " " + policy.Gaps, false, saved.Written, Problem: saved.Problem);
         return new(identity, status, message, passed, saved.Written);

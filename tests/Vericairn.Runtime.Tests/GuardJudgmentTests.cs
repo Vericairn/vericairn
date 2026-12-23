@@ -97,7 +97,7 @@ public sealed class GuardJudgmentTests
 
         Assert.Equal("guard.target", Assert.Throws<GuardRefusedException>(() =>
             Judge(f, $"(delete) {Zero} refs/heads/integration {Head}\n", repository, remote)).Code);
-        Assert.Empty(Judge(f, $"(delete) {Zero} refs/heads/work/topic {Head}\n", repository, remote));
+        Assert.Contains("public disclosure hold was applied", Assert.Single(Judge(f, $"(delete) {Zero} refs/heads/work/topic {Head}\n", repository, remote)), StringComparison.Ordinal);
         Assert.Equal(2, f.Adapter.GuardDefaultReads);
         Assert.Equal(0, f.Adapter.Preparations);
     }
@@ -113,7 +113,7 @@ public sealed class GuardJudgmentTests
             """).Id;
         f.Adapter.GuardDefaultBranch = "integration";
 
-        Assert.Empty(Judge(f, Update("work/change"), repository, remote));
+        Assert.Contains("public disclosure hold was applied", Assert.Single(Judge(f, Update("work/change"), repository, remote)), StringComparison.Ordinal);
         Assert.Equal("guard.target", Assert.Throws<GuardRefusedException>(() =>
             Judge(f, Update("integration"), repository, remote)).Code);
         Assert.Equal(2, f.Adapter.GuardDefaultReads);
@@ -188,7 +188,8 @@ public sealed class GuardJudgmentTests
         Assert.Equal("Example/widget", Assert.Single(f.Provider.VisibilityReads));
 
         f.Adapter.Text = "An unrelated change.";
-        Assert.Empty(Judge(f, Update("work/change")));
+        Assert.Equal("The repository host's visibility could not be read. The public disclosure hold was applied.",
+            Assert.Single(Judge(f, Update("work/change"))));
         Assert.Equal(0, f.Adapter.Pushes);
     }
 
@@ -215,6 +216,50 @@ public sealed class GuardJudgmentTests
         Assert.Equal(Head, Assert.Single(f.Adapter.Recorded.Last()));
         Assert.Equal(1, f.Adapter.Pushes);
         Assert.Equal(count, f.Estate.Load().Records.Count);
+    }
+
+    [Fact]
+    public void AnUndeclaredPublicRepositoryRequiresAMatchingHistoryScan()
+    {
+        using var fixture = new Fixture();
+        const string address = "https://github.com/Example/cover.git";
+        int reads = 0;
+        fixture.Service.Providers.Register(new GitHubPullRequestProvider(info =>
+        {
+            Assert.Contains("github.com/Example/cover", info.ArgumentList);
+            reads++;
+            return new(ProcessOutcome.Exited, true, 0, """{"nameWithOwner":"Example/cover","visibility":"PUBLIC"}""", "");
+        }));
+        SoftwareGuardDestinations.Register(fixture.Service.Providers);
+        fixture.Estate.AdmitFileSigner();
+        WriteOutcome registered = fixture.Service.NewRecord(new("resource", fixture.Estate.OperatorId,
+            JsonDocument.Parse("""
+                {"kind":"repository","name":"Book cover","role":"Source","location":{"url":"https://github.com/Example/cover.git"},"visibility":"public"}
+                """).RootElement));
+        Assert.True(registered.Ok, registered.Problem?.Message);
+        string repository = registered.Written!.Id;
+        RepositoryClones.Register(fixture.Estate.Estate.Id, repository, fixture.Estate.Root);
+
+        GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() =>
+            Judge(fixture, Update("work/change"), repository, address));
+        Assert.Equal("change.public-unscanned", refused.Code);
+        Assert.Contains($"vericairn changes scan --history --repository {repository} --by {fixture.Estate.OperatorId}", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("each guarded push needs a new scan", refused.Message, StringComparison.Ordinal);
+
+        fixture.Adapter.HistorySnapshot = new(AdvertisedRefs, new("scanner", "1.2.3", AdvertisedRefs, "passed", 0), []);
+        fixture.Adapter.ObservedHistory = AdvertisedRefs;
+        ChangeResponse scan = fixture.Service.ChangesScan(new(null, fixture.Estate.OperatorId, repository));
+        Assert.True(scan.Ok, scan.Message);
+        RecordEnvelope receipt = fixture.Estate.Load().ById[scan.Operation!.Id];
+        Assert.Equal(repository, receipt.Subject!.Id);
+        Assert.Equal("Example/cover", receipt.Body.GetProperty("target").GetProperty("destination").GetString());
+        Assert.Empty(Judge(fixture, Update("work/change"), repository, address));
+        Assert.Equal(address, Assert.Single(fixture.Adapter.HistoryObservations));
+        fixture.Adapter.ObservedHistory = MovedRefs;
+        Assert.Equal("change.public-unscanned", Assert.Throws<GuardRefusedException>(() =>
+            Judge(fixture, Update("work/change"), repository, address)).Code);
+        Assert.Equal(4, reads);
+        Assert.Equal(0, fixture.Adapter.Pushes);
     }
 
     [Fact]

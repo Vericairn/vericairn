@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
@@ -58,8 +59,16 @@ public sealed partial class EstateService
             ? ChangeVisibility.Observe(hostProvider, visibilityKey, recordedPublic, cancellationToken)
             : new(recordedPublic, RepositoryVisibility.Unavailable);
         cancellationToken.ThrowIfCancellationRequested();
+        string historyDestination = expected.DeclarationKey ?? expected.VisibilityKey ?? expected.Address;
+        string historySelection = declaration is { } selected
+            ? $"--repository {selected.Entry.Key} --product {selected.Product.Id}"
+            : $"--repository {resource.Id}";
         if (visibility.Mismatch is { } mismatch)
-            throw new GuardRefusedException(mismatch.Code, mismatch.Message);
+        {
+            Problem? required = FirstPublicPushProblem(model, effectiveRepository, provider.Provider, historyDestination, historySelection,
+                remote, out _, guarded: true, hostPublic: true);
+            throw new GuardRefusedException(mismatch.Code, required is null ? mismatch.Message : mismatch.Message + " " + required.Message);
+        }
         bool applyPublicHold = usesHostVisibility && visibility.ApplyPublicHold;
         RecordEnvelope disclosureRepository = recordedPublic ? effectiveRepository : resource;
         var warnings = new List<string>();
@@ -137,9 +146,8 @@ public sealed partial class EstateService
             }
         }
         cancellationToken.ThrowIfCancellationRequested();
-        if (declaration is not null && usesHostVisibility
-            && FirstPublicPushProblem(model, effectiveRepository, provider.Provider, destination, declaration.Entry.Key, remote,
-                out _, guarded: true) is { } historyProblem)
+        if (FirstPublicPushProblem(model, effectiveRepository, provider.Provider, historyDestination, historySelection, remote,
+                out _, guarded: true, hostPublic: visibility.Host == RepositoryVisibility.Public) is { } historyProblem)
             throw new GuardRefusedException(historyProblem.Code, historyProblem.Message);
         cancellationToken.ThrowIfCancellationRequested();
         if (warnings.Count != 0)
@@ -153,6 +161,8 @@ public sealed partial class EstateService
             CheckedChangeRelaxation approval = approvals[setting];
             warnings.Add(GuardRelaxation(setting, approval.Reason, approval.Decision));
         }
+        if (usesHostVisibility && visibility.Host == RepositoryVisibility.Unavailable)
+            warnings.Add("The repository host's visibility could not be read. The public disclosure hold was applied.");
         return warnings;
     }
 

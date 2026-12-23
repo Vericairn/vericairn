@@ -16,15 +16,20 @@ internal sealed class ChangesScanCommand : Command
         {
             if (!result.GetValue(history)) result.AddError("Specify --history to scan the remote's advertised history.");
         });
-        var product = new Option<string>("--product") { Description = "Current product record id declaring the checked repositories.", Required = true };
-        var repository = new Option<string?>("--repository") { Description = "Declaration key, required when the product declares multiple repositories." };
+        var product = new Option<string?>("--product") { Description = "Current product record ID when selecting a declaration key." };
+        var repository = new Option<string?>("--repository") { Description = "Repository resource ID, or declaration key when --product is supplied." };
         var by = new Option<string>("--by") { Description = "Principal id with repository-write authority in force.", Required = true };
         Options.Add(history);
         Options.Add(product);
         Options.Add(repository);
         Options.Add(by);
+        Validators.Add(result =>
+        {
+            if (result.GetValue(product) is null && result.GetValue(repository) is null)
+                result.AddError("Specify a repository resource ID with --repository or select a declared repository with --product.");
+        });
         SetAction(parsed => context.WithApi(parsed.GetValue(context.EstateOption)!, api =>
-            ChangesOutput.Write(context, api.ChangesScan(new ChangesScanRequest(parsed.GetValue(product)!, parsed.GetValue(by)!,
+            ChangesOutput.Write(context, api.ChangesScan(new ChangesScanRequest(parsed.GetValue(product), parsed.GetValue(by)!,
                 parsed.GetValue(repository))), parsed.GetValue(context.JsonOption))));
     }
 }

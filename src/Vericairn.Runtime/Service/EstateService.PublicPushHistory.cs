@@ -22,18 +22,22 @@ public sealed partial class EstateService
     private sealed record HistoryReceipt(RecordEnvelope Operation, string Digest);
 
     private Problem? FirstPublicPushProblem(EstateModel model, RecordEnvelope repository, string provider, string destination,
-        string key, string remote, out RecordEnvelope? receipt, bool guarded = false)
+        string selection, string remote, out RecordEnvelope? receipt, bool guarded = false, bool hostPublic = false)
     {
         receipt = null;
-        if (EstateModel.BodyString(repository, "visibility") != "public") return null;
+        if (!hostPublic && EstateModel.BodyString(repository, "visibility") != "public") return null;
 
         IReadOnlyList<string> lineage = ChangeCloneResources(model, repository);
         IReadOnlyList<HistoryReceipt> passing = PassingHistoryReceipts(model, lineage, provider, destination);
         if (WasScannedBeforeFirstPublication(model, lineage, passing)
             || HasObservedFirstPublicPush(model, lineage, provider, destination, passing)) return null;
         receipt = ObserveMatchingHistoryReceipt(passing, () => remote, guarded);
-        return receipt is not null ? null : new(PublicUnscanned,
-            $"A passing whole-history scan receipt matching the repository's current advertised refs is required. Run vericairn changes scan --history --repository {key} --product <product-id> --by <principal-id>. A checked push with a recorded observed success establishes the first push.", []);
+        if (receipt is not null) return null;
+        string next = runAdmission.IsEstateRepository(model, repository)
+            ? "A checked push through operator record with a recorded observed success establishes the first push."
+            : "In 0.9.7 each guarded push needs a new scan for this repository until it can record a checked push.";
+        return new(PublicUnscanned,
+            $"A passing whole-history scan receipt matching the repository's current advertised refs is required. Run vericairn changes scan --history {selection} --by {model.RootOperator ?? "<principal-id>"}. {next}", []);
     }
 
     // Only the protected scan operation pins a revision it observed while nonpublic. Once that lineage first

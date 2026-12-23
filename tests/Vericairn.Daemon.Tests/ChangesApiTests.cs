@@ -115,6 +115,33 @@ public sealed class ChangesApiTests
         Assert.Empty(service.Records("operation"));
     }
 
+    [Fact]
+    public async Task HistoryScanAcceptsAnUndeclaredRepositoryRecordId()
+    {
+        using var estate = new TestEstate(3);
+        const string remote = "https://example.invalid/widget.git";
+        RecordEnvelope repository = estate.Add("resource", estate.OperatorId, $$"""
+            {"kind":"repository","name":"Widget","role":"Source","location":{"url":"{{remote}}"},"visibility":"private"}
+            """);
+        estate.AdmitFileSigner();
+        RepositoryClones.Register(estate.Estate.Id, repository.Id, estate.Root);
+        using EstateService service = EstateService.Open(estate.Root);
+        var adapter = new LocalStandIn();
+        service.Providers = new() { PushAdapter = adapter, SecretScanner = adapter };
+        SoftwareEffectReviews.Register(service.Providers);
+        SoftwareGuardDestinations.Register(service.Providers);
+        var scope = new RequestScope(service, new LocalNetworkLedger(estate.Root));
+        using var client = new VericairnClient(new HttpClient(new PolicyAdoptionApiTests.RouteHandler(service, scope)) { BaseAddress = new Uri("http://fixture.invalid") });
+
+        ChangeResponse response = await client.ChangesScanAsync(new(null, estate.OperatorId, repository.Id), TestContext.Current.CancellationToken);
+
+        Assert.True(response.Ok, response.Message);
+        Assert.Equal((estate.Root, remote), Assert.Single(adapter.HistoryScans));
+        RecordEnvelope observation = estate.Load().ById[response.Operation!.Id];
+        Assert.Equal(repository.Reference, observation.Subject);
+        Assert.Equal(0, service.Validate().Errors);
+    }
+
     [Theory(Timeout = TestTiming.HangTimeoutMilliseconds)]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -331,9 +358,20 @@ public sealed class ChangesApiTests
         }
     }
 
-    private sealed class LocalStandIn : IPushGuardAdapter, ISecretScanner
+    private sealed class LocalStandIn : IPushGuardAdapter, ISecretScanner, IRepositoryHistoryAdapter
     {
         private readonly IPushGuardAdapter guard = new GitPushAdapter { GuardCommandLine = () => [Environment.ProcessPath!] };
+        private static readonly string AdvertisedRefs = Vericairn.Records.Hashing.ContentHash.Sha256("fixture advertised refs"u8);
+        internal List<(string Directory, string Remote)> HistoryScans { get; } = [];
+
+        public RepositoryHistoryScan ScanHistory(string directory, string remote, ISecretScanner scanner)
+        {
+            HistoryScans.Add((directory, remote));
+            return new(AdvertisedRefs, new("stand-in", "1.0.0", AdvertisedRefs, "passed", 0), []);
+        }
+
+        public string ObserveHistory(string remote) => AdvertisedRefs;
+
         private string? remoteHead;
         internal int Preparations { get; private set; }
         internal int Inspections { get; private set; }

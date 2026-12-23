@@ -38,17 +38,17 @@ internal static class SoftwareRepositoryPublication
     {
         if (RepositoryPublication.IsRequest(record) && record.Supersedes is null
             && (!current.ById.TryGetValue(record.Subject!.Id, out RecordEnvelope? requested) || !current.IsCurrent(requested)
-                || PublicationDestination(runtime.Providers, current, requested) is not { } intended
+                || PublicationDestination(runtime, current, requested) is not { } intended
                 || intended.Name != EstateModel.BodyString(record, "destination")))
             return new("operator-request.repository-publication", "Request publication of the current repository resource at its declared host destination.", []);
 
         if (RepositoryPublication.PreviousToPublic(proposed, record) is { } previous)
         {
             if (!current.ById.ContainsKey(previous.Id) || !current.IsCurrent(previous) || !RepositoryPublication.SameLocation(previous, record)
-                || PublicationDestination(runtime.Providers, current, previous) is not { } destination)
+                || PublicationDestination(runtime, current, previous) is not { } destination)
                 return Unscanned();
 
-            if (runtime.MatchingPublicationHistoryReceipt(current, previous, destination.Provider, destination.Name) is null)
+            if (runtime.MatchingPublicationHistoryReceipt(current, previous, destination) is null)
                 return Unscanned();
         }
 
@@ -58,9 +58,10 @@ internal static class SoftwareRepositoryPublication
             if (resource is null || !current.ById.ContainsKey(resource.Id) || !current.IsCurrent(resource)
                 || !record.Body.TryGetProperty(RepositoryPublication.ProofField, out JsonElement proof)
                 || Text(proof, "repository") != resource.Id || Text(proof, "repositoryHash") != resource.ComputedHash
-                || PublicationDestination(runtime.Providers, current, resource) is not { } destination
+                || PublicationDestination(runtime, current, resource) is not { } destination
                 || destination.Name != EstateModel.BodyString(request, "destination")
-                || ChangeVisibility.Observe(destination.Provider, destination.Name, recordedPublic: true).Host != RepositoryVisibility.Public)
+                || destination.Provider is not { } provider
+                || ChangeVisibility.Observe(provider, destination.Name, recordedPublic: true).Host != RepositoryVisibility.Public)
             {
                 return new("change.visibility-mismatch",
                     "Keep the request open until the repository is recorded public and its provider confirms public visibility at the requested destination.", []);
@@ -73,20 +74,11 @@ internal static class SoftwareRepositoryPublication
             "The repository needs a passing signed history scan of its current advertised refs. Run changes scan --history for this repository before recording public visibility.", []);
     }
 
-    private static (IPullRequestProvider Provider, string Name)? PublicationDestination(ProviderRegistry providers,
-        EstateModel model, RecordEnvelope repository)
+    private static EstateService.HistoryDestination? PublicationDestination(EstateService runtime, EstateModel model,
+        RecordEnvelope repository)
     {
-        if (!repository.Body.TryGetProperty("location", out JsonElement location)) return null;
-        IReadOnlyList<string> lineage = model.Chain(repository);
-        ProductChangeDeclaration[] entries = [.. model.Current("product")
-            .SelectMany(product => ProductChanges.Read(product.Body) ?? [])
-            .Where(entry => lineage.Contains(entry.Repository))];
-        if (entries.Length != 1 || providers.PullRequests(entries[0].Provider) is not { } provider
-            || !model.ById.TryGetValue(entries[0].Repository, out RecordEnvelope? declared)
-            || !RepositoryPublication.SameLocation(declared, repository)) return null;
-        string[] names = [.. provider.Descriptor.ServedLocations.Select(key => Text(location, key))
-            .OfType<string>().Distinct(StringComparer.Ordinal)];
-        return names.Length == 1 ? (provider, names[0]) : null;
+        try { return runtime.RepositoryHistoryDestination(model, repository); }
+        catch (ProviderRefusedException) { return null; }
     }
 
     private static int HistoryMessageFindings(EstateModel model, IReadOnlyList<PushedCommit> commits)

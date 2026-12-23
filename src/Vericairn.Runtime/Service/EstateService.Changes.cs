@@ -226,7 +226,8 @@ public sealed partial class EstateService
                     if (worktree is not null)
                         checkoutGuard!.RequireWorktreeGuard(worktree, directory, guardedIdentity, session.Root, guardedRepository!);
                     if (FirstPublicPushProblem(session.Load(), claim.Configuration.EffectiveRepository, claim.Configuration.Provider.Provider,
-                        claim.Configuration.Destination, claim.Configuration.Declaration.Key, remote, out RecordEnvelope? historyReceipt) is { } problem)
+                        claim.Configuration.Destination, $"--repository {claim.Configuration.Declaration.Key} --product {claim.Configuration.Product.Id}", remote,
+                        out RecordEnvelope? historyReceipt, hostPublic: visibility.Host == RepositoryVisibility.Public) is { } problem)
                         throw new ChangeSafetyException(problem);
                     if (historyReceipt is not null)
                     {

@@ -31,7 +31,7 @@ public sealed record ChangesMergeRequest(string Product, string PullRequest, str
 }
 
 /// <summary>Scan every ref the remote of the selected repository advertises, recording only aggregate evidence.</summary>
-public sealed record ChangesScanRequest(string Product, string By, string? Repository = null);
+public sealed record ChangesScanRequest(string? Product, string By, string? Repository = null);
 
 /// <summary>Observe a recorded change under its original provider and pins, or act on a stopped intent.</summary>
 public sealed record ChangesObserveRequest(string Operation, string By, string? Cancel = null)

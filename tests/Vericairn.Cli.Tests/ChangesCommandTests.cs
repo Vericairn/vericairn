@@ -135,6 +135,17 @@ public sealed class ChangesCommandTests
     }
 
     [Fact]
+    public void HistoryScanAcceptsARepositoryRecordIdWithoutAProduct()
+    {
+        RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
+        ParseResult parsed = root.Parse(["changes", "scan", "--history", "--repository", "repository-record", "--by", "operator"]);
+        Assert.Empty(parsed.Errors);
+
+        parsed = root.Parse(["changes", "scan", "--history", "--by", "operator"]);
+        Assert.Contains(parsed.Errors, error => error.Message.Contains("repository resource ID", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ObservationKeepsTheOriginalIdentityAndMakesOperatorReconciliationExplicit()
     {
         RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
