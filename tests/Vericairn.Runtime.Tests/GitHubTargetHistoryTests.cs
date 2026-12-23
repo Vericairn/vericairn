@@ -11,11 +11,12 @@ using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Tests;
 
-public sealed class GitHubTargetHistoryTests
+public sealed partial class GitHubTargetHistoryTests
 {
     private const string Repository = "Example/widget";
     private const string Route = "repos/" + Repository;
     private const string BranchRoute = Route + "/branches/main";
+    private static readonly string[] HostArguments = ["--hostname", "github.com"];
     private static readonly string Head = new('a', 40), Older = new('b', 40), Baseline = new('c', 40), Side = new('d', 40), PriorTip = new('e', 40);
     private static readonly string OldRoot = new('1', 40), NewRoot = new('2', 40);
     private static readonly string OldGitHub = new('4', 40), NewGitHub = new('5', 40);
@@ -53,7 +54,7 @@ public sealed class GitHubTargetHistoryTests
         Assert.Equal(new TargetHistoryCommit(Head, true, Older), Assert.Single(observed.Commits));
         AssertSideCommit(observed);
         Assert.Contains(CompareRoute(Older, Head), requests);
-        Assert.Contains(CommitRoute(Side), requests);
+        Assert.DoesNotContain(CommitRoute(Side), requests);
         Assert.Single(requests, route => route == TreeRoute(OldRoot));
     }
 
@@ -71,7 +72,7 @@ public sealed class GitHubTargetHistoryTests
             _ when route == CommitRoute(merge) && repeatsOnOuter => GitCommit(merge, OldRoot,
                 [.. Enumerable.Repeat(Baseline, count)]),
             _ when route == CommitRoute(Head) => GitCommit(Head, OldRoot, [.. Enumerable.Repeat(Baseline, count)]),
-            _ when route == CompareRoute(Baseline, merge) && repeatsOnOuter => Unavailable,
+            _ when route == CompareRoute(Baseline, merge) && repeatsOnOuter => Compare(1, merge),
             _ => null,
         });
         var provider = new TargetAuditTests.AuditProvider
@@ -93,7 +94,7 @@ public sealed class GitHubTargetHistoryTests
         Assert.Contains(merge, question, StringComparison.Ordinal);
         if (repeatsOnOuter)
         {
-            Assert.DoesNotContain(CompareRoute(Baseline, merge), requests);
+            Assert.Single(requests, route => route == CompareRoute(Baseline, merge));
         }
         else
         {
@@ -112,7 +113,7 @@ public sealed class GitHubTargetHistoryTests
     [InlineData("self-parent", "parent")]
     [InlineData("side-cycle", "cycle")]
     [InlineData("repeated-range-commit", "newly reachable range")]
-    [InlineData("unreadable-first-parent", "first-parent history")]
+    [InlineData("unreadable-first-parent", "newly reachable range")]
     [InlineData("first-parent-cycle", "cycle")]
     public void AnAuditAsksAboutUnreadableHistoryEvenWhenItsVerifiedLandingWasChecked(string fault, string gapDetail)
     {
@@ -129,6 +130,8 @@ public sealed class GitHubTargetHistoryTests
             ("repeated-range-commit", _) when route == CompareRoute(Baseline, merge) => Compare(2, Head, Head, merge),
             ("unreadable-first-parent" or "first-parent-cycle", _) when route == CommitRoute(merge) => GitCommit(merge, OldRoot, Head),
             ("unreadable-first-parent", _) when route == CommitRoute(Head) => Unavailable,
+            ("unreadable-first-parent", _) when route == CompareRoute(Baseline, merge) =>
+                Compare(2, merge) with { ExitCode = 1 },
             ("first-parent-cycle", _) when route == CommitRoute(Head) => GitCommit(Head, OldRoot, merge),
             _ => null,
         });
@@ -234,7 +237,7 @@ public sealed class GitHubTargetHistoryTests
         Assert.Equal(Head, observed.Head);
         Assert.Equal(new TargetHistoryCommit(Head, true, Older), Assert.Single(observed.Commits));
         Assert.Empty(observed.AdditionalCommits);
-        Assert.Contains(CommitRoute(Side), requests);
+        Assert.DoesNotContain(CommitRoute(Side), requests);
     }
 
     [Fact]
@@ -289,7 +292,7 @@ public sealed class GitHubTargetHistoryTests
     }
 
     [Fact]
-    public void ARewriteKeepsFirstParentEvidenceForACommitAlreadyReachableFromTheOldBaseline()
+    public void ARewriteDoesNotRepeatTheFirstParentLandingAlreadyReachableFromTheOldBaseline()
     {
         GitHubPullRequestProvider provider = HistoryHost([], route => route == CommitRoute(PriorTip)
             ? GitCommit(PriorTip, OldRoot, Baseline, Older) : null);
@@ -300,9 +303,8 @@ public sealed class GitHubTargetHistoryTests
         Assert.False(observed.Complete);
         Assert.True(observed.BaselineMissing);
         Assert.Equal(Head, observed.Head);
-        Assert.Collection(observed.Commits,
-            commit => Assert.Equal(new TargetHistoryCommit(Older, false, Baseline) { PreviouslyReachable = true }, commit),
-            commit => Assert.Equal(new TargetHistoryCommit(Head, true, Older), commit));
+        Assert.Equal(new TargetHistoryCommit(Head, true, Older), Assert.Single(observed.Commits));
+        Assert.DoesNotContain(observed.Commits, commit => commit.PreviouslyReachable);
         AssertSideCommit(observed);
     }
 
@@ -340,10 +342,10 @@ public sealed class GitHubTargetHistoryTests
             cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.False(observed.Complete);
-        Assert.True(observed.BaselineMissing);
+        Assert.False(observed.BaselineMissing);
         Assert.Equal(Head, observed.Head);
-        Assert.Equal(new[] { Baseline, Older, Head }, observed.Commits.Select(commit => commit.Commit));
-        Assert.Contains("common first parent", observed.Reason, StringComparison.Ordinal);
+        Assert.Empty(observed.Commits);
+        Assert.Contains("not known", observed.Reason, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -358,7 +360,7 @@ public sealed class GitHubTargetHistoryTests
         Assert.False(observed.BaselineMissing);
         Assert.Equal(Head, observed.Head);
         Assert.Equal(new TargetHistoryCommit(Head, false, Older), Assert.Single(observed.Commits));
-        Assert.Contains("first-parent history could not be read completely", observed.Reason, StringComparison.Ordinal);
+        Assert.Contains("newly reachable range could not be read completely", observed.Reason, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -382,8 +384,9 @@ public sealed class GitHubTargetHistoryTests
         List<string> requests = [];
         GitHubPullRequestProvider provider = HistoryHost(requests, route =>
         {
-            if (route == CommitRoute(Older)) stop.Cancel();
-            return null;
+            if (route != CompareRoute(Baseline, Head)) return null;
+            stop.Cancel();
+            return Compare(3, Head) with { Outcome = ProcessOutcome.Canceled };
         });
 
         TargetHistoryObservation observed = provider.ObserveTargetHistory(Repository, "main", Baseline, cancellationToken: stop.Token);
@@ -391,7 +394,7 @@ public sealed class GitHubTargetHistoryTests
         Assert.False(observed.Complete);
         Assert.Equal(new TargetHistoryCommit(Head, false, Older), Assert.Single(observed.Commits));
         Assert.Contains("canceled", observed.Reason, StringComparison.Ordinal);
-        Assert.Equal(new[] { BranchRoute, CommitRoute(Head), CommitRoute(Older) }, requests);
+        Assert.Equal(new[] { BranchRoute, CompareRoute(Baseline, Head) }, requests);
     }
 
     internal static GitHubPullRequestProvider FourCommitHistoryHost(string commonParent, string baseline, string side, string merge,
@@ -406,16 +409,55 @@ public sealed class GitHubTargetHistoryTests
         _ => null,
     });
 
-    private static GitHubPullRequestProvider HistoryHost(List<string> requests, Func<string, ProcessResult?>? response = null) => new(info =>
+    private static GitHubPullRequestProvider HistoryHost(List<string> requests,
+        Func<string, ProcessResult?>? response = null, TimeSpan retryDelay = default)
     {
-        string route = info.ArgumentList[1];
-        string[] arguments = route.StartsWith(Route + "/compare/", StringComparison.Ordinal)
-            ? ["api", route, "--paginate", "--jq", "[.total_commits, (.commits[].sha)] | @tsv", "--hostname", "github.com"]
-            : ["api", route, "--hostname", "github.com"];
-        Assert.Equal(arguments, info.ArgumentList);
-        requests.Add(route);
-        return response?.Invoke(route) ?? HistoryReply(route);
-    });
+        ProcessResult ReplyTo(string route) => response?.Invoke(route) ?? HistoryReply(route);
+
+        return new(info =>
+        {
+            string route = info.ArgumentList[1];
+            requests.Add(route);
+            if (route == "graphql") return Reply(new { data = new { repository = (object?)null } });
+
+            bool compare = route.StartsWith(Route + "/compare/", StringComparison.Ordinal);
+            if (compare)
+            {
+                Assert.Equal(new[] { "api", route, "--paginate", "--jq" }, info.ArgumentList.Take(4));
+                Assert.Contains(".commit.tree.sha", info.ArgumentList[4], StringComparison.Ordinal);
+                Assert.Contains(".parents", info.ArgumentList[4], StringComparison.Ordinal);
+                Assert.Equal(HostArguments, info.ArgumentList.Skip(5));
+            }
+            else
+            {
+                Assert.Equal(new[] { "api", route, "--hostname", "github.com" }, info.ArgumentList);
+            }
+            ProcessResult reply = ReplyTo(route);
+            if (!compare || reply.StandardOutput.Length == 0) return reply;
+
+            string basis = route.Substring((Route + "/compare/").Length, 40);
+            string[][] lines = reply.StandardOutput.Split('\n').Select(line => line.Split('\t')).ToArray();
+            string common = basis == PriorTip
+                ? lines.Any(line => line.Skip(1).Contains(Older, StringComparer.Ordinal)) ? Baseline : Older
+                : basis;
+            var commits = new List<object?[]>();
+            foreach (string sha in lines.SelectMany(line => line.Skip(1)))
+            {
+                ProcessResult evidence = ReplyTo(CommitRoute(sha));
+                if (evidence.ExitCode != 0) continue;
+                using JsonDocument document = JsonDocument.Parse(evidence.StandardOutput);
+                JsonElement commit = document.RootElement;
+                object? parents = commit.TryGetProperty("parents", out JsonElement links)
+                    ? links.ValueKind == JsonValueKind.Array
+                        ? links.EnumerateArray().Select(link => link.GetProperty("sha").GetString()).ToArray()
+                        : links.Clone()
+                    : null;
+                commits.Add([sha, commit.GetProperty("tree").GetProperty("sha").GetString(), parents]);
+            }
+            int total = int.Parse(lines[0][0], System.Globalization.CultureInfo.InvariantCulture);
+            return reply with { StandardOutput = ComparisonPage(total, common, commits) };
+        }, retryDelay);
+    }
 
     private static ProcessResult HistoryReply(string route) => route switch
     {

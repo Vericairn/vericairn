@@ -9,6 +9,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using static Vericairn.Runtime.Tests.ChangesFlowTests;
 
@@ -140,6 +141,38 @@ public sealed class TargetAuditRetentionTests
         Assert.Contains(uncheckedLanding, question, StringComparison.Ordinal);
         Assert.Contains("not established", question, StringComparison.Ordinal);
         Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MissingFirstParentLinksCannotRestoreCheckedSideCredit(bool incompleteRead)
+    {
+        string landing = Commit(1);
+        string directPush = Commit(2);
+        string originalFirstParent = Commit(3);
+        SoftwareTargetHistory.Addition[] additions =
+        [
+            new(directPush, landing, [Basis]),
+            new(Head, landing, [directPush]),
+            new(Merged, landing, [originalFirstParent, Head]),
+            new(originalFirstParent, landing, [directPush]),
+        ];
+        ILookup<string, string?> covered = new[] { Merged }.ToLookup(commit => commit, _ => (string?)Head, StringComparer.Ordinal);
+        ChangeAuditRead read = SoftwareTargetHistory.Receipt(new(Basis), landing, [(landing, Basis, false, false)],
+            incompleteRead ? additions[..3] : additions, covered, "private", "private", false, false,
+            incompleteRead ? "The target commit history could not be read completely." : null,
+            historyComplete: !incompleteRead, availableBytes: 1, historyAttention: incompleteRead,
+            measureReceipt: candidate => candidate.Facts.GetValueOrDefault("addition-3")?.EndsWith(directPush, StringComparison.Ordinal) == true ? 2 : 1);
+
+        Assert.Equal("false", read.Facts["complete"]);
+        Assert.Equal("1", read.Facts["matched"]);
+        Assert.Equal(incompleteRead ? "2" : "1", read.Facts["notEstablished"]);
+        Assert.Equal($"{directPush} {landing} {(incompleteRead ? "unknown" : "unmatched")} {Basis}", read.Facts["addition-0"]);
+        Assert.Equal($"{Head} {landing} unknown {directPush}", read.Facts["addition-1"]);
+        Assert.Equal($"{Merged} {landing} checked {originalFirstParent} {Head}", read.Facts["addition-2"]);
+        if (!incompleteRead)
+            Assert.Equal("Evidence omitted: 1 parent links of retained side commits.", read.Facts["retentionGap"]);
     }
 
     private static string[] RequiredWithPadding(int padding)

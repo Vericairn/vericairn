@@ -22,7 +22,8 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
     private const int InlineParents = 9;
     private const int ParentsPerPiece = 11;
     private const int LegacyMaxSideParents = 1024 * ParentsPerPiece;
-    private const string CurrentVersion = "4";
+    private const string LegacyCompactVersion = "4";
+    private const string CurrentVersion = "5";
 
     private static readonly string[] MergePins = ["product", "productHash", "repository", "repositoryHash", "destination", "target", "head"];
     private static readonly string[] OutcomeFacts = ["complete", "attention", "gap", "retentionGap",
@@ -133,24 +134,52 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         return landings;
     }
 
-    internal sealed record Addition(string Commit, string Landing, IReadOnlyList<string> Parents);
+    internal sealed record Addition(string Commit, string Landing, IReadOnlyList<string> Parents, int OmittedParents = 0);
 
-    private static HashSet<string> CoveredAdditions(ILookup<string, string?> checkedMerges, IReadOnlyDictionary<string, Addition> additions)
+    private static HashSet<string> CoveredAdditions(ILookup<string, string?> checkedMerges, IReadOnlyDictionary<string, Addition> additions,
+        bool excludeFirstParent = true, HashSet<string>? knownLandings = null)
     {
         var covered = new HashSet<string>(StringComparer.Ordinal);
         foreach (Addition addition in additions.Values)
         {
+            // A first-parent landing owns only its newly reachable side commits.
             if (checkedMerges[addition.Landing].Contains(addition.Commit, StringComparer.Ordinal))
                 covered.UnionWith(SideAncestry(addition));
 
-            // A checked landing can itself be reached through the side of a later unchecked merge.
+            // A checked merge reached as a side commit may share its introducing landing with
+            // commits behind its first parent. Only the head's contribution is covered.
             foreach (string? head in checkedMerges[addition.Commit])
-                if (head is not null && additions.TryGetValue(head, out Addition? source)
-                    && SideAncestry(addition).Contains(head, StringComparer.Ordinal))
+            {
+                if (head is null || !additions.TryGetValue(head, out Addition? source)
+                    || !SideAncestry(addition).Contains(head, StringComparer.Ordinal)) continue;
+
+                if (!excludeFirstParent)
                     covered.UnionWith(SideAncestry(source));
+                else if (FirstParentAncestry(addition) is { } excluded)
+                    covered.UnionWith(SideAncestry(source).Except(excluded, StringComparer.Ordinal));
+            }
         }
         covered.UnionWith(additions.Keys.Where(checkedMerges.Contains));
         return covered;
+
+        HashSet<string>? FirstParentAncestry(Addition merge)
+        {
+            if (merge.Parents.Count == 0)
+                return merge.OmittedParents == 0 ? new(StringComparer.Ordinal) : null;
+
+            string first = merge.Parents[0];
+            if (!additions.TryGetValue(first, out Addition? parent))
+                return KnownBoundary(first) ? new(StringComparer.Ordinal) : null;
+            if (parent.Landing != merge.Landing) return new(StringComparer.Ordinal);
+
+            HashSet<string> ancestry = SideAncestry(parent).ToHashSet(StringComparer.Ordinal);
+            // Missing exclusion evidence must never restore credit after retention drops links.
+            return ancestry.All(sha => additions[sha].OmittedParents == 0 && additions[sha].Parents.All(KnownBoundary))
+                ? ancestry : null;
+        }
+
+        bool KnownBoundary(string commit) =>
+            knownLandings is null || additions.ContainsKey(commit) || knownLandings.Contains(commit);
 
         IEnumerable<string> SideAncestry(Addition start)
         {
@@ -287,10 +316,13 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
                 remaining -= count;
                 omittedParents += omitted;
                 IReadOnlyList<string> parents = omitted == 0 ? addition.Parents : addition.Parents.Take(count).ToArray();
-                retained.Add(addition.Commit, addition with { Parents = parents });
+                retained.Add(addition.Commit, addition with { Parents = parents, OmittedParents = omitted });
             }
             bool omittedEvidence = rowCount != rows.Count || additionCount != additions.Count || omittedParents != 0;
-            HashSet<string> stillCovered = omittedEvidence && !lower ? CoveredAdditions(covered, retained) : originallyCovered;
+            HashSet<string>? knownLandings = (historyAttention || additionCount != additions.Count) && !lower
+                ? rows.Skip(rows.Count - rowCount).Select(row => row.Commit).Append(range.Baseline).ToHashSet(StringComparer.Ordinal) : null;
+            HashSet<string> stillCovered = (omittedEvidence || historyAttention) && !lower
+                ? CoveredAdditions(covered, retained, knownLandings: knownLandings) : originallyCovered;
             int notEstablished = 0;
             for (int index = 0; index < additionCount; index++)
             {
@@ -373,7 +405,7 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
     private static string? RetentionGap(int history, int additions, long parents, string? version)
     {
         if (history == 0 && additions == 0 && parents == 0) return null;
-        if (version != CurrentVersion)
+        if (!Compact(version))
             return FormattableString.Invariant($"The audit evidence limit left {history} first-parent links, {additions} side commits, and {parents} parent links of retained side commits out of the receipt.");
         var omitted = new List<string>();
         if (history > 0) omitted.Add(FormattableString.Invariant($"{history} first-parent links"));
@@ -381,6 +413,8 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         if (parents > 0) omitted.Add(FormattableString.Invariant($"{parents} parent links of retained side commits"));
         return $"Evidence omitted: {string.Join(", ", omitted)}.";
     }
+
+    private static bool Compact(string? version) => version is LegacyCompactVersion or CurrentVersion;
 
     private static string[] Findings(RecordEnvelope receipt) =>
         receipt.Body.TryGetProperty("evidence", out JsonElement evidence) && evidence.ValueKind == JsonValueKind.Array
@@ -392,13 +426,13 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         const int limit = 4000;
         string[] findings = Findings(receipt);
         string? version = Fact(receipt, "historyVersion");
-        string? retentionGap = version is "3" or CurrentVersion ? Fact(receipt, "retentionGap") : null;
+        string? retentionGap = version == "3" || Compact(version) ? Fact(receipt, "retentionGap") : null;
         if (retentionGap is not null)
         {
             introduction += " " + retentionGap;
             if (findings.LastOrDefault() == retentionGap) findings = findings[..^1];
         }
-        if (version == CurrentVersion)
+        if (Compact(version))
         {
             if (Fact(receipt, "notEstablished") is { } count)
                 IncludeFirst(NotEstablished(int.Parse(count, CultureInfo.InvariantCulture)));
@@ -522,12 +556,12 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             if (property.Name.StartsWith("addition-", StringComparison.Ordinal)) additionCount++;
             if (property.Name.StartsWith("parents-", StringComparison.Ordinal)) parentPieces++;
         }
-        bool current = version == CurrentVersion;
-        bool pieces = version is "3" or CurrentVersion;
+        bool compact = Compact(version);
+        bool pieces = version == "3" || compact;
         int notEstablished = 0;
         if (!Count("commits", out int total) || !Count("matched", out int matched) || !Count("unmatched", out int unmatched)
-            || !Count("queueWorkflowChanges", out int workflowCount) || version is not (null or "2" or "3" or CurrentVersion)
-            || facts.ContainsKey("notEstablished") && (!current || !Count("notEstablished", out notEstablished) || notEstablished == 0)
+            || !Count("queueWorkflowChanges", out int workflowCount) || !pieces && version is not (null or "2")
+            || facts.ContainsKey("notEstablished") && (!compact || !Count("notEstablished", out notEstablished) || notEstablished == 0)
             || total - matched - (long)notEstablished != unmatched) return false;
 
         string? retentionGap = facts.GetValueOrDefault("retentionGap");
@@ -535,7 +569,7 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         int omittedHistory = 0, omittedAdditions = 0;
         if (workflowCount > rowCount || version is null && additionCount != 0
             || !pieces && (parentPieces != 0 || retentionGap is not null)
-            || historyAttention && (!current || linked || gap is null || facts["historyAttention"] != "true")
+            || historyAttention && (!compact || linked || gap is null || facts["historyAttention"] != "true")
             || retentionGap is not null && (linked || !Count("omittedHistory", out omittedHistory)
                 || !Count("omittedAdditions", out omittedAdditions))
             || retentionGap is null && (facts.ContainsKey("omittedHistory") || facts.ContainsKey("omittedAdditions")))
@@ -577,12 +611,12 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             string? row = facts.GetValueOrDefault($"addition-{i.ToString(CultureInfo.InvariantCulture)}");
             string[] parts = row?.Split(' ') ?? [];
             if (parts.Length < 3 || !Commit(parts[0]) || parts[0] == baseline || !seen.Add(parts[0]) || !landings.Contains(parts[1])
-                || parts[2] is not ("checked" or "unmatched") && (!current || parts[2] != "unknown")) return false;
+                || parts[2] is not ("checked" or "unmatched") && (!compact || parts[2] != "unknown")) return false;
             string[]? parents;
-            if (current && (parts.Length == 3 || Commit(parts[3]) || parts[3].StartsWith('/')))
+            int omitted = 0;
+            if (compact && (parts.Length == 3 || Commit(parts[3]) || parts[3].StartsWith('/')))
             {
                 int end = parts.Length;
-                int omitted = 0;
                 if (end > 3 && parts[^1].StartsWith('/'))
                 {
                     if (!CanonicalCount(parts[--end][1..], out omitted) || omitted == 0) return false;
@@ -593,7 +627,7 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             }
             else if (pieces)
             {
-                if (parts.Length != 5 || !ReadParentCounts(parts[3], current, out int kept, out int omitted)
+                if (parts.Length != 5 || !ReadParentCounts(parts[3], compact, out int kept, out omitted)
                     || kept > parentPieces * (long)ParentsPerPiece) return false;
                 omittedParents += omitted;
                 parents = ReadParents(facts, i, parts[0], kept);
@@ -603,14 +637,18 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             else parents = parts[3..];
             if (parents.Any(parent => parent == parts[0] || !Commit(parent)) || parents.Distinct(StringComparer.Ordinal).Count() != parents.Length)
                 return false;
-            additions.Add(parts[0], new(parts[0], parts[1], parents));
+            additions.Add(parts[0], new(parts[0], parts[1], parents, omitted));
             if (parts[2] == "unmatched") uncheckedCommits.Add(Unmatched(parts[0]));
             else if (parts[2] == "unknown") unknown++;
             else claimed.Add(parts[0]);
         }
+        landings.Add(baseline!);
+        bool exactCredit = version == CurrentVersion;
         if (usedPieces != parentPieces || retentionGap != RetentionGap(omittedHistory, omittedAdditions, omittedParents, version)
-            || unknown != notEstablished || unknown > 0 && omittedParents == 0 && omittedAdditions == 0
-            || uncheckedCommits.Count != unmatched || checkedCommits is not null && !CoveredAdditions(checkedCommits, additions).SetEquals(claimed)) return false;
+            || unknown != notEstablished || unknown > 0 && omittedParents == 0 && omittedAdditions == 0 && !(exactCredit && historyAttention)
+            || uncheckedCommits.Count != unmatched || checkedCommits is not null
+                && !CoveredAdditions(checkedCommits, additions, exactCredit, historyAttention || omittedAdditions > 0 ? landings : null)
+                    .SetEquals(claimed)) return false;
         var findings = new List<string>(uncheckedCommits);
         if (unknown > 0) findings.Add(NotEstablished(unknown));
         findings.AddRange(workflows);
@@ -625,14 +663,14 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         bool Count(string name, out int value) => int.TryParse(facts.GetValueOrDefault(name), NumberStyles.None, CultureInfo.InvariantCulture, out value);
     }
 
-    private static bool ReadParentCounts(string token, bool current, out int kept, out int omitted)
+    private static bool ReadParentCounts(string token, bool compact, out int kept, out int omitted)
     {
         omitted = 0;
         int split = token.IndexOf('/');
-        if (current && split >= 0)
+        if (compact && split >= 0)
             return CanonicalCount(token[..split], out kept) && CanonicalCount(token[(split + 1)..], out omitted)
                 && omitted > 0 && kept + (long)omitted <= int.MaxValue;
-        if (current) return CanonicalCount(token, out kept);
+        if (compact) return CanonicalCount(token, out kept);
         if (!int.TryParse(token, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out kept)
             || kept == int.MinValue || kept > LegacyMaxSideParents || token != kept.ToString(CultureInfo.InvariantCulture)) return false;
         omitted = -Math.Min(0, kept);

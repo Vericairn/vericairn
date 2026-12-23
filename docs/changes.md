@@ -952,14 +952,22 @@ the audit identifies the target and the gap, and the confirmed merge stands.
 An incomplete receipt advances no coverage.
 
 The signed `change-observe` operation of kind `target-history` records the
-range, counts, and findings. It names every unmatched commit in the observed
-history, including a direct push or outside queue landing. It also records
+range, counts, and findings. It names the unmatched commits it can place,
+including direct pushes and outside queue landings. A checked merge gets
+credit only for commits its own branch brought in. The audit also records
 landed changes to the queue job, recorded-versus-host visibility differences,
-and relevant host-rule drift. Findings result in one ask pinned to the exact
-audit. A repeat that finds the same gap for the same target, starting commit,
-and endpoint returns the existing receipt and ask, even after the ask is
-answered or closed. A changed gap or a new finding raises its own ask. A
-gap that clears and later returns raises a new ask.
+and relevant host-rule drift.
+
+The GitHub provider retries a failed history request once unless the read is
+stopped. If the commit history read cannot finish, the audit keeps the
+landings and side commits it can place with certainty. The finding gives the
+host's total commit count when available and says when the count is unknown.
+
+Findings result in one ask pinned to the exact audit. A repeat that finds the
+same gap for the same target, starting commit, and endpoint returns the
+existing receipt and ask, even after the ask is answered or closed. A changed
+gap or a new finding raises its own ask. A gap that clears and later returns
+raises a new ask.
 
 If the ask's question reaches its length limit, it states how many
 commit names it leaves out. The operator's ask view shows the full list from
@@ -971,9 +979,11 @@ While `operator record` or `operator unfinished --finish` waits for a
 target run, each look carries the existing audit and ask. The command
 refreshes the audit at the end of the wait.
 
-The audit detects discrepancies after landing. If a rewrite removes an observed
-basis from the target's first-parent history, the audit reports the continuity
-gap. Its evidence covers what the host can still show at the time of the read.
+The audit detects discrepancies after landing. A rewrite or a push from an
+older copy can leave the starting commit off the target's first-parent line.
+The audit reports the continuity gap and names the newly reachable commits it
+can place. In 0.9.7 the gap keeps coverage open. Closing that gap is planned
+for 0.9.8.
 
 ### Required merge queues (0.9.3)
 
