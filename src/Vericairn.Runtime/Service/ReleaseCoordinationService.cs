@@ -1434,9 +1434,17 @@ internal sealed partial class ReleaseCoordinationService(
             if (!presence.Draft)
                 return RefuseDraft("release.draft-proof", readProblem ?? $"Release {tag} is no longer a draft, and its publication could not be verified.");
 
+            // A reconciled operation without a receipt carries its run in the signed observation.
+            string? observedRunId = ReleasePin(RunExposure.Child(operation.Body, "observed"), "reference");
+            string? draftRunId = runId ?? observedRunId;
+            if (draftRunId is null)
+                return RefuseDraft("release.draft-proof", "The candidate's build operation does not identify a recorded run.");
+            if (runId is not null && observedRunId is not null && runId != observedRunId)
+                return RefuseDraft("release.draft-proof", "The dispatch receipt and the candidate's build observation name different runs.");
+
             if (provider.RequiresDraftProof)
             {
-                ReleaseDispatchEvidence evidence = ReadDraftProof(provider, original, operation, runId, dispatched: false, ordinary: true);
+                ReleaseDispatchEvidence evidence = ReadDraftProof(provider, original, operation, draftRunId, dispatched: false, ordinary: true);
                 if (evidence.Proof is not { } proof)
                 {
                     string code = evidence.Mismatch switch
@@ -1453,12 +1461,14 @@ internal sealed partial class ReleaseCoordinationService(
             }
             else
             {
-                if (draftRun is null || draftRun.RunId != runId)
-                    return RefuseDraft("release.draft-proof", $"The recorded run {runId ?? "(unknown)"} could not be read.");
+                if (runId is null)
+                    draftRun = ReadReleaseRun(provider, original, draftRunId);
+                if (draftRun is null || draftRun.RunId != draftRunId)
+                    return RefuseDraft("release.draft-proof", $"The recorded run {draftRunId} could not be read.");
                 if (draftRun is not { Status: "completed", Conclusion: "success" })
-                    return RefuseDraft("release.draft-proof", $"The recorded run {runId} does not show a completed successful attempt.");
+                    return RefuseDraft("release.draft-proof", $"The recorded run {draftRunId} does not show a completed successful attempt.");
                 if (draftRun.HeadSha != EstateModel.BodyString(recorded, "commit"))
-                    return RefuseDraft("release.publication-identity", $"The recorded run {runId} no longer reports the candidate's commit.");
+                    return RefuseDraft("release.publication-identity", $"The recorded run {draftRunId} no longer reports the candidate's commit.");
                 if (draft is null)
                     return RefuseDraft("release.publication-assets", $"The files or digests of draft {tag} could not be read.");
             }

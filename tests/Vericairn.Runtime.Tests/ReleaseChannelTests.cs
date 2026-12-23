@@ -309,6 +309,35 @@ public class ReleaseChannelTests
         }
     }
 
+    [Fact]
+    public void ADraftReconciledWithoutAReceiptUsesTheRunFromItsSignedObservation()
+    {
+        using var f = new Fixture();
+        f.Provider.NextDispatch = FakeReleaseProvider.DispatchBehavior.Uncertain;
+        ReleaseSubmitRequest submit = f.Request;
+        ReleaseResponse submitted = f.Api.ReleaseSubmit(submit);
+        Assert.Equal("uncertain", submitted.Status);
+        Assert.Null(submitted.Run);
+        f.Provider.CompleteUnreceiptedDispatch(submit.Repository!, submit.Version, ["widget.zip"]);
+        var observe = new ReleaseObserveRequest(submit.Version, submit.Repository, submit.By, Provider: f.Provider.Provider);
+        ReleaseResponse admitted = f.Api.ReleaseObserve(observe);
+        Assert.True(admitted.Ok, admitted.Message);
+        Assert.NotNull(admitted.Publish);
+
+        EstateModel before = f.Api.Session.Load();
+        RecordEnvelope operation = before.ById[Assert.IsType<RecordWritten>(admitted.Operation).Id];
+        Assert.False(operation.Body.GetProperty("target").TryGetProperty("run", out _));
+        Assert.Equal(admitted.Run, operation.Body.GetProperty("observed").GetProperty("reference").GetString());
+
+        ReleaseResponse observed = f.Api.ReleaseObserve(observe);
+
+        Assert.True(observed.Ok, observed.Message);
+        Assert.Equal(admitted.Publish, observed.Publish);
+        Assert.Equal(before.Records.Select(record => (record.Id, record.ComputedHash)).Order(),
+            f.Api.Session.Load().Records.Select(record => (record.Id, record.ComputedHash)).Order());
+        Assert.Single(f.Provider.Dispatches);
+    }
+
     private static (ReleaseObserveRequest Observe, RecordEnvelope Candidate) RecordAcceptedCandidate(Fixture fixture, bool legacyEvidence = false)
     {
         ReleaseSubmitRequest request = fixture.Request;
