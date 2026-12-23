@@ -166,7 +166,7 @@ public sealed class SoftwareVerificationCommandTests
             "--by", estate.OperatorId, "--resource", resource.Id, "--repository", address, "--run", "42"]);
         Assert.True(outcome.Code == 2 && outcome.Out.Length == 0
             && !outcome.Err.Contains(marker, StringComparison.Ordinal), "The observation error exposed the repository login.");
-        Assert.Equal($"error: No run 42 is observable in {display}.{Environment.NewLine}", outcome.Err);
+        Assert.Equal($"error: No run 42 is observable in {display}.\n", outcome.Err);
         Assert.True(Assert.Single(calls)[4] == address, "The observation did not use the original address.");
         Assert.Empty(api.Records("verification"));
     }
