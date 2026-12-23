@@ -213,11 +213,22 @@ public sealed partial class ShellViewModel
     public Task RefreshProgressAsync() => RefreshProgressAsync(CancellationToken.None);
 
     /// <summary>Refresh Progress with caller cancellation while an existing refusal retains its notice and focus.</summary>
-    public Task RefreshProgressAsync(CancellationToken cancellationToken) =>
-        RunCommandAsync("Refresh Progress", RefreshProgressCoreAsync, failure =>
+    public async Task RefreshProgressAsync(CancellationToken cancellationToken)
+    {
+        try
         {
-            if (StatusIsRefusal) ProgressPollFailure = "Progress refresh stopped. " + failure.Message;
-        }, cancellationToken, publishStatus: !StatusIsRefusal);
+            await RunCommandAsync("Refresh Progress", RefreshProgressCoreAsync, failure =>
+            {
+                if (StatusIsRefusal) ProgressPollFailure = "Progress refresh stopped. " + failure.Message;
+            }, cancellationToken, publishStatus: !StatusIsRefusal).ConfigureAwait(true);
+        }
+        catch
+        {
+            // An error the command does not expect ends the poll too, and an earlier poll's reason must not outlive it.
+            ProgressPollFailure = string.Empty;
+            throw;
+        }
+    }
 
     /// <summary>Open Handoff through a cancellable application command.</summary>
     public Task<HandoffDocument?> OpenHandoffAsync() => OpenHandoffAsync(CancellationToken.None);
