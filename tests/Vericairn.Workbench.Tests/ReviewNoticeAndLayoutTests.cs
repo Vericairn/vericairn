@@ -180,7 +180,13 @@ public sealed class ReviewNoticeAndLayoutTests(HeadlessFixture fixture)
             shell.ToggleBottom();
             Assert.False(window.FindControl<Border>("BottomPanel")!.IsEffectivelyVisible);
             Func<Task<ProgressResponse>>? answer = null;
-            connection.Intercept = (method, _, call) => method == nameof(IEstateApi.ProgressAsync) && answer is not null ? answer() : call();
+            bool brokenProfile = false;
+            connection.Intercept = (method, _, call) => method switch
+            {
+                nameof(IEstateApi.ProgressAsync) when answer is not null => answer(),
+                nameof(IEstateApi.CommunicationAsync) when brokenProfile => Task.FromResult(new CommunicationProfile(null, null, null!, [], [])),
+                _ => call(),
+            };
             const string refused = "The runtime could not read the latest progress report. Refresh when it is available.";
             const string unreadable = "The progress report ends in the middle of a value.";
             const string unreadableAgain = "The progress report names no estate.";
@@ -209,6 +215,17 @@ public sealed class ReviewNoticeAndLayoutTests(HeadlessFixture fixture)
             await PollAsync(() => Task.FromException<ProgressResponse>(new ClientRefusedException(refused)), "refused", refused);
             await PollAsync(() => Task.FromException<ProgressResponse>(new JsonException(unreadable)), "idle", unreadable);
             await PollAsync(() => Task.FromException<ProgressResponse>(new JsonException(unreadableAgain)), "idle", unreadableAgain);
+            await PollAsync(null, "idle", null);
+
+            // A broken settings reply ends a later poll with an error that no command expects. It leaves no earlier reason either.
+            await PollAsync(() => Task.FromException<ProgressResponse>(new ClientRefusedException(refused)), "refused", refused);
+            answer = null;
+            brokenProfile = true;
+            await Assert.ThrowsAsync<NullReferenceException>(() => shell.RefreshProgressAsync(Token));
+            brokenProfile = false;
+            AssertFocusedNotice(window, refusal);
+            Assert.Same(refusalControl, window.FocusManager?.GetFocusedElement());
+            Assert.Empty(Showing("Progress refresh stopped."));
             await PollAsync(null, "idle", null);
 
             Assert.Same(page, shell.SelectedDocument);

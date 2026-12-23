@@ -58,6 +58,10 @@ public sealed partial class ShellViewModel
         Log($"unexpected {exception.GetType().Name}: {exception.Message}");
     }
 
+    /// <summary>The failures a command catches and names in the status; any other error leaves the command.</summary>
+    private static bool StopsCommand(Exception exception) =>
+        exception is OperationCanceledException or TimeoutException or HttpRequestException or IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or ArgumentException;
+
     private Task<bool> RunCommandAsync(string label, Func<CancellationToken, Task> action, CancellationToken cancellationToken = default) =>
         RunCommandAsync(label, action, null, cancellationToken);
 
@@ -90,7 +94,7 @@ public sealed partial class ShellViewModel
                 source.Token.ThrowIfCancellationRequested();
                 return await action(source.Token).ConfigureAwait(true);
             }
-            catch (Exception exception) when (exception is OperationCanceledException or TimeoutException or HttpRequestException or IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or ArgumentException)
+            catch (Exception exception) when (StopsCommand(exception))
             {
                 ClientFailure failure = ClientFailure.FromException(exception) ?? new("unavailable", "The runtime did not answer: " + exception.Message, false, 1);
                 LastFailure = failure;
@@ -214,7 +218,19 @@ public sealed partial class ShellViewModel
 
     /// <summary>Refresh Progress with caller cancellation while an existing refusal retains its notice and focus.</summary>
     public Task RefreshProgressAsync(CancellationToken cancellationToken) =>
-        RunCommandAsync("Refresh Progress", RefreshProgressCoreAsync, failure =>
+        RunCommandAsync("Refresh Progress", async token =>
+        {
+            try
+            {
+                await RefreshProgressCoreAsync(token).ConfigureAwait(true);
+            }
+            catch (Exception exception) when (!StopsCommand(exception))
+            {
+                // An error the command does not catch ends the poll too, and an earlier poll's reason must not outlive it.
+                ProgressPollFailure = string.Empty;
+                throw;
+            }
+        }, failure =>
         {
             if (StatusIsRefusal) ProgressPollFailure = "Progress refresh stopped. " + failure.Message;
         }, cancellationToken, publishStatus: !StatusIsRefusal);
