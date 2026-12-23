@@ -23,6 +23,7 @@ public sealed class ProviderReleaseReconciliationTests
     private const string Archive = "vericairn-1.0.0-linux-x64.tar.gz";
     private const string ProofProfileSetting = "proof-profile";
     private const string FirstPartyProfile = "vericairn-release-v1";
+    private const string GeneralProfile = "github-release-v1";
     private const string AlternateProfile = "alternate-package-v1";
     private static readonly string ArchiveHash = ContentHash.Sha256("fixture archive"u8);
     private static readonly string ManifestText = ArchiveHash[7..] + "  " + Archive + "\n";
@@ -253,11 +254,10 @@ public sealed class ProviderReleaseReconciliationTests
     }
 
     [Fact]
-    public void GitHubDeclaresTheFirstPartyPackagingProofProfile()
+    public void AnotherProductCanExplicitlyChooseTheFirstPartyPackagingProof()
     {
         GitHubReleaseProvider provider = Provider(Hosted());
-        ProviderSetting profile = Assert.Single(provider.Descriptor.DeclaredSettings, setting => setting.Name == ProofProfileSetting);
-        Assert.Equal(FirstPartyProfile, profile.Default);
+        Assert.Single(provider.Descriptor.DeclaredSettings, setting => setting.Name == ProofProfileSetting);
         Assert.NotNull(provider.ObserveDispatch(WithProfile(Request(), FirstPartyProfile)));
     }
 
@@ -290,7 +290,8 @@ public sealed class ProviderReleaseReconciliationTests
             () => Assert.Equal(0, writes),
             () => Assert.IsType<ProviderRefusedException>(refused),
             () => Assert.Contains(AlternateProfile, refused?.Message ?? "", StringComparison.Ordinal),
-            () => Assert.Contains(FirstPartyProfile, refused?.Message ?? "", StringComparison.Ordinal));
+            () => Assert.Contains(FirstPartyProfile, refused?.Message ?? "", StringComparison.Ordinal),
+            () => Assert.Contains(GeneralProfile, refused?.Message ?? "", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -310,6 +311,7 @@ public sealed class ProviderReleaseReconciliationTests
 
         Assert.Contains(AlternateProfile, refused.Message, StringComparison.Ordinal);
         Assert.Contains(FirstPartyProfile, refused.Message, StringComparison.Ordinal);
+        Assert.Contains(GeneralProfile, refused.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -383,6 +385,73 @@ public sealed class ProviderReleaseReconciliationTests
         }
     }
 
+    [Theory]
+    [InlineData("unchanged")]
+    [InlineData("custom notes")]
+    [InlineData("custom job")]
+    [InlineData("no reusable package workflow")]
+    public void AProductWorkflowNeedsNoVericairnPackagingEvidence(string difference)
+    {
+        Dictionary<string, string> hosted = Hosted();
+        switch (difference)
+        {
+            case "unchanged": break;
+            case "custom notes": Replace(Draft, value => value["body"] = "Widget adds a new command in this release."); break;
+            case "custom job": Replace(Jobs, value => value["jobs"]![0]!["name"] = "Build and upload Widget"); break;
+            case "no reusable package workflow": Replace(Run, value => value.AsObject().Remove("referenced_workflows")); break;
+            default: throw new ArgumentOutOfRangeException(nameof(difference));
+        }
+
+        var reads = new List<string>();
+        IReleaseDispatchProof provider = Provider(hosted, reads);
+        ReleaseDispatchObservation proof = Assert.IsType<ReleaseDispatchObservation>(provider.ObserveReceiptProof(Request(profile: null), "100")?.Proof);
+
+        Assert.Equal("100", proof.Run.RunId);
+        Assert.Equal([Archive], proof.Draft.ChecksumNames);
+        Assert.Equal([Run, Tagged, Draft, "repos/Example/widget/git/ref/tags/v" + Version, Manifest], reads);
+
+        void Replace(string route, Action<JsonNode> change)
+        {
+            JsonNode response = JsonNode.Parse(hosted[route])!;
+            change(response);
+            hosted[route] = response.ToJsonString();
+        }
+    }
+
+    [Fact]
+    public void VericairnUsesTheStrictProofWhenTheProfileIsOmitted()
+    {
+        const string destination = "VeRiCaIrN/Vericairn";
+        var hosted = Hosted().ToDictionary(entry => entry.Key.Replace(Repository, destination, StringComparison.Ordinal),
+            entry => entry.Value.Replace(Repository, destination, StringComparison.Ordinal), StringComparer.Ordinal);
+        string draft = Draft.Replace(Repository, destination, StringComparison.Ordinal);
+        string manifest = Manifest.Replace(Repository, destination, StringComparison.Ordinal);
+        string jobs = Jobs.Replace(Repository, destination, StringComparison.Ordinal);
+        var reads = new List<string>();
+        DispatchRequest request = Request(destination, profile: null);
+        GitHubReleaseProvider provider = Provider(hosted, reads, manifest);
+
+        Assert.NotNull(provider.ObserveDispatch(request));
+        Assert.Contains(jobs, reads);
+
+        JsonObject draftWithCustomNotes = JsonNode.Parse(hosted[draft])!.AsObject();
+        draftWithCustomNotes["body"] = "The package is ready.";
+        hosted[draft] = draftWithCustomNotes.ToJsonString();
+
+        Assert.Null(provider.ObserveDispatch(request));
+    }
+
+    [Fact]
+    public void VericairnRefusesToDispatchWithTheGeneralProof()
+    {
+        DispatchRequest request = WithProfile(GitHubReleaseTagTests.Request() with { Destination = "vericairn/vericairn" }, GeneralProfile);
+        var provider = new GitHubReleaseStandIn(_ => throw new InvalidOperationException("An unsupported proof must be refused before any provider request.")).Provider();
+
+        ProviderRefusedException refused = Assert.Throws<ProviderRefusedException>(() => provider.Dispatch(request));
+
+        Assert.Contains(FirstPartyProfile, refused.Message, StringComparison.Ordinal);
+    }
+
     private const string Tagged = "repos/Example/widget/releases/tags/v" + Version;
     private const string ArtifactList = Run + "/artifacts?name=vericairn-" + Version;
     private const string Jobs = Run + "/attempts/1/jobs?per_page=100";
@@ -421,13 +490,13 @@ public sealed class ProviderReleaseReconciliationTests
         [Manifest] = ManifestText,
     };
 
-    private static GitHubReleaseProvider Provider(Dictionary<string, string> hosted, List<string>? reads = null)
+    private static GitHubReleaseProvider Provider(Dictionary<string, string> hosted, List<string>? reads = null, string manifest = Manifest)
         => new GitHubReleaseStandIn(http =>
         {
             Assert.Equal(HttpMethod.Get, http.Method);
             string path = GitHubReleaseStandIn.Path(http);
             reads?.Add(path);
-            if (path == Manifest)
+            if (path == manifest)
                 Assert.Equal("application/octet-stream", Assert.Single(http.Headers.Accept).MediaType);
             return Read(hosted, path);
         }).Provider();
@@ -435,13 +504,16 @@ public sealed class ProviderReleaseReconciliationTests
     private static HttpResponseMessage Read(Dictionary<string, string> hosted, string path) =>
         hosted.TryGetValue(path, out string? output) ? GitHubReleaseStandIn.Ok(output) : GitHubReleaseStandIn.Missing();
 
-    private static DispatchRequest Request() => new(Repository,
-        new Dictionary<string, string>
+    private static DispatchRequest Request(string destination = Repository, string? profile = FirstPartyProfile)
+    {
+        var settings = new Dictionary<string, string>
         {
             ["ref"] = "refs/heads/main",
             [GitHubReleaseProvider.AuthoritiesSetting] = GitHubReleaseProvider.DefaultAuthorities,
-        },
-        new Dictionary<string, string> { ["version"] = Version }, Commit);
+        };
+        if (profile is not null) settings[ProofProfileSetting] = profile;
+        return new(destination, settings, new Dictionary<string, string> { ["version"] = Version }, Commit);
+    }
 
     private static DispatchRequest WithProfile(DispatchRequest request, string profile) =>
         request with { Settings = new Dictionary<string, string>(request.Settings, StringComparer.Ordinal) { [ProofProfileSetting] = profile } };

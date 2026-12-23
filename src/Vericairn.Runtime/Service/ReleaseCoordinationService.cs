@@ -422,6 +422,15 @@ internal sealed partial class ReleaseCoordinationService(
         string destination = descriptor.Destination is { } destinationKey ? settings.GetValueOrDefault(destinationKey) ?? "unavailable" : providerId;
         if (string.IsNullOrWhiteSpace(destination)) destination = "unavailable";
         string identity = ReleaseFlow.Identity(providerId, destination, request.Version);
+        string? selectedProof = null;
+        if (provider is IReleaseDispatchProof proofProvider && destination != "unavailable")
+        {
+            try { selectedProof = proofProvider.ProofProfile(DispatchFor(destination, settings, request.Version, request.Commit)); }
+            catch (ProviderRefusedException refusal)
+            {
+                setup.Add(new("error", "release.proof-profile", identity, refusal.Message));
+            }
+        }
         // From 0.9.4 (FIX-159): a submission acts on nothing while the estate reports an error, before any presence prompt, the release
         // gate's checkpoint, the intent or the provider. The refusal names the errors, and beside them every objection the submission's
         // check reads, which signs, records and dispatches nothing.
@@ -596,6 +605,7 @@ internal sealed partial class ReleaseCoordinationService(
                 ReleaseResponse checkedResponse = objections.Count == 0
                     ? new(identity, "checked", message + " Nothing was signed, recorded, retained or dispatched; submission will check again.", true, Policies: first.Assessment.View)
                     : GateRefusal(identity, "check-refused", first.Assessment, first.Objections, releaseCheck);
+                if (selectedProof is not null) checkedResponse = checkedResponse with { Message = checkedResponse.Message + $" Release proof profile: {selectedProof}." };
                 if (withheld) checkedResponse = checkedResponse with { Message = checkedResponse.Message + " Some estate records were withheld." };
                 return checkedResponse with { Check = new(releaseCommit, request.Expected, request.ClientBuild, EstateService.Version, first.BasisBytes, objections) };
             }
@@ -1032,38 +1042,56 @@ internal sealed partial class ReleaseCoordinationService(
         bool waitingForCandidate = missingReceipt || status is "dispatched" or "uncertain" || status == "observed-success" && recorded is null;
         bool needExactProof = (releaseStop is not null && (status != "observed-success" || recorded is null))
             || waitingForCandidate && (runId is null || provider.RequiresDraftProof);
-        bool waitingForExactProof = false;
+        string? waitingForExactProof = null;
         (ReleaseRecordFormat Formats, string Evidence, bool Stated, IReadOnlyList<ProviderRedirect> Redirects)? candidateFormats = null;
         try
         {
-            // The exact recorded receipt can establish failure without a draft. Keep its redirects if exact draft proof follows.
-            RunObservation? preliminary = needExactProof && releaseStop is null && status == "dispatched" && runId is not null && pinnedCommit is not null
-                ? provider.ObserveRun(destination, runId, settings)
-                : null;
-            if (preliminary is { Status: "completed", Conclusion: { Length: > 0 } conclusion }
-                && conclusion != "success" && preliminary.RunId == runId && preliminary.HeadSha == pinnedCommit)
-            {
-                run = preliminary;
-                release = null;
-            }
-            else if (needExactProof)
+            if (needExactProof)
             {
                 DispatchRequest original = DispatchFor(destination, settings, request.Version, pinnedCommit);
-                ReleaseDispatchObservation? proof = pinnedCommit is null ? null : provider.ObserveDispatch(original);
-                if (proof is null && pinnedCommit is not null && runId is not null && status == "dispatched" && !provider.RequiresDraftProof
-                    && provider.ObserveRun(destination, runId, settings) is { } receiptRun
-                    && provider.ObserveRelease(destination, tag, settings) is { } receiptDraft)
-                    proof = new(receiptRun, receiptDraft);
-                if (proof is null || !ExactRecoveredDraft(original, proof) || runId is not null && runId != proof.Run.RunId)
+                string? receiptRunId = null;
+                ReleaseDispatchEvidence? receiptProof = null;
+                if (provider is IReleaseDispatchProof receiptProvider)
                 {
-                    waitingForExactProof = true;
-                    run = null;
+                    receiptRunId = runId is null ? null : RecordedDispatchRun(session.Load(), current, runId);
+                    receiptProof = receiptProvider.ObserveReceiptProof(original, receiptRunId);
+                }
+
+                // Keep the existing receipt-only failure observation for providers using their original reconciliation.
+                RunObservation? preliminary = receiptProof is null && releaseStop is null && status == "dispatched" && runId is not null && pinnedCommit is not null
+                    ? provider.ObserveRun(destination, runId, settings)
+                    : null;
+                RunObservation? possibleFailure = receiptProof is null ? preliminary : receiptProof.FailedRun;
+                string? expectedFailureRun = receiptProof is null ? runId : receiptRunId;
+                if (possibleFailure is { Status: "completed", Conclusion: { Length: > 0 } conclusion }
+                    && conclusion != "success" && possibleFailure.RunId == expectedFailureRun && possibleFailure.HeadSha == pinnedCommit)
+                {
+                    // A candidate write can be interrupted after its successful operation is signed.
+                    // That operation is terminal, and the candidate still requires fresh successful proof.
+                    if (status == "observed-success")
+                        waitingForExactProof = $"The latest attempt of run {possibleFailure.RunId} finished with {conclusion}. The candidate still needs a successful attempt.";
+                    run = waitingForExactProof is null ? possibleFailure : null;
                     release = null;
                 }
                 else
                 {
-                    run = proof.Run with { Redirects = [.. (preliminary?.Redirects ?? []), .. proof.Run.Redirects] };
-                    release = proof.Draft;
+                    ReleaseDispatchObservation? proof = receiptProof is not null ? receiptProof.Proof
+                        : pinnedCommit is null ? null : provider.ObserveDispatch(original);
+                    if (receiptProof is null && proof is null && pinnedCommit is not null && runId is not null && status == "dispatched" && !provider.RequiresDraftProof
+                        && provider.ObserveRun(destination, runId, settings) is { } receiptRun
+                        && provider.ObserveRelease(destination, tag, settings) is { } receiptDraft)
+                        proof = new(receiptRun, receiptDraft);
+                    if (proof is null || !ExactRecoveredDraft(original, proof) || runId is not null && runId != proof.Run.RunId)
+                    {
+                        waitingForExactProof = receiptProof?.Pending ?? "The original provider has not proved the exact run and draft.";
+                        run = null;
+                        release = null;
+                    }
+                    else
+                    {
+                        run = proof.Run with { Redirects = [.. (preliminary?.Redirects ?? []), .. proof.Run.Redirects] };
+                        release = proof.Draft;
+                    }
                 }
             }
             else
@@ -1096,8 +1124,8 @@ internal sealed partial class ReleaseCoordinationService(
             recovered = uncertain.Written;
         }
 
-        if (waitingForExactProof)
-            return new(identity, "held", "The original provider has not proved the exact run and draft. Dispatch remains held.", true,
+        if (waitingForExactProof is not null)
+            return new(identity, "held", waitingForExactProof + " Dispatch remains held.", true,
                 Operation: OperationPin(releaseStop ?? current), Pending: "provider reconciliation", Run: runId) { Recovery = recovery };
 
         if (needExactProof)

@@ -19,6 +19,8 @@ public sealed partial class GitHubReleaseProvider
     private const string ChecksumsStep = "Checksums and notes";
     private const string ProofProfileSetting = "proof-profile";
     private const string FirstPartyProofProfile = "vericairn-release-v1";
+    private const string GeneralProofProfile = "github-release-v1";
+    private const string FirstPartyRepository = "Vericairn/vericairn";
     private const int MaximumChecksumBytes = 64 * 1024;
 
     /// <inheritdoc />
@@ -31,7 +33,9 @@ public sealed partial class GitHubReleaseProvider
     public ReleaseDispatchObservation? ObserveDispatch(DispatchRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        RequireProofProfile(request);
+        if (ProofProfile(request) != FirstPartyProofProfile)
+            return null;
+
         string repository = request.Destination;
         string workflow = request.Setting("workflow", "release.yml");
         if (!workflow.StartsWith(WorkflowDirectory, StringComparison.Ordinal)) workflow = WorkflowDirectory + workflow;
@@ -60,7 +64,7 @@ public sealed partial class GitHubReleaseProvider
                 return null;
 
             string checksumName = request.Setting("checksums", "SHA256SUMS");
-            ReleaseObservation? release = ExactDraft(requests, repository, draft, tag, commit, checksumName, checksums);
+            var (release, _) = ExactDraft(requests, repository, draft, tag, commit, checksumName, checksums);
             if (release is null || ExactHtmlUrl(Text(run, "html_url"), $"/{repository}/actions/runs/{runId}") is not { } runUrl)
                 return null;
 
@@ -76,11 +80,17 @@ public sealed partial class GitHubReleaseProvider
         }
     }
 
-    private static void RequireProofProfile(DispatchRequest request)
+    string IReleaseDispatchProof.ProofProfile(DispatchRequest request) => ProofProfile(request);
+
+    private static string ProofProfile(DispatchRequest request)
     {
-        string profile = request.Setting(ProofProfileSetting, FirstPartyProofProfile);
-        if (profile != FirstPartyProofProfile)
-            throw new ProviderRefusedException($"GitHub release proof profile '{profile}' is unsupported. Use '{FirstPartyProofProfile}' with a workflow that supplies its required packaging and draft evidence.");
+        bool firstParty = request.Destination.Equals(FirstPartyRepository, StringComparison.OrdinalIgnoreCase);
+        string profile = request.Setting(ProofProfileSetting, firstParty ? FirstPartyProofProfile : GeneralProofProfile);
+        if (profile is not (GeneralProofProfile or FirstPartyProofProfile))
+            throw new ProviderRefusedException($"GitHub release proof profile '{profile}' is unsupported. Use '{GeneralProofProfile}' or '{FirstPartyProofProfile}'.");
+        if (firstParty && profile != FirstPartyProofProfile)
+            throw new ProviderRefusedException($"{FirstPartyRepository} requires the '{FirstPartyProofProfile}' proof profile. '{GeneralProofProfile}' is available for other repositories.");
+        return profile;
     }
 
     private static long? RunFromDraftNotes(string? notes, string version, string commit)
@@ -163,42 +173,68 @@ public sealed partial class GitHubReleaseProvider
         return checksums.Count > 0 ? checksums : null;
     }
 
-    private static ReleaseObservation? ExactDraft(Requests requests, string repository, JsonElement draft, string tag, string commit, string checksumName, Dictionary<string, string> runChecksums)
+    private static (ReleaseObservation? Draft, string? Pending) ExactDraft(Requests requests, string repository,
+        JsonElement draft, string tag, string commit, string checksumName, Dictionary<string, string>? runChecksums = null)
     {
+        if (Field(draft, "assets").ValueKind != JsonValueKind.Array)
+            return (null, "The draft asset list is missing or unreadable.");
         JsonElement[] assets = [.. Items(draft, "assets")];
         JsonElement[] manifests = [.. assets.Where(asset => Text(asset, "name") == checksumName)];
-        if (manifests.Length != 1 || assets.Length != runChecksums.Count + 1 ||
-            Number(manifests[0], "size") is not > 0 ||
+        if (manifests.Length == 0)
+            return (null, $"The checksum file is missing from the draft ({checksumName}).");
+        if (manifests.Length != 1)
+            return (null, $"The draft checksum file {checksumName} is ambiguous because it is attached more than once.");
+        if (runChecksums is not null && assets.Length != runChecksums.Count + 1)
+            return (null, "The draft asset list differs from the run's checksum list.");
+        if (Number(manifests[0], "size") is not > 0 ||
             Download(requests, repository, manifests[0], MaximumChecksumBytes) is not { } bytes)
-            return null;
+            return (null, $"The draft checksum file {checksumName} is unreadable or does not match its GitHub digest.");
 
         string checksumHash = ContentHash.Sha256(bytes);
         var verified = new Dictionary<string, string>(StringComparer.Ordinal);
         using var reader = new StringReader(Encoding.UTF8.GetString(bytes));
         while (reader.ReadLine() is { } line)
         {
-            if (!ChecksumEntry(line, out string name, out string hash) || !runChecksums.TryGetValue(name, out string? runHash) ||
-                runHash != hash || !verified.TryAdd(name, hash))
-                return null;
+            if (!ChecksumEntry(line, out string name, out string hash))
+                return (null, $"The draft checksum file {checksumName} is unreadable because it contains an invalid entry.");
+            if (!verified.TryAdd(name, hash) || name == checksumName)
+                return (null, $"The draft checksum file {checksumName} lists a duplicate or its own name ({name}).");
+            if (runChecksums is not null && (!runChecksums.TryGetValue(name, out string? runHash) || runHash != hash))
+                return (null, $"The draft checksum file {checksumName} differs from the run's checksum for {name}.");
         }
-        if (verified.Count != runChecksums.Count || !verified.TryAdd(checksumName, checksumHash)) return null;
+        if (runChecksums is not null && verified.Count != runChecksums.Count)
+            return (null, "The draft checksum list differs from the run's checksum list.");
 
-        // The provider's digest is of the uploaded bytes. For every carried file it must match both manifests.
+        string[] checksumNames = [.. (runChecksums ?? verified).Keys];
+        verified.Add(checksumName, checksumHash);
+
+        // The provider's digest describes the uploaded bytes. Every carried file must match the draft manifest.
         var observed = new List<ReleaseAsset>();
         foreach (JsonElement asset in assets)
         {
-            if (Text(asset, "name") is not { } name || !verified.Remove(name, out string? hash) ||
-                Number(asset, "size") is not long size || size < 0 || Text(asset, "state") != "uploaded" ||
-                name != checksumName && Text(asset, "digest") != hash)
-                return null;
-            observed.Add(new(name, size, name == checksumName && Text(asset, "digest") is null ? null : hash));
+            if (Text(asset, "name") is not { } name || !FileName(name) ||
+                Number(asset, "size") is not long size || size < 0 || Text(asset, "state") != "uploaded")
+                return (null, "The draft has an unreadable asset or one that has not finished uploading.");
+            if (!verified.Remove(name, out string? hash))
+                return (null, $"Draft asset {name} has no checksum or is attached more than once.");
+            string? digest = Text(asset, "digest");
+            if (name != checksumName && digest is null)
+                return (null, $"Draft asset {name} lacks a readable GitHub digest.");
+            if (name != checksumName && digest != hash)
+                return (null, $"The GitHub digest does not match the checksum for draft asset {name}.");
+            observed.Add(new(name, size, name == checksumName && digest is null ? null : hash));
         }
 
-        return new(tag, true, ExactHtmlUrl(Text(draft, "html_url"), $"/{repository}/releases/tag/{tag}"), commit, null,
+        if (verified.Count > 0)
+            return (null, $"The checksum file {checksumName} lists a file the draft does not attach ({verified.Keys.First()}).");
+        if (checksumNames.Length == 0)
+            return (null, $"The checksum file {checksumName} lists no release files.");
+
+        return (new(tag, true, ExactHtmlUrl(Text(draft, "html_url"), $"/{repository}/releases/tag/{tag}"), commit, null,
             observed.OrderBy(asset => asset.Name, StringComparer.Ordinal).ToList(), RecordParser.FormatTimestamp(DateTimeOffset.UtcNow))
         {
-            ChecksumNames = runChecksums.Keys.ToList(),
-        };
+            ChecksumNames = checksumNames,
+        }, null);
     }
 
     private static bool ChecksumEntry(ReadOnlySpan<char> line, out string name, out string hash)

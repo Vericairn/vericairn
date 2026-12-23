@@ -37,10 +37,15 @@ public sealed partial class GitHubReleaseProvider
             throw new ProviderRefusedException($"The GitHub tag {reference} does not resolve to the reviewed commit {expected}. Reconcile the exact tag and release flow under PROC-25.");
     }
 
-    private static string? ResolveTagCommit(Requests requests, string repository, string reference)
+    private static string? ResolveTagCommit(Requests requests, string repository, string reference) =>
+        ResolveTagCommit(requests, repository, reference, out _);
+
+    private static string? ResolveTagCommit(Requests requests, string repository, string reference, out bool missing)
     {
         string path = string.Join("/", reference[5..].Split('/').Select(Uri.EscapeDataString));
-        if (requests.GetJson($"repos/{repository}/git/ref/{path}") is not { } tag || Text(tag, "ref") != reference)
+        JsonElement? response = requests.GetJson($"repos/{repository}/git/ref/{path}", out int status);
+        missing = status == 404;
+        if (response is not { } tag || Text(tag, "ref") != reference)
             return null;
 
         JsonElement target = Field(tag, "object");

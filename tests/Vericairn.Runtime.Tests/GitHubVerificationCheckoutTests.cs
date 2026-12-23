@@ -244,15 +244,22 @@ public sealed class GitHubVerificationCheckoutTests
         string liveTree = CheckoutTree, bool available = true, Action<JsonObject>? configureLiveRun = null,
         Action<JsonObject>? configureJob = null, string? workflow = null, string? liveReusable = null, bool silent = false)
     {
-        string login = Guid.NewGuid().ToString("N");
-        var authenticated = new VerificationHandler(endpoint => Reply(endpoint, live: false), silent: false, login: login);
-        var confirmation = new HttpClient(new VerificationHandler(endpoint => available
+        var client = new HttpClient(new VerificationHandler(endpoint => available
             ? Reply(endpoint, live: true) : new ProcessResult(ProcessOutcome.Exited, true, 1, string.Empty, "HTTP 404"), silent));
         return new(info =>
         {
-            Assert.Equal(["auth", "token", "--hostname", "github.com"], info.ArgumentList);
-            return Success(login);
-        }, authenticated, confirmation);
+            if (info.ArgumentList[0] == "run")
+            {
+                return Success($$"""
+                    {"databaseId":42,"attempt":1,"status":"completed","conclusion":"success","event":"{{eventName}}","headSha":"{{RunHead}}",
+                     "url":"https://github.com/Example/example/actions/runs/42","workflowDatabaseId":{{ReleaseCommitVerificationFixture.CiWorkflow}}}
+                    """);
+            }
+            Assert.Equal("api", info.ArgumentList[0]);
+            Assert.Equal("--hostname", info.ArgumentList[1]);
+            Assert.Equal("github.com", info.ArgumentList[2]);
+            return Reply(info.ArgumentList[3], live: false);
+        }, client);
 
         ProcessResult Reply(string endpoint, bool live)
         {
@@ -301,18 +308,14 @@ public sealed class GitHubVerificationCheckoutTests
         }
     }
 
-    private sealed class VerificationHandler(Func<string, ProcessResult> reply, bool silent, string? login = null) : HttpMessageHandler
+    private sealed class VerificationHandler(Func<string, ProcessResult> reply, bool silent) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Assert.Equal(HttpMethod.Get, request.Method);
             Assert.Equal("https", request.RequestUri!.Scheme);
             Assert.Equal("api.github.com", request.RequestUri.Host);
-            if (login is null)
-                Assert.Null(request.Headers.Authorization);
-            else
-                Assert.True(request.Headers.Authorization is { Scheme: "Bearer" } authorization &&
-                    StringComparer.Ordinal.Equals(authorization.Parameter, login), "The report request did not carry its stand-in login.");
+            Assert.Null(request.Headers.Authorization);
             if (silent) await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             ProcessResult result = reply(request.RequestUri.PathAndQuery[1..]);
             return result.ExitCode == 0

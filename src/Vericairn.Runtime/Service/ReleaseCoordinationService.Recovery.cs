@@ -292,6 +292,21 @@ internal sealed partial class ReleaseCoordinationService
         target["releaseApprovalHash"] = resume.Approval.ComputedHash;
     }
 
+    // An inferred run on a reconciliation revision cannot stand in for the provider's own receipt.
+    private static string? RecordedDispatchRun(EstateModel model, RecordEnvelope current, string runId)
+    {
+        foreach (string id in model.Chain(current).Reverse())
+        {
+            RecordEnvelope revision = model.ById[id];
+            if (ReleasePin(RunExposure.Child(revision.Body, "target"), "run") != runId)
+                break;
+            if (EstateModel.BodyString(revision, "status") == "dispatched" && SignatureChecks.IsAuthentic(model, revision))
+                return runId;
+        }
+
+        return null;
+    }
+
     private static bool ExactRecoveredDraft(DispatchRequest request, ReleaseDispatchObservation proof) =>
         request.ExpectedCommit is { } commit && proof.Run.HeadSha == commit && proof.Draft.TargetCommit == commit
         && proof.Run.Status == "completed" && proof.Run.Conclusion == "success"

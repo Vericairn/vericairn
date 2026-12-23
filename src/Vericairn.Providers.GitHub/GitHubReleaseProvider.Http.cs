@@ -117,9 +117,12 @@ public sealed partial class GitHubReleaseProvider
                 throw Denied($"The signed GitHub release authority must contain {ApiHost} and only exact hosts in the first-party profile.");
         }
 
-        public JsonElement? GetJson(string path)
+        public JsonElement? GetJson(string path) => GetJson(path, out _);
+
+        public JsonElement? GetJson(string path, out int status)
         {
             Hop response = Get(new Uri(Api, path), JsonMediaType, MaximumJsonBytes);
+            status = response.Status;
             return response.Bytes is { } value ? ParseEvidence(value, response.Uri) : null;
         }
 

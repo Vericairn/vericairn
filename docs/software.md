@@ -324,6 +324,12 @@ destination is the one named, else the location's value. Continuous integration 
 result is observed and recorded by the CLI, under the user's own login with the host; the logs are not
 inspected by this command and the record says so.
 
+For GitHub, a plain `OWNER/REPO` and a positive run number first use `gh api` on GitHub.com.
+When that does not yield a run, or for other address forms, the command uses `gh run view` with
+the original address as its `-R` selector. GitHub CLI resolves that selector as in 0.9.6.
+If no run is found, the diagnostic omits the address's login or names the resource when the
+login cannot be removed safely.
+
 Both commands take the current repository resource record ID in `--resource` and pin
 that ID and hash in the verification's subject.
 
@@ -342,16 +348,36 @@ defaults, the setting that names the destination, and the resource locations it 
 serves `github-releases` and declares `repository` (required, the destination), `workflow` (default
 `release.yml`), `ref`, `checksums` (default `SHA256SUMS`), and the hosted proof profile and its exact HTTPS
 authorities. From 0.9.7, dispatch requires the full reviewed protected tag as `ref`, with no default. The
-runtime sends each HTTP request directly. For each authenticated GitHub API request, the provider reads
+runtime sends release HTTP requests directly. For each authenticated release API request, the provider reads
 and uses the operator's existing GitHub CLI login in process. It keeps its own copy only for the request
 and never logs, stores, or records it. .NET's HTTP and TLS buffers can retain the login's bytes until
 .NET reuses them. The process sending requests must start with .NET diagnostic attachment and startup
 EventPipe file tracing off. `runtime start` and the installed launchd and systemd services set both off.
-Foreground `runtime serve`, direct `check observe` through this provider, and an embedded host require
+Foreground `runtime serve` and an embedded host sending these requests require
 `DOTNET_EnableDiagnostics=0` (or `COMPlus_EnableDiagnostics=0` if `DOTNET_EnableDiagnostics` is absent) and
 `DOTNET_EnableEventPipe=0` or tracing left unset at process launch. The Windows logon task inherits these
 settings from the environment that starts it. The provider refuses before reading the login or making a
 connection if the process settings do not meet this requirement.
+
+The GitHub provider requires `vericairn-release-v1` for the `Vericairn/vericairn` repository.
+It checks the shared package workflow, the successful `package / package` job and its
+`Checksums and notes` step, the versioned run artifact, and the draft's notes and assets.
+Other repositories use `github-release-v1` by default. They can select the full
+`vericairn-release-v1` proof with `proof-profile`. The provider refuses unsupported profile
+names before dispatch, and `release submit --check` shows the selected proof.
+
+For `github-release-v1`, the declared workflow must accept a GitHub workflow dispatch on the
+declared ref and build the submitted commit. The provider reads the run number recorded in the
+dispatch receipt and checks the repository, workflow, ref and commit. Its latest attempt must
+finish successfully. The workflow must leave a draft for the release tag and attach the checksum
+file from the destination settings, `SHA256SUMS` by default. List every other attachment once
+with its SHA-256. The provider compares the list and hashes to GitHub's attachments and reported
+digests. The exact successful run supplies the candidate commit. An exact draft target or an
+existing release tag must agree with it. The workflow can use its own notes, jobs and packaging.
+Missing or ambiguous evidence holds the release. A completed unsuccessful run is recorded as a
+failure. A receipt without a run number cannot prove a general release. Keep the original identity
+held and use the existing release disposition after reconciliation establishes the outcome.
+Cancellation requires verified non-dispatch.
 
 API metadata and pagination stay on `api.github.com`. The runtime checks each HTTPS hop in a job log or
 release asset download against the recorded hosts for that kind of download. Redirect evidence contains
@@ -375,8 +401,9 @@ move after submission.
 
 The Git adapter and GitHub provider share a bounded command runner. Each git command has thirty seconds
 for launch, output capture, and exit, and a limit of 4,194,304 characters per stream. Through 0.9.6 the
-release workflow commands run through `gh` had a two-minute bound and the same stream limits. From
-0.9.7 the provider uses `gh` for the login lookup with its own shorter deadline and capture limit. A
+release workflow commands run through `gh` had a two-minute bound and the same stream limits.
+General workflow verification through `gh` keeps those limits. From 0.9.7 the provider uses `gh`
+for the release login lookup with its own shorter deadline and capture limit. A
 command that exceeds a limit fails without using partial output. Timeout or cancellation terminates the
 owned process group on POSIX or Job Object on Windows, including descendants retaining output pipes
 behind an exited parent. Cleanup waits at most one additional second and keeps native ownership for
@@ -492,9 +519,9 @@ The release as intent, then observed effect:
    states none, as the sets of 0.5.2 and earlier do, gets the formats of the Vericairn that observes it,
    and the candidate's evidence and the command's answer say so, for a superseding revision to correct.
    A completed failure with the exact dispatch receipt can be recorded as `known-failure`. The dispatched
-   identity stays fenced. When provider evidence establishes a successful run and a draft that omits a
-   file its checksum manifest names, `known-failure` identifies the missing file and holds candidate
-   recording. While the run or draft evidence is incomplete, observation waits. The provider reports every
+   identity stays fenced. GitHub keeps incomplete run or draft proof pending, including a listed file
+   missing from the draft. When a provider's draft reaches candidate admission with a listed file missing,
+   `known-failure` identifies the missing file and holds candidate recording. The provider reports every
    name its checksum file lists (`ReleaseObservation.ChecksumNames`); one written before 0.9.4 reports none, and membership is then not
    judged. For an ordinary intent, `--cancel <reason>` records its disposition when the runtime has verified
    non-dispatch.
@@ -724,9 +751,6 @@ record the CI verification. For a product with only a local check, use `check ru
 the root of a clean checkout of the release commit and the declared program and arguments
 in order. The checkout must be clean at the same commit when the check finishes.
 
-Start the process for `check observe` with the diagnostic settings described under
-[Release providers and the product's release profile](#release-providers-and-the-products-release-profile).
-
 ```sh
 vericairn check observe --resource <current repository resource ID> --run <workflow run ID> --by <principal>
 vericairn check run --resource <current repository resource ID> --in <release checkout> --by <principal> -- dotnet test
@@ -738,8 +762,10 @@ The gate matches the method, `environment.checkSource` and the observed reposito
 in `environment.repository`. That repository is identified by its canonical origin
 or, for a local repository with no remote, by its declared root commit.
 
-- `check observe` records the GitHub Actions workflow, run, attempt, outcome,
-  commit and run URL. For an exact dispatch it also records the manifest hash.
+- `check observe` records the GitHub Actions outcome, commit and run URL. The direct API
+  read also records the reported workflow and attempt, and the manifest hash when it confirms
+  the checkout of an exact dispatch. The fallback records the workflow ID and repository when
+  available.
   Dispatch the reviewed workflow at a ref pointing to the exact merged release
   commit. Pull request runs may check out a synthetic merge and are ineligible.
 - Local evidence is an automated observation with exit code 0 and

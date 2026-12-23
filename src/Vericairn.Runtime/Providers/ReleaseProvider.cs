@@ -82,6 +82,18 @@ internal interface IReleaseDispatchSettings
     bool IsDispatchOnly(string setting);
 }
 
+/// <summary>Provider-specific proof selection and optional proof from a recorded dispatch receipt.</summary>
+internal interface IReleaseDispatchProof
+{
+    string ProofProfile(DispatchRequest request);
+
+    // Null selects the provider's existing reconciliation, including when the receipt lacks a run.
+    ReleaseDispatchEvidence? ObserveReceiptProof(DispatchRequest request, string? recordedRunId);
+}
+
+/// <summary>Evidence from a receipt, a completed failure, or the reason proof is still pending.</summary>
+internal sealed record ReleaseDispatchEvidence(ReleaseDispatchObservation? Proof = null, RunObservation? FailedRun = null, string? Pending = null);
+
 /// <summary>
 /// The release provider contract, version 1: a release is built by a dispatched build on a ref of a destination, observed as a
 /// run and as a draft with the checksums of its assets, and published by the operator's own manual step, which the provider

@@ -61,7 +61,7 @@ internal sealed class FakeReleaseProvider : IReleaseProvider
                 new ProviderSetting("workflow", "The workflow file that builds the release into a draft.", false, "release.yml"),
                 new ProviderSetting("ref", "The branch or tag the workflow runs on.", false, "main"),
                 new ProviderSetting("checksums", "The release asset that lists every other asset's SHA-256.", false, "SHA256SUMS"),
-                new ProviderSetting("proof-profile", "The hosted proof contract used by the production provider.", false, "vericairn-release-v1"),
+                new ProviderSetting("proof-profile", "The hosted proof contract used by the production provider.", false),
             ],
             "repository",
             ["github"]);

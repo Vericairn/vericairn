@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Vericairn.Protocol;
+using Vericairn.Providers.GitHub;
+using Vericairn.Records.Hashing;
+using Vericairn.Records.Model;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
+using Vericairn.Runtime.Service;
+
+namespace Vericairn.Runtime.Tests;
+
+public sealed class GitHubProductReleaseProofTests
+{
+    private const string Repository = "example/widget";
+    private const string Version = "1.0.0";
+    private const string Tag = "v" + Version;
+    private const string Workflow = "widget-draft.yml";
+    private const string RefName = "reviewed-" + Version;
+    private const string DispatchRef = "refs/tags/" + RefName;
+    private const string Commit = "0123456789abcdef0123456789abcdef01234567";
+    private const string Checksums = "widget-checksums.txt";
+    private const string Artifact = "widget.zip";
+    private const string OtherArtifact = "widget-manual.txt";
+    private const string ReceiptRun = "100";
+    private const string RepoPath = "repos/" + Repository;
+    private const string RunPath = RepoPath + "/actions/runs/" + ReceiptRun;
+    private const string DraftPath = RepoPath + "/releases/250";
+    private const string ChecksumPath = RepoPath + "/releases/assets/500";
+    private static readonly string ArtifactHash = ContentHash.Sha256("Widget archive"u8);
+    private static readonly string OtherArtifactHash = ContentHash.Sha256("Widget manual"u8);
+    private static readonly string Manifest = ArtifactHash[7..] + "  " + Artifact + "\n" + OtherArtifactHash[7..] + "  " + OtherArtifact + "\n";
+
+    [Theory]
+    [InlineData(1, Commit, true)]
+    [InlineData(2, RefName, true)]
+    [InlineData(1, "main", false)]
+    public void AProductsOwnWorkflowProvesItsDraftAndTheAcceptedCandidateIsPublished(int attempt, string target, bool tagExists)
+    {
+        using var fixture = new Fixture();
+        fixture.Run["run_attempt"] = attempt;
+        fixture.Draft["target_commitish"] = target;
+        fixture.DraftTagExists = tagExists;
+        ReleaseResponse check = fixture.Service.ReleaseCheck(fixture.Submit);
+        Assert.True(check.Ok, check.Message);
+        Assert.Contains("github-release-v1", check.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.Reads);
+
+        ReleaseResponse submitted = fixture.Dispatch();
+        Assert.Equal(ReceiptRun, submitted.Run);
+        // Reopen the estate so observation has to read the stored dispatch receipt.
+        fixture.Estate.Reopen();
+        ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.True(observed.Ok, observed.Message);
+        Assert.Equal(ReceiptRun, observed.Run);
+        var candidate = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(observed.Candidate).Id];
+        Assert.Equal(Commit, candidate.Body.GetProperty("commit").GetString());
+        JsonElement[] artifacts = candidate.Body.GetProperty("artifacts").EnumerateArray().ToArray();
+        Assert.Equal(new[] { OtherArtifact, Artifact }, artifacts.Select(asset => asset.GetProperty("name").GetString()));
+        Assert.Equal(new[] { OtherArtifactHash, ArtifactHash }, artifacts.Select(asset => asset.GetProperty("hash").GetString()));
+        Assert.Contains(ChecksumPath, fixture.Reads);
+        Assert.Equal([RunPath], fixture.Reads.Where(IsRunLookup).Distinct());
+        Assert.DoesNotContain(fixture.Reads, path => path.Contains("/jobs", StringComparison.Ordinal) || path.Contains("/artifacts", StringComparison.Ordinal));
+
+        WriteOutcome accepted = fixture.Service.NewRecord(new("acceptance", fixture.Observe.By,
+            RunEstate.Json("""{"statement":"Accept the exact Widget draft.","basis":[],"self":true}"""),
+            $"release:{candidate.Id}:{candidate.ComputedHash}"));
+        Assert.True(accepted.Ok, accepted.Problem?.Message);
+        // This changes the hosted fixture as a manual publication would. The runtime only observes it.
+        fixture.Draft["draft"] = false;
+        fixture.Draft["published_at"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow);
+        ReleaseResponse published = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.True(published.Ok, published.Message);
+        Assert.Equal("published", published.Status);
+        RecordEnvelope release = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(published.Release).Id];
+        Assert.True(ReleaseType.IsPublicationOf(candidate, release));
+        Assert.Equal(1, fixture.Dispatches);
+    }
+
+    [Theory]
+    [InlineData("another run number", "run")]
+    [InlineData("another run URL", "run")]
+    [InlineData("another repository", "repository")]
+    [InlineData("another head repository", "repository")]
+    [InlineData("another workflow", "workflow")]
+    [InlineData("another ref", "ref")]
+    [InlineData("another commit", "commit")]
+    [InlineData("another event", "dispatch")]
+    [InlineData("missing attempt", "attempt")]
+    [InlineData("missing conclusion", "conclusion")]
+    [InlineData("unfinished", "completed")]
+    [InlineData("no draft", "draft")]
+    [InlineData("two drafts", "draft")]
+    [InlineData("published", "draft")]
+    [InlineData("another tag", "tag")]
+    [InlineData("another draft ID", "release identity")]
+    [InlineData("another draft commit", "commit")]
+    [InlineData("wrong symbolic target", "commit")]
+    [InlineData("missing checksum file", Checksums)]
+    [InlineData("unreadable checksum file", Checksums)]
+    [InlineData("bad checksum line", Checksums)]
+    [InlineData("different checksum", Artifact)]
+    [InlineData("no reported digest", "lacks a readable GitHub digest")]
+    [InlineData("file absent from the list", OtherArtifact)]
+    [InlineData("listed file not attached", OtherArtifact)]
+    [InlineData("duplicate listed file", Artifact)]
+    [InlineData("receipt has no run number", "receipt")]
+    public void IncompleteOrMismatchedHostedEvidenceHoldsTheRelease(string difference, string expectedDetail)
+    {
+        using var fixture = new Fixture(receipt: difference != "receipt has no run number");
+        ReleaseResponse submitted = fixture.Dispatch();
+        fixture.ChangeEvidence(difference);
+        int before = fixture.Reads.Count;
+        ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.True(observed.Ok, observed.Message);
+        Assert.Equal("held", observed.Status);
+        Assert.Null(observed.Candidate);
+        Assert.Null(observed.Publish);
+        Assert.Contains(expectedDetail, observed.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(fixture.Service.Session.Load().Current("release"));
+        Assert.Equal(1, fixture.Dispatches);
+        if (submitted.Run is null)
+        {
+            Assert.Contains("disposition", observed.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(fixture.Reads.Skip(before));
+        }
+        else
+        {
+            Assert.Equal([RunPath], fixture.Reads.Skip(before).Where(IsRunLookup).Distinct());
+        }
+    }
+
+    [Fact]
+    public void ARunInferredAfterDispatchIsNotARecordedDispatchReceipt()
+    {
+        using var fixture = new Fixture(receipt: false);
+        ReleaseResponse dispatched = fixture.Dispatch();
+        var original = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(dispatched.Operation).Id];
+        JsonObject inferred = ReleaseFlow.AfterUncertainty(original.Body, "Earlier reconciliation inferred a run number.");
+        inferred["target"]!["run"] = ReceiptRun;
+        RunEstate.Ok(fixture.Service.NewRecord(new("operation", fixture.Observe.By, JsonSerializer.SerializeToElement(inferred),
+            $"product:{fixture.Submit.Product}", original.Id)));
+        int before = fixture.Reads.Count;
+
+        ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.True(observed.Ok, observed.Message);
+        Assert.Equal("held", observed.Status);
+        Assert.Contains("no recorded dispatch receipt run number", observed.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(observed.Candidate);
+        Assert.Empty(fixture.Reads.Skip(before));
+        Assert.Equal(1, fixture.Dispatches);
+    }
+
+    [Fact]
+    public void TheLatestUnsuccessfulAttemptIsRecordedWithoutADraft()
+    {
+        using var fixture = new Fixture();
+        ReleaseResponse dispatched = fixture.Dispatch();
+        fixture.Run["run_attempt"] = 2;
+        fixture.Run["conclusion"] = "failure";
+        fixture.ReleaseListed = false;
+        int before = fixture.Reads.Count;
+        ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.Equal("known-failure", observed.Status);
+        Assert.Equal(ReceiptRun, observed.Run);
+        Assert.Null(observed.Candidate);
+        Assert.Contains("failure", observed.Message, StringComparison.Ordinal);
+        var signed = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(observed.Operation).Id];
+        Assert.Equal(dispatched.Operation!.Id, signed.Supersedes);
+        Assert.True(signed.HasSignatures);
+        Assert.Equal([RunPath], fixture.Reads.Skip(before));
+        Assert.Equal(1, fixture.Dispatches);
+    }
+
+    [Fact]
+    public void AFailedRerunHoldsACandidateWhenOnlyTheEarlierSuccessWasRecorded()
+    {
+        using var fixture = new Fixture();
+        ReleaseResponse dispatched = fixture.Dispatch();
+        var receipt = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(dispatched.Operation).Id];
+        ReleaseResponse incomplete = fixture.Service.ReleaseObserve(fixture.Observe with { Signing = new string('x', 201) });
+        Assert.False(incomplete.Ok);
+        Assert.Equal("observed-success", incomplete.Status);
+        Assert.Contains(incomplete.Problem!.Findings, finding => finding.Code == "body.length");
+        RecordEnvelope earlier = fixture.Service.Session.Load().Latest(receipt);
+        fixture.Run["run_attempt"] = 2;
+        fixture.Run["conclusion"] = "failure";
+
+        ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.True(observed.Ok, observed.Message);
+        Assert.Equal("held", observed.Status);
+        Assert.Equal(earlier.Id, observed.Operation?.Id);
+        Assert.Contains("finished with failure", observed.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.Service.Session.Load().Current("release"));
+        Assert.Equal(1, fixture.Dispatches);
+    }
+
+    private static bool IsRunLookup(string path) => path.Contains("/runs", StringComparison.Ordinal);
+
+    private sealed class Fixture : IDisposable
+    {
+        public RunEstate Estate { get; } = new(recordFormat: 3, keepOperatorKey: true);
+        public EstateService Service => Estate.Service;
+        public ReleaseSubmitRequest Submit { get; }
+        public ReleaseObserveRequest Observe { get; }
+        public List<string> Reads { get; } = [];
+        public int Dispatches { get; private set; }
+        public JsonObject Run { get; }
+        public JsonObject Draft { get; }
+        public bool ReleaseListed { get; set; } = true;
+        public bool DraftTagExists { get; set; } = true;
+        private bool anotherDraft;
+        private bool draftTagMoved;
+        private string? manifest = Manifest;
+        private JsonArray Assets => Draft["assets"]!.AsArray();
+
+        public Fixture(bool receipt = true)
+        {
+            Run = JsonSerializer.SerializeToNode(new
+            {
+                id = 100, run_attempt = 1, @event = "workflow_dispatch", status = "completed", conclusion = "success",
+                head_sha = Commit, head_branch = RefName, path = $".github/workflows/{Workflow}@{DispatchRef}",
+                repository = new { full_name = Repository }, head_repository = new { full_name = Repository },
+                html_url = $"https://github.com/{Repository}/actions/runs/{ReceiptRun}",
+            })!.AsObject();
+            Draft = JsonSerializer.SerializeToNode(new
+            {
+                id = 250, draft = true, tag_name = Tag, target_commitish = Commit,
+                html_url = $"https://github.com/{Repository}/releases/tag/{Tag}",
+                body = "Widget now accepts a configuration file.",
+                assets = new[]
+                {
+                    new { id = 500, state = "uploaded", name = Checksums, size = Manifest.Length, digest = ContentHash.Sha256(Encoding.UTF8.GetBytes(Manifest)) },
+                    new { id = 501, state = "uploaded", name = Artifact, size = 40, digest = ArtifactHash },
+                    new { id = 502, state = "uploaded", name = OtherArtifact, size = 20, digest = OtherArtifactHash },
+                },
+            })!.AsObject();
+            Service.Providers.Register(new GitHubReleaseStandIn(http => Respond(http, receipt)).Provider());
+            ReleaseGateSource.Prepare(Service, Repository, Commit);
+            string by = Estate.Estate.OperatorId;
+            RecordWritten product = RunEstate.Ok(Service.NewRecord(new("product", by, RunEstate.Json($$"""
+                {"name":"Widget","slug":"widget","summary":"A configuration tool.",
+                 "editions":[{"name":"Community","slug":"community","summary":"Free."}],
+                 "surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}],
+                 "release":{"destination":{"provider":"github-releases",
+                   "settings":{"repository":"{{Repository}}","workflow":"{{Workflow}}","checksums":"{{Checksums}}"} } } }
+                """))));
+            Submit = new(product.Id, Version, Repository, by, DispatchRef, Commit: Commit, Expected: product.Hash)
+                { ClientBuild = EstateService.Version };
+            Observe = new(Version, Repository, by, Product: product.Id, Provider: GitHubReleaseProvider.ProviderId);
+        }
+
+        public ReleaseResponse Dispatch()
+        {
+            ReleaseResponse submitted = Service.ReleaseSubmit(Submit);
+            Assert.True(submitted.Ok == (submitted.Run is not null), submitted.Message);
+            Assert.Equal(submitted.Run is null ? "uncertain" : "dispatched", submitted.Status);
+            Assert.Equal(1, Dispatches);
+            return submitted;
+        }
+
+        public void ChangeEvidence(string difference)
+        {
+            switch (difference)
+            {
+                case "another run number": Run["id"] = 101; break;
+                case "another run URL": Run["html_url"] = $"https://github.com/{Repository}/actions/runs/101"; break;
+                case "another repository": Run["repository"]!["full_name"] = "example/other"; break;
+                case "another head repository": Run["head_repository"]!["full_name"] = "example/other"; break;
+                case "another workflow": Run["path"] = $".github/workflows/other.yml@{DispatchRef}"; break;
+                case "another ref": Run["path"] = $".github/workflows/{Workflow}@refs/heads/{RefName}"; break;
+                case "another commit": Run["head_sha"] = new string('a', 40); break;
+                case "another event": Run["event"] = "push"; break;
+                case "missing attempt": Run.Remove("run_attempt"); break;
+                case "missing conclusion": Run.Remove("conclusion"); break;
+                // Keep the success-shaped conclusion to detect unchecked status independently.
+                case "unfinished": Run["status"] = "in_progress"; break;
+                case "no draft": ReleaseListed = false; break;
+                case "two drafts": anotherDraft = true; break;
+                case "published": Draft["draft"] = false; break;
+                case "another tag": Draft["tag_name"] = "v1.0.1"; break;
+                case "another draft ID": Draft["id"] = 251; break;
+                case "another draft commit": Draft["target_commitish"] = new string('a', 40); break;
+                case "wrong symbolic target": Draft["target_commitish"] = RefName; draftTagMoved = true; break;
+                case "missing checksum file": Assets.RemoveAt(0); break;
+                case "unreadable checksum file": manifest = null; break;
+                case "bad checksum line": ChangeManifest("checksum data missing\n"); break;
+                case "different checksum": ChangeManifest(Manifest.Replace(ArtifactHash[7..], new string('a', 64), StringComparison.Ordinal)); break;
+                case "no reported digest": Assets[1]!["digest"] = null; break;
+                case "file absent from the list": ChangeManifest(Manifest[..(Manifest.IndexOf('\n') + 1)]); break;
+                case "listed file not attached": Assets.RemoveAt(2); break;
+                case "duplicate listed file": ChangeManifest(Manifest + Manifest[..(Manifest.IndexOf('\n') + 1)]); break;
+                case "receipt has no run number": break;
+                default: throw new ArgumentOutOfRangeException(nameof(difference));
+            }
+        }
+
+        private void ChangeManifest(string changed)
+        {
+            manifest = changed;
+            Assets[0]!["size"] = changed.Length;
+            Assets[0]!["digest"] = ContentHash.Sha256(Encoding.UTF8.GetBytes(changed));
+        }
+
+        private HttpResponseMessage Respond(HttpRequestMessage http, bool receipt)
+        {
+            string path = GitHubReleaseStandIn.Path(http);
+            if (http.Method == HttpMethod.Post)
+            {
+                Assert.Equal($"{RepoPath}/actions/workflows/{Workflow}/dispatches", path);
+                using JsonDocument payload = JsonDocument.Parse(http.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                Assert.Equal(DispatchRef, payload.RootElement.GetProperty("ref").GetString());
+                Assert.Equal(Version, payload.RootElement.GetProperty("inputs").GetProperty("version").GetString());
+                Dispatches++;
+                return receipt
+                    ? GitHubReleaseStandIn.Ok($$"""{"workflow_run_id":{{ReceiptRun}},"html_url":"https://github.com/{{Repository}}/actions/runs/{{ReceiptRun}}"}""")
+                    : new(HttpStatusCode.NoContent);
+            }
+
+            Assert.Equal(HttpMethod.Get, http.Method);
+            Reads.Add(path);
+            if (path == $"{RepoPath}/git/ref/tags/{Tag}")
+            {
+                if (!DraftTagExists && Draft["draft"]!.GetValue<bool>()) return GitHubReleaseStandIn.Missing();
+                string releaseCommit = draftTagMoved ? new string('a', 40) : Commit;
+                return GitHubReleaseStandIn.Ok($$"""{"ref":"refs/tags/{{Tag}}","object":{"type":"commit","sha":"{{releaseCommit}}"} }""");
+            }
+            if (path == $"{RepoPath}/git/ref/tags/{RefName}"
+                || path.StartsWith($"{RepoPath}/commits/", StringComparison.Ordinal)
+                || path.StartsWith($"{RepoPath}/rulesets", StringComparison.Ordinal))
+                return GitHubReleaseTagTests.ApprovedTagRead(http);
+
+            return path switch
+            {
+                RunPath => GitHubReleaseStandIn.Ok(Run.ToJsonString()),
+                RunPath + "/attempts/1/jobs?per_page=100" or RunPath + "/attempts/2/jobs?per_page=100" =>
+                    GitHubReleaseStandIn.Ok("""{"total_count":1,"jobs":[{"name":"Build and upload Widget","conclusion":"success"}]}"""),
+                RepoPath + "/releases?per_page=100" when !ReleaseListed => GitHubReleaseStandIn.Ok("[]"),
+                RepoPath + "/releases?per_page=100" when anotherDraft => GitHubReleaseStandIn.Ok($$"""[{"id":250,"tag_name":"{{Tag}}"},{"id":251,"tag_name":"{{Tag}}"}]"""),
+                RepoPath + "/releases?per_page=100" => GitHubReleaseStandIn.Ok($$"""[{"id":250,"tag_name":"{{Tag}}"}]"""),
+                RepoPath + "/releases/tags/" + Tag when Draft["draft"]!.GetValue<bool>() => GitHubReleaseStandIn.Missing(),
+                RepoPath + "/releases/tags/" + Tag or DraftPath => GitHubReleaseStandIn.Ok(Draft.ToJsonString()),
+                ChecksumPath when manifest is not null => GitHubReleaseStandIn.Ok(manifest),
+                _ => GitHubReleaseStandIn.Missing(),
+            };
+        }
+
+        public void Dispose() => Estate.Dispose();
+    }
+}

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
@@ -17,6 +17,8 @@ namespace Vericairn.Providers.GitHub;
 
 public sealed partial class GitHubReleaseProvider
 {
+    private readonly Func<ProcessStartInfo, ProcessResult> run;
+
     private const string VerificationOrigin = "https://api.github.com/";
     private const string DispatchEvent = "workflow_dispatch";
     private const string ReviewedWorkflow = ".github/workflows/ci.yml";
@@ -38,45 +40,128 @@ public sealed partial class GitHubReleaseProvider
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
         ArgumentException.ThrowIfNullOrWhiteSpace(runId);
-        string repository = SelectedRepository(destination);
-        if (!SoftwareVerificationSource.IsGitHubId(runId)) return null;
+        if (!Patterns.GitHubRepository.IsMatch(destination) || !SoftwareVerificationSource.IsGitHubId(runId))
+            return ObserveCliRun(destination, runId);
 
-        var requests = new Requests(this);
-        RunObservation? run = ReadVerificationRun(requests.GetJson, repository.ToLowerInvariant(), runId, null, [], out _);
-        return run is null ? null : run with { Redirects = requests.Redirects };
+        string repository = destination.ToLowerInvariant();
+        return ReadGeneralVerificationRun(ReadCliVerificationApi, repository, runId) ?? ObserveCliRun(destination, runId);
     }
 
-    // Accepts the GitHub.com forms of the GitHub CLI's -R selector: OWNER/REPO, HOST/OWNER/REPO, a repository URL
-    // and git@HOST:OWNER/REPO. As in the CLI, schemes are lowercase and only a URL drops slashes and a .git suffix.
-    private static string SelectedRepository(string selector)
+    private static RunObservation? ReadGeneralVerificationRun(Func<string, JsonElement?> read, string repository, string runId)
     {
-        (string host, string repository) = (Host, selector);
-        string url = selector.StartsWith("git@", StringComparison.Ordinal) && selector.Split(':', 2) is [var login, var path]
-            ? $"ssh://{login}/{path}"
-            : selector;
-        if (RepositoryUrl().Match(url) is { Success: true } match)
+        string origin = "https://github.com/" + repository;
+        string runPath = $"repos/{repository}/actions/runs/{runId}";
+        JsonElement run = read(runPath) ?? default;
+        string? attempt = PositiveId(run, "run_attempt");
+        if (PositiveId(run, "id") != runId || PositiveId(run, "workflow_id") is not string workflow
+            || Text(run, "html_url") is not string url || SoftwareVerificationSource.GitHubRunRepository(url, runId) != origin
+            || Text(run, "head_sha") is not string head || !Patterns.Commit.IsMatch(head))
         {
-            host = match.Groups["host"].Value;
-            repository = Uri.UnescapeDataString(match.Groups["path"].Value).Trim('/');
-            if (repository.EndsWith(".git", StringComparison.Ordinal)) repository = repository[..^".git".Length];
-        }
-        else if (selector.Split('/') is [var named, var owner, var name])
-        {
-            (host, repository) = (named, $"{owner}/{name}");
+            return null;
         }
 
-        // The CLI reads GitHub.com for each of its subdomains except the internal instance, which has its own API.
-        string authority = "." + host;
-        bool firstParty = FileName(host) && authority.EndsWith("." + Host, StringComparison.OrdinalIgnoreCase)
-            && !authority.EndsWith(".garage." + Host, StringComparison.OrdinalIgnoreCase);
-        // A selector for another host is refused whole, because it is never a bare owner/name.
-        RequireRepository(firstParty ? repository : selector);
-        return repository;
+        string status = Text(run, "status") ?? "unknown";
+        string? conclusion = Text(run, "conclusion");
+        string? runEvent = Text(run, "event");
+        var environment = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["runner"] = "github-actions",
+            ["runWorkflow"] = workflow,
+            ["checkSource"] = workflow,
+            ["repository"] = origin,
+        };
+        if (runEvent is not null)
+            environment["runEvent"] = runEvent;
+        if (attempt is not null)
+            environment["runAttempt"] = attempt;
+
+        // A dispatch selects its workflow at the event commit. Job head metadata alone is not a checkout.
+        if (status == "completed" && conclusion == "success" && runEvent == DispatchEvent && attempt is not null
+            && Text(run, "updated_at") is string completedAt && RecordParser.IsTimestamp(completedAt)
+            && Text(Field(run, "head_commit"), "id") == head && SameRepository(run, repository))
+        {
+            string? workflowHash = WorkflowHash(read, run, repository, head, requireReviewedCheckout: false);
+            if (workflowHash is not null)
+            {
+                environment["runWorkflowHash"] = workflowHash;
+                environment["runCompletedAt"] = completedAt;
+            }
+        }
+
+        return new RunObservation(runId, status, conclusion, head, url, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), "github-actions", environment);
     }
 
-    // The login, port, query and fragment never select the repository.
-    [GeneratedRegex(@"\A(?:https?|ssh|git(?:\+https|\+ssh)?)://(?:[A-Za-z0-9._~!$&'()*+,;=:@%-]*@)?(?<host>[^/?#@:]+)(?::[0-9]*)?/(?<path>[^?#]*)", RegexOptions.CultureInvariant)]
-    private static partial Regex RepositoryUrl();
+    // The release observer uses a separate REST path. The general check keeps its CLI fallback.
+    private RunObservation? ObserveCliRun(string destination, string runId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        ArgumentException.ThrowIfNullOrWhiteSpace(runId);
+        if (Gh(out string output, "run", "view", runId, "-R", destination, "--json", "databaseId,status,conclusion,headSha,url,workflowDatabaseId") != 0)
+        {
+            return null;
+        }
+
+        using JsonDocument document = JsonDocument.Parse(output);
+        JsonElement root = document.RootElement;
+        if (!root.TryGetProperty("databaseId", out JsonElement id) || id.ValueKind != JsonValueKind.Number
+            || !id.TryGetInt64(out long databaseId) || databaseId.ToString(CultureInfo.InvariantCulture) != runId
+            || !SoftwareVerificationSource.IsGitHubId(runId))
+        {
+            return null;
+        }
+
+        string? conclusion = root.TryGetProperty("conclusion", out JsonElement c) && c.ValueKind == JsonValueKind.String && c.GetString()!.Length > 0 ? c.GetString() : null;
+        string url = root.GetProperty("url").GetString() ?? string.Empty;
+        var environment = new Dictionary<string, string>(StringComparer.Ordinal) { ["runner"] = "github-hosted" };
+        if (root.TryGetProperty("workflowDatabaseId", out JsonElement workflow) && workflow.ValueKind == JsonValueKind.Number
+            && workflow.TryGetInt64(out long workflowId) && workflowId > 0
+            && SoftwareVerificationSource.GitHubRunRepository(url, runId) is string repository)
+        {
+            string observedWorkflow = workflowId.ToString(CultureInfo.InvariantCulture);
+            environment["runWorkflow"] = observedWorkflow;
+            environment["checkSource"] = observedWorkflow;
+            environment["repository"] = repository;
+        }
+        return new RunObservation(runId, root.GetProperty("status").GetString() ?? "unknown", conclusion, root.GetProperty("headSha").GetString() ?? string.Empty,
+            url, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), "github-actions", environment);
+    }
+
+    private JsonElement? ReadCliVerificationApi(string endpoint)
+    {
+        try
+        {
+            if (Gh(out string output, "api", "--hostname", "github.com", endpoint) != 0) return null;
+            using JsonDocument document = JsonDocument.Parse(output);
+            return document.RootElement.Clone();
+        }
+        catch (Exception exception) when (exception is ProviderRefusedException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private int Gh(out string output, params string[] arguments)
+    {
+        var info = new ProcessStartInfo("gh") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        foreach (string argument in arguments)
+        {
+            info.ArgumentList.Add(argument);
+        }
+
+        info.Environment["GH_PROMPT_DISABLED"] = "1";
+        info.Environment["NO_COLOR"] = "1";
+        ProcessResult result = run(info);
+        if (result.Outcome != ProcessOutcome.Exited)
+        {
+            string message = result.Outcome == ProcessOutcome.NotStarted
+                ? "The GitHub CLI (gh) could not be started; install it on the PATH and log in yourself."
+                : $"gh {result.Description}.";
+            throw new ProviderRefusedException(message);
+        }
+
+        output = result.ExitCode == 0 ? result.StandardOutput : result.StandardError + result.StandardOutput;
+        return result.ExitCode!.Value;
+    }
 
     // Gate evaluation reads GitHub directly over TLS without an operator login. Recording a provider report
     // or keeping its receipt does not confirm the declared release check.

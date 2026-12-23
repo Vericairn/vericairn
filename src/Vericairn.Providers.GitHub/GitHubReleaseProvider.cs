@@ -14,7 +14,7 @@ using Vericairn.Runtime.Release;
 namespace Vericairn.Providers.GitHub;
 
 /// <summary>The GitHub release provider over the REST API with the operator's existing GitHub CLI login.</summary>
-public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDispatchSettings
+public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDispatchSettings, IReleaseDispatchProof
 {
     private const string Host = "github.com";
     private const string RefSetting = "ref";
@@ -34,14 +34,22 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
     {
     }
 
+    internal GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> run, HttpClient? verificationClient = null)
+        : this(run, DefaultClient, requireDiagnosticsOff: true, dispatchClient: DispatchClient,
+            verificationClient: verificationClient, run: run)
+    {
+    }
+
     private GitHubReleaseProvider(Func<ProcessStartInfo, ProcessResult> login, HttpClient client, bool requireDiagnosticsOff,
-        HttpClient? dispatchClient = null, HttpClient? verificationClient = null)
+        HttpClient? dispatchClient = null, HttpClient? verificationClient = null,
+        Func<ProcessStartInfo, ProcessResult>? run = null)
     {
         this.login = login;
         this.client = client;
         this.dispatchClient = dispatchClient ?? client;
         this.requireDiagnosticsOff = requireDiagnosticsOff;
         this.verificationClient = verificationClient ?? VerificationClient;
+        this.run = run ?? (info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2)));
     }
 
     /// <summary>The provider id recorded on every operation this implementation dispatches.</summary>
@@ -64,7 +72,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
             new ProviderSetting("workflow", "The workflow file that builds the release into a draft.", false, "release.yml"),
             new ProviderSetting(RefSetting, "The workflow ref. Dispatch requires an exact protected refs/tags/ ref.", true),
             new ProviderSetting("checksums", "The release asset that lists every other asset's SHA-256.", false, "SHA256SUMS"),
-            new ProviderSetting(ProofProfileSetting, "The hosted proof contract for matching the workflow run, packaging evidence and draft assets.", false, FirstPartyProofProfile),
+            new ProviderSetting(ProofProfileSetting, $"The hosted proof contract. {GeneralProofProfile} is the default for other repositories. {FirstPartyProofProfile} is required for {FirstPartyRepository}.", false),
             new ProviderSetting(AuthoritiesSetting, "Exact HTTPS hosts for the GitHub API and its declared release evidence redirects.", false, DefaultAuthorities),
         ],
         "repository",
@@ -90,7 +98,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
     {
         ArgumentNullException.ThrowIfNull(request);
         RequireRepository(request.Destination);
-        RequireProofProfile(request);
+        _ = ProofProfile(request);
         string reference = request.Setting("ref", "");
         if (!reference.StartsWith(TagPrefix, StringComparison.Ordinal) ||
             !reference[TagPrefix.Length..].Split('/').All(FileName))
@@ -152,17 +160,19 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
             "completed" => "completed", "queued" => "queued", "in_progress" => "in_progress",
             "requested" => "requested", "waiting" => "waiting", "pending" => "pending", _ => "unknown",
         };
-        string? conclusion = Text(run, "conclusion") switch
-        {
-            "success" => "success", "failure" => "failure", "cancelled" => "cancelled", "skipped" => "skipped",
-            "timed_out" => "timed_out", "action_required" => "action_required", "neutral" => "neutral",
-            "stale" => "stale", "startup_failure" => "startup_failure", _ => null,
-        };
+        string? conclusion = RunConclusion(run);
         if (status == "completed" && conclusion is null) return null;
         return new RunObservation(runId, status, conclusion, commit, url, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
             "github-actions", new Dictionary<string, string>(StringComparer.Ordinal) { ["runner"] = "github-hosted" })
         { Redirects = requests.Redirects };
     }
+
+    private static string? RunConclusion(JsonElement run) => Text(run, "conclusion") switch
+    {
+        "success" => "success", "failure" => "failure", "cancelled" => "cancelled", "skipped" => "skipped",
+        "timed_out" => "timed_out", "action_required" => "action_required", "neutral" => "neutral",
+        "stale" => "stale", "startup_failure" => "startup_failure", _ => null,
+    };
 
     /// <inheritdoc />
     public ReleaseObservation? ObserveRelease(string destination, string tag, IReadOnlyDictionary<string, string> settings)
