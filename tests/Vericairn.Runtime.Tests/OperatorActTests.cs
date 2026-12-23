@@ -93,6 +93,29 @@ public sealed class OperatorActTests
         Assert.Equal(["answer:" + waiting.Id], f.Api.OperatorActItems(f.Estate.OperatorId).Items.Select(i => i.Id));
     }
 
+    [Fact]
+    public void TheActCanAcceptAResultAgainAfterItsAcceptanceIsReplaced()
+    {
+        using var f = new OperatorCloseFixture();
+        var first = f.Add("STEP-1");
+        var second = f.Add("STEP-2");
+        const string acceptance = """{"statement":"Result accepted.","basis":[],"self":false}""";
+        RecordEnvelope replaced = f.Estate.Add("acceptance", f.Estate.OperatorId, acceptance, first.Result.Reference);
+        f.Estate.Add("acceptance", f.Estate.OperatorId, acceptance, second.Result.Reference, supersedes: replaced.Id);
+
+        OperatorActItem offered = Assert.Single(f.Api.OperatorActItems(f.Estate.OperatorId).Items);
+        Assert.Equal("close:STEP-1", offered.Id);
+        Assert.Equal(first.Result.ComputedHash, offered.Subject.Hash);
+        OperatorActResponse acted = f.Api.OperatorAct(new(f.Estate.OperatorId, [offered.Choose()], All: true),
+            TestContext.Current.CancellationToken);
+
+        Assert.True(acted.Ok, acted.Problem?.Message);
+        EstateModel model = f.Estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+        Assert.Equal(first.Result.Reference, model.ById[Assert.Single(acted.Written).Record.Id].Subject);
+        Assert.Empty(f.Api.OperatorActItems(f.Estate.OperatorId).Items);
+    }
+
     [Theory]
     [InlineData("review")]
     [InlineData("ask")]

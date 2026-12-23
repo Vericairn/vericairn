@@ -175,10 +175,11 @@ public sealed class ReleaseType : IRecordType
                 return;
             }
 
-            bool accepted = context.Model.OfType("acceptance").Any(a => a.Subject?.Id == candidate.Id && a.Subject.Hash == candidate.ComputedHash && context.Model.HasRoleAt(a.By, Roles.Operator, a));
+            bool accepted = context.Model.About(candidate.Id, "acceptance").Any(a => a.Subject == candidate.Reference
+                && context.Model.IsCurrentAt(a, context.Record) && context.Model.HasRoleAt(a.By, Roles.Operator, a));
             if (!accepted)
             {
-                context.Error("release.unaccepted", "Publication follows the operator's acceptance of the exact candidate; none is recorded.");
+                context.Error("release.unaccepted", "Publication requires an operator's acceptance of the exact candidate that stood when the publication was recorded.");
             }
 
             if (publishedAt is not null && string.CompareOrdinal(publishedAt, candidate.At) < 0)

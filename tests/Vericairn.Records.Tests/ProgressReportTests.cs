@@ -440,6 +440,30 @@ public class ProgressReportTests
         Assert.Equal(evaluation.Id, waiting.GetProperty("acceptances").GetProperty("goals")[0].GetProperty("evaluation").GetString());
     }
 
+    [Theory]
+    [InlineData("result", "milestoneResults", "result", false)]
+    [InlineData("release", "releaseCandidates", "id", true)]
+    public void TheOperatorReportShowsAcceptanceDueAgainWhenTheOperatorReplacesIt(
+        string type, string list, string id, bool self)
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        RecordEnvelope product = Product(estate);
+        RecordEnvelope Subject(string key, char commit) => type == "result"
+            ? Worked(estate, key, "milestone").Result
+            : estate.Add("release", estate.OperatorId, ReleaseBody(key, Commit(commit), "candidate"), product.Reference);
+        RecordEnvelope first = Subject(type == "result" ? "M-1" : "1.0.0", 'a');
+        RecordEnvelope second = Subject(type == "result" ? "M-2" : "2.0.0", 'b');
+        string acceptance = $$"""{"statement":"Accepted.","basis":[],"self":{{(self ? "true" : "false")}}}""";
+        RecordEnvelope replaced = estate.Add("acceptance", estate.OperatorId, acceptance, first.Reference);
+        estate.Add("acceptance", estate.OperatorId, acceptance, second.Reference, supersedes: replaced.Id);
+
+        EstateModel model = estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+        using JsonDocument report = JsonDocument.Parse(ProgressReport.RenderJson(model, null));
+        JsonElement due = Assert.Single(report.RootElement.GetProperty("operator").GetProperty("acceptances").GetProperty(list).EnumerateArray());
+        Assert.Equal(first.Id, due.GetProperty(id).GetString());
+    }
+
     [Fact]
     public void TheSameRecordsGiveTheSameReportByteForByteInTextAndInJson()
     {

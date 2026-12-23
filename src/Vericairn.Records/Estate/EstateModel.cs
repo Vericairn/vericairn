@@ -265,6 +265,11 @@ public sealed class EstateModel
     /// <summary>True when the record counts and no later counting record supersedes it.</summary>
     public bool IsCurrent(RecordEnvelope record) => record is not null && !notCounting.Contains(record.Id) && !SupersededBy.ContainsKey(record.Id);
 
+    /// <summary>Whether the record stands immediately before another record in time and ID order, or now when no cutoff is supplied.</summary>
+    internal bool IsCurrentAt(RecordEnvelope record, RecordEnvelope? before) => Counts(record)
+        && (before is null ? IsCurrent(record) : GoalRules.Before(record, before)
+            && (!SupersededBy.TryGetValue(record.Id, out string? next) || !GoalRules.Before(ById[next], before)));
+
     /// <summary>All records of a type.</summary>
     public IEnumerable<RecordEnvelope> OfType(string type)
     {

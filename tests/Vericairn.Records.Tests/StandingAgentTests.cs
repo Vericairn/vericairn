@@ -1109,6 +1109,50 @@ public class StandingAgentTests
         Assert.DoesNotContain(Validate(fixture, "operation", fixture.RunBody(other, "run-free", "not-started")), f => f.Severity == Severity.Error);
     }
 
+    [Theory]
+    [InlineData(false, "settled")]
+    [InlineData(true, "due")]
+    public void ReplacingAcceptanceRestoresTheStandingResultsReviewDisposition(bool returned, string reopened)
+    {
+        using var fixture = new StandingFixture(activate: false);
+        JsonObject capped = fixture.GoalBody();
+        capped["plan"]!["standing"]!["awaitingReview"] = 1;
+        RecordEnvelope goal = fixture.Add("goal", capped, supersedes: fixture.Goal.Id);
+        fixture.Activate(goal);
+        StandingAgents.Occurrence occurrence = Assert.Single(fixture.Agent(fixture.Estate.Clock).Occurrences).Occurrence;
+        RecordEnvelope assignment = fixture.Assign(occurrence);
+        RecordEnvelope result = fixture.Result(assignment);
+        if (returned)
+        {
+            fixture.Review(result, "findings");
+        }
+
+        JsonObject acceptance = new() { ["statement"] = "Accept these findings.", ["basis"] = new JsonArray(), ["self"] = false };
+        RecordEnvelope original = fixture.Add("acceptance", acceptance, subject: result.Reference);
+        Assert.Equal("disposed", Assert.Single(fixture.Agent(fixture.Estate.Clock).Occurrences).State);
+
+        JsonObject otherOrder = PolicyFixture.Body(fixture.Work);
+        otherOrder["key"] = "RES-2";
+        RecordEnvelope other = fixture.Add("work-order", otherOrder);
+        JsonObject correction = new() { ["statement"] = "Accept the other work order.", ["basis"] = new JsonArray(), ["self"] = true };
+        RecordEnvelope replacement = fixture.Add("acceptance", correction, subject: other.Reference, supersedes: original.Id);
+        RecordEnvelope later = RecordAuthor.Create(new RecordDraft("operation", fixture.Estate.OperatorId,
+            Element(fixture.RunBody(assignment, "next-run", "not-started")), At: replacement.AtTime.AddSeconds(1), Format: 3)).Envelope;
+        EstateModel model = fixture.Estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+
+        // Before the correction, the accepted result stood and held no review capacity.
+        Assert.Equal(result.Id, StandingAgents.Settled(model, assignment, replacement)?.Id);
+        Assert.DoesNotContain(StandingAgents.RunRefusals(model, goal, null, replacement), r => r.Message.Contains("await review, its cap of 1", StringComparison.Ordinal));
+
+        // Once the correction stands, an earlier review again determines whether the result waits or goes back.
+        Assert.Equal(returned ? null : result.Id, StandingAgents.Settled(model, assignment, later)?.Id);
+        bool capHolds = StandingAgents.RunRefusals(model, goal, null, later).Any(r => r.Message.Contains("await review, its cap of 1", StringComparison.Ordinal));
+        Assert.Equal(!returned, capHolds);
+        StandingAgents.Agent agent = fixture.Agent(fixture.Estate.Clock);
+        Assert.Equal((reopened, returned ? 0 : 1), (Assert.Single(agent.Occurrences).State, agent.Awaiting));
+    }
+
     [Fact]
     public void ARevisionKeepsItsOccurrenceSoItsKeyStaysHeldAndAMergedDuplicateIsAReconcileTaskSettledByAReconciliation()
     {

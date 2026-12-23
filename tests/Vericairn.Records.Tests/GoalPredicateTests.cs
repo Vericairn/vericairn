@@ -92,6 +92,24 @@ public class GoalPredicateTests
             "The predicate names no record type this build reads (widget).", "" },
     };
 
+    [Fact]
+    public void TheCurrentWorkOrderVerdictDoesNotCiteAReplacedAcceptance()
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        RecordEnvelope first = ProgressReportTests.Order(estate, "W-1");
+        RecordEnvelope second = ProgressReportTests.Order(estate, "W-2");
+        RecordEnvelope replaced = ProgressReportTests.Accept(estate, first);
+        estate.Add("acceptance", estate.OperatorId, replaced.Body.GetRawText(), second.Reference, supersedes: replaced.Id);
+        using JsonDocument predicate = JsonDocument.Parse("""{"record":{"type":"work-order","fields":{"key":"W-1"},"state":"accepted"}}""");
+
+        EstateModel model = estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+        GoalPredicates.Verdict verdict = GoalPredicates.Evaluate(model, predicate.RootElement);
+
+        Assert.Equal("not-met", verdict.Value);
+        Assert.DoesNotContain(verdict.Read, record => record.Id == replaced.Id);
+    }
+
     [Theory]
     [MemberData(nameof(Cases))]
     public void EachConditionHasItsVerdictReasonAndTheRecordsItRead(string scenario, string condition, string verdict, string reason, string read)

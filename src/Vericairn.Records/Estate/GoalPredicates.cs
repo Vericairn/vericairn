@@ -470,7 +470,7 @@ public static class GoalPredicates
                         basis.Add(status);
                     }
 
-                    if (Newest(chain.SelectMany(id => model.About(id, "acceptance"))) is RecordEnvelope acceptance)
+                    if (Newest(chain.SelectMany(id => model.About(id, "acceptance")).Where(model.IsCurrent)) is RecordEnvelope acceptance)
                     {
                         basis.Add(acceptance);
                     }

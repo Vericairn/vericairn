@@ -41,6 +41,45 @@ public class ReleaseAndMigrationTests
         Assert.DoesNotContain(model.Findings, f => f.Code is "acceptance.unresolved" or "record.subject-stale");
     }
 
+    [Theory]
+    [InlineData("01M00000000000000000000001", false)]
+    [InlineData("01M00000000000000000000003", true)]
+    [InlineData("01M00000000000000000000005", false)]
+    public void PublicationUsesTheAcceptanceStandingAtItsPlaceInTheRecordOrder(string publicationId, bool accepted)
+    {
+        using var estate = new TestEstate();
+        Grant(estate);
+        RecordEnvelope product = estate.Add("product", estate.OperatorId, Product);
+        var subject = new RecordReference("product", product.Id, null);
+        RecordEnvelope candidate = estate.Add("release", estate.BuilderId, Candidate, subject);
+        RecordEnvelope other = estate.Add("release", estate.BuilderId, Candidate.Replace("\"version\":\"0.1.0\"", "\"version\":\"0.2.0\"", StringComparison.Ordinal), subject);
+        const string Accept = """{"statement":"Accepted from the recorded evidence.","basis":[],"self":false}""";
+        var clock = new DateTimeOffset(2026, 10, 13, 20, 0, 0, TimeSpan.Zero);
+        estate.SetClock(clock);
+        RecordEnvelope first = estate.Add("acceptance", estate.OperatorId, Accept, candidate.Reference, id: "01M00000000000000000000002");
+        estate.SetClock(clock);
+        RecordEnvelope replacement = estate.Add("acceptance", estate.OperatorId, Accept, other.Reference, supersedes: first.Id, id: "01M00000000000000000000004");
+        Assert.False(estate.Load().Findings.HasErrors);
+
+        // The acceptance, publication and replacement share a second. The publication's recorded position decides.
+        estate.SetClock(clock);
+        string published = Candidate.Replace("\"status\":\"candidate\"", "\"status\":\"published\",\"publishedAt\":\"2026-10-13T20:00:00Z\",\"url\":\"https://example.invalid/releases/0.1.0\"", StringComparison.Ordinal);
+        RecordEnvelope publication = estate.Add("release", estate.BuilderId, published, subject, supersedes: candidate.Id, id: publicationId);
+        Assert.Equal(first.At, publication.At);
+        Assert.Equal(replacement.At, publication.At);
+        EstateModel model = estate.Load();
+        if (accepted)
+        {
+            Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+        }
+        else
+        {
+            Finding error = Assert.Single(model.Findings, f => f.Severity == Severity.Error);
+            Assert.Equal("release.unaccepted", error.Code);
+            Assert.Equal(publication.ExpectedPath, error.Location);
+        }
+    }
+
     [Fact]
     public void ARecordAboutAReleaseWithdrawnSinceIsInformationNamingTheWithdrawal()
     {

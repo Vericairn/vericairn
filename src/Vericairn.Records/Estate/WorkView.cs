@@ -95,7 +95,8 @@ public static class WorkView
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(result);
         IReadOnlyList<string> chain = model.Chain(result);
-        RecordEnvelope? acceptance = chain.SelectMany(id => model.About(id, "acceptance")).OrderBy(a => a.At, StringComparer.Ordinal).ThenBy(a => a.Id, StringComparer.Ordinal).LastOrDefault();
+        RecordEnvelope? acceptance = chain.SelectMany(id => model.About(id, "acceptance")).Where(model.IsCurrent)
+            .OrderBy(a => a.At, StringComparer.Ordinal).ThenBy(a => a.Id, StringComparer.Ordinal).LastOrDefault();
         if (acceptance is not null && acceptance.Subject?.Id == result.Id && acceptance.Subject.Hash == result.ComputedHash)
         {
             return "accepted";

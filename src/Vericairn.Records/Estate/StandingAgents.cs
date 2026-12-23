@@ -1151,7 +1151,7 @@ internal static partial class StandingAgents
         IReadOnlyList<string> chain = model.Chain(result);
         RecordEnvelope? review = model.OfType("review").Where(r => r.Subject is not null && chain.Contains(r.Subject.Id) && r.By != result.By && Counts(r))
             .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault();
-        bool accepted = chain.SelectMany(id => model.About(id, "acceptance")).Any(Counts);
+        bool accepted = chain.SelectMany(id => model.About(id, "acceptance")).Any(a => model.IsCurrentAt(a, before));
         return review is not null && EstateModel.BodyString(review, "outcome") is "findings" or "fail" && !accepted ? null : result;
     }
 
@@ -1172,13 +1172,13 @@ internal static partial class StandingAgents
             .Count(key => Settled(model, key, before) is RecordEnvelope result && Awaiting(model, result, before));
     }
 
-    /// <summary>True when a settling result awaits review: no review by another principal than its author, and no acceptance, before the record.</summary>
+    /// <summary>A settling result awaits review when neither a review by another principal nor a standing acceptance counts at the cutoff.</summary>
     private static bool Awaiting(EstateModel model, RecordEnvelope result, RecordEnvelope? before)
     {
         bool Counts(RecordEnvelope record) => before is null || GoalRules.Before(record, before);
         IReadOnlyList<string> chain = model.Chain(result);
         return !model.OfType("review").Any(r => r.Subject is not null && chain.Contains(r.Subject.Id) && r.By != result.By && Counts(r))
-            && !chain.SelectMany(id => model.About(id, "acceptance")).Any(Counts);
+            && !chain.SelectMany(id => model.About(id, "acceptance")).Any(a => model.IsCurrentAt(a, before));
     }
 
     /// <summary>The results awaiting review that hold a standing agent's dispatch: its plan's awaitingReview, or three.</summary>
