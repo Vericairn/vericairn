@@ -2141,8 +2141,25 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                  .. instructionRequestNeeded ? ["record:operator-request/instruction-review"] : Array.Empty<string>(),
                  .. conversionRequestsNeeded && plan.Release.Type != "release" ? ["record:operator-request/checked-change-conversion"] : Array.Empty<string>(),
                  .. global::Vericairn.Records.History.SignedHistory.Adopted(model) ? ["record:history-checkpoint"] : Array.Empty<string>()]);
+            // Migrations stage their files first; nothing is written until every step succeeded.
+            var context = new MigrationContext(session.Root, model);
+            foreach (IRecordFormatMigration step in pending is null ? EstateUpgrade.Steps(plan) : [])
+            {
+                try
+                {
+                    step.Apply(context);
+                }
+                catch (Exception exception) when (exception is InvalidOperationException or IOException or ArgumentException or JsonException)
+                {
+                    return (null, new Problem("refused", $"Migration {step.Name} failed and nothing changed: {exception.Message}", []));
+                }
+            }
+
+            RepositoryObservation? restoreRepository = model.Manifest!.Profile == "repository-synced" ? RestoreRepository(session.Root) : null;
+            string[] estateFiles = [.. context.Staged.Keys.Concat(regenerated.Select(member => member.Path))
+                .Append(EstateLayout.ManifestPath).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
             var response = new UpgradeResponse(plan.FromPin, plan.ToPin, plan.FromFormat, plan.ToFormat, plan.Migrations, plan.Release.Id, plan.Artifacts, false, null, plan.Anchored.Count == 0 ? null : [.. plan.Anchored.Select(a => a.Id)])
-                { Line = plan.Line, Channel = plan.Channel, Regenerated = [.. regenerated.Select(m => m.Path)], Return = ReturnOf(readability, plan, null), CheckedChangeRecovery = recoveryPlan };
+                { Line = plan.Line, Channel = plan.Channel, Regenerated = [.. regenerated.Select(m => m.Path)], Return = ReturnOf(readability, plan, restoreRepository, estateFiles), CheckedChangeRecovery = recoveryPlan };
             if (request.Check)
             {
                 return (response, null);
@@ -2181,7 +2198,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             // A one-way upgrade is applied only on the explicit confirmation; one already recorded is finished without it.
             if (pending is null && readability.Readability == UpgradeReadability.OneWay && !request.OneWay)
             {
-                return (null, new Problem("one-way", $"This upgrade is one-way: {string.Join("; ", readability.Reasons)}. After it, {plan.FromPin} cannot read this estate, and returning to it means returning to the restore point the upgrade records and leaving behind every record written after the upgrade. Nothing changed. To apply it, run it again with --one-way.", []));
+                return (null, new Problem("one-way", $"This upgrade is one-way: {string.Join("; ", readability.Reasons)}. After it, {plan.FromPin} cannot read this estate, and returning to it means restoring the pre-upgrade files and keeping later records separately as the return steps describe. Nothing changed. To apply it, run it again with --one-way.", []));
             }
 
             // The migration that anchors the unsigned admissions decides which of them keep counting, so it is the operator's, or an
@@ -2251,38 +2268,29 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return (response with { Applied = true, Migration = new RecordWritten(pending.ExpectedPath, pending.Id, pending.ComputedHash), Regenerated = [], Return = null }, null);
             }
 
-            // Migrations stage their files first; nothing is written until every step succeeded.
-            var context = new MigrationContext(session.Root, model);
-            foreach (IRecordFormatMigration step in EstateUpgrade.Steps(plan))
-            {
-                try
-                {
-                    step.Apply(context);
-                }
-                catch (Exception exception) when (exception is InvalidOperationException or IOException or ArgumentException or JsonException)
-                {
-                    return (null, new Problem("refused", $"Migration {step.Name} failed and nothing changed: {exception.Message}", []));
-                }
-            }
-
             // From 0.9.4 (FIX-145): the restore point is recorded before anything is written; without it nothing is applied.
-            RestorePoint restore;
+            RestorePoint? captured = null;
             try
             {
-                RepositoryObservation? repository = model.Manifest!.Profile == "repository-synced" ? RestoreRepository(session.Root) : null;
-                restore = UpgradeReturns.Record(session, plan.FromPin, plan.ToPin, repository?.Commit, repository is null || repository.Clean, PolicyClock.GetUtcNow());
+                captured = UpgradeReturns.Record(session, plan.FromPin, plan.ToPin, restoreRepository?.Commit, restoreRepository?.Clean ?? true,
+                    PolicyClock.GetUtcNow(), estateFiles);
+                UpgradeStage?.Invoke("restore-point");
+                UpgradeReturns.VerifyEstateFiles(captured, session.Root, verifyOriginal: true);
             }
-            catch (SqliteExportException exception)
+            catch (Exception exception) when (exception is SqliteExportException or UpgradeRestorePointException)
             {
                 // From 0.9.5 (FIX-174): a restore point without a checked copy of the live store, and of each database beside it, is no
                 // way back, so the upgrade, one-way or not, is refused before it writes anything, saying what failed.
+                if (captured is not null) UpgradeReturns.Discard(captured.Directory);
                 return (null, new Problem("refused", $"The upgrade's restore point could not be recorded on this machine: {exception.Message}. Nothing was applied, and nothing changed.", []));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
             {
+                if (captured is not null) UpgradeReturns.Discard(captured.Directory);
                 return (null, new Problem("refused", $"The upgrade's restore point could not be recorded on this machine ({exception.GetType().Name}), so nothing was applied. Nothing changed.", []));
             }
 
+            RestorePoint restore = captured;
             bool restoreKept = false;
             var changes = new List<string> { $"{EstateLayout.ManifestPath} pinned to {plan.ToPin} with the artifact hashes of release {plan.Release.Id}" };
             if (model.Manifest!.Line != plan.Line || model.Manifest.Channel != plan.Channel)
@@ -2362,7 +2370,20 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
                 if (JudgeProposedLocked(proposed, out validationFindings, permitCheckedChangeInventory: true) is Problem rejected) return RefuseUpgrade(rejected);
                 if (movingToListRelease && CheckFutureUpgradePin(model, plan, proposed) is Problem invalidPin) return RefuseUpgrade(invalidPin);
-                if (PrepareWriteDocuments(model, proposed, out _) is Problem documentRefusal) return RefuseUpgrade(documentRefusal);
+                if (PrepareWriteDocuments(model, proposed, out DocumentChangePlan generated) is Problem documentRefusal) return RefuseUpgrade(documentRefusal);
+                string[] additionalFiles = [.. generated.Changes.Select(change => change.Path).Except(estateFiles, StringComparer.Ordinal)];
+                if (additionalFiles.Length > 0)
+                {
+                    try
+                    {
+                        restore = UpgradeReturns.ExtendEstateFiles(session, restore, additionalFiles);
+                        UpgradeReturns.VerifyEstateFiles(restore, session.Root);
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+                    {
+                        return RefuseUpgrade(new Problem("refused", $"The upgrade's restore point could not keep the generated files: {exception.Message}. Nothing was applied, and nothing changed.", []));
+                    }
+                }
 
                 var previousContents = new Dictionary<string, byte[]?>(StringComparer.Ordinal);
                 var createdDirectories = new HashSet<string>(StringComparer.Ordinal);
@@ -2433,7 +2454,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 }
 
                 if (RecordConversionRequests(request, plan.ToPin, migration.Envelope) is Problem conversionRefusal) return RefuseUpgrade(conversionRefusal);
-                return (response with { Applied = true, Migration = outcome.Written, Checkpoint = upgradeCheckpoint, Return = ReturnOf(readability, plan, restore) },
+                return (response with { Applied = true, Migration = outcome.Written, Checkpoint = upgradeCheckpoint, Return = response.Return! with
+                    {
+                        RestorePoint = new UpgradeRestorePoint(restore.Id, restore.CreatedAt, restore.Commit, restore.Clean,
+                            restore.Directory, restore.StateHash, restore.Files),
+                    } },
                     storageProblem is null ? null : WithValidationFindings(storageProblem, validationFindings));
             }
             finally

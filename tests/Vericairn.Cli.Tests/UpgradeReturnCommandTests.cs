@@ -2,8 +2,10 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.CommandLine;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Tests;
@@ -17,6 +19,9 @@ namespace Vericairn.Cli.Tests;
 [Collection("cli")]
 public sealed class UpgradeReturnCommandTests
 {
+    private static readonly string[] GitSettings =
+        ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
+
     [Fact]
     public void TheUpgradeNamesItsReadabilityItsRestorePointAndTheWayBack()
     {
@@ -36,12 +41,107 @@ public sealed class UpgradeReturnCommandTests
         CliHarness.Outcome applied = CliHarness.RunWithApi(api, null, "--estate", f.Estate.Root, "estate", "upgrade", "--to", "0.9.4", "--by", f.Estate.OperatorId);
         Assert.Equal(0, applied.Code);
         Assert.Matches(@"restore point [0-9A-Z]{26}: no repository commit; local state .+ \(sha256:[0-9a-f]{64}\)", applied.Out);
-        Assert.Contains("way back to release 0.9.3:\n  1. Stop the runtime serving the estate on this machine", applied.Out, StringComparison.Ordinal);
-        Assert.Contains("  4. Run the previous release: in the estate's directory, ./bootstrap runtime start", applied.Out, StringComparison.Ordinal);
+        Assert.Contains("way back to release 0.9.3:\n  1. Applying records a restore point before it writes anything", applied.Out, StringComparison.Ordinal);
+        Assert.Contains("Run the previous release.", applied.Out, StringComparison.Ordinal);
+        Assert.Contains(OperatingSystem.IsWindows() ? ".\\bootstrap.ps1 runtime start" : "./bootstrap runtime start", applied.Out, StringComparison.Ordinal);
 
         CliHarness.Outcome json = CliHarness.RunWithApi(api, null, "--estate", f.Estate.Root, "--json", "estate", "upgrade", "--to", "0.9.4", "--check");
         Assert.Equal("readable", json.Json.GetProperty("return").GetProperty("readability").GetString());
         Assert.False(json.Json.GetProperty("return").GetProperty("oneWay").GetBoolean());
+    }
+
+    [Fact]
+    public void PreviewAndApplyPrintTheSameReturnCommands()
+    {
+        using var f = new EstateLineFixture();
+        f.Follow(version: "0.9.3");
+        f.Publish("0.9.4");
+        using EstateService api = EstateService.Open(f.Estate.Root);
+        string[] command = ["--estate", f.Estate.Root, "estate", "upgrade", "--to", "0.9.4"];
+
+        CliHarness.Outcome check = CliHarness.RunWithApi(api, null, [.. command, "--check"]);
+        Assert.True(check.Code == 0, check.Err);
+        CliHarness.Outcome applied = CliHarness.RunWithApi(api, null, [.. command, "--by", f.Estate.OperatorId]);
+        Assert.True(applied.Code == 0, applied.Err);
+
+        string[] commands = ReturnCommands(check.Out, "restore point and way back:");
+        Assert.NotEmpty(commands);
+        Assert.Equal(commands, ReturnCommands(applied.Out, "way back to release 0.9.3:"));
+
+        static string[] ReturnCommands(string output, string heading) =>
+            [.. output.Split('\n').SkipWhile(line => line != heading).Skip(1)
+                .Where(line => line.StartsWith("    ", StringComparison.Ordinal))];
+    }
+
+    [Fact]
+    public async Task ADirtyTreeIsNamedInThePreviewAndWarnedAboutBeforeTheUpgradeWrites()
+    {
+        using var f = new EstateLineFixture();
+        f.Follow(version: "0.9.3");
+        f.Publish("0.9.4");
+        string root = f.Estate.Root;
+        await Git("init", "-q", "-b", "main");
+        await Git("add", "-A");
+        await Git("commit", "-q", "-m", "Before the upgrade");
+        File.WriteAllText(Path.Combine(root, "uncommitted notes.txt"), "Local work.");
+        byte[] original = File.ReadAllBytes(f.ManifestPath);
+
+        using EstateService api = EstateService.OpenForUpgrade(root);
+        api.Providers = new();
+        api.Providers.Register(new GitCommandAdapter());
+        string[] command = ["--estate", root, "estate", "upgrade", "--to", "0.9.4"];
+
+        CliHarness.Outcome preview = CliHarness.RunWithApi(api, null, [.. command, "--check"]);
+        Assert.True(preview.Code == 0, preview.Err);
+        Assert.Equal(original, File.ReadAllBytes(f.ManifestPath));
+
+        const string warning = "The working tree has uncommitted changes.";
+        using var diagnostics = new StringWriter { NewLine = "\n" };
+        bool warnedBeforeWrite = false;
+        EstateService.UpgradeStage = stage =>
+        {
+            if (stage == "staged")
+                warnedBeforeWrite = diagnostics.ToString().Contains("warning: " + warning, StringComparison.Ordinal)
+                    && File.ReadAllBytes(f.ManifestPath).AsSpan().SequenceEqual(original);
+        };
+        try
+        {
+            CliHarness.Outcome applied = CliHarness.RunWithApiAndErrorWriter(api, diagnostics, [.. command, "--by", f.Estate.OperatorId]);
+            Assert.True(applied.Code == 0, applied.Err);
+        }
+        finally
+        {
+            EstateService.UpgradeStage = null;
+        }
+
+        Assert.True(warnedBeforeWrite, "The warning must already be visible before the upgrade writes the manifest.");
+        Assert.Contains(warning, preview.Out, StringComparison.Ordinal);
+
+        async Task Git(params string[] arguments)
+        {
+            var start = new ProcessStartInfo("git")
+            {
+                WorkingDirectory = root, UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true,
+            };
+            RepositoryProgramProbe.Allowlist(start);
+            foreach (string argument in GitSettings.Concat(arguments))
+                start.ArgumentList.Add(argument);
+
+            using Process process = Process.Start(start)!;
+            CancellationToken token = TestContext.Current.CancellationToken;
+            Task<string> error = process.StandardError.ReadToEndAsync(token);
+            Task<string> output = process.StandardOutput.ReadToEndAsync(token);
+            try
+            {
+                await process.WaitForExitAsync(token).WaitAsync(TestTiming.HangTimeout, token);
+                await Task.WhenAll(error, output).WaitAsync(TestTiming.HangTimeout, token);
+                Assert.True(process.ExitCode == 0, await error);
+            }
+            finally
+            {
+                if (!process.HasExited) process.Kill(entireProcessTree: true);
+            }
+        }
     }
 
     [Fact]

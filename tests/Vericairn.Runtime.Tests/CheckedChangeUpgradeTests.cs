@@ -801,7 +801,18 @@ public sealed partial class CheckedChangeUpgradeTests
             restore = UpgradeReturns.Record(older.Session, plan.FromPin, plan.ToPin, commit, clean, f.Estate.Clock);
         }
 
-        // The 0.9.5 writer records the restore point and moves the pin without adding checked-change product pins.
+        // The 0.9.5 writer copies local state only, with no estate-file inventory or saved manifest.
+        string description = Path.Combine(restore.Directory, "restore-point.json");
+        JsonObject metadata = JsonNode.Parse(File.ReadAllBytes(description))!.AsObject();
+        if (metadata.Remove("estateFiles"))
+        {
+            metadata.Remove("estateFilesHash");
+            File.WriteAllText(description, metadata.ToJsonString());
+            Directory.Delete(Path.Combine(restore.Directory, "estate-files"), recursive: true);
+            restore = new(restore.Id, restore.CreatedAt, restore.Commit, restore.Clean, restore.Directory, restore.StateDirectory, restore.StateHash, restore.Files);
+        }
+
+        // The 0.9.5 writer moves the pin without adding checked-change product pins.
         string state = commit is not null
             ? $"estate commit {commit}{(clean ? "" : " with uncommitted changes beside it")} and this machine's local state"
             : $"this machine's local state{(restore.Files.Contains("live.db", StringComparer.Ordinal) ? ", its live store included" : "")}";

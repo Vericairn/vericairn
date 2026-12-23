@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Adapters.Git;
 using Vericairn.Daemon;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
@@ -10,6 +11,8 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Updates;
 using Vericairn.Runtime.Portability;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Store;
 using Vericairn.Sdk;
 using static Vericairn.Cli.CommandContext;
@@ -401,6 +404,23 @@ internal sealed class EstateOperations(CommandContext context)
     public int Upgrade(string root, string version, string? by, bool check, bool json, string? from = null, string? buildIdentity = null, string? line = null, string? channel = null, bool oneWay = false,
         string? confirmInventory = null, IReadOnlyList<string>? excludeHeads = null, IReadOnlyList<string>? includeHeads = null, IReadOnlyList<string>? removeDeclarations = null)
     {
+        if (!check)
+        {
+            try
+            {
+                if (EstateManifest.Load(root, new FindingList())?.Profile == "repository-synced")
+                {
+                    var git = new GitCommandAdapter();
+                    if (git.IsRepository(root) && !git.Inspect(root).Clean)
+                        context.Error.WriteLine("warning: " + EstateService.DirtyUpgradeWarning);
+                }
+            }
+            catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException)
+            {
+                // The upgrade determines whether it can read the repository for the restore point.
+            }
+        }
+
         UpgradeResponse? upgraded = null;
         int code = context.WithApi(root, api =>
         {

@@ -297,26 +297,30 @@ remains where the estate has no recorded Vericairn release, because the serving 
 published dependency. `vericairn runtime status` and `vericairn status` show the serving daemon's
 release against the estate's pin, with a mismatch line and its commands while they differ.
 
-From 0.9.4 (FIX-145), an upgrade can be undone, and says beforehand when the previous release could not come back to the estate.
-`--check` and the applied upgrade say whether the release pinned before can still read the estate after the upgrade: `readable`,
-`one-way` (the upgrade moves the record format, or adds to the manifest or the records something that release predates, each named) or
-`unconfirmed` (a source pin whose release is unknown). A one-way upgrade is refused, with nothing changed, until you confirm it with
-`--one-way`. Before it writes anything, the applied upgrade records a restore point: the estate repository's commit and an export of
-this machine's local state for the clone, its live store included, beside the live store under your Vericairn home. The migration
-record names the restore point by id, commit and inventory hash. The output ends with the way back to the previous release:
+From 0.9.4 (FIX-145), the upgrade says whether the release pinned before can still read the estate immediately after the upgrade.
+The verdict is `readable`, `one-way` (the upgrade adds a format, field or record the previous release predates) or `unconfirmed`
+(the previous pin is a source build of unknown release). A one-way upgrade requires `--one-way`. From 0.9.7 (FIX-252),
+`--check` and the applied upgrade print the same return steps for the estate, with commands for the shell the output names.
+Keep the applied upgrade's output. It identifies the restore point to use. Before applying, commit or stash your own changes
+to a repository-synced estate, and commit the upgrade by itself.
 
-1. Stop the runtime serving the estate on this machine (`vericairn runtime stop`).
-2. Return the estate's files to the restore point's commit: `git -c core.autocrlf=false stash --include-untracked` before you
-   commit the upgrade, or `git -c core.autocrlf=false revert` of its commit after. With line-ending conversion off, every file
-   returns with its exact bytes on Windows too, as the estate's `.gitattributes` (`eol=lf`) keeps them on a checkout.
-   `estate/manifest.json` then pins the previous release again.
-3. With no runtime serving the estate, copy the restore point's exported state back beside the live store, removing the live
-   store's `-wal` and `-shm` files first; the output names both directories.
-4. Run the previous release: `./bootstrap runtime start` (`.\bootstrap.ps1 runtime start` on Windows) fetches the release the
-   manifest pins.
+1. Stop the runtime serving the estate and close other processes using it before moving any files.
+2. Follow the steps for your estate. For a local-only estate, they restore the exact pre-upgrade manifest and any other
+   estate files the upgrade replaced. With an older restore point, get those exact files from a pre-upgrade backup before
+   moving any live state. Stop if you cannot find them. For a repository-synced estate, keep the original commits on
+   the named local branch and keep the stash that saves tracked and untracked changes. Revert the upgrade's commit and
+   later commits that hold estate records, newest first. If the upgrade is still uncommitted, press Enter at the upgrade
+   commit prompt to revert any record-bearing commits after the pre-upgrade commit. Bring back individual files from
+   the stash or the retained commits only after checking that the earlier release reads them and their dependencies.
+3. Move the live store, object store, event journal and their companion files to the restore point's `after-upgrade` folder
+   before putting back the exported state. The daemon starts a fresh event journal and tells clients with old cursors to
+   re-read state.
+4. Start the previous release with the command in the output. For a release-pinned estate, the bootstrap script reads the
+   restored manifest and fetches that release.
 
-Records written after a one-way upgrade stay behind on the way back, since the previous release cannot read them. A local-only
-estate's records are in its live store, so its restore point names no commit and the exported state carries them.
+Records written since a local-only upgrade are in the retained local databases. For a repository-synced estate they are in
+the stash or the retained commits. Use the upgraded release for records the earlier release cannot read. See
+[the operator's guide](operator-guide.md#the-restore-point-and-the-way-back-094) for the restore point and where to find the retained files.
 
 From 0.9.2 the upgrade also names the estate's first authority in the manifest's `firstAuthority`, the root
 operator's admission of its own first device, when the manifest names none, and the migration's changes say so.

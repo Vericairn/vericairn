@@ -3,82 +3,317 @@
 
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Runtime.Events;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Upgrade;
 
 namespace Vericairn.Runtime.Service;
 
-/// <summary>
-/// The way back from an upgrade (FIX-145): what an upgrade says, before it is applied, about the previous release reading the estate after it,
-/// and the steps that return to that release from the restore point an applied upgrade records. The steps name this machine's paths; they
-/// are the response's, never a record's.
-/// </summary>
 public sealed partial class EstateService
 {
-    private UpgradeReturn ReturnOf(UpgradeReadability readability, UpgradePlan plan, RestorePoint? restore)
+    internal const string DirtyUpgradeWarning = "The working tree has uncommitted changes. Commit or stash your own work before upgrading if you want it kept apart from the upgrade. Commit the upgrade by itself.";
+
+    // The applied response adds the restore point's identity to the same instructions the check showed.
+    private UpgradeReturn ReturnOf(UpgradeReadability readability, UpgradePlan plan, RepositoryObservation? repository, IReadOnlyList<string> estateFiles)
     {
-        string root = session.Root;
+        bool windows = OperatingSystem.IsWindows();
         bool synced = session.Manifest.Profile == "repository-synced";
-        string clone = Path.GetDirectoryName(session.Live.Path)!;
-        string live = Path.GetFileName(session.Live.Path);
-        bool release = session.Manifest.Mode == "release";
+        string root = ReturnQuote(session.Root, windows);
+        string clone = ReturnQuote(Path.GetDirectoryName(session.Live.Path)!, windows);
+        string git = $"git -C {root} -c core.autocrlf=false";
         var steps = new List<string>();
-        if (restore is null)
+        void Step(string text, string? command = null) =>
+            steps.Add(command is null ? text : text + "\n    " + command.Replace("\n", "\n    ", StringComparison.Ordinal));
+
+        Step($"Applying records a restore point before it writes anything. {(repository is null
+            ? "The point names no repository commit."
+            : $"The point names pre-upgrade commit {repository.Commit}. Commit the upgrade by itself.")}"
+            + (repository is { Clean: false } ? " " + DirtyUpgradeWarning : string.Empty));
+        Step($"Stop the runtime serving the estate on this machine. Close other clients writing to this estate and let in-flight commands finish. Run these commands in the same {(windows ? "PowerShell" : "shell")} session. Stop if any command fails.",
+            $"vericairn --estate {root} runtime stop");
+        Step("Select the restore point for this upgrade. Enter the exact directory named in the applied upgrade output on the runtime's machine. The after-upgrade folder must be new. Keep it and the restore point until the returned estate and the saved records have been checked.",
+            windows
+                ? """
+                  $point = Read-Host 'Restore point directory'
+                  $point = (Get-Item -LiteralPath $point -ErrorAction Stop).FullName
+                  if (!(Test-Path -LiteralPath (Join-Path $point 'restore-point.json') -PathType Leaf)) { throw 'Restore point description missing' }
+                  $saved = Join-Path $point 'after-upgrade'
+                  New-Item -ItemType Directory -Path $saved -ErrorAction Stop | Out-Null
+                  """
+                : """
+                  printf '%s\n' 'Restore point directory:'
+                  IFS= read -r point
+                  point="${point%/}"
+                  saved="$point/after-upgrade"
+                  if test -f "$point/restore-point.json"; then (umask 077 && mkdir "$saved"); else printf '%s\n' 'Restore point description missing' >&2; false; fi
+                  """);
+
+        if (!synced)
         {
-            // From 0.9.5 (FIX-174) a repository-synced clone that only read-only commands have opened keeps no live store on disk, and its
-            // restore point holds none, so the plan names the live store only while there is one to export.
-            bool onDisk = File.Exists(session.Live.Path);
-            string liveStore = onDisk ? ", its live store included" : string.Empty;
-            string noLiveStore = !onDisk && synced ? $"; the export holds no live store, since this machine keeps none for the clone, and {plan.FromPin} builds it again from the repository's records" : string.Empty;
-            steps.Add($"Applying records a restore point before it writes anything: {(synced ? "the estate repository's checked-out commit" : "no repository commit, since a local-only estate's records are in its live store")} and an export of this machine's local state for this clone{liveStore}, in a new directory under {Path.Combine(clone, UpgradeReturns.RestorePointsDirectory)}{noLiveStore}.");
-            steps.Add($"From it, the way back to {plan.FromPin} is: stop the runtime serving the estate here, return the estate's files to that commit, put the exported local state back, and run {plan.FromPin}; the applied upgrade names each step with its paths.");
+            Step("For a local-only estate, select the files from before the upgrade. New restore points hold the exact manifest and other replaced estate files. Older restore points have no saved manifest. For an older point, enter the root of your complete pre-upgrade estate folder backup, which must contain the exact estate/manifest.json for the previous pin. If you lack that backup, stop here and recover it before moving any files.",
+                windows
+                    ? """
+                      $estateBefore = Join-Path $point 'estate-files'
+                      if (!(Test-Path -LiteralPath $estateBefore -PathType Container)) { $estateBefore = Read-Host 'Pre-upgrade estate folder backup' }
+                      if (!(Test-Path -LiteralPath (Join-Path $estateBefore 'estate/manifest.json') -PathType Leaf)) { throw 'Pre-upgrade estate/manifest.json missing' }
+                      """
+                    : """
+                      estateBefore="$point/estate-files"
+                      if ! test -d "$estateBefore"; then printf '%s\n' 'Pre-upgrade estate folder backup:'; IFS= read -r estateBefore; fi
+                      if ! test -n "$estateBefore" || ! test -f "$estateBefore/estate/manifest.json"; then printf '%s\n' 'Pre-upgrade estate/manifest.json missing' >&2; false; fi
+                      """);
+        }
+        else if (repository is not null)
+        {
+            Step("Keep the repository as it is now. The named local branch saves the current commits. If there are uncommitted tracked or untracked files, the stash holds those files, including any uncommitted records and any uncommitted upgrade. Look there for working tree changes. Keep both the branch and the stash.",
+                windows
+                    ? $$"""
+                        $savedBranch = 'vericairn-after-upgrade-' + (Split-Path $point -Leaf)
+                        {{git}} branch -- $savedBranch
+                        if ($LASTEXITCODE -ne 0) { throw 'Could not save the current commits' }
+                        Write-Output "Retained Git branch: $savedBranch"
+                        $changes = {{git}} status --porcelain --untracked-files=normal
+                        if ($LASTEXITCODE -ne 0) { throw 'Could not check for uncommitted changes' }
+                        if ($changes) { {{git}} stash push --include-untracked -m $savedBranch; if ($LASTEXITCODE -ne 0) { throw 'Could not stash uncommitted changes' } }
+                        """
+                    : $$"""
+                        savedBranch="vericairn-after-upgrade-${point##*/}"
+                        {{git}} branch -- "$savedBranch" &&
+                        printf 'Retained Git branch: %s\n' "$savedBranch" &&
+                        changes=$({{git}} status --porcelain --untracked-files=normal) &&
+                        { test -z "$changes" || {{git}} stash push --include-untracked -m "$savedBranch"; }
+                        """);
+            Step("If the upgrade was committed, revert it and every later commit on this branch that changed estate records, newest first. Find the upgrade commit in this log and enter its full commit ID. For an uncommitted upgrade, press Enter without an ID. The stash has its files, and the commands still revert any records that were committed after the restore point's commit. A merge is reverted relative to its first parent. If a revert conflicts, stop and resolve it before continuing to the next commit in the printed list.",
+                CommittedReturn(git, repository.Commit, windows));
         }
         else
         {
-            // From 0.9.5 (FIX-174) a repository-synced clone that kept no live store before the upgrade has none in its restore point.
-            bool kept = restore.Files.Contains(live, StringComparer.Ordinal);
-            steps.Add($"Stop the runtime serving the estate on this machine: vericairn --estate {Quote(root)} runtime stop.");
-            if (restore.Commit is { } commit)
-                // Git for Windows converts line endings on checkout by default; with conversion off, every file returns with its exact bytes,
-                // whatever the clone's configuration, as the estate's .gitattributes (eol=lf) already keeps them on a clone estate init made.
-                steps.Add($"Return the estate's files to commit {commit}, with their exact bytes: before the upgrade is committed, git -C {Quote(root)} -c core.autocrlf=false stash --include-untracked; once it is committed, git -C {Quote(root)} -c core.autocrlf=false revert the commit that holds it. Either way {EstateLayout.ManifestPath} pins {plan.FromPin} again, and no line ending changes."
-                    + (restore.Clean ? string.Empty : kept
-                        ? " The working tree had uncommitted changes beside that commit; the export holds the live store with them, but the commit does not."
-                        : " The working tree had uncommitted changes beside that commit, and neither the commit nor the restore point holds them, since this machine kept no live store for the clone: keep a copy of them before you return."));
-            else
-                steps.Add(synced
-                    ? $"The estate's repository could not be read when the restore point was made, so it names no commit: return {EstateLayout.ManifestPath} and the records to their state before the upgrade from your own history of the repository."
-                    : "The estate's records are in its live store, which the next step puts back with everything else.");
-            // From 0.9.5 (FIX-174) every database is exported as one file, so a -wal or -shm the upgraded runtime left beside the live store
-            // would be read with the copy put back, and is removed first; a repository-synced clone that kept no live store before the
-            // upgrade returns to none, and the previous release builds its own.
-            var removed = new List<string>();
-            if (!kept) removed.Add(live);
-            foreach (string database in UpgradeReturns.Databases(restore).Where(d => d != live).Prepend(live))
-            {
-                removed.Add(database + "-wal");
-                removed.Add(database + "-shm");
-            }
-
-            steps.Add($"Put back this machine's local state from before the upgrade: with no runtime serving the estate, copy every file in {Quote(restore.StateDirectory)} into {Quote(clone)}, first removing {Listed(removed)} there."
-                + (kept ? string.Empty : $" This machine kept no live store for the clone before the upgrade, so none is put back; {plan.FromPin} builds it again from the repository's records."));
-            steps.Add(release
-                ? $"Run the previous release: in the estate's directory, ./bootstrap runtime start (.\\bootstrap.ps1 runtime start on Windows) fetches and runs the release the manifest pins, {plan.FromPin}."
-                : $"Run the previous build: {plan.FromPin}, the source commit the manifest pins.");
+            Step($"This repository-synced estate's restore point has no repository commit. Preserve the entire current working tree, including uncommitted work, in a separate copy before proceeding. Use your repository history or a complete pre-upgrade estate folder backup to return {EstateLayout.ManifestPath}, the records, and the files the upgrade rewrote to their exact pre-upgrade state. Stop here if you cannot identify and recover that state.");
         }
 
-        steps.Add(readability.Readability switch
+        Step("Move the present local state into after-upgrade inside the restore point. This keeps the databases and their sidecars together, including the event journal. On a local-only estate this is where the only copy of records written since the upgrade is kept.",
+            MoveReturnState(clone, windows));
+
+        if (!synced)
         {
-            UpgradeReadability.Readable => $"{plan.FromPin} reads the estate as the upgrade leaves it, so a record written after the upgrade can be carried back when it uses nothing the new release added.",
-            UpgradeReadability.OneWay => $"This upgrade is one-way: {plan.FromPin} cannot read the estate after it ({string.Join("; ", readability.Reasons)}), so every record written after the upgrade stays behind on the way back.",
-            _ => $"Whether {plan.FromPin} reads the estate after the upgrade cannot be confirmed ({string.Join("; ", readability.Reasons)}); carry nothing written after the upgrade back without checking it with that build.",
+            Step("Put back the estate files from before the upgrade. First save the present versions in after-upgrade/estate-files inside the restore point.",
+                RestoreEstateFiles(root, estateFiles, windows));
+        }
+
+        Step("Put back the exported local state, except the event journal and its sidecars. The earlier runtime starts a new journal, so a client holding a cursor from before the return must refresh its view. A repository-synced estate with no exported live store rebuilds it from its records.",
+            CopyReturnState(clone, windows));
+
+        if (session.Manifest.Mode == "release")
+        {
+            Step($"Run the previous release. The bootstrap reads the restored manifest and starts {plan.FromPin}.",
+                windows
+                    ? $"Set-Location -LiteralPath {root} -ErrorAction Stop\n& .\\bootstrap.ps1 runtime start"
+                    : $"cd {root} && ./bootstrap runtime start");
+        }
+        else
+        {
+            Step($"Run the previous build, {plan.FromPin}, from the source commit in the restored manifest. Enter the full path to that build's executable.",
+                windows
+                    ? $"$previous = Read-Host 'Previous vericairn executable'\n& $previous --estate {root} runtime start"
+                    : $"printf '%s\\n' 'Previous vericairn executable:'\nIFS= read -r previous\n\"$previous\" --estate {root} runtime start");
+        }
+
+        string retained = !synced ? "in the saved live.db and objects.db in after-upgrade"
+            : repository is null ? "in the separate copy of the repository's current working tree and history"
+            : "in the saved Git branch and any stash made above";
+        Step(readability.Readability switch
+        {
+            UpgradeReadability.Readable => $"The readability check covers the upgrade itself. Records written afterward stay {retained}. A record can be carried back only if {plan.FromPin} reads its format and kind and all dependencies are available in the returned estate.",
+            UpgradeReadability.OneWay => $"This upgrade is one-way ({string.Join("; ", readability.Reasons)}). Records written afterward stay {retained}. Leave newer formats and kinds that {plan.FromPin} cannot read there.",
+            _ => $"Whether {plan.FromPin} reads the estate after the upgrade could not be confirmed ({string.Join("; ", readability.Reasons)}). Records written afterward stay {retained}. Check compatibility with that build before bringing anything back.",
         });
-        UpgradeRestorePoint? point = restore is null ? null
-            : new(restore.Id, restore.CreatedAt, restore.Commit, restore.Clean, restore.Directory, restore.StateHash, restore.Files);
-        return new UpgradeReturn(plan.FromPin, readability.Readability, readability.Reasons, steps) { RestorePoint = point };
+
+        if (repository is not null)
+            Step("To bring back a wanted file, first verify it and its dependencies with the earlier release in a separate copy. Leave later checkpoints and records that the earlier release cannot read in the saved branch or stash. Choose a source for one compatible file. Enter the saved branch name for a committed file, the saved stash's ID for a tracked uncommitted file, or that stash ID followed by ^3 for a previously untracked file. Then enter that file's estate-relative path. Keep the stash and branch even after restoring selected files.",
+                windows
+                    ? $$"""
+                        {{git}} stash list --format='%H %gs'
+                        $source = Read-Host 'Saved branch or stash revision'
+                        $wanted = Read-Host 'Estate-relative file path'
+                        $changes = {{git}} --literal-pathspecs status --porcelain --ignored --untracked-files=all -- $wanted
+                        if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Keep the selected file’s uncommitted changes before restoring it' }
+                        {{git}} --literal-pathspecs restore "--source=$source" --worktree -- $wanted
+                        """
+                    : $$"""
+                        {{git}} stash list --format='%H %gs'
+                        printf '%s\n' 'Saved branch or stash revision:'
+                        IFS= read -r source
+                        printf '%s\n' 'Estate-relative file path:'
+                        IFS= read -r wanted
+                        changes=$({{git}} --literal-pathspecs status --porcelain --ignored --untracked-files=all -- "$wanted") &&
+                        if test -z "$changes"; then {{git}} --literal-pathspecs restore --source="$source" --worktree -- "$wanted"; else printf '%s\n' 'Keep the selected file’s uncommitted changes before restoring it' >&2; false; fi
+                        """);
+
+        return new UpgradeReturn(plan.FromPin, readability.Readability, readability.Reasons, steps);
     }
 
-    // The estate repository's checked-out commit and whether its working tree is clean, read without changing it; null when unreadable.
+    private static string CommittedReturn(string git, string before, bool windows) =>
+        windows
+            ? $$"""
+                {{git}} log --first-parent --oneline '{{before}}..HEAD' -- estate/manifest.json
+                if ($LASTEXITCODE -ne 0) { throw 'Could not read the upgrade history' }
+                $upgrade = Read-Host 'Full upgrade commit ID, or Enter if uncommitted'
+                $history = {{git}} rev-list --first-parent $savedBranch
+                if ($LASTEXITCODE -ne 0 -or '{{before}}' -notin $history) { throw 'Pre-upgrade commit is not on this branch' }
+                $range = "{{before}}..$savedBranch"
+                if ($upgrade) {
+                    $commits = {{git}} rev-list --first-parent $range
+                    if ($LASTEXITCODE -ne 0 -or $upgrade -notin $commits) { throw 'Upgrade commit not found after the pre-upgrade commit on this branch' }
+                    $range = "$upgrade^..$savedBranch"
+                }
+                $reverts = {{git}} log --first-parent --format=%H $range -- records/ estate/manifest.json
+                if ($LASTEXITCODE -ne 0 -or ($upgrade -and $upgrade -notin $reverts)) { throw 'Could not list the commits to revert, including the upgrade if committed' }
+                $reverts
+                foreach ($commit in $reverts) { {{git}} revert --no-edit -m 1 $commit; if ($LASTEXITCODE -ne 0) { throw "Revert stopped at $commit" } }
+                """
+            : $$"""
+                (
+                    {{git}} log --first-parent --oneline '{{before}}..HEAD' -- estate/manifest.json || exit
+                    printf '%s\n' 'Full upgrade commit ID, or Enter if uncommitted:'
+                    IFS= read -r upgrade || exit
+                    returnHistory=$({{git}} rev-list --first-parent "$savedBranch") || exit
+                    if ! printf '%s\n' "$returnHistory" | grep -Fx -- '{{before}}' >/dev/null; then
+                        printf '%s\n' 'Pre-upgrade commit is not on this branch' >&2
+                        exit 1
+                    fi
+                    range="{{before}}..$savedBranch"
+                    if test -n "$upgrade"; then
+                        commits=$({{git}} rev-list --first-parent "$range") || exit
+                        if ! printf '%s\n' "$commits" | grep -Fx -- "$upgrade" >/dev/null; then
+                            printf '%s\n' 'Upgrade commit not found after the pre-upgrade commit on this branch' >&2
+                            exit 1
+                        fi
+                        range="$upgrade^..$savedBranch"
+                    fi
+                    reverts=$({{git}} log --first-parent --format=%H "$range" -- records/ estate/manifest.json) || exit
+                    if test -n "$upgrade" && ! printf '%s\n' "$reverts" | grep -Fx -- "$upgrade" >/dev/null; then
+                        printf '%s\n' 'Upgrade commit not found in the return range' >&2
+                        exit 1
+                    fi
+                    if test -n "$reverts"; then
+                        printf '%s\n' "$reverts"
+                        printf '%s\n' "$reverts" | while IFS= read -r commit; do {{git}} revert --no-edit -m 1 "$commit" </dev/null || exit; done
+                    fi
+                )
+                """;
+
+    private static string MoveReturnState(string clone, bool windows)
+    {
+        string databases = windows ? "'live.db', 'objects.db', 'events.db'" : "live.db objects.db events.db";
+        string sidecars = windows ? "'', '-wal', '-shm', '-journal'" : "'' -wal -shm -journal";
+        return windows
+            ? $$"""
+                $clone = {{clone}}
+                $state = Join-Path $point 'state'
+                $names = @(Get-ChildItem -LiteralPath $state -File -Force -ErrorAction Stop | ForEach-Object { $_.Name })
+                $names += {{databases}}
+                foreach ($name in ($names | Select-Object -Unique)) {
+                    foreach ($suffix in @({{sidecars}})) {
+                        $present = Join-Path $clone ($name + $suffix)
+                        if (Test-Path -LiteralPath $present) { Move-Item -LiteralPath $present -Destination $saved -ErrorAction Stop }
+                    }
+                }
+                """
+            : $$"""
+                clone={{clone}}
+                state="$point/state"
+                test -d "$state" &&
+                (
+                    if test -n "${ZSH_VERSION:-}"; then setopt NULL_GLOB; fi
+                    for exported in "$state"/* "$state"/.[!.]* "$state"/..?*; do
+                        test -f "$exported" || continue
+                        name="${exported##*/}"
+                        for suffix in {{sidecars}}; do
+                            present="$clone/$name$suffix"
+                            if test -e "$present" || test -L "$present"; then mv "$present" "$saved/" || exit; fi
+                        done
+                    done
+                    for name in {{databases}}; do
+                        for suffix in {{sidecars}}; do
+                            present="$clone/$name$suffix"
+                            if test -e "$present" || test -L "$present"; then mv "$present" "$saved/" || exit; fi
+                        done
+                    done
+                )
+                """;
+    }
+
+    private static string RestoreEstateFiles(string root, IReadOnlyList<string> paths, bool windows)
+    {
+        string names = string.Join(windows ? ", " : " ", paths.Select(path => ReturnQuote(path, windows)));
+        return windows
+            ? $$"""
+                foreach ($name in @({{names}})) {
+                    $part = $name
+                    while ($part) {
+                        foreach ($folder in @({{root}}, $estateBefore)) {
+                            $item = Get-Item -LiteralPath (Join-Path $folder $part) -Force -ErrorAction SilentlyContinue
+                            if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Linked estate path: $part" }
+                        }
+                        $part = Split-Path $part -Parent
+                    }
+                }
+                foreach ($name in @({{names}})) {
+                    $present = Join-Path {{root}} $name
+                    $original = Join-Path $estateBefore $name
+                    $held = Join-Path (Join-Path $saved 'estate-files') $name
+                    if (Test-Path -LiteralPath $present) {
+                        [IO.Directory]::CreateDirectory((Split-Path $held -Parent)) | Out-Null
+                        Move-Item -LiteralPath $present -Destination $held -ErrorAction Stop
+                    }
+                    if (Test-Path -LiteralPath $original -PathType Leaf) {
+                        [IO.Directory]::CreateDirectory((Split-Path $present -Parent)) | Out-Null
+                        Copy-Item -LiteralPath $original -Destination $present -ErrorAction Stop
+                    }
+                }
+                """
+            : $$"""
+                (
+                    for name in {{names}}; do
+                        part="$name"
+                        while :; do
+                            if test -L {{root}}/"$part" || test -L "$estateBefore/$part"; then
+                                printf 'Linked estate path: %s\n' "$part" >&2
+                                exit 1
+                            fi
+                            case "$part" in */*) part="${part%/*}" ;; *) break ;; esac
+                        done
+                    done
+                    for name in {{names}}; do
+                        present={{root}}/"$name"
+                        original="$estateBefore/$name"
+                        held="$saved/estate-files/$name"
+                        if test -e "$present" || test -L "$present"; then mkdir -p "${held%/*}" && mv "$present" "$held" || exit; fi
+                        if test -f "$original"; then mkdir -p "${present%/*}" && cp -p "$original" "$present" || exit; fi
+                    done
+                )
+                """;
+    }
+
+    private static string CopyReturnState(string clone, bool windows) =>
+        windows
+            ? $$"""
+                Get-ChildItem -LiteralPath $state -File -Force -ErrorAction Stop | Where-Object { $_.Name -ne '{{EventJournal.FileName}}' -and $_.Name -notlike '{{EventJournal.FileName}}-*' } | ForEach-Object {
+                    Copy-Item -LiteralPath $_.FullName -Destination {{clone}} -ErrorAction Stop
+                }
+                """
+            : $$"""
+                (
+                    if test -n "${ZSH_VERSION:-}"; then setopt NULL_GLOB; fi
+                    for exported in "$state"/* "$state"/.[!.]* "$state"/..?*; do
+                        test -f "$exported" || continue
+                        case "${exported##*/}" in {{EventJournal.FileName}}|{{EventJournal.FileName}}-*) continue ;; esac
+                        cp -p "$exported" {{clone}}/ || exit
+                    done
+                )
+                """;
+
+    // The estate repository's checked-out commit and working tree, read without changing it.
     private RepositoryObservation? RestoreRepository(string root)
     {
         try
@@ -91,8 +326,6 @@ public sealed partial class EstateService
         }
     }
 
-    private static string Quote(string path) => path.Contains(' ', StringComparison.Ordinal) ? "\"" + path + "\"" : path;
-
-    // "a", "a and b", "a, b and c".
-    private static string Listed(List<string> names) => names.Count <= 1 ? string.Concat(names) : string.Join(", ", names.Take(names.Count - 1)) + " and " + names[^1];
+    private static string ReturnQuote(string path, bool windows) =>
+        "'" + path.Replace("'", windows ? "''" : "'\"'\"'", StringComparison.Ordinal) + "'";
 }

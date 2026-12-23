@@ -25,13 +25,14 @@ namespace Vericairn.Runtime.Tests;
 public sealed class UpgradeReturnTests
 {
     [Fact]
-    public void AReadableUpgradeRecordsARestorePointWhoseStatedStepsReturnTheEstateToThePreviousRelease()
+    public async Task AReadableUpgradeRecordsARestorePointWhoseStatedStepsReturnTheEstateToThePreviousRelease()
     {
         TestPrerequisites.RequireGit();
         using var f = new EstateLineFixture();
         f.Follow(version: "0.9.3");
         f.Publish("0.9.4");
         Git(f.Estate.Root, "init", "-q", "-b", "main");
+        var shell = new UpgradeReturnInstructionsTests.ReturnShell(Path.Combine(f.Estate.Root, ".git"), f.Estate.Root);
         // Git for Windows converts line endings on checkout by default; the clone here does so on every platform.
         Git(f.Estate.Root, "config", "core.autocrlf", "true");
         Git(f.Estate.Root, "add", "-A");
@@ -41,7 +42,7 @@ public sealed class UpgradeReturnTests
         string[] filesBefore = Snapshot(f.Estate.Root, exclude: [".git", ".vericairn"]);
 
         string clone;
-        UpgradeReturn back;
+        UpgradeReturn back, preview;
         using (EstateService api = EstateService.Open(f.Estate.Root))
         {
             api.Providers = new Providers.ProviderRegistry();
@@ -53,6 +54,7 @@ public sealed class UpgradeReturnTests
             Assert.Equal(("readable", false), (check!.Return!.Readability, check.Return.OneWay));
             Assert.Empty(check.Return.Reasons);
             Assert.Null(check.Return.RestorePoint);
+            preview = check.Return;
             Assert.Contains("Applying records a restore point before it writes anything", check.Return.Steps[0], StringComparison.Ordinal);
             clone = Path.GetDirectoryName(api.Session.Live.Path)!;
             Assert.False(Directory.Exists(Path.Combine(clone, UpgradeReturns.RestorePointsDirectory)));
@@ -80,26 +82,20 @@ public sealed class UpgradeReturnTests
             Assert.Contains("readability by release 0.9.3: readable", changes, StringComparison.Ordinal);
             Assert.DoesNotContain(clone, changes, StringComparison.Ordinal);
 
-            Assert.Contains("runtime stop", back.Steps[0], StringComparison.Ordinal);
-            Assert.Contains($"Return the estate's files to commit {commit}", back.Steps[1], StringComparison.Ordinal);
-            Assert.Contains("-c core.autocrlf=false stash --include-untracked", back.Steps[1], StringComparison.Ordinal);
-            Assert.Contains("-c core.autocrlf=false revert", back.Steps[1], StringComparison.Ordinal);
-            Assert.Contains(Path.Combine(point.Directory, "state"), back.Steps[2], StringComparison.Ordinal);
-            Assert.Contains("./bootstrap runtime start", back.Steps[3], StringComparison.Ordinal);
-            Assert.Contains("release 0.9.3 reads the estate as the upgrade leaves it", back.Steps[4], StringComparison.Ordinal);
+            Assert.Equal(preview.Steps, back.Steps);
+            Assert.Contains(back.Steps, step => step.Contains("runtime stop", StringComparison.Ordinal));
+            Assert.Contains(back.Steps, step => step.Contains("stash push --include-untracked", StringComparison.Ordinal));
+            Assert.Contains(back.Steps, step => step.Contains("revert --no-edit", StringComparison.Ordinal));
+            Assert.Contains(back.Steps, step => step.Contains("runtime start", StringComparison.Ordinal));
 
             // Work after the upgrade changes this machine's state; the way back returns it to what it was.
             Assert.True(api.ObserverWithdraw(new(f.Estate.OperatorId, "ci-main", "Moved elsewhere.")).Ok);
         }
 
-        // The stated way back, step by step: the runtime is stopped (disposed here), the files return to the commit, the state is put back.
-        Git(f.Estate.Root, "-c", "core.autocrlf=false", "stash", "--include-untracked");
+        await shell.Follow(back);
         Assert.Equal(manifestBefore, File.ReadAllBytes(f.ManifestPath));
         // Every file of the estate returns with its exact bytes, though the clone converts line endings on checkout.
         Assert.Equal(filesBefore, Snapshot(f.Estate.Root, exclude: [".git", ".vericairn"]));
-        string state = Path.Combine(back.RestorePoint!.Directory, "state");
-        foreach (string leftover in new[] { "live.db-wal", "live.db-shm" }) File.Delete(Path.Combine(clone, leftover));
-        foreach (string file in Directory.EnumerateFiles(state)) File.Copy(file, Path.Combine(clone, Path.GetFileName(file)), overwrite: true);
 
         using (EstateService returned = EstateService.Open(f.Estate.Root))
         {
@@ -147,7 +143,7 @@ public sealed class UpgradeReturnTests
         Assert.True(applied.Return!.OneWay);
         Assert.NotNull(applied.Return.RestorePoint);
         Assert.True(Directory.Exists(applied.Return.RestorePoint.Directory));
-        Assert.Contains("every record written after the upgrade stays behind", applied.Return.Steps[^1], StringComparison.Ordinal);
+        Assert.Contains(applied.Return.Steps, step => step.Contains("Leave newer formats and kinds", StringComparison.Ordinal));
         Assert.Contains("readability by release 0.8.4: one-way", api.Session.Load().OfType("migration").Single().Body.GetProperty("changes").GetRawText(), StringComparison.Ordinal);
     }
 
@@ -209,7 +205,7 @@ public sealed class UpgradeReturnTests
         Assert.Equal(["live.db", "observers.json"], point.Files);
         // The kept live store passes SQLite's integrity check and holds every row the clone's did.
         Assert.Equal(before, RestorePointInspection.Rows(Path.Combine(point.Directory, "state", "live.db")));
-        Assert.Contains("first removing live.db-wal and live.db-shm there.", applied.Return.Steps[2], StringComparison.Ordinal);
+        Assert.Contains(applied.Return.Steps, step => step.StartsWith("Move the present local state", StringComparison.Ordinal) && step.Contains("-wal", StringComparison.Ordinal) && step.Contains("-shm", StringComparison.Ordinal));
         Assert.Contains("its live store included", api.Session.Load().OfType("migration").Single().Body.GetProperty("changes").GetRawText(), StringComparison.Ordinal);
     }
 
@@ -426,7 +422,7 @@ public sealed class UpgradeReturnTests
         Assert.Equal(RestorePointInspection.Rows(journal), kept);
         Assert.Contains("search.db", point.Files);
         Assert.Equal(RestorePointInspection.Rows(search), RestorePointInspection.Rows(Path.Combine(point.Directory, "state", "search.db")));
-        Assert.Contains("first removing live.db-wal, live.db-shm, events.db-wal, events.db-shm, search.db-wal and search.db-shm there.", applied.Return.Steps[2], StringComparison.Ordinal);
+        Assert.Contains(applied.Return.Steps, step => step.StartsWith("Put back the exported local state, except the event journal and its sidecars.", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -446,7 +442,7 @@ public sealed class UpgradeReturnTests
         string changes = api.Session.Load().OfType("migration").Single().Body.GetProperty("changes").GetRawText();
         Assert.Contains($"restore point {point.Id}: this machine's local state, inventory {point.StateHash}", changes, StringComparison.Ordinal);
         Assert.DoesNotContain("its live store included", changes, StringComparison.Ordinal);
-        Assert.Contains("first removing live.db, live.db-wal and live.db-shm there. This machine kept no live store for the clone before the upgrade, so none is put back; release 0.9.3 builds it again from the repository's records.", applied.Return.Steps[2], StringComparison.Ordinal);
+        Assert.Contains(applied.Return.Steps, step => step.Contains("A repository-synced estate with no exported live store rebuilds it from its records.", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -676,21 +672,19 @@ public sealed class UpgradeReturnTests
     }
 
     [Fact]
-    public void ThePlanNamesTheLiveStoreOnlyWhileTheCloneKeepsOne()
+    public void ThePlanExplainsLiveStoreRebuildingEvenWhenThereIsAStoreToExport()
     {
-        // FIX-174: a repository-synced clone that only read-only commands have opened keeps no live store, and its restore point holds none.
         using var f = new EstateLineFixture();
         f.Follow(version: "0.9.3");
         f.Publish("0.9.4");
+        IReadOnlyList<string> steps;
         using (EstateService api = EstateService.OpenForUpgrade(f.Estate.Root))
         {
             Assert.False(File.Exists(api.Session.Live.Path));
             (UpgradeResponse? check, Problem? problem) = api.Upgrade(new("0.9.4", null, true));
             Assert.Null(problem);
-            Assert.Contains("an export of this machine's local state for this clone, in a new directory under", check!.Return!.Steps[0], StringComparison.Ordinal);
-            // The location comes before the clause, which says what the export holds, not where the previous release rebuilds the live store.
-            Assert.EndsWith(UpgradeReturns.RestorePointsDirectory + "; the export holds no live store, since this machine keeps none for the clone, and release 0.9.3 builds it again from the repository's records.", check.Return.Steps[0], StringComparison.Ordinal);
-            Assert.DoesNotContain("its live store included", check.Return.Steps[0], StringComparison.Ordinal);
+            steps = check!.Return!.Steps;
+            Assert.Contains(steps, step => step.Contains("A repository-synced estate with no exported live store rebuilds it from its records.", StringComparison.Ordinal));
         }
 
         PopulateLiveStore(f);
@@ -698,15 +692,14 @@ public sealed class UpgradeReturnTests
         {
             (UpgradeResponse? check, Problem? problem) = api.Upgrade(new("0.9.4", null, true));
             Assert.Null(problem);
-            Assert.Contains("an export of this machine's local state for this clone, its live store included, in a new directory under", check!.Return!.Steps[0], StringComparison.Ordinal);
-            Assert.DoesNotContain("holds no live store", check.Return.Steps[0], StringComparison.Ordinal);
+            Assert.Equal(steps, check!.Return!.Steps);
         }
     }
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void WithUncommittedChangesTheWayBackSaysWhetherTheRestorePointHoldsThem(bool liveStore)
+    public void WithUncommittedChangesTheWayBackNamesTheStashWithOrWithoutALiveStore(bool liveStore)
     {
         TestPrerequisites.RequireGit();
         using var f = new EstateLineFixture();
@@ -726,18 +719,8 @@ public sealed class UpgradeReturnTests
         Assert.Null(problem);
         UpgradeRestorePoint point = applied!.Return!.RestorePoint!;
         Assert.Equal((commit, false, liveStore), (point.Commit, point.Clean, point.Files.Contains("live.db")));
-        string back = applied.Return.Steps[1], putBack = applied.Return.Steps[2];
-        if (liveStore)
-        {
-            Assert.EndsWith("The working tree had uncommitted changes beside that commit; the export holds the live store with them, but the commit does not.", back, StringComparison.Ordinal);
-            Assert.DoesNotContain("kept no live store", putBack, StringComparison.Ordinal);
-        }
-        else
-        {
-            Assert.EndsWith("The working tree had uncommitted changes beside that commit, and neither the commit nor the restore point holds them, since this machine kept no live store for the clone: keep a copy of them before you return.", back, StringComparison.Ordinal);
-            Assert.DoesNotContain("the export holds the live store", back, StringComparison.Ordinal);
-            Assert.Contains("This machine kept no live store for the clone before the upgrade", putBack, StringComparison.Ordinal);
-        }
+        Assert.Contains(applied.Return.Steps, step => step.Contains("The working tree has uncommitted changes.", StringComparison.Ordinal));
+        Assert.Contains(applied.Return.Steps, step => step.Contains("the stash holds those files", StringComparison.Ordinal));
     }
 
     // The clone's state, leaving out shared-memory files, which a reader of a database held open may rewrite.
@@ -801,6 +784,7 @@ public sealed class UpgradeReturnTests
     {
         var info = new ProcessStartInfo("git") { WorkingDirectory = directory, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         foreach (string argument in arguments) info.ArgumentList.Add(argument);
+        RepositoryProgramProbe.Allowlist(info);
         using Process process = Process.Start(info)!;
         string output = process.StandardOutput.ReadToEnd();
         string error = process.StandardError.ReadToEnd();

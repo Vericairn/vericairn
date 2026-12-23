@@ -1548,18 +1548,39 @@ See [record format 3](record-format-v3.md), [policy adoption](policy-adoption.md
 From 0.9.4 (FIX-145), run the check first, and read its last lines: `vericairn estate upgrade --to <version> --check` says whether the
 release you are pinned to now can still read the estate after the upgrade.
 
-- `readable`: the previous release reads the manifest and every record after the upgrade, so you can return to it.
+- `readable`: the previous release reads the manifest and the records the upgrade leaves in place or adds.
 - `one-way`: the upgrade moves the record format, or adds something the previous release predates, such as the manifest's first
   authority (read from 0.9.2); each reason is named. The upgrade is refused until you confirm it with `--one-way`.
 - `unconfirmed`: you are pinned to a source build whose release is unknown, so whether it reads what the upgrade adds cannot be said.
 
-When you apply it, the upgrade first records a restore point: the estate repository's commit and an export of this machine's local
-state for the clone, its live store included, beside the live store under your Vericairn home. The migration record names it by id,
-commit and inventory hash. The output ends with the way back, with this machine's paths: stop the runtime, return the estate's files
-to the commit with their exact bytes (`git -c core.autocrlf=false stash --include-untracked` before you commit the upgrade, `git -c core.autocrlf=false revert` of its commit after, so no line ending changes on Windows), copy the exported state
-back beside the live store, and start the previous release with `./bootstrap runtime start`. After a one-way upgrade, the way back
-leaves every record written since the upgrade behind. Commit or stash your own changes before upgrading: the restore point's commit
-holds only what was committed, and the output says when the working tree was not clean.
+When you apply it, the upgrade first records a restore point beside the live store under your Vericairn home. It keeps the estate
+repository's commit, when there is one, and an export of this machine's local state for the clone. From 0.9.7 (FIX-252), it also
+keeps the exact bytes of `estate/manifest.json` and any other estate files the upgrade replaces. Each file has a path and a
+checked hash. The migration record names the restore point by id, commit and inventory hash.
+
+The preview and applied upgrade print the same return steps for the estate. Save the applied output for its restore point
+directory, and follow the commands in the shell they name. Stop the runtime serving the estate here, close any other process
+using it, and wait for those processes to exit before moving files.
+
+- For a local-only estate, the steps put back the exact pre-upgrade estate files. If a restore point made by an earlier
+  release lacks those files, find the exact pre-upgrade copies, including `estate/manifest.json`, in a backup of the estate
+  directory. Have them ready before moving the live state. If they are unavailable, stop and keep the upgraded estate.
+- For a repository-synced estate, commit or stash your own work before applying, then commit the upgrade by itself. The
+  preview and apply warn about uncommitted changes. The return stash keeps tracked and untracked changes, which may
+  include uncommitted upgrade files and later records. Keep the stash and take back only the files you want. The return
+  keeps the original commits on a local branch and reverts the upgrade and each later commit that holds estate records,
+  newest first. If the upgrade is still uncommitted, press Enter at the upgrade commit prompt to revert any record-bearing
+  commits after the pre-upgrade commit. Select individual files from the retained commits or stash after checking their
+  compatibility and dependencies, including any dependencies on signed-history checkpoints. Keep the restored manifest
+  and leave the upgrade's own records on the retained branch or in the stash.
+
+The restore point's `after-upgrade` folder receives the present live store, object store, event journal, their companions and
+any other local files that the steps will replace.
+For a local-only estate, the retained databases are where the records written since the upgrade are kept. For a repository-synced
+estate, the retained commits and stash hold those records. Read records and objects that require the newer format with the upgraded
+release. Keep the retained state and Git history until you have accounted for the records you need. The old event journal is
+moved aside and the daemon starts a fresh one. Clients with saved cursors are told to re-read state. Start the earlier release
+with the printed command, which uses the restored manifest for a release-pinned estate.
 
 From 0.9.5 (FIX-174), the restore point exports the live store from its file on disk, whichever runtime applies the upgrade. In 0.9.4, upgrading a repository-synced estate from the command line with no daemon serving it kept no live store: that command opens
 the estate read-only, and the export came from an in-memory stand-in, which wrote no file. The records themselves stayed in the
@@ -1573,9 +1594,8 @@ restore point is recorded. While a daemon, an MCP server (`vericairn mcp serve`,
 command has the estate open for writing, the upgrade is refused with nothing changed: run it through the daemon serving the estate,
 or after stopping the daemon and closing any MCP server. For a damaged repository-synced
 live store, rebuild it with `vericairn estate cache rebuild` and run the upgrade again. A damaged search index can be moved aside
-with its sidecars and rebuilt with `vericairn search index --rebuild`. The way back names each database's `-wal` and `-shm` files
-to remove before you copy the exported state back, and the live store too when the clone kept none before the upgrade: the previous
-release builds it again from the repository.
+with its sidecars and rebuilt with `vericairn search index --rebuild`. If the clone kept no live store before an upgrade,
+the earlier release builds its own live store from the repository after you move the upgraded clone's store aside.
 
 ### The serving runtime after an upgrade (0.9.2)
 

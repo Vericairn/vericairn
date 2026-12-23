@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
+using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
@@ -96,6 +97,119 @@ public sealed class GeneratedMemberUpgradeTests
         Assert.Null(repeatProblem);
         Assert.False(repeated!.Applied);
         Assert.Empty(repeated.Regenerated);
+    }
+
+    [Fact]
+    public void TheRestorePointKeepsExactCopiesOfTheManifestAndEveryRewrittenGeneratedMember()
+    {
+        using var f = new PolicyFixture();
+        using EstateService service = Prepare(f);
+        IReadOnlyList<Member> members = Members(service.Session.Load());
+        foreach (Member member in members) File.WriteAllBytes(Full(f, member.Path), member.Earlier);
+
+        Dictionary<string, byte[]> before = Snapshot(f.Estate.Root);
+        string[] paths = [.. members.Select(m => m.Path).Append(EstateLayout.ManifestPath).Order(StringComparer.Ordinal)];
+        (UpgradeResponse? applied, Problem? problem) = service.Upgrade(new(Target, f.Estate.OperatorId, false));
+        Assert.Null(problem);
+        Assert.True(applied!.Applied);
+
+        UpgradeRestorePoint point = applied.Return!.RestorePoint!;
+        using JsonDocument description = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(point.Directory, "restore-point.json")));
+        JsonElement inventory = description.RootElement.GetProperty("estateFiles");
+        Assert.Equal(paths, inventory.EnumerateArray().Select(entry => entry.GetProperty("path").GetString()));
+        Assert.Equal(ContentHash.Sha256(CanonicalJson.SerializeUtf8(inventory)), description.RootElement.GetProperty("estateFilesHash").GetString());
+        foreach (JsonElement entry in inventory.EnumerateArray())
+        {
+            string relative = entry.GetProperty("path").GetString()!;
+            byte[] original = before[relative];
+            Assert.Equal(original, File.ReadAllBytes(Path.Combine(point.Directory, "estate-files", relative)));
+            Assert.Equal(original.LongLength, entry.GetProperty("bytes").GetInt64());
+            Assert.Equal(ContentHash.Sha256(original), entry.GetProperty("sha256").GetString());
+            Assert.NotEqual(original, File.ReadAllBytes(Full(f, relative)));
+        }
+    }
+
+    [Fact]
+    public void DamageToTheManifestCopyDuringCaptureRefusesTheUpgradeBeforeItWrites()
+    {
+        using var f = new EstateLineFixture();
+        f.Follow(version: "0.9.3");
+        f.Publish("0.9.4");
+        using EstateService service = EstateService.Open(f.Estate.Root);
+        Dictionary<string, byte[]> before = Snapshot(f.Estate.Root);
+        string clone = Path.GetDirectoryName(service.Session.Live.Path)!;
+        string points = Path.Combine(clone, UpgradeReturns.RestorePointsDirectory);
+        UpgradeReturns.ExportWritten = path =>
+        {
+            if (Path.GetFileName(path) != Path.GetFileName(service.Session.Live.Path)) return;
+            string point = Path.GetDirectoryName(Path.GetDirectoryName(path)!)!;
+            string copy = Path.Combine(point, "estate-files", EstateLayout.ManifestPath);
+            if (File.Exists(copy)) ChangeOneByte(copy);
+        };
+        try
+        {
+            (UpgradeResponse? applied, Problem? problem) = service.Upgrade(new("0.9.4", f.Estate.OperatorId, false));
+            Assert.Null(applied);
+            Assert.Equal("refused", problem?.Code);
+            Assert.Contains(EstateLayout.ManifestPath, problem!.Message, StringComparison.Ordinal);
+            AssertSnapshot(before, Snapshot(f.Estate.Root));
+            Assert.False(Directory.Exists(points));
+        }
+        finally
+        {
+            UpgradeReturns.ExportWritten = null;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnUnverifiableEstateFileIsRefusedBeforeTheReturnStepsNameIt(bool unsafePath)
+    {
+        using var f = new EstateLineFixture();
+        f.Follow(version: "0.9.3");
+        f.Publish("0.9.4");
+        using EstateService service = EstateService.Open(f.Estate.Root);
+        Dictionary<string, byte[]> before = Snapshot(f.Estate.Root);
+        string points = Path.Combine(Path.GetDirectoryName(service.Session.Live.Path)!, UpgradeReturns.RestorePointsDirectory);
+        EstateService.UpgradeStage = stage =>
+        {
+            if (stage != "restore-point") return;
+            string point = Assert.Single(Directory.EnumerateDirectories(points));
+            if (!unsafePath)
+            {
+                ChangeOneByte(Path.Combine(point, "estate-files", EstateLayout.ManifestPath));
+                return;
+            }
+
+            string description = Path.Combine(point, "restore-point.json");
+            JsonObject metadata = JsonNode.Parse(File.ReadAllBytes(description))!.AsObject();
+            JsonArray inventory = metadata["estateFiles"]!.AsArray();
+            inventory[0]!["path"] = "../outside.json";
+            using JsonDocument entries = JsonDocument.Parse(inventory.ToJsonString());
+            metadata["estateFilesHash"] = ContentHash.Sha256(CanonicalJson.SerializeUtf8(entries.RootElement));
+            File.WriteAllText(description, metadata.ToJsonString());
+        };
+        try
+        {
+            (UpgradeResponse? applied, Problem? problem) = service.Upgrade(new("0.9.4", f.Estate.OperatorId, false));
+            Assert.Null(applied);
+            Assert.Equal("refused", problem?.Code);
+            Assert.Contains("restore point", problem!.Message, StringComparison.Ordinal);
+            AssertSnapshot(before, Snapshot(f.Estate.Root));
+            Assert.False(Directory.Exists(points));
+        }
+        finally
+        {
+            EstateService.UpgradeStage = null;
+        }
+    }
+
+    private static void ChangeOneByte(string path)
+    {
+        byte[] bytes = File.ReadAllBytes(path);
+        bytes[0] ^= 1;
+        File.WriteAllBytes(path, bytes);
     }
 
     [Fact]
