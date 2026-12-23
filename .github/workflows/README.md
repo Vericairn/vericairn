@@ -341,21 +341,21 @@ run when every report is complete, its totals equal its rows, and together they 
 the numbers of the platform's run summary. The step retries when the reports account
 for the run and hold at most five failures, counting each theory row and the cleanup
 error that a timed-out test can add when its token is canceled. Each affected method
-runs once in its own process. A failed case clears only when the retry's reports
-account for that run and show that the case passed, in the same assembly and under
-the same full display name. xUnit shortens long arguments, so several rows can share
-a name; their failures stay. A skipped or missing case also fails the step, as does
-another row that fails in the retry. The log and job summary name cases that hit
-xUnit's per-test execution timeout. A crashed host, an aborted run, or any other
-error, such as a fixture's, is ineligible for a retry. The whole CLI examples journey
-keeps its own retry.
+runs once in its own process. The runner knows a case by its assembly, its target
+framework and the display name in the report. A failed case clears only when the
+retry's reports account for that run and hold one row with that identity, and the row
+passed. The failure stays when either run holds several rows with that identity. The
+step also fails when the retry skips that row or has none, or when another row fails
+in it. The log and job summary name cases that hit xUnit's per-test execution timeout.
+A crashed host, an aborted run, or any other error, such as a fixture's, is ineligible
+for a retry. The whole CLI examples journey keeps its own retry.
 
 The retry has two known limits:
 
-- A failed case can be absent from the retry while another case with the same
-  shortened name passes. The retry then clears the failure, because the runner tells
-  cases apart by assembly, target framework and shown name. A failure stays when
-  several rows of one run share the name.
+- The one row in the retry can belong to a different case. xUnit shortens long
+  arguments in a display name, so two cases can have the same identity. If the failed
+  case is absent from the retry and another case with its identity passes, the retry
+  clears the failure.
 - A timed-out test whose display name contains a line break is not retried when its
   canceled token also causes a cleanup error. The report writes the two names
   differently, so the error matches no test and the step fails.
