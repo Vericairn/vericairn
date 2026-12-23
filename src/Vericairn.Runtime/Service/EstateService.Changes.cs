@@ -1916,9 +1916,10 @@ public sealed partial class EstateService
         claim.Body["checks"] = JsonSerializer.SerializeToNode(pull.Checks, ChangeJson);
     }
 
-    private void SaveChange(ChangeClaim claim, string status)
+    // The claim takes a settled body only once it is written, so a refused write leaves the recorded status in the answer.
+    private void SaveChange(ChangeClaim claim, string status, JsonObject? settled = null)
     {
-        JsonObject next = claim.Body.DeepClone().AsObject();
+        JsonObject next = settled ?? claim.Body.DeepClone().AsObject();
         next["status"] = status;
         JsonNode target = claim.Body["target"]!;
         string subject;

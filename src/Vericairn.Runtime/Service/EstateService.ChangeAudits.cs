@@ -132,8 +132,7 @@ public sealed partial class EstateService
             ?? AuditProfile.Unavailable(range, configuration.Repository);
         lock (gate)
         {
-            audit.Body = SettledBody(result);
-            SaveChange(audit, AuditStatus(result));
+            SaveChange(audit, AuditStatus(result), SettledBody(result));
             return session.Load().ById[audit.Written.Id];
         }
 

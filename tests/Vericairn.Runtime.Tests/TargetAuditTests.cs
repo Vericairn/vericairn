@@ -1048,6 +1048,31 @@ public sealed class TargetAuditTests
     }
 
     [Fact]
+    public void ARefusedFinalAuditWriteAnswersWithTheRecordedStatus()
+    {
+        using var fixture = new Fixture(provider: new AuditProvider());
+        Provider(fixture).TargetHistory = (baseline, _) => History(baseline, [DirectPush]);
+        var request = new ChangesAuditRequest(fixture.Product, fixture.Estate.OperatorId) { From = Basis };
+        fixture.Service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => EstateModel.BodyString(record.Envelope, "status") == "observed-success"))
+                throw new IOException("Interrupted final audit write.");
+        };
+        ChangeResponse refused = fixture.Service.ChangesAudit(request);
+        fixture.Service.BeforeValidatingRecords = null;
+
+        Assert.False(refused.Ok);
+        RecordWritten pending = Assert.IsType<RecordWritten>(refused.Observation);
+        Assert.Equal("dispatched", EstateModel.BodyString(fixture.Service.Session.Load().ById[pending.Id], "status"));
+        Assert.Equal("dispatched", refused.Status);
+
+        ChangeResponse completed = fixture.Service.ChangesAudit(request);
+        Assert.True(completed.Ok, completed.Message);
+        Assert.Equal("observed-success", completed.Status);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
     public void LegacyMergeRecordsWhyItsProviderCannotAudit()
     {
         using var fixture = new Fixture();
