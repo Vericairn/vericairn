@@ -292,8 +292,8 @@ describes the other required request fields.
    Several declarations of the same destination through the same provider count
    as one. Otherwise the scan uses the one installed provider that identifies
    the destination from the resource location. The scan fetches the advertised
-   history when the registered clone is shallow. If the host's repository is
-   shallow, make its history complete before trying again.
+   history directly when the registered clone is shallow or partial. If the
+   host's repository is shallow, make its history complete before trying again.
 
    Review objects beyond the advertised refs, pull-request, issue and discussion
    text, release assets, Actions logs and artifacts, and the wiki on the host.

@@ -43,8 +43,15 @@ public sealed partial class GitPushAdapter
                 {
                     SnapshotRef[] snapshot = ConfigureSnapshot(control, advertised);
                     string shallowClone = HistoryRead(Invoke(directory, ["rev-parse", "--is-shallow-repository"])).Trim();
-                    // A shallow clone cannot be a source of objects for a complete fetch. The temporary repository has no shallow boundary of its own.
-                    if (shallowClone == "false") BorrowObjects(control, Objects(directory));
+                    // A shallow or partial object store can advertise commits whose history or blobs are absent.
+                    // The isolated fetch must get those objects directly from the remote.
+                    if (shallowClone == "false")
+                    {
+                        string objects = Objects(directory);
+                        string packs = Path.Combine(objects, "pack");
+                        if (!Directory.Exists(packs) || !Directory.EnumerateFiles(packs, "*.promisor").Any())
+                            BorrowObjects(control, objects);
+                    }
                     else if (shallowClone != "true") throw new ProviderRefusedException(HistoryError);
 
                     ProcessResult fetched = RunRemote(control, protocol, settings, ["-c", "remote." + HistoryRemote + ".url=" + remote,

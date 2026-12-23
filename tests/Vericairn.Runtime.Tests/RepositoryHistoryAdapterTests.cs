@@ -325,6 +325,25 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         Assert.False(publication.Problem!.Message.Contains(material, StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void APartialRegisteredCloneFetchesEverythingForTheHistoryScan()
+    {
+        string basis = Start();
+        string head = Publish(basis, "refs/heads/main", "Remote head");
+        Git(Remote, "config", "uploadpack.allowFilter", "true");
+        WorkspaceCleanup.Delete(Clone);
+        Git(root, "clone", "--quiet", "--no-hardlinks", "--no-checkout", "--filter=blob:none", "--",
+            new Uri(Remote).AbsoluteUri, Clone);
+        Assert.NotEmpty(Directory.EnumerateFiles(Path.Combine(Clone, ".git", "objects", "pack"), "*.promisor"));
+        GitleaksScanner scanner = InstalledScanner();
+
+        RepositoryHistoryScan result = Adapter().ScanHistory(Clone, Remote, scanner);
+
+        Assert.Equal("passed", result.Secrets.Verdict);
+        Assert.Contains(result.Commits, commit => commit.Commit == basis);
+        Assert.Contains(result.Commits, commit => commit.Commit == head);
+    }
+
     private static GitleaksScanner InstalledScanner()
     {
         string? gitleaks = Environment.GetEnvironmentVariable("VERICAIRN_TEST_GITLEAKS");

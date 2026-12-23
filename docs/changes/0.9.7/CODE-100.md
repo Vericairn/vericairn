@@ -9,7 +9,8 @@
 > --repository <key> --by <principal-id>` on the runtime's machine. For any
 > registered repository, use its resource record ID with `--repository` and omit
 > `--product`. A signed `change-scan` operation records an aggregate result for
-> all advertised refs.
+> all advertised refs. The scan fetches directly from the remote if the
+> registered clone is shallow or partial.
 >
 > Review the remaining host content, record a resource revision with public
 > visibility, and only then change the host's visibility to public. A revision
