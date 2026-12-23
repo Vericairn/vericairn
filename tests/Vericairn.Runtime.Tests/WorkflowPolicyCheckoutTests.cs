@@ -135,8 +135,6 @@ public sealed class WorkflowPolicyCheckoutTests
     [InlineData("on: *missing\npermissions: {}\n")]
     [InlineData("on: &loop [*loop]\npermissions: {}\n")]
     [InlineData("on: push\npermissions: {}\n---\non: workflow_run\npermissions: {}\n")]
-    // YamlDotNet 16.3.0 dropped the first empty key's value and so missed the second key. 18.1.2 reads both.
-    [InlineData("on: push\npermissions: {}\njobs:\n  build:\n    : first\n    : second\n")]
     public void MalformedOrAmbiguousYamlRefusesThePush(string workflow)
     {
         using var repo = new Repository(history =>
@@ -146,6 +144,22 @@ public sealed class WorkflowPolicyCheckoutTests
         });
         Assert.Null(repo.Tree(0));
         Assert.NotNull(repo.Push(0, 1));
+    }
+
+    [Fact]
+    public void ARepeatedEmptyKeyGetsTheSameYamlRefusalOnPushAndInTheCommittedTree()
+    {
+        const string refusal = "A committed workflow or action contains invalid or unsupported YAML.";
+        // YamlDotNet 16.3.0 dropped the first empty key's value and missed the second key. 18.1.2 reads both.
+        const string workflow = "on: push\npermissions: {}\njobs:\n  build:\n    : first\n    : second\n";
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Unambiguous workflow", Blob(AllowList, ""), Blob(WorkflowFile, ValidWorkflow));
+            history.Commit("Repeat an empty key", Blob(WorkflowFile, workflow));
+        });
+        Assert.Null(repo.Tree(0));
+        Assert.Equal(refusal, repo.Push(0, 1));
+        Assert.Equal(refusal, repo.Tree(1));
     }
 
     // GHSA-r5w3-c3gf-w53h: hashing YAML nodes recursively can exhaust the stack on a deeply nested or aliased key. The policy

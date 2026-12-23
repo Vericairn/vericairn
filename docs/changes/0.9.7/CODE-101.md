@@ -18,9 +18,9 @@
 > The check reads workflow and action YAML with its pinned reader, YamlDotNet
 > 18.1.2. The pin moved from 16.3.0 because of advisory GHSA-r5w3-c3gf-w53h.
 > The new version reads two shapes that 16.3.0 refused as invalid YAML (a
-> literal block whose first line holds only spaces, up to the content's
-> indentation, and an empty key in or after a nested block), and the check judges
-> a file with either shape like any other file. The check refuses a file that
+> literal block whose first line holds two or more spaces and nothing else, up
+> to the content's indentation, and an empty key in or after a nested block).
+> The check judges a file with either shape like any other file. It refuses a file that
 > repeats an empty key in a nested mapping as it refuses any duplicate key,
 > including a repeat that 16.3.0 could miss.
 >

@@ -827,10 +827,10 @@ the covered range changes workflow files, action files or the selected allow lis
 A workflow refusal reports `guard.workflow`.
 
 When the guard is declared off, its fast-forward and message policy judgments
-are off. The required remote, target, range, complete message read, secret scan
-and disclosure checks still apply. The guard prints the setting, reason and
-decision for relaxations it applies. Missing inputs, failed reads and timeouts
-stop the push. The guard writes no operation record.
+are off. The required remote, target, range, complete message read, secret scan,
+disclosure, and workflow policy checks still apply. The guard prints the setting,
+reason and decision for relaxations it applies. Missing inputs, failed reads and
+timeouts stop the push. The guard writes no operation record.
 
 From 0.9.7 (CODE-177), `changes push` records a held push and
 sends no commits, so it no longer makes an exact, recorded checked push. In 0.9.7
