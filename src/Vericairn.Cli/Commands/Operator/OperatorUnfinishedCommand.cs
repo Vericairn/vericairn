@@ -10,7 +10,7 @@ namespace Vericairn.Cli;
 internal sealed class OperatorUnfinishedCommand : Command
 {
     public OperatorUnfinishedCommand(CommandContext context)
-        : base("unfinished", "Show this clone's unfinished operator action and what finishing it needs. With --finish, finish a recorded merge once its target checks pass. With --cancel, record why you are stopping the action, clear its unfinished mark, and retain its prior effects.")
+        : base("unfinished", "Show this clone's unfinished operator action and what finishing it needs. With --finish, recover the audit of a recorded merge and finish the action once its target checks pass. With --cancel, record why you are stopping the action, clear its unfinished mark, and retain its prior effects.")
     {
         var finish = new Option<bool>("--finish") { Description = "Finish the action from its records; requires --by." };
         var cancel = new Option<string?>("--cancel") { Description = "Reason to cancel or abandon the action. Requires --expected and --by." };
@@ -80,6 +80,8 @@ internal sealed class OperatorUnfinishedCommand : Command
                     else context.Output.WriteLine(response.Message);
                     if (response.Record is RecordWritten record) context.Output.WriteLine($"Record: {record.Id} at {record.Hash}");
                     if (response.Change?.PullRequest is string pull) context.Output.WriteLine("Pull request: " + pull);
+                    if (response.Change?.Audit is RecordWritten audit) context.Output.WriteLine($"Target audit: {audit.Id} at {audit.Hash}");
+                    if (response.Change?.AuditAsk is RecordWritten ask) context.Output.WriteLine($"Target audit ask: {ask.Id} at {ask.Hash}");
                     context.ReportRuntimeFindings(response.Problem);
                     if (runtimeText) CommandContext.WriteRuntime(context.Output, response.NextStep);
                     else context.Output.WriteLine(response.NextStep);

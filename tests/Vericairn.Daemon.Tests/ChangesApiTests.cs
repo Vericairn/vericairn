@@ -199,6 +199,8 @@ public sealed class ChangesApiTests
         Assert.False(merged.Ok);
         Assert.Equal("pending", merged.CheckStatus);
         Assert.Equal(Merged, merged.MergeCommit);
+        Assert.NotNull(merged.Audit);
+        Assert.Null(merged.AuditAsk);
         provider.Memory.SetTarget("Example/widget", new("main", Merged, [new("tests", Merged, "completed", "success")]));
         ChangeResponse observed = api.ChangesObserve(new(merged.Operation!.Id, estate.OperatorId));
         TestContext.Current.TestOutputHelper!.WriteLine("The API returned the target observation.");
@@ -209,6 +211,19 @@ public sealed class ChangesApiTests
         Assert.Equal(2, provider.Memory.Effects);
         Assert.Equal(worktree is null ? 0 : 1, push.Pushes);
 
+        var auditRequest = new ChangesAuditRequest(product.Id, estate.OperatorId) { Repository = selection, From = Basis };
+        ChangeResponse audited = await api.ChangesAuditAsync(auditRequest, TestContext.Current.CancellationToken);
+        Assert.True(audited.Ok, audited.Message);
+        Assert.NotNull(audited.Observation);
+        Assert.NotNull(audited.Ask);
+        Assert.Equal("observed-success", audited.Status);
+        Assert.Contains(head, service.Record(audited.Ask.Id)!.Envelope.GetProperty("body").GetProperty("question").GetString(), StringComparison.Ordinal);
+        OperatorAnswerItem candidate = Assert.Single(api.OperatorAnswerCandidates(estate.OperatorId).Items, item => item.Ask.Id == audited.Ask.Id);
+        Assert.Contains(candidate.SubjectEvidence!, finding => finding.Contains(head, StringComparison.Ordinal));
+        OperatorActItem ready = Assert.Single(api.OperatorActItems(estate.OperatorId).Items, item => item.Subject.Id == audited.Ask.Id);
+        Assert.Equal(candidate.SubjectEvidence, ready.SubjectEvidence);
+        AttentionNotice notice = Assert.Single(api.AttentionGet(estate.OperatorId).Items, item => item.SubjectId == audited.Ask.Id);
+        Assert.Equal(candidate.SubjectEvidence, notice.Ask!.SubjectEvidence);
         Assert.Equal(0, service.Validate().Errors);
     }
 
@@ -250,7 +265,7 @@ public sealed class ChangesApiTests
         estate.Add("operation", estate.OperatorId, body.ToJsonString(), product.Reference, supersedes: dispatched.Id);
     }
 
-    private sealed class StatusProvider(string head) : ICheckedPushProvider
+    private sealed class StatusProvider(string head) : ICheckedPushProvider, ITargetHistoryProvider
     {
         internal MemoryPullRequestProvider Memory { get; } = new() { Checks = [new("tests", head, "completed", "success")] };
         internal int StatusRequests { get; private set; }
@@ -268,6 +283,21 @@ public sealed class ChangesApiTests
             StatusRequests++;
         }
         public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => new(true, [CheckedPushStatus.Context], false);
+        public string ObserveVisibility(string destination) => "private";
+        public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through = null,
+            CancellationToken cancellationToken = default)
+        {
+            Assert.Equal("Example/widget", destination);
+            Assert.Equal("main", branch);
+            if (through is not null)
+            {
+                Assert.Equal(Merged, through);
+                Assert.Equal(head, baseline);
+                return new(Merged, [new(Merged, false, head)]);
+            }
+            Assert.Equal(Basis, baseline);
+            return new(Merged, [new(head, false, Basis), new(Merged, false, head)]);
+        }
     }
 
     private sealed class LocalStandIn : IPushGuardAdapter, ISecretScanner

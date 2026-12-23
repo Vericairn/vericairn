@@ -81,6 +81,7 @@ internal static class ChangeOperationRules
 
         string? action = EstateModel.BodyString(context.Record, "action");
         string? status = EstateModel.BodyString(context.Record, "status");
+        if (ChangeAuditProfile.Shipped.IsAudit(context.Record)) ChangeAuditProfile.Shipped.Validate(context, target);
         if (target.ValueKind == JsonValueKind.Object && target.TryGetProperty("basis", out _))
             Basis(context, action, target);
         if (status == "canceled" && (!context.HasRole(context.Record.By, Roles.Operator)

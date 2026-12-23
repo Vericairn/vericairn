@@ -331,6 +331,98 @@ public class SoftwareReleaseFlowTests
     }
 
     [Fact]
+    public void DecisionBackedRetirementWithdrawsThePendingReleaseCommandAndKeepsCompletedEvidence()
+    {
+        using var run = AtCandidate(out RecordEnvelope candidate);
+        run.ReleaseReview(candidate);
+        run.Accept(candidate);
+        RecordEnvelope request = run.Request("publish");
+
+        const string successorVersion = "1.2.1";
+        JsonObject carrierBody = run.Order("REL-2", releasePlan: true);
+        carrierBody["releasePlan"]!["version"] = successorVersion;
+        RecordEnvelope successor = run.Add("work-order", carrierBody);
+        Status(run.Carrier, "retired", "Carrier status without a release decision.");
+        Status(successor, "active", "Carrier status without a release decision.");
+        FlowPosition.Position before = run.Position();
+        Assert.NotNull(before.Find(new("publish", null))!.Command);
+        Assert.Contains(before.Stops, stop => stop.Command is not null && stop.Step?.Key == "publish");
+
+        JsonObject decisionBody = run.Records.DecisionBody();
+        decisionBody["affects"] = new JsonArray(run.Carrier.Id, successor.Id);
+        RecordEnvelope decision = run.Add("decision", decisionBody);
+        Status(run.Carrier, "retired", $"Retired under decision {decision.Id}; successor {successorVersion}.");
+        Status(successor, "active", $"Active under decision {decision.Id}; succeeds {ReleaseFlowFixture.Version}.");
+
+        FlowPosition.Position historical = run.Position();
+        FlowPosition.StepInstance publish = historical.Find(new("publish", null))!;
+        Assert.Equal("unsettled", publish.State);
+        Assert.Null(publish.Command);
+        Assert.Contains(decision.Id, publish.Reasons[0], StringComparison.Ordinal);
+        Assert.Contains(successorVersion, publish.Reasons[0], StringComparison.Ordinal);
+        Assert.Empty(historical.Stops);
+        Assert.DoesNotContain(historical.Steps, step => step.State == "next" || step.Rerun);
+        FlowPosition.StepInstance completed = historical.Find(new("candidate", null))!;
+        Assert.Equal("done", completed.State);
+        Assert.Equal(candidate.Id, Assert.Single(completed.Outputs).Carrier.Id);
+
+        EstateModel model = run.Estate.LoadWithVerifiedCuts();
+        FlowStops.StepRequest prior = Assert.Single(FlowStops.Classify(model, historical, new("publish", null)));
+        Assert.Equal(request.Id, prior.Request.Id);
+        Assert.Equal("withdrawn", prior.State);
+        run.AssertValid();
+
+        void Status(RecordEnvelope carrier, string state, string note) => run.Add("work-status",
+            new JsonObject { ["status"] = state, ["note"] = note }, subject: carrier.Reference);
+    }
+
+    [Fact]
+    public void AReservedPublicationCommandRequiresTheAcceptedCandidatesDestination()
+    {
+        using var matching = AtCommit();
+        FlowPosition.StepInstance sameDestination = PublishStep(matching, ReleaseFlowFixture.Repository);
+        Assert.NotNull(sameDestination.Command);
+
+        using var different = AtCommit();
+        FlowPosition.StepInstance otherDestination = PublishStep(different, "Example/alpha");
+        Assert.Null(otherDestination.Command);
+        Assert.Equal("blocked", otherDestination.State);
+        Assert.Contains("The candidate records Example/alpha", otherDestination.Reasons[0], StringComparison.Ordinal);
+
+        static FlowPosition.StepInstance PublishStep(ReleaseFlowFixture run, string repository)
+        {
+            run.Settle(run.Intent(), "dispatched");
+            JsonObject body = ReleaseLineFixture.Body(ReleaseFlowFixture.Version);
+            body["repository"] = repository;
+            RecordEnvelope candidate = run.Add("release", body, subject: run.Product.Reference);
+            run.ReleaseReview(candidate);
+            run.Accept(candidate);
+            run.AssertValid();
+            return run.Step("publish");
+        }
+    }
+
+    [Fact]
+    public void AnUnpinnedCandidateWithTwoPossibleProvidersCannotSupplyThePublicationCommand()
+    {
+        using var run = AtCommit();
+        RecordEnvelope github = run.Intent();
+        JsonObject other = PolicyFixture.Body(github);
+        other["provider"] = "other-releases";
+        other["identity"] = $"other-releases:{ReleaseFlowFixture.Repository}:v{ReleaseFlowFixture.Version}";
+        run.Settle(github, "dispatched");
+        run.Settle(run.Add("operation", other), "dispatched");
+        RecordEnvelope candidate = run.Candidate();
+        run.ReleaseReview(candidate);
+        run.Accept(candidate);
+
+        FlowPosition.StepInstance publish = run.Step("publish");
+        Assert.Null(publish.Command);
+        Assert.Equal("blocked", publish.State);
+        run.AssertValid();
+    }
+
+    [Fact]
     public void ACandidateOfAnotherChannelNeverShowsTheStableChannelsCommand()
     {
         using var run = AtCommit();

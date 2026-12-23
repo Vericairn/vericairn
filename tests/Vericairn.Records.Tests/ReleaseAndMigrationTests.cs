@@ -3,6 +3,7 @@
 
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 
 namespace Vericairn.Records.Tests;
 
@@ -172,6 +173,66 @@ public class ReleaseAndMigrationTests
             Assert.Equal(publication.ExpectedPath, error.Location);
         }
     }
+
+    [Fact]
+    public void EarlierUnboundPublicationKeepsItsAcceptanceAcrossProductRevisions()
+    {
+        using var fixture = new ReleaseLineFixture();
+        var candidateBody = ReleaseLineFixture.Body();
+        RecordEnvelope candidate = fixture.Candidate(candidateBody);
+        RecordEnvelope acceptance = fixture.Estate.Add("acceptance", fixture.Estate.OperatorId,
+            """{"statement":"Accepted the candidate.","basis":[],"self":true}""", candidate.Reference);
+
+        var revisedProduct = ReleaseLineFixture.ProductBody();
+        revisedProduct["summary"] = "The same product with an updated description.";
+        fixture.ReviseProduct(revisedProduct);
+        candidateBody["status"] = "published";
+        candidateBody["publishedAt"] = RecordParser.FormatTimestamp(fixture.Estate.Clock.AddSeconds(1));
+        candidateBody["url"] = "https://example.invalid/releases/2.1.0";
+        RecordEnvelope published = fixture.Candidate(candidateBody, candidate.Id);
+
+        EstateModel model = fixture.Estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        Assert.NotEqual(candidate.Subject!.Id, published.Subject!.Id);
+        // The two revisions name different product records. Only the estate shows that they are one product.
+        Assert.False(ReleaseType.IsPublicationOf(candidate, published));
+        Assert.True(InEstate(model, candidate, published));
+        Assert.DoesNotContain(model.Findings, finding => finding.Location == acceptance.ExpectedPath
+            && finding.Code is "acceptance.unresolved" or "record.subject-stale");
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void AnUnboundPublicationKeepsItsCandidatesProductFromFormatThree(long format)
+    {
+        using var fixture = new ReleaseLineFixture(format);
+        RecordEnvelope other = fixture.Estate.Add("product", fixture.Estate.OperatorId, Product.Replace("\"slug\":\"example\"", "\"slug\":\"other\"", StringComparison.Ordinal));
+        var body = ReleaseLineFixture.Body();
+        RecordEnvelope candidate = fixture.Candidate(body);
+        body["status"] = "published";
+        body["publishedAt"] = RecordParser.FormatTimestamp(fixture.Estate.Clock.AddSeconds(1));
+        body["url"] = "https://example.invalid/releases/2.1.0";
+        RecordEnvelope published = fixture.Candidate(body, candidate.Id);
+        RecordEnvelope elsewhere = Publication(new RecordReference("product", other.Id, null));
+        EstateModel model = fixture.Estate.Load();
+
+        Assert.True(ReleaseType.IsPublicationOf(candidate, published));
+        // Earlier formats keep their reading, which compares the release bodies alone.
+        Assert.Equal(format < 3, ReleaseType.IsPublicationOf(candidate, elsewhere));
+        Assert.Equal(format < 3, ReleaseType.IsPublicationOf(candidate, Publication(null)));
+        Assert.True(InEstate(model, candidate, published));
+        Assert.Equal(format < 3, InEstate(model, candidate, elsewhere));
+        Assert.Equal(format < 3, InEstate(model, candidate, Publication(null)));
+
+        RecordEnvelope Publication(RecordReference? subject) => new(published.Type, published.Id, published.At, published.By, subject, published.Supersedes,
+            published.Body, published.DeclaredHash, published.ComputedHash, published.Signatures, published.Format);
+    }
+
+    // Read as a client reads it: the estate-aware check is part of the public type.
+    private static bool InEstate(EstateModel model, RecordEnvelope candidate, RecordEnvelope latest) => (bool)Assert.Single(
+        typeof(ReleaseType).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static),
+        method => method.Name == nameof(ReleaseType.IsPublicationOf) && method.GetParameters().Length == 3).Invoke(null, [model, candidate, latest])!;
 
     [Fact]
     public void ARecordAboutAReleaseWithdrawnSinceIsInformationNamingTheWithdrawal()

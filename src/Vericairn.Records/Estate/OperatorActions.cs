@@ -157,6 +157,8 @@ public static class OperatorActions
             if (item["recommendation"] is JsonNode recommendation) text.Append("  Recommendation: ").Append(recommendation.GetValue<string>()).Append('\n');
             text.Append("  Why: ").Append(item["why"]!.GetValue<string>()).Append(" State: ").Append(item["state"]!.GetValue<string>()).Append(".\n");
             if (item["consequence"] is JsonNode consequence) text.Append("  If unanswered: ").Append(consequence.GetValue<string>()).Append('\n');
+            if (item["subjectEvidence"] is JsonArray evidence)
+                foreach (JsonNode? finding in evidence) text.Append("  Pinned evidence: ").Append(finding!.GetValue<string>()).Append('\n');
             foreach (JsonNode? wait in item["waitsOn"]!.AsArray()) text.Append("  Waits on: ").Append(wait!.GetValue<string>()).Append('\n');
             foreach (JsonObject reference in item["references"]!.AsArray().OfType<JsonObject>())
                 text.Append("  Source: ").Append(reference["type"]!.GetValue<string>()).Append(' ').Append(reference["id"]!.GetValue<string>()).Append(" at ").Append(reference["hash"]!.GetValue<string>()).Append('\n');
@@ -209,6 +211,8 @@ public static class OperatorActions
                     "The operator it is addressed to has not answered this ask.", [$"A decision by {delivery.Principal} naming this ask in answers."], [ask]);
                 item["recommendation"] = EstateModel.BodyString(ask, "recommendation");
                 item["consequence"] = EstateModel.BodyString(ask, "consequence");
+                if (Asks.PinnedSubjectEvidence(model, ask) is { } evidence)
+                    item["subjectEvidence"] = new JsonArray(evidence.Select(line => (JsonNode)line).ToArray());
                 AddCommand(item, "decision", delivery.Principal, null, new JsonObject
                 {
                     ["title"] = null, ["statement"] = null, ["summary"] = null, ["synthesis"] = null,

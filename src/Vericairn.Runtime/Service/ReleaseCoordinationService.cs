@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
@@ -9,21 +10,27 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Records.Templates;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
+using PublicationEvidenceKey = (string Goal, string Matcher, string Hash, string Criteria);
 
 namespace Vericairn.Runtime.Service;
+
+/// <summary>Confirms live publication evidence before locking and rechecks the signed observation at storage.</summary>
+internal sealed record PublicationObservationChecks(Func<Problem?> Confirm, Func<EstateModel, RecordEnvelope, Problem?> Check);
 
 /// <summary>Owns release admission, in-flight identities, dispatch receipts and reconciliation under each original identity.</summary>
 internal sealed partial class ReleaseCoordinationService(
     EstateRecordAccess recordAccess,
     Func<ProviderRegistry> providers,
     Func<string, RecordResponse?> readRecord,
-    Func<NewRecordRequest, WriteOutcome> writeRecord,
+    Func<NewRecordRequest, ImmutableArray<byte[]>, WriteOutcome> writeRecord,
+    Func<RecordDraft, EstateModel, PublicationObservationChecks, WriteOutcome> writePublicationObservation,
     Func<EstateModel, string, string, string?, IReadOnlySet<string>, string?, ReleasePolicyAssessment> assessPolicies,
     Func<ReleasePolicyAssessment, IReadOnlyList<string>, IReadOnlyList<RecordReference>, byte[]> serializeBasis,
     Func<ReleasePolicyAssessment, IReadOnlyList<string>, IReadOnlyList<RecordReference>, string> retainBasis,
@@ -44,16 +51,17 @@ internal sealed partial class ReleaseCoordinationService(
     /// <summary>
     /// Writes release evidence through the record boundary, which announces its prompt and signs the record itself, once (FIX-124). In
     /// record format 3 it is written only when the acting principal's admitted device held here would sign it, which is found without
-    /// signing: the stored record's own signature proves the device could sign it, so no trial signature precedes it (FIX-130).
+    /// signing: the stored record's own signature proves the device could sign it, so no trial signature precedes it (FIX-130). The
+    /// observation a publication pins is judged with the record and stored with it, so a refused publication retains nothing (FIX-201).
     /// </summary>
-    private WriteOutcome WriteRecord(NewRecordRequest request)
+    private WriteOutcome WriteRecord(NewRecordRequest request, byte[]? publicationObservation = null)
     {
         lock (gate)
         {
             EstateModel model = session.Load();
             if (model.Manifest?.RecordFormat >= 3 && recordAccess.HeldSigner(new RecordDraft(request.Type, request.By, request.Body), model) is { Device: null } held)
                 return WriteOutcome.Fail(new("refused", held.Refusal ?? "The acting principal has no admitted held signing device for the release evidence; retain and reconcile the original identity.", []));
-            return writeRecord(request);
+            return writeRecord(request, publicationObservation is null ? [] : [publicationObservation]);
         }
     }
 
@@ -92,6 +100,7 @@ internal sealed partial class ReleaseCoordinationService(
             if (global::Vericairn.Records.History.SignedHistory.Adopted(model)) kinds.Add(EstateService.ReleaseCheckpointEntry());
             if (EstateService.ReleaseBuildEntry(provider, destination, request.Version, request.Product, commit, settings, 3) is { } build) kinds.Add(build);
             RecordEnvelope? current = model.Current("operation").FirstOrDefault(r => EstateModel.BodyString(r, "identity") == identity);
+            if (IsForeignOperation(model, current, request.Product)) return null;
             return new PresenceSessionPlan
             {
                 Action = "release submit", Identity = $"release submit:{request.Product}:{request.Version}:{commit}", Kinds = kinds, References = current is null ? [] : [current.Id],
@@ -109,9 +118,13 @@ internal sealed partial class ReleaseCoordinationService(
         {
             RecordEnvelope? current = FindReleaseOperation(request).Operation;
             if (current is null || !current.Body.TryGetProperty("target", out JsonElement target)) return null;
-            string? provider = EstateModel.BodyString(current, "provider"), destination = Text(target, "repository") ?? Text(target, "destination"),
+            EstateModel model = session.Load();
+            bool bound = model.Manifest?.RecordFormat >= 3;
+            ReleaseDestinationBinding? selection = bound ? ReleaseDestinationBinding.FromOperation(current) : null;
+            string? provider = EstateModel.BodyString(current, "provider"), destination = selection?.Destination ?? Text(target, "repository") ?? Text(target, "destination"),
                 product = Text(target, "product"), commit = Text(target, "commit") ?? Text(target, "ref");
             if (provider is null || destination is null || product is null) return null;
+            if (bound && (selection is null || Retirement(model, product, request.Version) is not null)) return null;
             var settings = new Dictionary<string, string>(StringComparer.Ordinal);
             if (Text(target, "ref") is string stated) settings["ref"] = stated;
             if (Text(target, "commit") is string named) settings["commit"] = named;
@@ -119,14 +132,22 @@ internal sealed partial class ReleaseCoordinationService(
             if (Text(target, "workflow") is string workflow) settings["workflow"] = workflow;
             // From where the observation stands: the build's revisions while its outcome is unconfirmed, then the candidate, or the
             // publication of the candidate recorded; a path of one signature keeps its own check.
-            EstateModel model = session.Load();
-            RecordEnvelope[] recorded = [.. model.Current("release").Where(r => EstateModel.BodyString(r, "version") == request.Version && r.Subject?.Id == product)];
+            RecordEnvelope? recorded = RecordedRelease(model, product, request.Version);
+            string? status = EstateModel.BodyString(current, "status");
+            bool observesBuild = status is "not-started" or "dispatched" or "uncertain";
+            bool observesPublication = status == "observed-success" && recorded is not null
+                && EstateModel.BodyString(recorded, "status") == "candidate" && (!bound || selection!.Matches(model, recorded));
+            // Recovery signs a single observation with its own presence prompt.
+            if (!observesBuild && !observesPublication) return null;
             var kinds = new List<PresencePlannedKind>();
-            if (EstateModel.BodyString(current, "status") is not ("observed-success" or "known-failure" or "canceled")
-                && EstateService.ReleaseBuildEntry(provider, destination, request.Version, product, commit, settings, 2) is { } build) kinds.Add(build);
-            string[] statuses = recorded.Any(r => EstateModel.BodyString(r, "status") == "candidate") ? ["published"] : ["candidate"];
-            if (EstateService.ReleaseRecordEntry(product, request.Version, destination, commit, statuses, 1) is { } release) kinds.Add(release);
-            List<string> references = [current.Id, .. recorded.Select(r => r.Id)];
+            if (observesBuild && EstateService.ReleaseBuildEntry(provider, destination, request.Version, product, commit, settings,
+                status == "not-started" ? 2 : 1) is { } build) kinds.Add(build);
+            if (observesPublication) commit = EstateModel.BodyString(recorded!, "commit");
+            if ((observesPublication || (observesBuild && recorded is null))
+                && EstateService.ReleaseRecordEntry(product, request.Version, destination, commit,
+                    observesPublication ? ["published"] : ["candidate"], 1) is { } release) kinds.Add(release);
+            List<string> references = [current.Id];
+            if (observesPublication) references.Add(recorded!.Id);
             return new PresenceSessionPlan { Action = "release observe", Identity = $"release observe:{product}:{request.Version}", Kinds = kinds, References = references };
         }
 
@@ -360,6 +381,8 @@ internal sealed partial class ReleaseCoordinationService(
 
         EstateModel prepared;
         lock (gate) prepared = ReadModel();
+        if (!checkOnly && Retirement(prepared, request.Product, request.Version) is { } retired)
+            return RetiredRelease($"release {request.Version}", request.Version, retired);
         List<FindingDto> setup = [];
         if (!Ulid.IsValid(request.By) || !Ulid.IsValid(request.Product))
             setup.Add(new("error", "release.principal", "release", "The recording principal and the product must be ULIDs."));
@@ -441,6 +464,15 @@ internal sealed partial class ReleaseCoordinationService(
         // All gates run before the durable claim. Resolving a provider ref is not part of admission.
         lock (gate)
         {
+            if (!checkOnly && prepared.Manifest?.RecordFormat >= 3)
+            {
+                EstateModel live = ReadModel();
+                if (Retirement(live, request.Product, request.Version) is { } noLongerActive)
+                    return RetiredRelease(identity, request.Version, noLongerActive);
+                RecordEnvelope? existing = live.Current("operation").FirstOrDefault(r => EstateModel.BodyString(r, "identity") == identity);
+                if (IsForeignOperation(live, existing, request.Product))
+                    return ReleaseProblem(identity, "not-started", "release.identity", ForeignOperationMessage);
+            }
             // The release gate (design/release-procedure.md § 7): in an estate that has adopted history checkpoints, a checkpoint with
             // trigger release, signed by the device then writing, is written before the submission's check, so the admitted basis is a
             // witnessed history. It is not written for a submission its setup already refuses, and one that cannot be written refuses the
@@ -460,6 +492,8 @@ internal sealed partial class ReleaseCoordinationService(
             EstateModel model = ReadModel();
             RecordEnvelope? current = model.Current("operation").FirstOrDefault(r => EstateModel.BodyString(r, "identity") == identity);
             string? status = current is null ? null : EstateModel.BodyString(current, "status");
+            if (!checkOnly && IsForeignOperation(model, current, request.Product))
+                return ReleaseProblem(identity, "not-started", "release.identity", ForeignOperationMessage);
             if (!checkOnly && current is not null && StoppedRelease(model, current, identity) is { } held)
                 return ReleaseProblem(identity, "not-started", ensureOutwardExposureRequest(held, destination))
                     with { Operation = new(held.ExpectedPath, held.Id, held.ComputedHash) };
@@ -470,7 +504,10 @@ internal sealed partial class ReleaseCoordinationService(
             var first = Admission(model, request, releaseCommit, descriptor, destination, claimBody, current?.Id, releaseCheck);
             first.Objections.AddRange(setup);
             first.Objections.AddRange(security);
-            string? identityProblem = releaseDispatches.Contains(identity) ? "A dispatch is still in progress; observe and reconcile it before any retry." : status switch
+            if (Retirement(model, request.Product, request.Version) is { } retiredEdition)
+                first.Objections.Add(new("error", "release.retired", identity, RetiredMessage(request.Version, retiredEdition)));
+            string? identityProblem = IsForeignOperation(model, current, request.Product) ? ForeignOperationMessage
+                : releaseDispatches.Contains(identity) ? "A dispatch is still in progress; observe and reconcile it before any retry." : status switch
             {
                 "observed-success" => "This release was already observed as built; a corrective release is a new version.",
                 "not-started" => "The intent has no dispatch receipt; its effect is unknown. Observe and reconcile it before any retry.",
@@ -497,7 +534,10 @@ internal sealed partial class ReleaseCoordinationService(
             }
             if (first.Objections.Count > 0) return GateRefusal(identity, status is "not-started" ? "uncertain" : status ?? "not-started", first.Assessment, first.Objections, releaseCheck);
             boundary("prepared");
-            var fresh = Admission(session.Read(), request, releaseCommit, descriptor, destination, claimBody, current?.Id, releaseCheck);
+            EstateModel freshModel = session.Read();
+            if (Retirement(freshModel, request.Product, request.Version) is { } changedEdition)
+                return RetiredRelease(identity, request.Version, changedEdition);
+            var fresh = Admission(freshModel, request, releaseCommit, descriptor, destination, claimBody, current?.Id, releaseCheck);
             if (fresh.Objections.Count > 0) return GateRefusal(identity, "not-started", fresh.Assessment, fresh.Objections, releaseCheck);
             admitted = fresh.Assessment;
             Retain(first.Assessment, first.Compared, claimBody, excluded, basisEvidence);
@@ -540,6 +580,8 @@ internal sealed partial class ReleaseCoordinationService(
                 EstateModel basisModel = session.LoadFiles(session.Files().Where(f => !ownPaths.Contains(f.Path)).ToArray());
                 var fresh = Admission(basisModel, request, releaseCommit, descriptor, destination, JsonNode.Parse(previousBody.GetRawText())!.AsObject(),
                     currentModel.ById[previousId].Supersedes, releaseCheck, probe: false, excluded: excluded);
+                if (Retirement(currentModel, request.Product, request.Version) is { } changedEdition)
+                    fresh.Objections.Add(new("error", "release.retired", identity, RetiredMessage(request.Version, changedEdition)));
                 if (recordAccess.RequestDeviceRefusal(currentModel) is { } denied) fresh.Objections.AddRange(denied.Findings.Count > 0 ? denied.Findings : [new("error", "release.device", identity, denied.Message)]);
                 if (!currentModel.IsCurrent(currentModel.ById[previousId])) fresh.Objections.Add(new("error", "release.intent-changed", identity, "The admitted intent is no longer current; reconcile its identity."));
                 // The intent was signed moments ago in this submission, with presence where the device asks for it: that signature proves
@@ -674,6 +716,7 @@ internal sealed partial class ReleaseCoordinationService(
         string providerId;
         JsonElement target;
         string product;
+        ReleaseDestinationBinding? selection = null;
         RecordWritten? recovered = null;
         // Every record the observation signs with presence is announced before the first prompt, once the path is known (FIX-124). From
         // 0.9.4 (ID-16) it composes its presence session's list: the release build's revisions and the release record, by kind.
@@ -681,7 +724,8 @@ internal sealed partial class ReleaseCoordinationService(
         bool withPresence;
         lock (gate)
         {
-            withPresence = recordAccess.SignsWithPresence(session.Load(), request.By);
+            EstateModel initial = session.Load();
+            withPresence = recordAccess.SignsWithPresence(initial, request.By);
             (current, string? problem) = FindReleaseOperation(request);
             if (current is null)
             {
@@ -694,6 +738,15 @@ internal sealed partial class ReleaseCoordinationService(
             providerId = EstateModel.BodyString(current, "provider") ?? "?";
             target = body.GetProperty("target");
             product = target.TryGetProperty("product", out JsonElement productElement) ? productElement.GetString() ?? "?" : "?";
+            if (Retirement(initial, product, request.Version) is { } retired)
+                return RetiredRelease(identity, request.Version, retired, current);
+            if (initial.Manifest?.RecordFormat >= 3)
+            {
+                selection = ReleaseDestinationBinding.FromOperation(current);
+                if (selection is null)
+                    return ReleaseProblem(identity, status, "refused", "The original release operation does not identify a provider and destination.");
+            }
+
             if (releaseDispatches.Contains(identity))
             {
                 return ReleaseProblem(identity, "uncertain", "refused", $"A dispatch under {identity} is still in progress; observe and reconcile it once the dispatch returns.");
@@ -721,7 +774,11 @@ internal sealed partial class ReleaseCoordinationService(
                 // An intent without a receipt is not proof that no effect happened. Persist that uncertainty before observing it. Its
                 // prompts are announced with those of the build observed finished: the revision and the candidate.
                 if (withPresence)
-                    Presence.Expect([ReleaseOperation(request.Version, "uncertain"), ReleaseOperation(request.Version, "observed-success"), Candidate(request.Version)], "the intent is observed");
+                {
+                    bool candidateFollows = selection is null || RecordedRelease(initial, product, request.Version) is null;
+                    Presence.Expect([ReleaseOperation(request.Version, "uncertain"), ReleaseOperation(request.Version, "observed-success"),
+                        .. candidateFollows ? [Candidate(request.Version)] : Array.Empty<PresenceSignature>()], "the intent is observed");
+                }
                 body = Element(ReleaseFlow.AfterUncertainty(body, "The intent has no dispatch receipt; the external effect is unknown and must be observed and reconciled."));
                 WriteOutcome uncertain = WriteRecord(new NewRecordRequest("operation", request.By, body, $"product:{product}", current.Id));
                 if (!uncertain.Ok)
@@ -751,7 +808,12 @@ internal sealed partial class ReleaseCoordinationService(
         }
 
         IReadOnlyDictionary<string, string> settings = profile.Settings(provider.Descriptor, providerId, recordedSettings);
-        string destination = provider.Descriptor.Destination is string key && settings.TryGetValue(key, out string? named) ? named : request.Repository ?? providerId;
+        string destination = selection?.Destination
+            ?? (provider.Descriptor.Destination is string key && settings.TryGetValue(key, out string? named) ? named : request.Repository ?? providerId);
+        if (selection is not null && provider.Descriptor.Destination is string destinationKey)
+        {
+            settings = new Dictionary<string, string>(settings, StringComparer.Ordinal) { [destinationKey] = destination };
+        }
         string checksums = settings.TryGetValue("checksums", out string? checksumFile) ? checksumFile : "SHA256SUMS";
         ReleaseObservation? release;
         RunObservation? run;
@@ -765,11 +827,15 @@ internal sealed partial class ReleaseCoordinationService(
             return ReleaseProblem(identity, status, "provider", exception.Message);
         }
 
-        ReleaseRow? recorded = Releases().FirstOrDefault(r => r.Version == request.Version && SubjectProduct(r.Id) == product);
+        EstateModel model;
+        lock (gate) model = session.Load();
+        if (Historical(model) is { } historical) return historical;
+
+        RecordEnvelope? recorded = RecordedRelease(model, product, request.Version);
         switch (status)
         {
             case "observed-success":
-                return ObservePublication(request, identity, product, recorded, release, destination, tag, provider);
+                return ObservePublication(request, identity, product, release, destination, tag, provider, settings, current!, selection);
             case "dispatched" or "uncertain":
             {
                 JsonObject revisionBody;
@@ -791,6 +857,12 @@ internal sealed partial class ReleaseCoordinationService(
                     return new ReleaseResponse(identity, status, $"{identity}: {status}, pending ({waiting}). {recordedNow}; observe again later{(status == "uncertain" ? ", or cancel once reconciliation shows no effect" : string.Empty)}.", true, Operation: recovered, Pending: waiting, Run: run?.RunId, Url: run?.Url ?? release?.Url);
                 }
 
+                if (selection is not null && release is { Draft: false } && revisionBody["observed"]?["summary"] is JsonNode summaryNode
+                    && summaryNode.GetValue<string>().StartsWith("Draft release ", StringComparison.Ordinal))
+                {
+                    revisionBody["observed"]!["summary"] = "Public release " + summaryNode.GetValue<string>()["Draft release ".Length..];
+                }
+
                 // A branch may move after submission. Judge the commit actually built before recording success or a candidate,
                 // so a failed document check can be reviewed and observed again without losing the dispatched operation.
                 ReleasePolicyAssessment? observedPolicies = null;
@@ -805,9 +877,9 @@ internal sealed partial class ReleaseCoordinationService(
 
                     lock (gate)
                     {
-                        EstateModel model = session.Load();
-                        (List<string> changed, List<string> compared) = ReleaseDocumentChecks(model, product, request.Version, request.By, now(), built, provider.Descriptor, destination);
-                        observedPolicies = assessPolicies(model, product, request.Version, built, ReleaseRepositories(model, provider.Descriptor, destination), revisionBody["target"]?["releaseLine"]?.GetValue<string>() ?? "current");
+                        EstateModel freshModel = session.Load();
+                        (List<string> changed, List<string> compared) = ReleaseDocumentChecks(freshModel, product, request.Version, request.By, now(), built, provider.Descriptor, destination);
+                        observedPolicies = assessPolicies(freshModel, product, request.Version, built, ReleaseRepositories(freshModel, provider.Descriptor, destination), revisionBody["target"]?["releaseLine"]?.GetValue<string>() ?? "current");
                         List<FindingDto> objections = [.. observedPolicies.Objections, .. changed.Select(message => new FindingDto("warning", "document.release-hold", "release-documents", message))];
                         if (objections.Count > 0)
                         {
@@ -817,13 +889,25 @@ internal sealed partial class ReleaseCoordinationService(
                     }
                 }
 
-                if (withPresence && recovered is null)
+                WriteOutcome revision;
+                lock (gate)
                 {
-                    bool candidateFollows = revisionBody["status"]?.GetValue<string>() == "observed-success" && recorded is null;
-                    Presence.Expect([ReleaseOperation(request.Version, revisionBody["status"]!.GetValue<string>()), .. candidateFollows ? [Candidate(request.Version)] : Array.Empty<PresenceSignature>()],
-                        "the build is observed");
+                    if (selection is not null)
+                    {
+                        model = session.Load();
+                        if (Historical(model) is { } retired) return retired;
+                        recorded = RecordedRelease(model, product, request.Version);
+                    }
+
+                    if (withPresence && recovered is null)
+                    {
+                        bool candidateFollows = revisionBody["status"]?.GetValue<string>() == "observed-success" && recorded is null;
+                        Presence.Expect([ReleaseOperation(request.Version, revisionBody["status"]!.GetValue<string>()), .. candidateFollows ? [Candidate(request.Version)] : Array.Empty<PresenceSignature>()],
+                            "the build is observed");
+                    }
+                    revision = WriteRecord(new NewRecordRequest("operation", request.By, Element(revisionBody), $"product:{product}", current.Id));
+                    if (selection is not null && recorded is not null && revision.Ok) model = session.Load();
                 }
-                WriteOutcome revision = WriteRecord(new NewRecordRequest("operation", request.By, Element(revisionBody), $"product:{product}", current.Id));
                 if (!revision.Ok)
                 {
                     return ReleaseProblem(identity, status, revision.Problem!);
@@ -842,10 +926,7 @@ internal sealed partial class ReleaseCoordinationService(
                     return ReleaseProblem(identity, newStatus, "refused", "The release was observed but its exact commit is unknown; the candidate record needs the commit the run built.");
                 }
 
-                if (recorded is not null)
-                {
-                    return new ReleaseResponse(identity, newStatus, $"{identity}: {newStatus}; release {request.Version} is already recorded as {recorded.Status} ({recorded.Id}).", true, revision.Written, ReleaseId: recorded.Id, Run: run?.RunId, Url: release?.Url);
-                }
+                if (recorded is not null) return AlreadyRecorded(model, recorded, revision.Written);
 
                 string attachedEvidence = release!.ChecksumNames is null ? string.Empty : $", attaching every file {checksums} names";
                 var evidence = new List<string> { $"Draft release {tag} observed at {release.Url} with {release.Assets.Count} assets and checksums for every {(profile.DeclaresArtifacts ? "declared artifact" : "asset")}{attachedEvidence}." };
@@ -858,8 +939,29 @@ internal sealed partial class ReleaseCoordinationService(
                 evidence.Add(formatEvidence);
                 JsonObject candidateBody = ReleaseFlow.CandidateBody(request.Version, destination, commit, release, evidence, request.Qualified ?? [], request.Signing, request.Limitations ?? [], profile, checksums, formats);
                 CopyReleaseMetadata(target, candidateBody);
+                if (selection is not null)
+                {
+                    RecordWritten build = revision.Written!;
+                    candidateBody["evidence"]!.AsArray().Insert(0, new JsonObject
+                    {
+                        ["summary"] = "Exact successful release build operation.",
+                        ["location"] = ReleaseDestinationBinding.EvidenceLocation + build.Id,
+                        ["hash"] = build.Hash,
+                    });
+                }
                 foreach (string hash in observedBasis) candidateBody["evidence"]!.AsArray().Insert(0, new JsonObject { ["summary"] = "Exact policy and duty basis at observed candidate admission.", ["hash"] = hash });
-                WriteOutcome candidate = WriteRecord(new NewRecordRequest("release", request.By, Element(candidateBody), $"product:{product}"));
+                WriteOutcome candidate;
+                lock (gate)
+                {
+                    if (selection is not null)
+                    {
+                        model = session.Load();
+                        if (Historical(model) is { } retired) return retired;
+                        if (RecordedRelease(model, product, request.Version) is { } earlier)
+                            return AlreadyRecorded(model, earlier, revision.Written);
+                    }
+                    candidate = WriteRecord(new NewRecordRequest("release", request.By, Element(candidateBody), $"product:{product}"));
+                }
                 if (!candidate.Ok)
                 {
                     return ReleaseProblem(identity, newStatus, candidate.Problem!);
@@ -874,6 +976,22 @@ internal sealed partial class ReleaseCoordinationService(
 
             default:
                 return new ReleaseResponse(identity, status, $"{identity}: {status}. Retry with a reconciliation once the cause is settled.", false);
+        }
+
+
+        ReleaseResponse? Historical(EstateModel snapshot) =>
+            Retirement(snapshot, product, request.Version) is { } retired
+                ? RetiredRelease(identity, request.Version, retired,
+                    snapshot.Current("operation").FirstOrDefault(operation => EstateModel.BodyString(operation, "identity") == identity) ?? current)
+                : null;
+
+        ReleaseResponse AlreadyRecorded(EstateModel snapshot, RecordEnvelope existing, RecordWritten? revision)
+        {
+            if (selection is not null && !selection.Matches(snapshot, existing))
+                return UnboundObservation(identity, release, revision, run?.RunId);
+            string? recordedStatus = EstateModel.BodyString(existing, "status");
+            return new ReleaseResponse(identity, "observed-success", $"{identity}: observed-success; release {request.Version} is already recorded as {recordedStatus} ({existing.Id}).",
+                true, revision, ReleaseId: existing.Id, Run: run?.RunId, Url: release?.Url);
         }
     }
 
@@ -932,43 +1050,346 @@ internal sealed partial class ReleaseCoordinationService(
         return (own, $"The draft states no record formats, since {why}; recorded are those of the Vericairn {EstateService.Version.Split('+')[0]} that observed it, {own.Describe()}, and a superseding revision corrects them if the release's differ.", false);
     }
 
-    private ReleaseResponse ObservePublication(ReleaseObserveRequest request, string identity, string product, ReleaseRow? recorded, ReleaseObservation? release, string destination, string tag, IReleaseProvider provider)
+    private ReleaseResponse ObservePublication(ReleaseObserveRequest request, string identity, string product, ReleaseObservation? release,
+        string destination, string tag, IReleaseProvider provider, IReadOnlyDictionary<string, string> settings,
+        RecordEnvelope operation, ReleaseDestinationBinding? selection)
     {
-        string where = release?.Url ?? destination;
-        if (recorded is null)
-        {
-            return ReleaseProblem(identity, "observed-success", "refused", $"Release {request.Version} was observed as built but no release record exists; observe it again after the operation is recorded, or record the candidate.");
-        }
-
-        if (recorded.Status == "published")
-        {
-            return new ReleaseResponse(identity, "published", $"release {request.Version} is published ({recorded.Id}); nothing to observe.", true, ReleaseId: recorded.Id, Url: release?.Url);
-        }
-
-        if (recorded.Status == "withdrawn")
-            return new ReleaseResponse(identity, "withdrawn", $"Release {request.Version} is withdrawn. Observe its draft-deletion intent with --withdrawal; a withdrawal is never published by this observation.", true, ReleaseId: recorded.Id, Url: release?.Url);
-
-        RecordResponse candidate = readRecord(recorded.Id)!;
-        if (release is null || release.Draft || release.PublishedAt is null)
-        {
-            string? publish = PublicationCommand(provider, destination, tag, candidate.Envelope.GetProperty("body"));
-            string unsupported = publish is null ? " " + UnsupportedPublication(candidate.Envelope.GetProperty("body")) : string.Empty;
-            return new ReleaseResponse(identity, recorded.Status ?? "candidate", $"release {request.Version} is recorded as {recorded.Status} and observed as {(release is null ? "absent" : "a draft")} at {where}; publication is the operator's manual step after accepting the candidate.{unsupported}", true, ReleaseId: recorded.Id, Publish: publish, Url: release?.Url);
-        }
-
+        EstateSession.CanonicalStamp stamp;
+        EstateModel snapshot;
+        RecordEnvelope? recorded;
         lock (gate)
         {
             EstateModel model = session.Load();
-            if (recordAccess.SignsWithPresence(model, request.By))
-                Presence.Expect([new PresenceSignature("release", request.Version, "records the release's observed publication")], "the publication is observed");
-        }
-        WriteOutcome published = WriteRecord(new NewRecordRequest("release", request.By, Element(ReleaseFlow.PublishedBody(candidate.Envelope.GetProperty("body"), release)), $"product:{product}", recorded.Id, Expected: candidate.Hash));
-        if (!published.Ok)
-        {
-            return ReleaseProblem(identity, recorded.Status ?? "candidate", published.Problem!);
+            if (Retirement(model, product, request.Version) is { } retired)
+                return RetiredRelease(identity, request.Version, retired, operation);
+            recorded = RecordedRelease(model, product, request.Version);
+            if (recorded is null)
+                return ReleaseProblem(identity, "observed-success", "refused", $"Release {request.Version} was observed as built but no release record exists; observe it again after the operation is recorded, or record the candidate.");
+
+            string? status = EstateModel.BodyString(recorded, "status");
+            if (selection is not null && !selection.Matches(model, recorded))
+            {
+                if (release is { Draft: false, PublishedAt: not null } && !FlowPosition.HoldsReservedAct(model, request.By)
+                    && UnboundPublicationReservation(model, operation, selection, release) is { } reserved)
+                    return PublicationRefusal(request, identity, "observed-success", product, destination, provider.Provider, model, reserved);
+                return UnboundObservation(identity, release);
+            }
+
+            if (status == "withdrawn")
+                return new ReleaseResponse(identity, "withdrawn", $"Release {request.Version} is withdrawn. Observe its draft-deletion intent with --withdrawal; a withdrawal is never published by this observation.", true, ReleaseId: recorded.Id, Url: release?.Url);
+            if (release is null || release.Draft || release.PublishedAt is null)
+            {
+                if (status == "published") return AlreadyPublished(recorded);
+                string where = release?.Url ?? destination;
+                string? publish = PublicationCommand(provider, destination, tag, recorded.Body);
+                string unsupported = publish is null ? " " + UnsupportedPublication(recorded.Body) : string.Empty;
+                return new ReleaseResponse(identity, status ?? "candidate", $"release {request.Version} is recorded as {status} and observed as {(release is null ? "absent" : "a draft")} at {where}; publication is the operator's manual step after accepting the candidate.{unsupported}", true, ReleaseId: recorded.Id, Publish: publish, Url: release?.Url);
+            }
+
+            if (status != "published")
+                return RecordPublication(request, identity, product, release, destination, provider, operation, selection, model, recorded, status ?? "candidate");
+
+            stamp = session.Stamp();
+            snapshot = session.JudgeAfresh().Model;
         }
 
-        return new ReleaseResponse(identity, "published", $"release {request.Version} observed published at {release.PublishedAt}: {release.Url}", true, Release: published.Written, ReleaseId: recorded.Id, PublishedAt: release.PublishedAt, Url: release.Url);
+        if (Retirement(snapshot, product, request.Version) is { } historical)
+            return RetiredRelease(identity, request.Version, historical, operation);
+        if (!snapshot.ById.TryGetValue(recorded.Id, out RecordEnvelope? exact) || !snapshot.IsCurrent(exact))
+            return ObservationConflict();
+        if (selection is not null && !selection.Matches(snapshot, exact))
+            return UnboundObservation(identity, release);
+
+        Dictionary<PublicationEvidenceKey, EvidenceMatch> confirmed = [];
+        // Read the selected release's live timing evidence before asking for a signature.
+        var (reservation, unavailable) = PublicationReservation(snapshot, exact, now(), confirmed);
+        lock (gate)
+        {
+            if (session.Stamp() != stamp)
+                return ObservationConflict();
+            if (unavailable)
+                return ReleaseProblem(identity, "published", "provider", "Live confirmation needed to recover this publication is unavailable. Check provider access and observe again.");
+            if (reservation is null)
+                return AlreadyPublished(exact);
+            if (!FlowPosition.HoldsReservedAct(snapshot, request.By))
+                return PublicationRefusal(request, identity, "published", product, destination, provider.Provider, snapshot, reservation);
+
+            return ReobservePublication(request, identity, exact, release, recordAccess.SignsWithPresence(snapshot, request.By),
+                snapshot, stamp, reservation, confirmed, () => provider.ObserveRelease(destination, tag, settings), selection);
+        }
+
+        ReleaseResponse AlreadyPublished(RecordEnvelope published) => new(identity, "published", $"release {request.Version} is published ({published.Id}); nothing to observe.", true, ReleaseId: published.Id, Url: release?.Url);
+
+        ReleaseResponse ObservationConflict() =>
+            ReleaseProblem(identity, "published", "conflict", "The estate changed during publication observation. Observe again.");
+    }
+
+    private ReleaseResponse RecordPublication(ReleaseObserveRequest request, string identity, string product, ReleaseObservation release,
+        string destination, IReleaseProvider provider, RecordEnvelope operation, ReleaseDestinationBinding? selection, EstateModel model,
+        RecordEnvelope recorded, string status)
+    {
+        byte[]? publicationObservation = null;
+        JsonElement publishedBody;
+        try
+        {
+            publishedBody = Element(selection is null ? ReleaseFlow.PublishedBody(recorded.Body, release)
+                : ReleaseFlow.PublishedBody(model, recorded, operation, release, out publicationObservation));
+        }
+        catch (InvalidOperationException exception) when (selection is not null)
+        {
+            return ReleaseProblem(identity, status, "refused", exception.Message);
+        }
+
+        var publication = new RecordEnvelope(recorded.Type, recorded.Id, recorded.At, recorded.By, recorded.Subject,
+            recorded.Supersedes, publishedBody, recorded.DeclaredHash, recorded.ComputedHash, [], recorded.Format);
+        if (PublicationReservation(model, publication, now()).Reservation is { } reserved && !FlowPosition.HoldsReservedAct(model, request.By))
+            return PublicationRefusal(request, identity, status, product, destination, provider.Provider, model, reserved);
+
+        if (recordAccess.SignsWithPresence(model, request.By))
+            Presence.Expect([new PresenceSignature("release", request.Version, "records the release's observed publication")], "the publication is observed");
+        string subject = selection is null ? $"product:{product}" : $"product:{recorded.Subject!.Id}" +
+            (recorded.Subject.Hash is string hash ? $":{hash}" : string.Empty);
+        WriteOutcome published = WriteRecord(new NewRecordRequest("release", request.By, publishedBody, subject, recorded.Id, Expected: recorded.ComputedHash),
+            publicationObservation);
+        return published.Ok
+            ? new ReleaseResponse(identity, "published", $"release {request.Version} observed published at {release.PublishedAt}: {release.Url}", true, Release: published.Written, ReleaseId: recorded.Id, PublishedAt: release.PublishedAt, Url: release.Url)
+            : ReleaseProblem(identity, status, published.Problem!);
+    }
+
+    private ReservedPublication? UnboundPublicationReservation(EstateModel model, RecordEnvelope operation,
+        ReleaseDestinationBinding selection, ReleaseObservation release)
+    {
+        // Match the provider observation to a step without using the other destination's recorded release as evidence.
+        var body = new JsonObject
+        {
+            ["version"] = selection.Version,
+            ["repository"] = selection.Destination,
+            ["commit"] = release.TargetCommit,
+            ["status"] = "published",
+            ["publishedAt"] = release.PublishedAt,
+            ["url"] = release.Url ?? string.Empty,
+        };
+        var publication = new RecordEnvelope("release", operation.Id, operation.At, operation.By,
+            operation.Subject ?? new RecordReference("product", selection.Product, null), null, Element(body),
+            operation.DeclaredHash, operation.ComputedHash, [], operation.Format);
+        return PublicationReservation(model, publication, now()).Reservation;
+    }
+
+    private static ReleaseResponse PublicationRefusal(ReleaseObserveRequest request, string identity, string status, string product,
+        string destination, string provider, EstateModel model, ReservedPublication reserved)
+    {
+        string? holder = FlowStops.RequestTo(model, reserved.Goal, reserved.Step.Step);
+        if (holder is null)
+            return ReleaseProblem(identity, status, "refused", "The release flow reserves publish. An operator must be named before the publication can be recorded.");
+        string selectors = FlowPosition.CommandValue().IsMatch(destination) && FlowPosition.CommandValue().IsMatch(provider)
+            && identity == ReleaseFlow.Identity(provider, destination, request.Version)
+            ? $"--provider {provider} --repository {destination}" : $"--product {product}";
+        string command = $"vericairn release observe --version {request.Version} {selectors} --by {holder}";
+        return ReleaseProblem(identity, status, "refused",
+            $"The release flow reserves publish. {PrincipalName(model, holder)} ({holder}) must run `{command}`.");
+    }
+
+    private sealed record ReservedPublication(RecordEnvelope Goal, FlowPosition.StepInstance Step);
+
+    private static (ReservedPublication? Reservation, bool Unavailable) PublicationReservation(EstateModel model, RecordEnvelope publication,
+        DateTimeOffset at, Dictionary<PublicationEvidenceKey, EvidenceMatch>? replies = null, bool replay = false)
+    {
+        var external = model.MatchExternalEvidence;
+        bool incomplete = false;
+        foreach (RecordEnvelope goal in model.Current("goal").Where(FlowRuns.IsRun))
+        {
+            string status = GoalRules.Status(model, goal);
+            if (status != "proposed" && !GoalRules.IsLiveRunStatus(status))
+                continue;
+            if (FlowRuns.Resolve(model, goal).Flow is not FlowDefinition flow || !flow.Steps.Any(ReservesPublication))
+                continue;
+
+            if (replies is not null)
+            {
+                var bindings = FlowRuns.Bindings(model, goal, flow, item: null);
+                if (!flow.Steps.Where(ReservesPublication).SelectMany(step => step.Done).Any(predicate =>
+                    RequiresRelease(predicate) && (TJson.Text(predicate, "bindings") is not null
+                        || CouldMatch(FlowPosition.BindDonePredicate(model, predicate, bindings)))))
+                    continue;
+            }
+
+            // Separate the budgets even when a step's exact selectors need a producer's output.
+            using var confirmation = new EvidenceConfirmation { AllowsLiveReads = replies is not null };
+            bool unavailable = false;
+            bool missingReply = false;
+            if (replies is not null)
+            {
+                model.MatchExternalEvidence = (name, evidence, criteria, reads) =>
+                {
+                    var key = (goal.Id, name, evidence.ComputedHash, criteria.GetRawText());
+                    EvidenceMatch result;
+                    if (replay)
+                    {
+                        missingReply |= !replies.TryGetValue(key, out result);
+                    }
+                    else
+                    {
+                        result = external?.Invoke(name, evidence, criteria, reads) ?? default;
+                        replies[key] = result;
+                    }
+
+                    unavailable |= result.ObservedAt is null;
+                    return result;
+                };
+            }
+
+            FlowPosition.Position position;
+            try
+            {
+                position = FlowPosition.Derive(model, goal, at, deliver: false, confirmation);
+            }
+            finally
+            {
+                model.MatchExternalEvidence = external;
+            }
+
+            foreach (FlowPosition.StepInstance instance in position.Running.Where(instance => ReservesPublication(instance.Step)))
+            {
+                bool matches = instance.Done.Any(check => check.Bound && RequiresRelease(check.Predicate) && Matches(check.Predicate));
+                if (unavailable && (matches
+                    ? missingReply || (instance.ReservedActDueAt is null
+                        && position.Configuration?.Timing(instance.Step) is { Untimed: false, Start: not ("due" or "watch") })
+                    : instance.Done.Any(check => RequiresRelease(check.Predicate) && CouldMatch(check.Predicate))))
+                {
+                    incomplete = true;
+                    continue;
+                }
+
+                if (matches && (replies is null || ReleasePublicationObservations.Find(model, publication, at, instance.ReservedActDueAt) is null))
+                    return (new(goal, instance), false);
+            }
+        }
+
+        return (null, incomplete);
+
+        static bool ReservesPublication(FlowStep step) => step.Reserved == "publish" && step.Done.Any(RequiresRelease);
+
+        static bool RequiresRelease(JsonElement predicate) =>
+            TJson.Text(predicate, "type") == "release" && GoalPredicates.Bounds(predicate).Min > 0;
+
+        bool Matches(JsonElement predicate) => GoalPredicates.Count(model, predicate, null, within: [publication]).Matches.Count > 0;
+
+        bool CouldMatch(JsonElement predicate)
+        {
+            JsonElement fields = TJson.Object(predicate, "fields");
+            if (TJson.Text(fields, "version") is string version && !Unbound(version)
+                && version != EstateModel.BodyString(publication, "version"))
+                return false;
+            if (TJson.Text(fields, "repository") is string repository && !Unbound(repository)
+                && repository != EstateModel.BodyString(publication, "repository"))
+                return false;
+            return Unbound(TJson.Text(predicate, "subject")) || Unbound(TJson.Text(predicate, "subjectHash"))
+                || Unbound(TJson.Text(predicate, "product")) || (fields.ValueKind == JsonValueKind.Object
+                    && fields.EnumerateObject().Any(field => field.Value.ValueKind == JsonValueKind.String && Unbound(field.Value.GetString())))
+                || Matches(predicate);
+        }
+
+        static bool Unbound(string? value) => value?.StartsWith("{unbound ", StringComparison.Ordinal) == true;
+    }
+
+    private ReleaseResponse ReobservePublication(ReleaseObserveRequest request, string identity, RecordEnvelope published,
+        ReleaseObservation release, bool withPresence, EstateModel model, EstateSession.CanonicalStamp stamp, ReservedPublication reservation,
+        Dictionary<PublicationEvidenceKey, EvidenceMatch> confirmed, Func<ReleaseObservation?> readPublication, ReleaseDestinationBinding? selection)
+    {
+        if (!SamePublication(release))
+            return ReleaseProblem(identity, "published", "conflict", $"The provider's publication differs from release {published.Id}. The reserved act requires an observation of that exact publication.");
+
+        var body = new JsonObject
+        {
+            ["kind"] = "release",
+            ["asOf"] = RecordParser.FormatTimestamp(now()),
+            ["summary"] = $"Release {request.Version}'s recorded publication was observed by the holder of the reserved act publish.",
+            ["facts"] = new JsonObject { ["event"] = ReleasePublicationObservations.Event, ["publishedAt"] = release.PublishedAt, ["url"] = release.Url },
+            ["limitations"] = new JsonArray(),
+        };
+        if (withPresence)
+            Presence.Expect([EstateService.PublicationObservationSignature(request.Version)], "the publication is observed again");
+
+        var draft = new RecordDraft("observation", request.By, Element(body), published.Reference);
+        if (model.Manifest?.RecordFormat >= 3 && recordAccess.HeldSigner(draft, model) is { Device: null } held)
+            return ReleaseProblem(identity, "published", "refused", held.Refusal ?? "The acting principal has no admitted held signing device for the release evidence; retain and reconcile the original identity.");
+
+        string? holder = FlowStops.RequestTo(model, reservation.Goal, reservation.Step.Step);
+        Dictionary<PublicationEvidenceKey, EvidenceMatch> checkedReplies = [];
+        bool estateChangedBeforeConfirmation = false;
+        WriteOutcome written = writePublicationObservation(draft, model, new(ConfirmAfterSigning, CheckAtStorage));
+        return written.Ok
+            ? new ReleaseResponse(identity, "published", $"release {request.Version} observed published again in observation {written.Written!.Id}.", true, ReleaseId: published.Id, PublishedAt: release.PublishedAt, Url: release.Url)
+            : ReleaseProblem(identity, "published", written.Problem!);
+
+        bool SamePublication(ReleaseObservation? observed) =>
+            observed is { Draft: false, PublishedAt: not null } && observed.PublishedAt == EstateModel.BodyString(published, "publishedAt")
+                && observed.Url == EstateModel.BodyString(published, "url");
+
+        Problem? ConfirmAfterSigning()
+        {
+            // With a changed stamp, let the locked read diagnose the local change and discard the signature.
+            if (session.Stamp() != stamp)
+            {
+                estateChangedBeforeConfirmation = true;
+                return null;
+            }
+            try
+            {
+                if (!SamePublication(readPublication()))
+                    return Changed("The provider's publication changed while signing");
+            }
+            catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException)
+            {
+                return Changed("The provider's publication could not be confirmed after signing");
+            }
+
+            var (current, unavailable) = PublicationReservation(model, published, now(), checkedReplies);
+            if (unavailable)
+                return Changed("Live confirmation needed to recover this publication is unavailable after signing");
+            if (!SameReservation(current))
+                return Changed("The evidence for the publish step changed while signing");
+
+            return SameConfirmations(confirmed, checkedReplies) && SameConfirmations(checkedReplies, confirmed)
+                ? null : Changed("Live confirmation for the publish step changed while signing");
+        }
+
+        Problem? CheckAtStorage(EstateModel current, RecordEnvelope signed)
+        {
+            if (!FlowPosition.HoldsReservedAct(current, request.By)
+                || current.ById.TryGetValue(reservation.Goal.Id, out RecordEnvelope? goal)
+                    && FlowStops.RequestTo(current, current.Latest(goal), reservation.Step.Step) != holder)
+                return Changed("The holder of the reserved act publish changed while signing");
+            if (!current.ById.TryGetValue(published.Id, out RecordEnvelope? exact) || !current.IsCurrent(exact)
+                || signed.Subject != exact.Reference || signed.By != request.By
+                || (selection is not null && !selection.Matches(current, exact))
+                || GoalPredicates.FieldString(signed, "facts.event") != ReleasePublicationObservations.Event
+                || GoalPredicates.FieldString(signed, "facts.publishedAt") != EstateModel.BodyString(exact, "publishedAt")
+                || GoalPredicates.FieldString(signed, "facts.url") != EstateModel.BodyString(exact, "url"))
+                return Changed("The recorded release changed while signing");
+
+            if (estateChangedBeforeConfirmation || session.Stamp() != stamp
+                || (published.Subject is { } product && Retirement(current, product.Id, request.Version) is not null))
+                return Changed("The estate changed while signing the publication observation");
+
+            var (reserved, unavailable) = PublicationReservation(current, exact, now(), checkedReplies, replay: true);
+            if (unavailable)
+                return Changed("Live confirmation needed to recover this publication is unavailable at storage");
+            if (!SameReservation(reserved))
+                return Changed("The evidence for the publish step changed while signing");
+            if (FlowStops.RequestTo(current, reserved!.Goal, reserved.Step.Step) != holder)
+                return Changed("The holder of the reserved act publish changed while signing");
+            return null;
+        }
+
+        bool SameReservation(ReservedPublication? current) => current is not null && current.Goal.Reference == reservation.Goal.Reference
+            && current.Step.Ref == reservation.Step.Ref && current.Step.ReservedActDueAt == reservation.Step.ReservedActDueAt;
+
+        bool SameConfirmations(Dictionary<PublicationEvidenceKey, EvidenceMatch> before, Dictionary<PublicationEvidenceKey, EvidenceMatch> after) =>
+            before.Where(entry => entry.Key.Goal == reservation.Goal.Id).All(entry =>
+                after.TryGetValue(entry.Key, out EvidenceMatch match) && match.ObservedAt == entry.Value.ObservedAt);
+
+        static Problem Changed(string message) => new("conflict", message + ". Observe again.", []);
     }
 
     /// <summary>The current release operation a request names: by provider and destination, by product and version, or by a destination that one operation alone matches.</summary>
@@ -982,6 +1403,13 @@ internal sealed partial class ReleaseCoordinationService(
                 .Where(o => o.Body.TryGetProperty("target", out JsonElement t) && t.ValueKind == JsonValueKind.Object
                     && !t.TryGetProperty("priorReleaseIntent", out _) && t.TryGetProperty("version", out JsonElement v) && v.GetString() == request.Version)
                 .ToList();
+            if (model.Manifest?.RecordFormat >= 3)
+            {
+                operations = operations.Where(operation => ReleaseDestinationBinding.FromOperation(operation) is { } destination
+                    && (string.IsNullOrWhiteSpace(request.Product) || SameProduct(model, destination.Product, request.Product))
+                    && (string.IsNullOrWhiteSpace(request.Provider) || destination.Provider == request.Provider.Trim())
+                    && (string.IsNullOrWhiteSpace(request.Repository) || destination.Destination == request.Repository.Trim())).ToList();
+            }
             if (!string.IsNullOrWhiteSpace(request.Provider) && !string.IsNullOrWhiteSpace(request.Repository))
             {
                 string identity = ReleaseFlow.Identity(request.Provider.Trim(), request.Repository.Trim(), request.Version);
@@ -990,17 +1418,17 @@ internal sealed partial class ReleaseCoordinationService(
             }
 
             IEnumerable<RecordEnvelope> matching = operations;
-            if (!string.IsNullOrWhiteSpace(request.Product))
+            if (model.Manifest?.RecordFormat is not >= 3 && !string.IsNullOrWhiteSpace(request.Product))
             {
                 matching = matching.Where(o => o.Body.GetProperty("target").TryGetProperty("product", out JsonElement p) && p.GetString() == request.Product);
             }
 
-            if (!string.IsNullOrWhiteSpace(request.Provider))
+            if (model.Manifest?.RecordFormat is not >= 3 && !string.IsNullOrWhiteSpace(request.Provider))
             {
                 matching = matching.Where(o => EstateModel.BodyString(o, "provider") == request.Provider);
             }
 
-            if (!string.IsNullOrWhiteSpace(request.Repository))
+            if (model.Manifest?.RecordFormat is not >= 3 && !string.IsNullOrWhiteSpace(request.Repository))
             {
                 matching = matching.Where(o => (EstateModel.BodyString(o, "identity") ?? string.Empty).EndsWith($":{request.Repository}:v{request.Version}", StringComparison.Ordinal));
             }
@@ -1031,13 +1459,38 @@ internal sealed partial class ReleaseCoordinationService(
         return model.OfType("operation").FirstOrDefault(record => OutwardExposure.IsStop(record) && EstateModel.BodyString(record, "identity") == stopIdentity);
     }
 
-    private string? SubjectProduct(string releaseId)
+    private static RecordEnvelope? RecordedRelease(EstateModel model, string product, string version) =>
+        model.Current("release").FirstOrDefault(record => EstateModel.BodyString(record, "version") == version
+            && (model.Manifest?.RecordFormat >= 3 ? SameProduct(model, record.Subject?.Id, product) : record.Subject?.Id == product));
+
+    private const string ForeignOperationMessage = "This provider and destination already have an operation for a different product at this version.";
+
+    private static bool IsForeignOperation(EstateModel model, RecordEnvelope? operation, string product) =>
+        model.Manifest?.RecordFormat >= 3 && operation is not null
+        && !SameProduct(model, PolicyRecords.Text(PolicyRecords.Property(operation.Body, "target"), "product"), product);
+
+    private static bool SameProduct(EstateModel model, string? actual, string requested) =>
+        actual is not null && LivingDocuments.ProductIdentity(model, actual) == LivingDocuments.ProductIdentity(model, requested);
+
+    private static ReleaseEditionAuthority.Edition? Retirement(EstateModel model, string product, string version) =>
+        ReleaseEditionAuthority.Read(model).For(product, version) is { State: "retired" } retired ? retired : null;
+
+    private static string RetiredMessage(string version, ReleaseEditionAuthority.Edition retired) =>
+        $"Release {version} is historical by operator decision {retired.Decision.Id}."
+        + (retired.ActiveVersion is null ? " The recorded decisions do not identify a current successor."
+            : $" Release {retired.ActiveVersion} is authorized to advance.");
+
+    private static ReleaseResponse RetiredRelease(string identity, string version, ReleaseEditionAuthority.Edition retired, RecordEnvelope? operation = null) =>
+        new(identity, "retired", RetiredMessage(version, retired), false,
+            Operation: operation is null ? null : new(operation.ExpectedPath, operation.Id, operation.ComputedHash),
+            Url: operation is null ? null : PolicyRecords.Text(PolicyRecords.Property(operation.Body, "observed"), "url"),
+            Problem: new("refused", RetiredMessage(version, retired), []));
+
+    private static ReleaseResponse UnboundObservation(string identity, ReleaseObservation? release, RecordWritten? operation = null, string? run = null)
     {
-        lock (gate)
-        {
-            EstateModel model = session.Load();
-            return model.ById.TryGetValue(releaseId, out RecordEnvelope? release) ? release.Subject?.Id : null;
-        }
+        string state = release is null ? "absent" : release.Draft ? "a draft" : "public";
+        return new(identity, "observed-success", $"{identity}: the provider release is {state}. This destination has no matching release record.",
+            true, Operation: operation, Run: run, Url: release?.Url);
     }
 
     private static void AddIfGiven(Dictionary<string, string> settings, string name, string? value)

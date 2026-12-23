@@ -119,8 +119,11 @@ locked restores (including distributables), the Linux secret service, gitleaks,
 the local tool and SDK feed check, API baseline downloads, the bill of materials
 step that installs CycloneDX, and package or artifact downloads. A hung install
 fails its step when that limit expires. The job limit bounds the whole job,
-including a hung test and its retry; it does not restart for each step. These
-limits leave headroom over normal runs: test shares usually take 8 to 15 minutes.
+including a hung test and its retry. In `ci.yml`, the Windows launcher bounds its
+share to 40 minutes from launcher entry, including Visual C++ setup, discovery,
+tests, retries and hang diagnostics. It reserves the last minute for diagnostics
+and process cleanup. `VERICAIRN_CI_TEST_TIMEOUT_SECONDS` can shorten the launcher
+limit. The Windows job's 60-minute limit remains the backstop.
 
 The `package` callers in `ci.yml` and `release.yml` use a reusable workflow.
 GitHub does not support `timeout-minutes` on those caller jobs; the limits apply
@@ -332,13 +335,61 @@ Use `Test, with a secret service` on Linux, `Test` on macOS, and
 once. The runner places each test command in a Windows job object and returns
 its test result. CI share 5 first checks that containment closes an orphan's
 output promptly and preserves the test host's exit code.
+
+The runner reads each run's results from its xUnit XML reports. They account for the
+run when every report is complete, its totals equal its rows, and together they equal
+the numbers of the platform's run summary. The step retries when the reports account
+for the run and hold at most five failures, counting each theory row and the cleanup
+error that a timed-out test can add when its token is canceled. Each affected method
+runs once in its own process. The runner knows a case by its assembly, its target
+framework and the display name in the report. A failed case clears only when the
+retry's reports account for that run and hold one row with that identity, and the row
+passed. The failure stays when either run holds several rows with that identity. The
+step also fails when the retry skips that row or has none, or when another row fails
+in it. The log and job summary name cases that hit xUnit's per-test execution timeout.
+A crashed host, an aborted run, or any other error, such as a fixture's, is ineligible
+for a retry. The whole CLI examples journey keeps its own retry.
+
+The retry has two known limits:
+
+- The one row in the retry can belong to a different case. xUnit shortens long
+  arguments in a display name, so two cases can have the same identity. If the failed
+  case is absent from the retry and another case with its identity passes, the retry
+  clears the failure.
+- A timed-out test whose display name contains a line break is not retried when its
+  canceled token also causes a cleanup error. The report writes the two names
+  differently, so the error matches no test and the step fails.
+
+When the Windows watchdog expires, the step's log and summary list the test cases
+still running, along with their elapsed times. The watchdog attempts to capture
+filtered thread stacks, register contexts, the function tables of compiled code,
+and thread, module, and system metadata from each live test host it identifies.
+The script builds a new dump from those structures and retains only the file
+names for module and symbol paths. Its memory list contains only the stacks.
+A frame of code compiled during the run may appear by address only. The list
+of running tests names the test. The validator checks that each
+byte belongs to a recognized structure, payload, or short zero padding, and that
+contexts and function table records have the documented sizes for x64 or ARM64. It
+checks the header flags and rejects a dump that contains the test processes'
+inert environment marker. Only validated `.dmp` files enter
+`artifacts/test-reports/windows-hangs/`. The existing report upload
+keeps them for 14 days after an uncanceled run, including after a failed test step.
+The watchdog terminates the outer Windows job object to stop the test host and
+its children. Timeout exits with status 124 even if diagnostics fail or run out
+of time. A detected watchdog error fails the step with status 125 and closes the
+job object. If the watchdog itself becomes unresponsive, GitHub enforces the
+60-minute job limit. A stopped step fails the job and `ci-gate` and is ineligible
+for the runner-failure re-run.
+
 Compare the longest share on each platform and record any test retries.
 
-Each leg uploads its xUnit XML reports as `test-reports-<platform>-<share>` for 14
-days. To rebalance, download the reports of a full gate, a `merge_group` or push run
+Each leg uploads `artifacts/test-reports` as `test-reports-<platform>-<share>` for
+14 days. The reports of the first run are in a `run-*` folder, by project and
+framework. A retry's reports are not kept. Shard measurement reads the xUnit XML
+files in the downloaded reports, at any depth. To rebalance, download the reports of a full gate, a `merge_group` or push run
 of `ci.yml` and never a pull request's, which holds Linux's only and ran that pull
 request's code, and write their times into the plan; review the change like any
-other. Nothing reads the reports otherwise, and the plan only weighs the classes
+other. Nothing else reads the uploaded reports, and the plan only weighs the classes
 discovery lists, so a bad time can unbalance the shares but never drop a class:
 
 ```sh
@@ -353,8 +404,8 @@ A pull request whose changed files are all documentation (under `docs/` but not
 instead of `build-test`: the solution's Release build and only the test classes that
 read the repository's documentation, those whose sources find the repository root by
 `Vericairn.slnx` and name `docs/`, `README.md` or `ROADMAP.md` (`docs_classes.py`),
-each failed test retried once as elsewhere. The classes need the build: they run the
-command line and the documentation tooling. A pull request's files are its merge
+with the same named-test retry rules as the other test steps. The classes need
+the build because they run the command line and the documentation tooling. A pull request's files are its merge
 commit's difference from its base, renames as a deletion and an addition, and any
 file outside documentation, or a difference that cannot be read, makes it a product
 change. The queue still runs the full gate.

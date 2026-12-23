@@ -70,6 +70,10 @@ internal static partial class CommitMessages
 
         internal bool RequiresTrailers => !Trailers.IsEmpty || !Alternatives.IsEmpty;
 
+        // A replacement leaves a single exact line to satisfy every estate trailer requirement.
+        internal bool AcceptsSoleTrailer(string line) => Trailers.All(required => required.Line == line)
+            && Alternatives.All(group => group.Lines.Contains(line, StringComparer.Ordinal));
+
         /// <summary>Whether there is anything to check: a blocked term or a required trailer.</summary>
         internal bool Checks => !Lists.IsEmpty || RequiresTrailers;
 

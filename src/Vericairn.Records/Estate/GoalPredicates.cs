@@ -383,7 +383,7 @@ public static class GoalPredicates
     }
 
     /// <summary>The bounds a predicate states: without either, at least one; a maximum alone leaves the minimum at zero.</summary>
-    private static (long Min, long? Max) Bounds(JsonElement predicate)
+    internal static (long Min, long? Max) Bounds(JsonElement predicate)
     {
         long? min = Number(predicate, "min");
         long? max = Number(predicate, "max");

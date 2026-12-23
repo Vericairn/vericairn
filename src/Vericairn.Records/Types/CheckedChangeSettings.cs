@@ -19,15 +19,17 @@ internal sealed record CheckedChangeSettings
 
     internal string? BlockedTerms { get; init; }
     internal string? Trailer { get; init; }
+    internal bool HasExactTrailer => Trailer is not null and not "none";
     internal CheckedChangeDomainSettings Domain { get; init; } = CheckedChangeDomainSettings.Default;
     internal ImmutableArray<CheckedChangeRelaxation> Relaxations { get; init; } = [];
 
     // A context-free declaration reader can verify the shape of a possible approval. Only an estate snapshot can
-    // decide whether a repository warning or trailer waiver is looser than its inherited default.
+    // decide whether a repository warning or trailer override is looser than its inherited default.
     internal bool IsLooser(string setting, CommitMessages.Settings? estate) => setting switch
     {
         BlockedTermsSetting => BlockedTerms == CommitMessages.Warn && estate?.Level != CommitMessages.Warn,
-        TrailerSetting => Trailer == "none" && estate?.RequiresTrailers != false,
+        TrailerSetting => Trailer is { } line && (estate is null
+            || (line == "none" ? estate.RequiresTrailers : !estate.AcceptsSoleTrailer(line))),
         _ => Domain.LooserSettings.Contains(setting, StringComparer.Ordinal),
     };
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -62,6 +63,58 @@ public class OperatorActionsTests
             Assert.Contains(Id(item), OperatorActions.RenderText(report), StringComparison.Ordinal);
         }
         Assert.Equal(5, OperatorActions.RenderText(report).Split("If unanswered:", StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
+    public void AskDisplaysAllOfferedEvidenceFromItsExactPinnedOperation()
+    {
+        using var estate = new TestEstate(3);
+        const string earlier = "An earlier item from the pinned evidence.";
+        const string final = "The last item omitted from the question.";
+        const string later = "A later item from the successor.";
+        const string question = "How should the findings be resolved?";
+        var operation = new JsonObject
+        {
+            ["provider"] = "fixture", ["action"] = "inspect-items", ["identity"] = "fixture:items",
+            ["intent"] = "Inspect the items.", ["status"] = "not-started",
+            ["target"] = new JsonObject { ["showEvidenceInAsk"] = "true" },
+            ["evidence"] = new JsonArray(new JsonObject { ["summary"] = earlier }, new JsonObject { ["summary"] = final }),
+        };
+        RecordEnvelope pinned = estate.Add("operation", estate.OperatorId, operation.ToJsonString());
+        RecordEnvelope exact = estate.Add("ask", estate.OperatorId, Ask(estate.OperatorId, question), pinned.Reference);
+        RecordEnvelope unpinned = estate.Add("ask", estate.OperatorId, Ask(estate.OperatorId, "An unpinned question."), pinned.Reference with { Hash = null });
+        RecordEnvelope nonOperator = estate.Add("ask", estate.OperatorId, Ask(estate.BuilderId, "A question for a contributor."), pinned.Reference);
+        operation["status"] = "dispatched";
+        operation["dispatchedAt"] = pinned.At;
+        operation["evidence"]!.AsArray().Add(new JsonObject { ["summary"] = later });
+        estate.Add("operation", estate.OperatorId, operation.ToJsonString(), supersedes: pinned.Id);
+        operation["status"] = "not-started";
+        operation["identity"] = "fixture:other-items";
+        operation.Remove("dispatchedAt");
+        operation["target"] = new JsonObject();
+        RecordEnvelope ordinary = estate.Add("operation", estate.OperatorId, operation.ToJsonString());
+        RecordEnvelope unmarked = estate.Add("ask", estate.OperatorId, Ask(estate.OperatorId, "An ordinary question."), ordinary.Reference);
+
+        EstateModel model = estate.Load();
+        Assert.Equal([earlier, final], Asks.PinnedSubjectEvidence(model, exact));
+        Assert.Null(Asks.PinnedSubjectEvidence(model, unpinned));
+        Assert.Null(Asks.PinnedSubjectEvidence(model, unmarked));
+        Assert.Null(Asks.PinnedSubjectEvidence(model, nonOperator));
+        string askText = Asks.RenderText(model, estate.OperatorId);
+        Assert.Contains(final, askText, StringComparison.Ordinal);
+        Assert.DoesNotContain(later, askText, StringComparison.Ordinal);
+        using JsonDocument asks = JsonDocument.Parse(Asks.RenderJson(model, estate.OperatorId));
+        JsonElement item = Assert.Single(asks.RootElement.GetProperty("principals")[0].GetProperty("delivered").EnumerateArray(),
+            ask => ask.GetProperty("id").ValueEquals(exact.Id));
+        Assert.Equal(question, item.GetProperty("question").GetString());
+        Assert.Equal([earlier, final], item.GetProperty("subjectEvidence").EnumerateArray().Select(line => line.GetString()));
+
+        JsonObject queue = Valid(estate);
+        JsonObject queued = Assert.Single(Items(queue), candidate => Id(candidate) == exact.Id);
+        Assert.Equal([earlier, final], queued["subjectEvidence"]!.AsArray().Select(line => line!.GetValue<string>()));
+        string operatorText = OperatorActions.RenderText(queue);
+        Assert.Contains(final, operatorText, StringComparison.Ordinal);
+        Assert.DoesNotContain(later, operatorText, StringComparison.Ordinal);
     }
 
     [Fact]

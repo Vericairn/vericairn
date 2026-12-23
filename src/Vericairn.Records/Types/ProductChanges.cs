@@ -67,6 +67,17 @@ public static partial class ProductChanges
 
     internal static void Validate(ValidationContext context) => Read(context.Body, context);
 
+    // The body-only reader establishes the entry's shape. Judge the exact replacement against its signed revision before
+    // a view compares the approved value with the live estate policy.
+    internal static bool HasApprovedTrailerReplacement(EstateModel model, RecordEnvelope product, ProductChangeDeclaration declaration)
+    {
+        var findings = new FindingList();
+        var context = new ValidationContext(model, product, findings);
+        var entry = new BodyReader(declaration.Entry, context.Body.Location + ".changes.repositories", findings, context.Format);
+        CheckedChangeSettings settings = ReadSettings(entry, declaration.Target, context, new(() => MessagesAt(context)));
+        return !findings.HasErrors && settings.Relaxations.Any(item => item.Setting == CheckedChangeSettings.TrailerSetting);
+    }
+
     internal static bool HasRequiredReader(JsonElement productBody)
     {
         JsonElement entries = PolicyRecords.Property(PolicyRecords.Property(productBody, "changes"), "repositories");
@@ -213,8 +224,8 @@ public static partial class ProductChanges
         ImmutableArray<CheckedChangeRelaxation> relaxations = ReadRelaxations(entry, context, values, messageDefaults, marked);
         if (settings is not null)
         {
-            bool strengthensMessages = values.BlockedTerms == CommitMessages.Refuse || values.Trailer is not null and not "none";
-            if (settings.Has(ReaderMarker) && (!marked || !strengthensMessages && relaxations.IsEmpty))
+            bool requiresMessages = values.BlockedTerms == CommitMessages.Refuse || values.HasExactTrailer;
+            if (settings.Has(ReaderMarker) && (!marked || !requiresMessages && relaxations.IsEmpty))
                 settings.Error("product.changes-reader", ReaderMarker, "Set requiresReader to true when requiring an exact trailer, refusing blocked terms or recording a relaxation.");
         }
 
@@ -231,7 +242,8 @@ public static partial class ProductChanges
     {
         string[] settings = [CheckedChangeSettings.BlockedTermsSetting, CheckedChangeSettings.TrailerSetting, .. values.Domain.LooserSettings];
         // Older readers allowed these rows even when an explicit warn or none equaled the estate default.
-        var remaining = new HashSet<string>(settings.Where(setting => values.IsLooser(setting, marked ? estate : null)), StringComparer.Ordinal);
+        var remaining = new HashSet<string>(settings.Where(setting =>
+            (!IsReplacement(setting) || marked) && values.IsLooser(setting, marked ? estate : null)), StringComparer.Ordinal);
         var relaxations = ImmutableArray.CreateBuilder<CheckedChangeRelaxation>();
         foreach (BodyReader relaxation in entry.NestedArray("relaxations", false) ?? [])
         {
@@ -241,7 +253,7 @@ public static partial class ProductChanges
             if (setting is null || !remaining.Remove(setting))
             {
                 const string problem = "Name one looser setting once. A default or stricter value takes no relaxation.";
-                if (setting is not null && values.IsLooser(setting, null) && !values.IsLooser(setting, estate))
+                if (setting is not null && values.IsLooser(setting, null) && !values.IsLooser(setting, estate) && (!IsReplacement(setting) || marked))
                     relaxation.RelationshipError(RelaxationCode, "setting", problem);
                 else relaxation.Error(RelaxationCode, "setting", problem);
             }
@@ -260,12 +272,23 @@ public static partial class ProductChanges
         }
         foreach (string setting in remaining.Where(setting => values.IsLooser(setting, estate)).Order(StringComparer.Ordinal))
         {
+            if (IsReplacement(setting)) continue;
             bool message = setting is CheckedChangeSettings.BlockedTermsSetting or CheckedChangeSettings.TrailerSetting;
             if (message && context is null) continue; // Reading a pinned entry alone has no estate defaults to compare.
             if (message) entry.RelationshipError(RelaxationCode, "relaxations", $"'{setting}' needs a reason and the operator's decision.");
             else entry.Error(RelaxationCode, "relaxations", $"'{setting}' needs a reason and the operator's decision.");
         }
+        // A stored exact line could replace the estate's requirements before this rule. Keep that record valid.
+        // Messages keeps the estate's live requirements whenever the exact line lacks the approval.
+        if (values.HasExactTrailer && estate is not null && context is not null
+            && (context.CheckingBody || context.Model.IsProposed(context.Record))
+            && values.IsLooser(CheckedChangeSettings.TrailerSetting, estate)
+            && !relaxations.Any(item => IsReplacement(item.Setting)))
+            entry.Error(RelaxationCode, "relaxations", "'messages.trailer' needs a reason and the operator's decision.");
+
         return relaxations.ToImmutable();
+
+        bool IsReplacement(string setting) => setting == CheckedChangeSettings.TrailerSetting && values.HasExactTrailer;
     }
 
     private static CommitMessages.Settings MessagesAt(ValidationContext context)

@@ -15,7 +15,144 @@ public sealed class CheckedChangeMessageSettingsTests
 {
     private const string ApprovalReason = "Allow the transition to the new repository.";
     private const string Trailer = "Reviewed-by: Repository Reviewer <review@example.invalid>";
+    private const string ReplacementTrailer = "Signed-off-by: Repository Builder";
+    private const string TrailerSetting = "messages.trailer";
     private const string Term = "Tern";
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AStoredUnapprovedReplacementStillLoadsAndRequiresTheEstateTrailer(bool hasReplacement)
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
+        DeclareTrailers(f, signing, version: 1);
+        JsonObject entry = f.Entry("code");
+        if (hasReplacement) SetMessage(entry, "trailer", ReplacementTrailer);
+        // The fixture stores signed historical bytes without running the current authoring checks.
+        string product = f.Declare(f.Product, signing.Signer, entry);
+        f.Reopen();
+        Assert.Equal(0, f.Service.Validate().Errors);
+        var request = f.Push with { Product = product };
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget\n\n" + ReplacementTrailer)];
+
+        ChangeResponse refused = f.Service.ExerciseCheckedPush(request);
+
+        Assert.False(refused.Ok, refused.Message);
+        Assert.Contains("lacks the trailer line estate policy", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(0, f.Adapter.Pushes);
+
+        string correctedHead = new('d', 40);
+        f.Adapter.Commits = [new(correctedHead, "Add the widget\n\n" + Trailer)];
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(request with { Head = correctedHead });
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Equal(1, f.Adapter.Pushes);
+        Assert.DoesNotContain(Evidence(f.Current("change-push")), row => row.Contains(TrailerSetting, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnApprovedReplacementIsRecordedByThePushMergeAndObservationsWhenUsed(bool carriesEstateTrailer)
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
+        DeclareTrailers(f, signing, version: 1);
+        string decision = Approval(f, signing);
+        JsonObject entry = CheckedMergeEntry(f, queued: false);
+        SetMessage(entry, "trailer", ReplacementTrailer, decision);
+        string product = f.Declare(f.Product, signing.Signer, entry);
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget\n\n" + ReplacementTrailer
+            + (carriesEstateTrailer ? "\n" + Trailer : string.Empty))];
+
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push with { Product = product });
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Equal(1, f.Adapter.Pushes);
+        Assert.Equal(!carriesEstateTrailer, pushed.Message.Contains(decision, StringComparison.Ordinal));
+        CheckApproval(pushed);
+
+        // The merge uses the checked push even after the repository's declaration stops using the approval.
+        string mergeProduct = f.Declare(product, signing.Signer, CheckedMergeEntry(f, queued: false));
+        SetPullMessage(f, queued: false, requireStatus: true);
+        ChangeResponse merged = f.Service.ChangesMerge(f.Merge with { Product = mergeProduct });
+        Assert.True(merged.Ok, merged.Message);
+        CheckApproval(merged);
+
+        ChangeResponse observed = f.Service.ChangesObserve(new(merged.Operation!.Id, f.Estate.OperatorId));
+        Assert.True(observed.Ok, observed.Message);
+        CheckApproval(observed);
+
+        void CheckApproval(ChangeResponse change)
+        {
+            EstateModel model = f.Service.Session.Load();
+            foreach (RecordWritten? receipt in new[] { change.Operation, change.Observation })
+            {
+                RecordEnvelope evidence = model.ById[Assert.IsType<RecordWritten>(receipt).Id];
+                if (carriesEstateTrailer)
+                    Assert.DoesNotContain(Evidence(evidence), row => row.Contains(decision, StringComparison.Ordinal));
+                else
+                    AssertApproval(evidence, TrailerSetting, decision);
+            }
+        }
+    }
+
+    [Fact]
+    public void ConfirmingAQueuedMergeAfterRetryKeepsTheApprovalFromItsDispatch()
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(f.Estate);
+        (string product, string decision) = PushWithTrailerApproval(f, signing, queued: true);
+
+        var request = f.Merge with { Product = product };
+        ChangeResponse queued = f.Service.ChangesMerge(request);
+        Assert.Equal("queued", queued.CheckStatus);
+        AssertApproval(f.Current("change-merge"), TrailerSetting, decision);
+        f.Provider.Memory.SettleQueue("Example/widget", "1", "removed", "MANUAL");
+        Assert.Equal("known-failure", f.Service.ChangesObserve(new(queued.Operation!.Id, f.Estate.OperatorId)).Status);
+        f.Provider.Memory.Set("Example/widget", new("1", "work/change", "main", ChangesFlowTests.Head, "merged",
+            ChangesFlowTests.Merged, PullChecks(f, queued: true, requireStatus: true)));
+
+        ChangeResponse confirmed = f.Service.ChangesMerge(request with { Reconciliation = "The removal was resolved." });
+
+        Assert.Equal("observed-success", confirmed.Status);
+        Assert.Equal(1, f.Provider.Memory.Effects);
+        AssertApproval(f.Current("change-merge"), TrailerSetting, decision);
+        EstateModel model = f.Service.Session.Load();
+        RecordEnvelope targetRun = model.ById[confirmed.Observation!.Id];
+        AssertApproval(targetRun, TrailerSetting, decision);
+        AssertTrailerApprovalOnLanding(model, decision);
+    }
+
+    internal static (string Product, string Decision) PushWithTrailerApproval(
+        ChangesFlowTests.Fixture f, CommitMessageTests.Signing signing, bool queued)
+    {
+        DeclareTrailers(f, signing, version: 1);
+        string decision = Approval(f, signing);
+        JsonObject entry = CheckedMergeEntry(f, queued);
+        SetMessage(entry, "trailer", ReplacementTrailer, decision);
+        string product = f.Declare(f.Product, signing.Signer, entry);
+        f.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget\n\n" + ReplacementTrailer)];
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push with { Product = product });
+        Assert.True(pushed.Ok, pushed.Message);
+        SetPullMessage(f, queued, requireStatus: true);
+        return (product, decision);
+    }
+
+    internal static void AssertTrailerApproval(RecordEnvelope operation, string decision) =>
+        AssertApproval(operation, TrailerSetting, decision);
+
+    internal static void AssertTrailerApprovalOnLanding(EstateModel model, string decision, string? attempt = null)
+    {
+        RecordEnvelope landing = Assert.Single(model.Current("operation"), operation =>
+            EstateModel.BodyString(operation, "action") == "change-observe"
+            && EstateModel.BodyString(operation, "status") == "observed-success"
+            && operation.Body.TryGetProperty("target", out JsonElement target)
+            && (attempt is null || target.GetProperty("operation").GetString() == attempt)
+            && target.TryGetProperty("observation", out JsonElement kind) && kind.GetString() == "pull-request"
+            && target.TryGetProperty("state", out JsonElement state) && state.GetString() == "merged");
+        Assert.Equal(ChangesFlowTests.Head, landing.Body.GetProperty("target").GetProperty("observedHead").GetString());
+        AssertApproval(landing, TrailerSetting, decision);
+    }
 
     [Fact]
     public void OnlyTheSelectedRepositoryWarnsAndRecordsTheApprovalAtDispatch()
