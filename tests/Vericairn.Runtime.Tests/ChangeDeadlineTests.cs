@@ -301,6 +301,62 @@ public sealed class ChangeDeadlineTests
         Assert.Equal(records, f.Service.Session.Load().OfType("operation").Count());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnExactAuditRecoveryStoppedBeforeItsFirstWriteRecordsAndSignsNothing(bool stopDuringRecovery)
+    {
+        var provider = new TargetAuditTests.AuditProvider();
+        using var f = new ChangesFlowTests.Fixture(provider: provider);
+        var signer = f.Estate.AdmitFileSigner();
+        f.SeedPull();
+        provider.TargetAuditVisibility = "public";
+        f.Service.BeforeValidatingRecords = records =>
+        {
+            if (records.Any(record => record.Envelope.Type == "ask")) throw new IOException("Interrupted audit ask.");
+        };
+        ChangeResponse merge = f.Service.ChangesMerge(f.Merge);
+        RecordWritten receipt = Assert.IsType<RecordWritten>(merge.Audit);
+        Assert.Null(merge.AuditAsk);
+        f.Service.BeforeValidatingRecords = null;
+        long writes = f.Service.Session.Writes;
+        int signatures = 0;
+        f.Service.BeforeSigningRecord = () => signatures++;
+
+        var clock = new ClientClock();
+        TimeSpan expired = TimeSpan.FromMinutes(1) + ClientOperation.StallLimit;
+        long lockedJudgments = f.Service.Session.LockedJudgments;
+        ChangeResponse stopped;
+        using (ClientOperationActivity.Serving(TimeSpan.FromMinutes(1), clock))
+        {
+            if (stopDuringRecovery) f.Service.Session.Judged = _ =>
+            {
+                if (f.Service.Session.LockedJudgments > lockedJudgments) clock.Elapse(expired);
+            };
+            else clock.Elapse(expired);
+            Assert.Equal(!stopDuringRecovery, ClientOperationActivity.StopRequested);
+
+            stopped = f.Service.ChangesObserve(new(receipt.Id, f.Estate.OperatorId));
+
+            Assert.True(ClientOperationActivity.StopRequested);
+            f.Service.Session.Judged = null;
+        }
+
+        Assert.Equal(0, signatures);
+        Assert.Equal(writes, f.Service.Session.Writes);
+        Assert.False(stopped.Ok);
+        Assert.Equal(EstateService.DeadlineStopCode, stopped.Problem?.Code);
+        Assert.Contains($"changes observe --operation {receipt.Id} --by {f.Estate.OperatorId}", stopped.Message, StringComparison.Ordinal);
+        Assert.Empty(f.Service.Session.Load().Current("ask"));
+        ChangeResponse recovered = f.Service.ChangesObserve(new(receipt.Id, f.Estate.OperatorId));
+        Assert.True(recovered.Ok, recovered.Message);
+        Assert.Equal(receipt, recovered.Observation);
+        Assert.Equal(1, signatures);
+        RecordEnvelope ask = Assert.Single(f.Service.Session.Load().Current("ask"));
+        Assert.Equal(receipt.Hash, ask.Subject?.Hash);
+        Assert.Equal(signer.DeviceId, Assert.Single(ask.Signatures).Device);
+    }
+
     // Stalls an operation in its first judgment of the estate, before it writes anything, with no progress; StopWaitingAsync passes the
     // deadline and a stretch without progress on the operation's clock and returns what the client says it stopped at, then ends the stall.
     private sealed class FirstJudgmentStall : IDisposable

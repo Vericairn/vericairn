@@ -419,9 +419,15 @@ public sealed partial class ShellViewModel
     public Task SubmitReleaseAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default) =>
         DocumentCommandAsync(page, "Submit release " + page?.Version, token => page!.SubmitAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, submission: true);
 
-    /// <summary>Observes the original release identity; it does not resubmit a release.</summary>
-    public Task ObserveReleaseAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default) =>
-        DocumentCommandAsync(page, "Observe release " + page?.Version, token => page!.ObserveAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, signs: true);
+    /// <summary>
+    /// Observes the original release identity; it does not resubmit a release. The command shown earlier is removed here, because the
+    /// request can stop before the page's method runs; a request that another command keeps from starting removes nothing.
+    /// </summary>
+    public Task ObserveReleaseAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default)
+    {
+        if (!IsBusy) page?.ClearPublication();
+        return DocumentCommandAsync(page, "Observe release " + page?.Version, token => page!.ObserveAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, signs: true);
+    }
 
     /// <summary>Submits a living document's review through the runtime.</summary>
     public Task SubmitDocumentReviewAsync(LivingDocumentsWorkspace? page, CancellationToken cancellationToken = default) =>

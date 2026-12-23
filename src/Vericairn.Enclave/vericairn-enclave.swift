@@ -785,6 +785,7 @@ let releaseStatuses: Set<String> = ["candidate", "published"]
 // BEGIN PACK OBSERVATION BINDINGS
 let packObservationBindings: [String: String] = [
     "push-status": "change-push",
+    "target-history": "change-merge",
 ]
 // END PACK OBSERVATION BINDINGS
 let observations = Set(["push-head", "pull-request", "target-run"]).union(packObservationBindings.keys)

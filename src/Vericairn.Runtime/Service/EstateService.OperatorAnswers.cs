@@ -166,5 +166,5 @@ public sealed partial class EstateService
         EstateModel.BodyString(ask, "consequence") ?? string.Empty,
         ask.Body.TryGetProperty("options", out JsonElement options) && options.ValueKind == JsonValueKind.Array
             ? [.. options.EnumerateArray().Where(o => o.ValueKind == JsonValueKind.String).Select(o => o.GetString()!)] : [],
-        AskState.State(model, ask).State))];
+        AskState.State(model, ask).State) { SubjectEvidence = AskState.PinnedSubjectEvidence(model, ask) })];
 }

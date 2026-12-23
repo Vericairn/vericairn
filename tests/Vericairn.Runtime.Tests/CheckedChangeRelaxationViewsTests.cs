@@ -65,6 +65,144 @@ public sealed class CheckedChangeRelaxationViewsTests
     }
 
     [Fact]
+    public void AllViewsShowTheApprovedReplacementTrailerForOnlyItsRepository()
+    {
+        using var fixture = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(fixture.Estate);
+        CommitMessageTests.Declare(fixture.Estate, signing, "message-trailers",
+            CommitMessageTests.Rule("trailer", CommitMessages.Kind, new() { ["trailer"] = "Reviewed-by: Estate Reviewer" }));
+        RecordEnvelope decision = Decision(fixture.Estate, signing);
+        const string reason = "Use the repository's trailer during its transition.";
+        JsonObject entry = fixture.Entry("code");
+        entry["settings"] = new JsonObject
+        {
+            ["requiresReader"] = true,
+            ["messages"] = new JsonObject { ["trailer"] = "Signed-off-by: Repository Builder" },
+        };
+        entry["relaxations"] = new JsonArray(new JsonObject
+        {
+            ["setting"] = "messages.trailer", ["reason"] = reason, ["decision"] = decision.Id,
+        });
+        fixture.Declare(fixture.Product, signing.Signer, entry, fixture.OtherEntry());
+        string repository = entry["repository"]!.GetValue<string>();
+
+        foreach ((string text, JsonElement json) in Views(fixture.Service))
+        {
+            Assert.Contains("Widget (" + repository + "), messages.trailer", text, StringComparison.Ordinal);
+            Assert.Contains("decision " + decision.Id, text, StringComparison.Ordinal);
+            Assert.Contains(reason, text, StringComparison.Ordinal);
+            JsonElement row = Assert.Single(json.GetProperty("checkedChangeRelaxations").EnumerateArray());
+            Assert.Equal(repository, Text(row, "repository"));
+            Assert.Equal("code", Text(row, "declaration"));
+            Assert.Equal("messages.trailer", Text(row, "setting"));
+            Assert.Equal(reason, Text(row, "reason"));
+            Assert.Equal(decision.Id, Text(row, "decision"));
+        }
+    }
+
+    [Fact]
+    public void AgentViewsListAnApprovedReplacementWhoseDecisionIsWithheld()
+    {
+        using var fixture = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(fixture.Estate);
+        CommitMessageTests.Declare(fixture.Estate, signing, "message-trailers",
+            CommitMessageTests.Rule("trailer", CommitMessages.Kind, new() { ["trailer"] = "Reviewed-by: Estate Reviewer" }));
+        const string decisionTitle = "Approve the repository transition";
+        const string reason = "Use the replacement trailer during the transition.";
+        const string statusReason = "The host does not support commit status.";
+        const string replacement = "Signed-off-by: Repository Builder";
+        string person = fixture.Estate.OperatorId;
+        RecordWritten decision;
+        using (fixture.Service.ForMcpRequest(localSession: Guid.NewGuid().ToString("N")))
+        {
+            decision = RunEstate.Ok(fixture.Service.NewRecord(new("decision", person, RunEstate.Json($$"""
+                {"title":"{{decisionTitle}}","statement":"Approve these settings.","summary":"Set the repository checks.",
+                 "synthesis":"Review the checks and their effects.","effects":["Allow the named relaxations."],"affects":[],
+                 "decidedBy":"{{person}}","decidedAt":"{{RecordParser.FormatTimestamp(DateTimeOffset.UtcNow)}}","stake":"medium",
+                 "notAuthorized":["publication"]}
+                """))));
+        }
+        JsonObject entry = fixture.Entry("code");
+        entry["settings"] = new JsonObject
+        {
+            ["requiresReader"] = true,
+            ["hostStatus"] = "none",
+            ["messages"] = new JsonObject { ["trailer"] = replacement },
+        };
+        entry["relaxations"] = new JsonArray(
+            new JsonObject { ["setting"] = "messages.trailer", ["reason"] = reason, ["decision"] = decision.Id },
+            new JsonObject { ["setting"] = "hostStatus", ["reason"] = statusReason, ["decision"] = decision.Id });
+        string product = fixture.Declare(fixture.Product, signing.Signer, entry);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+        fixture.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget\n\n" + replacement)];
+        ChangeResponse pushed = fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product });
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Contains(decision.Id, pushed.Message, StringComparison.Ordinal);
+
+        using IDisposable reading = fixture.Service.ForMcpRequest(localSession: Guid.NewGuid().ToString("N"));
+        Assert.Throws<McpExposureRefusal>(() => fixture.Service.Record(decision.Id));
+        string declaration = fixture.Service.Record(product)!.Envelope.GetRawText();
+        Assert.Contains(reason, declaration, StringComparison.Ordinal);
+        Assert.Contains(decision.Id, declaration, StringComparison.Ordinal);
+        StatusResponse status = fixture.Service.Status();
+        ProgressResponse progress = fixture.Service.Progress();
+        Assert.False(status.HasErrors);
+        Assert.False(progress.HasErrors);
+        Assert.Multiple(() => CheckRows(status.Text, status.Json), () => CheckRows(progress.Text, progress.Json));
+
+        void CheckRows(string text, JsonElement json)
+        {
+            Assert.DoesNotContain(decisionTitle, text, StringComparison.Ordinal);
+            Assert.DoesNotContain(decisionTitle, json.GetRawText(), StringComparison.Ordinal);
+            JsonElement rows = json.GetProperty("checkedChangeRelaxations");
+            JsonElement host = Assert.Single(rows.EnumerateArray(), row => Text(row, "setting") == "hostStatus");
+            Assert.Equal(statusReason, Text(host, "reason"));
+            Assert.Equal(decision.Id, Text(host, "decision"));
+            JsonElement trailer = Assert.Single(rows.EnumerateArray(), row => Text(row, "setting") == "messages.trailer");
+            Assert.Equal(entry["repository"]!.GetValue<string>(), Text(trailer, "repository"));
+            Assert.Equal(reason, Text(trailer, "reason"));
+            Assert.Equal(decision.Id, Text(trailer, "decision"));
+            Assert.Contains(reason, text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void AllViewsOmitAReplacementWithARefusedDecisionReference()
+    {
+        using var fixture = new ChangesFlowTests.Fixture();
+        using var signing = new CommitMessageTests.Signing(fixture.Estate);
+        CommitMessageTests.Declare(fixture.Estate, signing, "message-trailers",
+            CommitMessageTests.Rule("trailer", CommitMessages.Kind, new() { ["trailer"] = "Reviewed-by: Estate Reviewer" }));
+        const string replacement = "Signed-off-by: Repository Builder";
+        const string reason = "Use the repository's trailer during its transition.";
+        JsonObject entry = fixture.Entry("code");
+        entry["settings"] = new JsonObject
+        {
+            ["requiresReader"] = true,
+            ["messages"] = new JsonObject { ["trailer"] = replacement },
+        };
+        entry["relaxations"] = new JsonArray(new JsonObject
+        {
+            ["setting"] = "messages.trailer", ["reason"] = reason, ["decision"] = fixture.Product,
+        });
+        string product = fixture.Declare(fixture.Product, signing.Signer, entry);
+        fixture.Reopen();
+        fixture.Adapter.Commits = [new(ChangesFlowTests.Head, "Add the widget\n\n" + replacement)];
+
+        Assert.Contains(fixture.Service.Validate().Findings, finding => finding.Code == "body.reference"
+            && finding.Message.Contains("must reference a decision record", StringComparison.Ordinal));
+        ChangeResponse push = fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product });
+        Assert.False(push.Ok, push.Message);
+        Assert.Equal(0, fixture.Adapter.Pushes);
+
+        Assert.All(Views(fixture.Service, hasErrors: true), view =>
+        {
+            Assert.False(view.Json.TryGetProperty("checkedChangeRelaxations", out _));
+            Assert.DoesNotContain(reason, view.Text, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public void RelaxationViewsKeepApprovalDetailsWithoutRepeatingCredentialShapedText()
     {
         using var fixture = new ChangesFlowTests.Fixture();
@@ -163,12 +301,12 @@ public sealed class CheckedChangeRelaxationViewsTests
              "notAuthorized":["publication"]}
             """, signer: signing.Signer);
 
-    private static (string Text, JsonElement Json)[] Views(EstateService service)
+    private static (string Text, JsonElement Json)[] Views(EstateService service, bool hasErrors = false)
     {
         StatusResponse status = service.Status();
         ProgressResponse progress = service.Progress();
         OperatorActionsResponse actions = service.OperatorActions(view: new(Status: "short"));
-        Assert.False(actions.HasErrors, "Operator actions reported an estate error.");
+        Assert.Equal(hasErrors, actions.HasErrors);
         return [(status.Text, status.Json), (progress.Text, progress.Json), (actions.Text, actions.Json)];
     }
 

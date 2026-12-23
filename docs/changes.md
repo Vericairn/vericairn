@@ -67,7 +67,7 @@ message of the merge commit at the selected repository's blocked-term level.
 | Setting | Default | Looser value |
 | --- | --- | --- |
 | `messages.blockedTerms` | The estate level, which defaults to `refuse` | `warn` when the estate refuses |
-| `messages.trailer` | The estate's required trailers | `none` when the estate requires a trailer |
+| `messages.trailer` | The estate's required trailers | `none` when the estate requires a trailer, or an exact line that on its own fails any estate trailer requirement |
 | `guard.state` | `on` | `off` |
 | `guard.exemptBranches` | No exempt branches | Up to eight patterns that exempt matching branches from the guard's fast-forward rule |
 | `guard.tags` | `refused` | `allowed` |
@@ -94,6 +94,14 @@ signature on the marked product revision binds the repository and the setting's
 value. Validation checks who recorded the decision and when. Default and
 tighter values take no relaxation on a marked entry.
 
+An exact repository trailer replaces the estate's requirements. It needs a
+`messages.trailer` relaxation if it differs from any line the estate requires
+or appears in none of the lines in any one required alternatives group.
+The write is refused without approval. A previously stored revision with an
+unapproved replacement stays valid and uses the estate's current trailer
+requirements until the operator records an approved revision. An exact line
+needs no approval when it meets every estate requirement on its own.
+
 Historical relaxations on unmarked entries remain inactive, including entries
 carried forward by the single-to-list conversion. To activate one after the
 upgrade, the operator signs a new product revision that restates the setting,
@@ -101,10 +109,17 @@ its reason and its earlier decision and sets `settings.requiresReader: true`
 on the entry.
 
 Before handing off an effect, the runtime records the judgment and the approvals
-it used. Completion is recorded after verification. `status`, `progress` and
-`operator list` list the effective relaxations by repository, including inherited
-warnings on undeclared repository resources. An existing version 1 warning
-remains effective and appears without a recorded reason.
+it used. Completion is recorded after verification. When the runtime confirms
+the pinned landing after a merge retry, the pull-request observation records
+the trailer approval used by the original dispatch. `status`, `progress` and
+`operator list` show an exact trailer relaxation only while it has a valid
+approval and is looser than the current estate rule. If an agent session can
+read the repository declaration but cannot read the decision record, its
+status and progress still show the declaration's reason, with credential-shaped
+text redacted, and its decision ID. The views list relaxations by repository,
+including inherited warnings on undeclared repository resources.
+An existing version 1 warning remains effective and appears without a recorded
+reason.
 
 The `vericairn.estate/commit-messages` version 2 rule accepts a `warn` level with
 its reason and the id of a decision the operator recorded before the policy,
@@ -952,7 +967,39 @@ from its recorded checks.
 The host accepts status writes from principals and workflows with status-write
 access. The group uses the workflow as it exists at the group commit.
 For a repository that requires the checked-push status, the checked merge
-records when the pinned pull request changes that workflow.
+records when the pinned pull request changes that workflow. The target audit
+also raises landed changes to the queue job's workflow.
+
+### Audit a declared target (0.9.7)
+
+```sh
+vericairn changes audit --product <product-id> --repository code --by <principal-id>
+vericairn changes audit --product <product-id> --repository code --by <operator-id> --from <commit>
+```
+
+The audit compares the target's first-parent history with recorded checked
+merges, including queue landings. It reads from proven coverage, the first
+recorded checked merge's target basis, or the exact starting commit the
+operator supplies. The starting commit is excluded. Every checked merge
+attempts the audit for its declared target after the landing is confirmed.
+When the provider cannot establish history or another required observation,
+the audit identifies the target and the gap, and the confirmed merge stands.
+An incomplete receipt advances no coverage.
+
+The signed `change-observe` operation of kind `target-history` records the
+range, counts, and findings. It names every unmatched commit in the observed
+history, including a direct push or outside queue landing. It also records
+landed changes to the queue job, recorded-versus-host visibility differences,
+and relevant host-rule drift. Findings result in one ask pinned to the exact
+audit. If the ask's question reaches its length limit, it states how many
+commit names it leaves out. The operator's ask view shows the full list from
+the pinned observation. If the audit receipt was stored and the ask write was
+interrupted, run `changes observe --operation <audit-id> --by <principal-id>`
+to finish that audit's ask from the retained observation.
+
+The audit detects discrepancies after landing. If a rewrite removes an observed
+basis from the target's first-parent history, the audit reports the continuity
+gap. Its evidence covers what the host can still show at the time of the read.
 
 ### Required merge queues (0.9.3)
 
@@ -1088,12 +1135,15 @@ those heads scan from the merge base with the target.
 The host registers implementations explicitly. An unavailable declared provider
 is refused; the runtime never chooses a replacement destination.
 
-The four API routes are `POST /v1/changes/push`, `/open`, `/merge` and `/observe`.
-Their SDK methods are `ChangesPush`, `ChangesOpen`, `ChangesMerge` and
-`ChangesObserve`, with matching request types and a shared `ChangeResponse`.
-Each has a cancellable `Async` counterpart. The push, open and merge requests
-accept the optional `repository` key. Push also accepts `worktree`, an absolute
-path to the checkout on the runtime machine. Use `Repository` and `Worktree`
-on the SDK request objects. An interrupted observation does not
-undo an effect; reconcile the original operation before considering a retry.
+The API routes are `POST /v1/changes/push`, `/open`, `/merge`, `/observe`, and
+`/audit`. Their SDK methods are `ChangesPush`, `ChangesOpen`, `ChangesMerge`,
+`ChangesObserve`, and `ChangesAudit`, with matching request types and a shared
+`ChangeResponse`. Each has a cancellable `Async` counterpart. The push, open,
+merge, and audit requests accept the optional `repository` key. Push also
+accepts `worktree`, an absolute path to the checkout on the runtime machine.
+Audit accepts `from`, an exact starting commit chosen by the operator. Use
+`Repository`, `Worktree`, and `From` on the SDK request objects. The on-demand
+audit returns its `observation` and any `ask`. Merge and merge recovery responses
+can carry `audit` and `auditAsk` alongside separate target-run results. An
+interrupted observation leaves the original effect to reconcile before a retry.
 The generated API description and CLI reference include this additive surface.

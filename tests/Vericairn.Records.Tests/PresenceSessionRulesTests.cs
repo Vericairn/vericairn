@@ -29,7 +29,9 @@ public sealed class PresenceSessionRulesTests
     [InlineData("Vericairn.Runtime", "Service/EstateService.PresencePlans.cs")]
     [InlineData("Vericairn.Runtime", "Service/EstateService.PresencePrompts.cs")]
     [InlineData("Vericairn.Sdk", "PresenceNoticeReader.cs")]
-    public void SharedPresenceCodeLeavesTheHostStatusRuleAndLabelToThePack(string project, string file)
+    [InlineData("Vericairn.Runtime", "Service/EstateService.ChangeAudits.cs")]
+    [InlineData("Vericairn.Records", "Types/ChangeOperationRules.cs")]
+    public void SharedPresenceAndChangeCodeLeaveSoftwareObservationRulesAndLabelsToThePack(string project, string file)
     {
         string source = File.ReadAllText(Path.Combine(RecordCompanionTests.FindRepository(), "src", project, file));
         const string bindingsStart = "// BEGIN PACK OBSERVATION BINDINGS";
@@ -41,6 +43,9 @@ public sealed class PresenceSessionRulesTests
 
         Assert.DoesNotContain("\"push-status\"", source, StringComparison.Ordinal);
         Assert.DoesNotContain("the checked-push status on the exact head", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"target-history\"", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("first-parent", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("queue workflow", source, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

@@ -6,6 +6,8 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
 
@@ -32,7 +34,7 @@ public sealed record ReleaseRecordFormat(IReadOnlyList<long> Reads, long Writes)
 public static class ReleaseFlow
 {
     /// <summary>The action recorded on release operations.</summary>
-    public const string DispatchAction = "dispatch-release-workflow";
+    public const string DispatchAction = ReleaseDestinationBinding.DispatchAction;
 
     /// <summary>The intent for an operator to delete a withdrawn candidate's draft; no provider deletion is performed by the runtime.</summary>
     public const string DeleteDraftAction = "delete-release-draft";
@@ -300,6 +302,30 @@ public static class ReleaseFlow
             body["notices"] = notices;
         }
 
+        return body;
+    }
+
+    internal static JsonObject PublishedBody(EstateModel model, RecordEnvelope candidate, RecordEnvelope operation, ReleaseObservation release,
+        out byte[]? observation)
+    {
+        observation = null;
+        if (ReleaseDestinationBinding.FromOperation(operation) is not { } observedAt || !observedAt.Matches(model, candidate))
+            throw new InvalidOperationException("Publication evidence must come from the candidate's product, version, provider and destination.");
+
+        JsonObject body = PublishedBody(candidate.Body, release);
+        if (ReleaseDestinationBinding.BuildEvidence(candidate).SingleOrDefault() is { ValueKind: JsonValueKind.Object } pin)
+        {
+            if (ReleaseDestinationBinding.Resolve(model, pin)?.Id != operation.Id)
+                throw new InvalidOperationException("Publication must be observed under the candidate's exact build operation.");
+            string url = release.Url ?? string.Empty;
+            observation = ReleaseDestinationBinding.PublicationObservation(operation.Id, operation.ComputedHash, url, release.PublishedAt!);
+            body["evidence"]!.AsArray().Add(new JsonObject
+            {
+                ["summary"] = ReleaseDestinationBinding.PublicationSummary(url, release.PublishedAt!),
+                ["location"] = ReleaseDestinationBinding.PublicationLocation + operation.Id,
+                ["hash"] = ContentHash.Sha256(observation),
+            });
+        }
         return body;
     }
 

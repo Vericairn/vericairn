@@ -72,11 +72,23 @@ public sealed class OperatorActCommandTests
     }
 
     [Fact]
-    public void PublicationLinksFollowTheirListedRequestsInOneAct()
+    public void PublicationLinksAndPinnedAuditEvidenceStayWithTheirItemsInOneAct()
     {
         using var f = new OperatorCloseFixture();
         RecordEnvelope first = OperatorActTests.Request(f, "publication");
         RecordEnvelope second = OperatorActTests.Request(f, "publication");
+        const string finding = "A target commit has no recorded checked merge.";
+        const string recommendation = "Review the target history.";
+        RecordEnvelope audit = f.Estate.Add("operation", f.Estate.OperatorId, JsonSerializer.Serialize(new
+        {
+            provider = "fixture", action = "inspect-items", identity = "fixture:target-audit", intent = "Inspect the target.",
+            status = "not-started", target = new { showEvidenceInAsk = "true" }, evidence = new[] { new { summary = finding } },
+        }));
+        RecordEnvelope ask = f.Estate.Add("ask", f.Estate.BuilderId, JsonSerializer.Serialize(new
+        {
+            to = f.Estate.OperatorId, question = "How should the target findings be resolved?", recommendation,
+            consequence = "The work waits.", state = "open",
+        }), audit.Reference);
         string listing = Save(f);
         using var saved = JsonDocument.Parse(File.ReadAllText(listing));
         Assert.All(new[] { first, second }, request =>
@@ -84,18 +96,39 @@ public sealed class OperatorActCommandTests
             JsonElement item = Assert.Single(saved.RootElement.GetProperty("items").EnumerateArray(),
                 row => row.GetProperty("id").GetString() == "request:" + request.Id);
             Assert.Equal(EstateModel.BodyString(request, "destination"), item.GetProperty("publicationDestination").GetString());
+            Assert.Equal(request.ComputedHash, item.GetProperty("subject").GetProperty("hash").GetString());
+            Assert.False(item.TryGetProperty("subjectEvidence", out _));
         });
+        JsonElement answer = Assert.Single(saved.RootElement.GetProperty("items").EnumerateArray(),
+            row => row.GetProperty("id").GetString() == "answer:" + ask.Id);
+        Assert.Equal(finding, Assert.Single(answer.GetProperty("subjectEvidence").EnumerateArray()).GetString());
+        Assert.Equal(ask.ComputedHash, answer.GetProperty("subject").GetProperty("hash").GetString());
+        Assert.Equal(OperatorAnswers.RecommendationHash(ask), answer.GetProperty("recommendationHash").GetString());
+        Assert.False(answer.TryGetProperty("publicationDestination", out _));
         const string firstLink = "https://example.test/books?edition=print&region=us";
         const string secondLink = "https://example.test/music?edition=live";
+        string[] review = ["--ready", "--by", f.Estate.OperatorId, "--from", listing, "--all", "--json",
+            "--link", $"request:{first.Id}={firstLink}"];
 
-        CliHarness.Outcome outcome = Run(f, "--ready", "--by", f.Estate.OperatorId, "--from", listing, "--all", "--json",
-            "--link", $"REQUEST:{second.Id}={secondLink}", "--link", $"request:{first.Id}={firstLink}");
+        CliHarness.Outcome refused = Run(f, review);
+        Assert.Equal(CommandContext.HasErrors, refused.Code);
+        Assert.Empty(refused.Json.GetProperty("written").EnumerateArray());
+        Assert.Equal("open", Asks.State(f.Estate.Load(), ask).State);
+        Assert.Empty(f.Estate.Load().OfType("operator-request-close"));
+
+        CliHarness.Outcome outcome = Run(f, [.. review, "--link", $"REQUEST:{second.Id}={secondLink}"]);
 
         Assert.Equal(0, outcome.Code);
-        Assert.Equal(2, outcome.Json.GetProperty("written").GetArrayLength());
+        Assert.Equal(3, outcome.Json.GetProperty("written").GetArrayLength());
+        Assert.Contains($"answer:{ask.Id}  [answer] How should the target findings be resolved?  -> sign", outcome.Err, StringComparison.Ordinal);
+        Assert.Contains($"Recommendation {OperatorAnswers.RecommendationHash(ask)}: {recommendation}", outcome.Err, StringComparison.Ordinal);
+        Assert.Contains($"Pinned evidence: {finding}", outcome.Err, StringComparison.Ordinal);
+        Assert.Contains($"Requested publication destination: {EstateModel.BodyString(first, "destination")}", outcome.Err, StringComparison.Ordinal);
         Assert.Contains($"Observed link: {firstLink}", outcome.Err, StringComparison.Ordinal);
         Assert.Contains($"Observed link: {secondLink}", outcome.Err, StringComparison.Ordinal);
-        RecordEnvelope[] closes = [.. f.Estate.Load().OfType("operator-request-close")];
+        EstateModel model = f.Estate.Load();
+        Assert.Equal("answered", Asks.State(model, ask).State);
+        RecordEnvelope[] closes = [.. model.OfType("operator-request-close")];
         Assert.Equal(2, closes.Length);
         Assert.Equal(firstLink, EstateModel.BodyString(Assert.Single(closes, close => close.Subject == first.Reference), "link"));
         Assert.Equal(secondLink, EstateModel.BodyString(Assert.Single(closes, close => close.Subject == second.Reference), "link"));

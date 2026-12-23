@@ -125,6 +125,8 @@ public static class Asks
                 {
                     text.Append("     About: ").Append(about).Append('\n');
                 }
+                foreach (string finding in PinnedSubjectEvidence(model, ask) ?? [])
+                    text.Append("     Pinned evidence: ").Append(finding).Append('\n');
             }
 
             if (queue.Queued.Count > 0)
@@ -166,7 +168,7 @@ public static class Asks
         RecordEnvelope first = model.ById[model.Chain(ask)[0]];
         string? goal = EstateModel.BodyString(ask, "goal");
         RecordEnvelope? goalRecord = goal is not null && model.ById.TryGetValue(goal, out RecordEnvelope? g) ? model.Latest(g) : null;
-        return new JsonObject
+        var item = new JsonObject
         {
             ["id"] = first.Id,
             ["revision"] = ask.Id,
@@ -183,6 +185,26 @@ public static class Asks
             ["goal"] = goalRecord is null ? null : new JsonObject { ["id"] = goalRecord.Id, ["title"] = EstateModel.BodyString(goalRecord, "title") },
             ["subject"] = ask.Subject is null ? null : new JsonObject { ["type"] = ask.Subject.Type, ["id"] = ask.Subject.Id, ["key"] = ask.Subject.Type == "work-order" && model.ById.TryGetValue(ask.Subject.Id, out RecordEnvelope? order) ? EstateModel.BodyString(model.Latest(order), "key") : null },
         };
+        if (PinnedSubjectEvidence(model, ask) is { } evidence)
+            item["subjectEvidence"] = new JsonArray(evidence.Select(line => (JsonNode)line).ToArray());
+        return item;
+    }
+
+    /// <summary>Returns evidence the exact, available operation explicitly offers to the operator reading its ask.</summary>
+    public static IReadOnlyList<string>? PinnedSubjectEvidence(EstateModel model, RecordEnvelope ask)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(ask);
+        if (ask.Type != "ask" || !model.HasRole(EstateModel.BodyString(ask, "to"), Types.Roles.Operator)
+            || ask.Subject is not { Type: "operation", Hash: not null } pin
+            || !model.ById.TryGetValue(pin.Id, out RecordEnvelope? subject) || subject.Reference != pin || !model.Counts(subject)
+            || !subject.Body.TryGetProperty("target", out JsonElement target) || target.ValueKind != JsonValueKind.Object
+            || !target.TryGetProperty("showEvidenceInAsk", out JsonElement show) || show.ValueKind != JsonValueKind.String || !show.ValueEquals("true")
+            || !subject.Body.TryGetProperty("evidence", out JsonElement evidence) || evidence.ValueKind != JsonValueKind.Array)
+            return null;
+        return [.. evidence.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object)
+            .Select(item => item.TryGetProperty("summary", out JsonElement summary) && summary.ValueKind == JsonValueKind.String ? summary.GetString() : null)
+            .OfType<string>()];
     }
 
     /// <summary>What an ask is about, in words: its goal and its subject.</summary>

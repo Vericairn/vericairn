@@ -120,7 +120,8 @@ public sealed partial class EstateService
     /// Writes, prepares or refuses the one record an operation authors under device signing. Nothing on this machine signs it.
     /// Caller holds the gate.
     /// </summary>
-    private WriteOutcome DeviceSignedWriteLocked(RecordDraft draft, EstateModel model, RequestDeviceScope device, DeviceSigning signing)
+    private WriteOutcome DeviceSignedWriteLocked(RecordDraft draft, EstateModel model, RequestDeviceScope device, DeviceSigning signing,
+        PublicationObservationChecks? publicationObservation)
     {
         if (signing.Mode == DeviceSigningMode.Read)
         {
@@ -194,7 +195,8 @@ public sealed partial class EstateService
         // and the one the device signed, or nothing is written.
         RecordDraft signed = draft with { At = plan.Draft.At, Id = plan.Draft.Id, Format = plan.Draft.Format };
         signing.Authorized = plan.Hash;
-        return WriteAuthoredLocked(WithPerRunReconciliationBasis(model, signed), model, [new PresignedSigner(device.Device, plan.Hash, signing.Signature)]);
+        return WriteAuthoredLocked(WithPerRunReconciliationBasis(model, signed), model, [new PresignedSigner(device.Device, plan.Hash, signing.Signature)],
+            publicationObservation: publicationObservation);
     }
 
     /// <summary>

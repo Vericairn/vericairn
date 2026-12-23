@@ -483,7 +483,17 @@ The release as intent, then observed effect:
    whose body states `statement`, `basis` and `self`) and publishes by hand with the command the CLI printed
    (for GitHub, `gh release edit vX -R <owner/name> --draft=false --latest`). Nothing in Vericairn publishes.
 4. `vericairn release observe` again records the observed publication as the `published` revision of the
-   candidate; without the operator's acceptance the runtime rejects it with `release.unaccepted`.
+   candidate. The runtime requires the operator's acceptance (`release.unaccepted`). From 0.9.7 (FIX-210),
+   when an enabled flow step reserves `publish` for this release, the holder records publication even if
+   the step is still waiting on earlier work. The reservation follows the step's resolved inputs and ends
+   if a decision skips the step. A refusal names the holder and the exact observation command. If the
+   release is already published in the estate, the holder can use that command to record fresh evidence
+   against the existing release when the step lacks evidence it can count, including when an early
+   observation's author lost the act before the step was due. Recovery uses the same due time as the
+   flow, including when publication is delayed from a release commit confirmed by its verification provider.
+   An unrelated release cannot use up this release's confirmation time. If a required confirmation is
+   unavailable or the publication evidence changes while the holder is signing, observation reports
+   the problem and records nothing.
 5. `vericairn estate upgrade --to X --by <principal>` pins the estate to the published release (for Vericairn itself; the
    bootstrap fetches `vericairn-<version>-<platform>` by the hash the published record names).
 
@@ -1317,11 +1327,23 @@ balanced by each test class's measured duration, with six on Windows, four on ma
 `ci-gate`, the one `ci.yml` check the branch rulesets require beside `secret-scan`, passes only when every job
 the event runs passed, and for every event but a pull request it requires the full gate whatever the run
 planned, with every share the shard plan gives each platform. A run that failed only because GitHub's runners
-did, killed or lost while still setting up, is re-run once by `retry.yml`; a test failure, a timeout or a
-cancellation never is, and the pull request of a queue group that only its runners failed is queued again by
-the builder's queue script instead. The retry workflow keeps unfinished judgments in a checkpoint
-between scheduled polls. When GitHub confirms a pending run is gone, the poll removes it from the
-checkpoint. A transient lookup failure stays pending. The repository's own CI manages these retries.
+did, killed or lost while still setting up, is re-run once by `retry.yml`. Test failures, timeouts, and
+cancellations never cause `retry.yml` to re-run a workflow. The builder's queue script queues the pull
+request of a group that failed only because of its runners again. The retry workflow keeps unfinished
+judgments in a checkpoint between scheduled polls. When GitHub confirms a pending run is gone, the
+poll removes it from the checkpoint. A transient lookup failure stays pending. The repository's own CI
+manages these retries.
+
+Within a test step, CI retries
+when the run's xUnit reports account for every failure and hold at most five, counting each theory row and a
+timed-out test's own cleanup error. CI runs each affected method once more, including those that reached
+their own time limit. The retry's reports must show that each failed case passed, under a full display name
+that no other row shares. The Windows launcher invoked
+by `ci.yml` bounds its share to 40 minutes from launcher start, including hang diagnostics. A timeout fails
+the job and the gate. The log and job summary show the tests still running and their elapsed times. The
+existing test-reports artifact keeps validated dumps rebuilt from thread stacks, register contexts and
+their debugger metadata for 14 days. See
+[CI workflow details](../.github/workflows/README.md) for the test step and runner retry rules.
 
 The self-contained publishes restore locked from committed runtime-specific lock files:
 `packages.distributable.lock.json` beside each `packages.lock.json` of the projects the command line and

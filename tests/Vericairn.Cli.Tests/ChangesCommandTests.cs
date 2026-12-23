@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.CommandLine;
+using System.Net;
+using System.Net.Http.Json;
 using Vericairn.Adapters.Git;
 using Vericairn.Cli;
 using Vericairn.Protocol;
@@ -11,13 +13,14 @@ using Vericairn.Records.Tests;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Tests;
+using Vericairn.Sdk;
 
 namespace Vericairn.Cli.Tests;
 
 [Collection("cli")]
 public sealed class ChangesCommandTests
 {
-    private static readonly string[] Actions = ["guard", "merge", "observe", "open", "push"];
+    private static readonly string[] Actions = ["audit", "guard", "merge", "observe", "open", "push"];
 
     [Fact]
     public void ObserveHelpDisclosesTheRemoteStatusWrite()
@@ -130,6 +133,40 @@ public sealed class ChangesCommandTests
         Assert.Empty(parsed.Errors);
         Assert.True(parsed.GetValue(resume));
         Assert.DoesNotContain(observe.Options, o => o.Name is "--product" or "--head" or "--provider");
+    }
+
+    [Fact]
+    public void AuditPassesTheDeclarationAndOperatorBaselineAndPrintsItsReceipts()
+    {
+        using var estate = new TestEstate(3);
+        string baseline = new('a', 40);
+        var auditRequest = new ChangesAuditRequest("product", "operator") { Repository = "code", From = baseline };
+        var receipt = new RecordWritten("records/operation/audit.json", "audit-receipt", "sha256:" + new string('a', 64));
+        var ask = new RecordWritten("records/ask/attention.json", "audit-ask", "sha256:" + new string('b', 64));
+        using var api = new VericairnClient(new HttpClient(new AuditTransport(new(ApiVersion.Current, "0.9.7", estate.Estate.Id, estate.Root, "test", 3, estate.Estate.At, 0), auditRequest,
+            new("audit", "observed-success", "One discrepancy.", true, Observation: receipt, Ask: ask)))
+            { BaseAddress = new Uri("http://localhost/") });
+
+        CliHarness.Outcome result = CliHarness.RunWithApi(api, null, "--estate", estate.Root, "--json", "changes", "audit", "--product", "product",
+            "--repository", "code", "--by", "operator", "--from", baseline);
+
+        Assert.Equal(0, result.Code);
+        Assert.Equal(receipt.Id, result.Json.GetProperty("observation").GetProperty("id").GetString());
+        Assert.Equal(ask.Id, result.Json.GetProperty("ask").GetProperty("id").GetString());
+    }
+
+    private sealed class AuditTransport(HealthResponse health, ChangesAuditRequest expected, ChangeResponse response) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/v1/health") return new(HttpStatusCode.OK) { Content = JsonContent.Create(health, options: ProtocolJson.Options) };
+            if (path == "/v1/presence/prompts") return new(HttpStatusCode.NotFound);
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("/v1/changes/audit", path);
+            Assert.Equal(expected, await request.Content!.ReadFromJsonAsync<ChangesAuditRequest>(ProtocolJson.Options, cancellationToken));
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(response, options: ProtocolJson.Options) };
+        }
     }
 
     [Fact]

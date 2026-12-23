@@ -13,7 +13,7 @@ public sealed record OperatorRecordRequest(string Type, string By, JsonElement B
 public sealed record OperatorRecordResponse(string Identity, string Status, string Message, bool Ok, string NextStep,
     RecordWritten? Record = null, string? Branch = null, string? Head = null, ChangeResponse? Change = null, Problem? Problem = null);
 
-/// <summary>Finish this clone's unfinished operator action from its own records: its merge is recorded and its target checks pass. Nothing is signed, branched or committed.</summary>
+/// <summary>Recover the observations and asks of a confirmed merge and finish the operator action once its target checks pass.</summary>
 public sealed record OperatorFinishRequest(string By, int WaitSeconds = 120);
 
 /// <summary>End the unfinished action with the exact identity shown by OperatorUnfinished and a reason recorded in this clone.</summary>

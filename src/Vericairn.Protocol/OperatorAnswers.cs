@@ -10,6 +10,10 @@ namespace Vericairn.Protocol;
 public sealed record OperatorAnswerItem(OperatorClosePin Ask, string To, string Recommendation, string RecommendationHash, string Question,
     string Consequence, IReadOnlyList<string> Options, string State)
 {
+    /// <summary>Evidence shown from the ask's exact pinned subject.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? SubjectEvidence { get; init; }
+
     /// <summary>Copies the exact ask revision and recommendation hash for submission.</summary>
     public OperatorAnswerSelection ToSelection() => new(Ask, RecommendationHash);
 }
