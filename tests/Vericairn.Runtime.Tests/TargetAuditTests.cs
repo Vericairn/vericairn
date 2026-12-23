@@ -119,6 +119,7 @@ public sealed class TargetAuditTests
     [InlineData(0, 1200)]
     [InlineData(0, 2000)]
     [InlineData(0, 3500)]
+    [InlineData(0, 4500)] // The short parent form fit in revision 3.
     [InlineData(2320, 0)]
     [InlineData(3000, 0)]
     [InlineData(3500, 0)]
@@ -260,7 +261,9 @@ public sealed class TargetAuditTests
             .OrderBy(fact => int.Parse(fact.Name["parents-0-".Length..], CultureInfo.InvariantCulture))
             .Select(fact => fact.Value.GetString()!.Split(' '))];
         Assert.All(pieces, piece => Assert.Equal(DirectPush, piece[0]));
-        string[] retainedParents = [.. pieces.SelectMany(piece => piece.Skip(1))];
+        string[] retainedParents = count <= 9 && pieces.Length == 0
+            ? Value(target, "addition-0").Split(' ')[3..]
+            : [.. pieces.SelectMany(piece => piece.Skip(1))];
         if (retained) Assert.Equal(parents, retainedParents);
         RecordEnvelope ask = AssertPinnedAsk(fixture, result, receipt);
         string question = EstateModel.BodyString(ask, "question")!;

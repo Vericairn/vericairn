@@ -33,8 +33,9 @@
 > Use `changes observe` with the audit observation's ID to recover its ask after
 > interruption. Finishing an operator action checks its audit and ask even
 > after a passing target run. See [Checked repository changes](changes.md#audit-a-declared-target-097).
-> Git has no fixed parent count. The audit retains ordered parent IDs in facts with up to 11
-> parents each and counts a repeated parent once. Target values still allow 500 characters and
+> Git has no fixed parent count. The audit keeps lists of up to nine parents in the side-commit
+> fact and retains longer lists in ordered facts with up to 11 parents each. It counts a repeated
+> parent once. Target values still allow 500 characters and
 > have no separate fact count limit. The signed receipt must fit in 1 MiB, including the copied
 > declaration and findings. If evidence exceeds that limit, the audit reports exactly how many
 > landings, side commits, or parent links it left out and keeps coverage open. It distinguishes

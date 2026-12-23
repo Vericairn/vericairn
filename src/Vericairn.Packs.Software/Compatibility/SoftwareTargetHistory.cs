@@ -19,6 +19,7 @@ internal abstract partial class ChangeAuditProfile
 
 internal sealed class SoftwareTargetHistory : ChangeAuditProfile
 {
+    private const int InlineParents = 9;
     private const int ParentsPerPiece = 11;
     private const int LegacyMaxSideParents = 1024 * ParentsPerPiece;
     private const string CurrentVersion = "4";
@@ -297,8 +298,18 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
                     credit = "unmatched";
                     unmatched.Add(Unmatched(addition.Commit));
                 }
-                facts[$"addition-{index.ToString(CultureInfo.InvariantCulture)}"] =
-                    $"{addition.Commit} {addition.Landing} {credit} {count} {ParentDigest(parents)}";
+                string key = $"addition-{index.ToString(CultureInfo.InvariantCulture)}";
+                string header = $"{addition.Commit} {addition.Landing} {credit}";
+                if (original.Parents.Count <= InlineParents)
+                {
+                    // The earlier inline form fits up to nine parents in one fact. Keep that density
+                    // for short lists so those ranges still fit in a signed receipt.
+                    if (parents.Count > 0) header += " " + string.Join(' ', parents);
+                    if (omitted > 0) header += FormattableString.Invariant($" /{omitted}");
+                    facts[key] = header;
+                    continue;
+                }
+                facts[key] = $"{header} {count} {ParentDigest(parents)}";
                 int piece = 0;
                 foreach (string[] part in parents.Chunk(ParentsPerPiece))
                     facts[ParentKey(index, piece++)] = $"{addition.Commit} {string.Join(' ', part)}";
@@ -554,7 +565,19 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             if (parts.Length < 3 || !Commit(parts[0]) || parts[0] == baseline || !seen.Add(parts[0]) || !landings.Contains(parts[1])
                 || parts[2] is not ("checked" or "unmatched") && (!current || parts[2] != "unknown")) return false;
             string[]? parents;
-            if (pieces)
+            if (current && (parts.Length == 3 || Commit(parts[3]) || parts[3].StartsWith('/')))
+            {
+                int end = parts.Length;
+                int omitted = 0;
+                if (end > 3 && parts[^1].StartsWith('/'))
+                {
+                    if (!CanonicalCount(parts[--end][1..], out omitted) || omitted == 0) return false;
+                    omittedParents += omitted;
+                }
+                parents = parts[3..end];
+                if (parents.Length + (long)omitted > InlineParents) return false;
+            }
+            else if (pieces)
             {
                 if (parts.Length != 5 || !ReadParentCounts(parts[3], current, out int kept, out int omitted)
                     || kept > parentPieces * (long)ParentsPerPiece) return false;
@@ -601,11 +624,11 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         omitted = -Math.Min(0, kept);
         kept = Math.Max(0, kept);
         return true;
-
-        static bool CanonicalCount(string value, out int count) =>
-            int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out count)
-            && value == count.ToString(CultureInfo.InvariantCulture);
     }
+
+    private static bool CanonicalCount(string value, out int count) =>
+        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out count)
+        && value == count.ToString(CultureInfo.InvariantCulture);
 
     private static string[]? ReadParents(IReadOnlyDictionary<string, string> facts, int addition, string commit, int count)
     {
