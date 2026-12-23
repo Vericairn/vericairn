@@ -44,7 +44,7 @@ class WindowsTestDumpTests(unittest.TestCase):
         self.dump.validate_dump(dump_bytes(), MARKER)
 
     def test_accepts_harmless_header_flags(self):
-        for flags in (FLAGS | 0x10, FLAGS | 0x4000, FLAGS | 0x20000,
+        for flags in (FLAGS | 0x10, FLAGS | 0x4000, FLAGS | 0x20000, FLAGS | 0x200000,
                       FLAGS & ~0x8, FLAGS & ~0x80, FLAGS & ~0x400, 0):
             with self.subTest(flags=f"{flags:#010x}"):
                 self.dump.validate_dump(dump_bytes(flags=flags), MARKER)
@@ -58,7 +58,7 @@ class WindowsTestDumpTests(unittest.TestCase):
             self.dump.validate_dump(dump_bytes(memory_offset=-4), MARKER)
 
     def test_refuses_each_data_adding_or_unknown_flag_and_reports_it(self):
-        harmless = FLAGS | 0x10 | 0x4000 | 0x20000
+        harmless = FLAGS | 0x10 | 0x4000 | 0x20000 | 0x200000
         for bit in range(64):
             refused = 1 << bit
             if harmless & refused:

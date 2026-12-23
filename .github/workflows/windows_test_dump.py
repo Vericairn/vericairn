@@ -22,6 +22,7 @@ ALLOWED_HEADER_FLAGS = (
     | 0x00000010  # MiniDumpScanMemory marks references to modules already in the module list.
     | 0x00004000  # MiniDumpWithoutAuxiliaryState disables auxiliary memory gathering.
     | 0x00020000  # MiniDumpIgnoreInaccessibleMemory changes read-error handling without adding data.
+    | 0x00200000  # MiniDumpWithAvxXStateContext keeps extended registers in each thread's context; DbgHelp sets it itself.
 )
 THREAD_LIST = 3
 MEMORY_LIST = 5
