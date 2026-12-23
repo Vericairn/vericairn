@@ -345,6 +345,34 @@ public class ReleaseChannelTests
         Assert.Single(f.Provider.Dispatches);
     }
 
+    [Theory]
+    [InlineData(true, 40)]
+    [InlineData(false, 40)]
+    [InlineData(false, 64)]
+    public void AnOrdinaryDraftWithAnExactTargetMustMatchTheCandidate(bool matchingCommit, int targetLength)
+    {
+        using var f = new Fixture();
+        ReleaseSubmitRequest request = f.Request;
+        string repository = request.Repository!;
+        ReleaseResponse submitted = f.Api.ReleaseSubmit(request);
+        Assert.True(submitted.Ok, submitted.Message);
+        f.Provider.CompleteRun(repository, submitted.Run!, true, request.Version);
+        string target = matchingCommit ? f.Provider.HeadSha.ToUpperInvariant() : new string('B', targetLength);
+        f.Api.Providers.Register(new LegacyProvider(f.Provider, draft => draft with { TargetCommit = target }));
+        var observe = new ReleaseObserveRequest(request.Version, repository, request.By, Provider: f.Provider.Provider);
+
+        ReleaseResponse admitted = f.Api.ReleaseObserve(observe);
+        ReleaseResponse observed = f.Api.ReleaseObserve(observe);
+
+        Assert.True(admitted.Ok, admitted.Message);
+        Assert.NotNull(admitted.Candidate);
+        string? command = matchingCommit ? f.Provider.ManualPublicationCommand(repository, "v" + request.Version) : null;
+        Assert.Equal(command, admitted.Publish);
+        Assert.Equal(command, observed.Publish);
+        if (!matchingCommit) Assert.Equal("release.publication-identity", observed.Problem?.Code);
+        Assert.Single(f.Provider.Dispatches);
+    }
+
     [Fact]
     public void ADraftReconciledWithoutAReceiptUsesTheRunFromItsSignedObservation()
     {

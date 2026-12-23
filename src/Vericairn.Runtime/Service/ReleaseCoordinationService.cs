@@ -1527,9 +1527,12 @@ internal sealed partial class ReleaseCoordinationService(
     }
 
     private static string OrdinaryDraftTargetNote(IReleaseProvider provider, ReleaseObservation draft) =>
-        !provider.RequiresDraftProof && draft.TargetCommit is { Length: > 0 } target && !Patterns.Commit.IsMatch(target)
+        !provider.RequiresDraftProof && draft.TargetCommit is { Length: > 0 } target && !IsExactDraftTarget(target)
             ? " This provider does not report the commit it will tag. Vericairn checks the commit after publication."
             : string.Empty;
+
+    private static bool IsExactDraftTarget(string? target) =>
+        target is { Length: 40 or 64 } && target.All(char.IsAsciiHexDigit);
 
     private static string ChecksumNamesEvidence(string checksums) => $", attaching every file {checksums} names";
 
@@ -1538,7 +1541,10 @@ internal sealed partial class ReleaseCoordinationService(
     {
         if (!draft.Draft || draft.Tag != tag)
             return ("release.publication-identity", $"The draft tag must be {tag}. The provider returned release {draft.Tag}{(draft.Draft ? "" : " as published")}.");
-        if (draft.TargetCommit != commit && (requiresDraftProof || draft.TargetCommit is { } target && Patterns.Commit.IsMatch(target)))
+        bool wrongTarget = requiresDraftProof
+            ? draft.TargetCommit != commit
+            : IsExactDraftTarget(draft.TargetCommit) && !string.Equals(draft.TargetCommit, commit, StringComparison.OrdinalIgnoreCase);
+        if (wrongTarget)
             return ("release.publication-identity", $"Draft {tag} does not report the candidate's commit {commit}.");
         if (!MatchesCandidateAssets(candidate, draft, checksums, out string difference))
             return ("release.publication-assets", difference);
