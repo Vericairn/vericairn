@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
@@ -27,6 +28,17 @@ public sealed class UpgradeReturnInstructionsTests
     private const string Resource = """{"kind":"service","name":"NAME","role":"A return test service.","location":{"url":"https://example.invalid/site"},"visibility":"public"}""";
 
     [Theory]
+    [InlineData("C:\\Estate's files", "'C:\\Estate''s files'")]
+    [InlineData("C:\\Estate\u2018s files", "'C:\\Estate\u2018\u2018s files'")]
+    [InlineData("C:\\Estate\u2019s files", "'C:\\Estate\u2019\u2019s files'")]
+    [InlineData("C:\\Estate\u201As files", "'C:\\Estate\u201A\u201As files'")]
+    [InlineData("C:\\Estate\u201Bs files", "'C:\\Estate\u201B\u201Bs files'")]
+    public void ReturnPathsEscapeEveryPowerShellSingleQuote(string path, string expected)
+    {
+        Assert.Equal(expected, EstateService.ReturnQuote(path, windows: true));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]
@@ -34,7 +46,7 @@ public sealed class UpgradeReturnInstructionsTests
     {
         using var scratch = new TestEstate(recordFormat: 2);
         scratch.AdmitFileSigner();
-        string root = Path.Combine(scratch.Root, "local estate's files");
+        string root = Path.Combine(scratch.Root, "local estate's operator\u2019s files");
         using var previous = new PublishedReleaseFixture("9.1.0");
         previous.Build = previous.Build with { Reads = [1, 2], Writes = 2 };
         VerifiedRelease release = await previous.VerifyAsync();
@@ -388,7 +400,7 @@ public sealed class UpgradeReturnInstructionsTests
                 File.WriteAllText(Path.Combine(tools, "vericairn.cmd"), launcher + "if not \"%~3 %~4\"==\"runtime stop\" exit /b 1\r\n");
                 previous = Path.Combine(tools, "previous vericairn.cmd");
                 File.WriteAllText(previous, launcher + "if not \"%~3 %~4\"==\"runtime start\" exit /b 1\r\n");
-                File.WriteAllText(Path.Combine(root, "bootstrap.ps1"), "if (($args -join ' ') -ne 'runtime start') { throw 'Unexpected bootstrap arguments.' }\n");
+                File.WriteAllText(Path.Combine(root, "bootstrap.ps1"), "if (($args -join ' ') -ne 'runtime start') { throw 'Unexpected bootstrap arguments.' }\nexit 0\n");
             }
             else
             {
@@ -423,7 +435,10 @@ public sealed class UpgradeReturnInstructionsTests
             }
 
             string script = Path.Combine(tools, OperatingSystem.IsWindows() ? "return.ps1" : "return.sh");
-            File.WriteAllLines(script, OperatingSystem.IsWindows() ? ["$ErrorActionPreference = 'Stop'", .. printed] : ["set -e", .. printed]);
+            if (OperatingSystem.IsWindows())
+                File.WriteAllLines(script, ["$ErrorActionPreference = 'Stop'", .. printed], new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            else
+                File.WriteAllLines(script, ["set -e", .. printed]);
             if (OperatingSystem.IsWindows())
             {
                 string shell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");

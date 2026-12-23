@@ -30,7 +30,8 @@ public sealed partial class EstateService
             : $"The point names pre-upgrade commit {repository.Commit}. Commit the upgrade by itself.")}"
             + (repository is { Clean: false } ? " " + DirtyUpgradeWarning : string.Empty));
         Step($"Stop the runtime serving the estate on this machine. Close other clients writing to this estate and let in-flight commands finish. Run these commands in the same {(windows ? "PowerShell" : "shell")} session. Stop if any command fails.",
-            $"vericairn --estate {root} runtime stop");
+            $"vericairn --estate {root} runtime stop" + (windows
+                ? "\nif ($LASTEXITCODE -ne 0) { throw 'Could not stop the runtime' }" : string.Empty));
         Step("Select the restore point for this upgrade. Enter the exact directory named in the applied upgrade output on the runtime's machine. The after-upgrade folder must be new. Keep it and the restore point until the returned estate and the saved records have been checked.",
             windows
                 ? """
@@ -38,7 +39,8 @@ public sealed partial class EstateService
                   $point = (Get-Item -LiteralPath $point -ErrorAction Stop).FullName
                   if (!(Test-Path -LiteralPath (Join-Path $point 'restore-point.json') -PathType Leaf)) { throw 'Restore point description missing' }
                   $saved = Join-Path $point 'after-upgrade'
-                  New-Item -ItemType Directory -Path $saved -ErrorAction Stop | Out-Null
+                  if (Test-Path -LiteralPath $saved) { throw 'The after-upgrade folder already exists' }
+                  [IO.Directory]::CreateDirectory($saved) | Out-Null
                   """
                 : """
                   printf '%s\n' 'Restore point directory:'
@@ -108,6 +110,7 @@ public sealed partial class EstateService
             Step($"Run the previous release. The bootstrap reads the restored manifest and starts {plan.FromPin}.",
                 windows
                     ? $"Set-Location -LiteralPath {root} -ErrorAction Stop\n& .\\bootstrap.ps1 runtime start"
+                        + "\nif ($LASTEXITCODE -ne 0) { throw 'Could not start the previous release' }"
                     : $"cd {root} && ./bootstrap runtime start");
         }
         else
@@ -115,6 +118,7 @@ public sealed partial class EstateService
             Step($"Run the previous build, {plan.FromPin}, from the source commit in the restored manifest. Enter the full path to that build's executable.",
                 windows
                     ? $"$previous = Read-Host 'Previous vericairn executable'\n& $previous --estate {root} runtime start"
+                        + "\nif ($LASTEXITCODE -ne 0) { throw 'Could not start the previous build' }"
                     : $"printf '%s\\n' 'Previous vericairn executable:'\nIFS= read -r previous\n\"$previous\" --estate {root} runtime start");
         }
 
@@ -136,8 +140,9 @@ public sealed partial class EstateService
                         $source = Read-Host 'Saved branch or stash revision'
                         $wanted = Read-Host 'Estate-relative file path'
                         $changes = {{git}} --literal-pathspecs status --porcelain --ignored --untracked-files=all -- $wanted
-                        if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Keep the selected file’s uncommitted changes before restoring it' }
+                        if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Keep the uncommitted changes to the selected file before restoring it' }
                         {{git}} --literal-pathspecs restore "--source=$source" --worktree -- $wanted
+                        if ($LASTEXITCODE -ne 0) { throw 'Could not restore the selected file' }
                         """
                     : $$"""
                         {{git}} stash list --format='%H %gs'
@@ -146,7 +151,7 @@ public sealed partial class EstateService
                         printf '%s\n' 'Estate-relative file path:'
                         IFS= read -r wanted
                         changes=$({{git}} --literal-pathspecs status --porcelain --ignored --untracked-files=all -- "$wanted") &&
-                        if test -z "$changes"; then {{git}} --literal-pathspecs restore --source="$source" --worktree -- "$wanted"; else printf '%s\n' 'Keep the selected file’s uncommitted changes before restoring it' >&2; false; fi
+                        if test -z "$changes"; then {{git}} --literal-pathspecs restore --source="$source" --worktree -- "$wanted"; else printf '%s\n' 'Keep the uncommitted changes to the selected file before restoring it' >&2; false; fi
                         """);
 
         return new UpgradeReturn(plan.FromPin, readability.Readability, readability.Reasons, steps);
@@ -326,6 +331,16 @@ public sealed partial class EstateService
         }
     }
 
-    private static string ReturnQuote(string path, bool windows) =>
-        "'" + path.Replace("'", windows ? "''" : "'\"'\"'", StringComparison.Ordinal) + "'";
+    internal static string ReturnQuote(string path, bool windows)
+    {
+        string quoted = path.Replace("'", windows ? "''" : "'\"'\"'", StringComparison.Ordinal);
+        // PowerShell also treats these typographic characters as single-quote delimiters.
+        if (windows)
+        {
+            foreach (char quote in "\u2018\u2019\u201A\u201B")
+                quoted = quoted.Replace(quote.ToString(), new string(quote, 2), StringComparison.Ordinal);
+        }
+
+        return "'" + quoted + "'";
+    }
 }
