@@ -1559,24 +1559,29 @@ keeps the exact bytes of `estate/manifest.json` and any other estate files the u
 checked hash. The migration record names the restore point by id, commit and inventory hash.
 
 The preview and applied upgrade print the same return steps for the estate. Save the applied output for its restore point
-directory. Run the printed return blocks together as a script in the named shell. Close other writers and stop the runtime
+directory. From the estate folder named in the output, run the printed return blocks together as a script in the named shell. Close other writers and stop the runtime
 with the estate's own bootstrap when it is present. The return checks that the listed saved copies exist before moving
 any live files.
 
 - For a local-only estate, the steps finish moving the live and object stores and their companions, the event journal and the
   replaced estate files into `after-upgrade` before putting back anything from the restore point. The folder holds the records
-  written since the upgrade. Rerun the same steps after an interruption. A completed move phase is marked and skipped.
+  written since the upgrade. Rerun the same steps after an interruption. A retry skips completed moves and copies, compares
+  unfinished copies with their destinations, and stops on a different file. Move that version aside before retrying. The
+  live database and its companion files count as one copy.
 - For a repository-synced estate in Git, commit the current `estate/manifest.json` and the release observation it names
   before upgrading. Both the preview and the applied output warn about other uncommitted changes. On return, one named
   local branch saves the current files that Git does not ignore, including uncommitted files. Look at that branch before
-  pushing it. A distinct staged version is available from `git show <branch>^2:<path>` when the saved commit has a second
+  pushing it. A distinct staged version is available from `git show <branch>^2:./<estate-relative path>` when the saved commit has a second
   parent. If an unfinished merge prevents a save, finish or abort it before running the steps again.
 - The repository return puts the records, the estate folder, the generated registers and the pages named by document
   revision records back to the pre-upgrade commit in one marked commit. Other files and their staging stay in place.
+  File and directory conflicts stop the return before staging. The output names the paths to resolve.
   A retry reuses the saved branch. If it finds a selected path with a version the return would lose, copy that version
   aside and follow the printed recovery command before retrying. A repeat after the marked commit changes nothing.
 - The optional recovery commands bring back a record with its generated page or records from sibling branches. Run
-  the earlier release's estate check before committing. Leave records that it cannot read on the saved branch.
+  them from the estate folder. For sibling records, enter the branch tip and the commit where it branched. The script
+  lists the records left on the saved branch, with paths you can use for individual recovery. Run the earlier release's
+  estate check before committing. Leave records that it cannot read on the saved branch.
 
 The earlier release starts with a fresh event journal. Clients with saved cursors are told to re-read state. Start
 the earlier release with the printed command, which uses the restored manifest for a release-pinned estate.
