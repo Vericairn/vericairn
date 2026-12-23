@@ -16,7 +16,7 @@ DUMP_FLAGS = (
     0x00000008    # MiniDumpFilterMemory removes stack data unnecessary for unwinding.
     | 0x00000080  # MiniDumpFilterModulePaths removes private details from module paths.
     | 0x00000400  # MiniDumpWithoutOptionalData omits nonessential memory regions.
-    | 0x00004000  # MiniDumpWithoutAuxiliaryState keeps the .NET runtime's helper from adding memory outside the stacks.
+    | 0x00004000  # MiniDumpWithoutAuxiliaryState asks the .NET runtime's helper for less memory; keep_stack_memory drops the rest.
 )
 ALLOWED_HEADER_FLAGS = (
     DUMP_FLAGS
@@ -42,28 +42,79 @@ MEMORY_RANGE = struct.Struct("<QII")
 COUNT = struct.Struct("<I")
 
 
-def validate_dump(data, marker):
-    """Require a filtered minidump whose only captured memory ranges belong to thread stacks."""
-    view = memoryview(data)
+def region(data, offset, size):
+    if size and (offset < HEADER.size or offset + size > len(data)):
+        raise ValueError("Minidump data is out of bounds.")
+    return memoryview(data)[offset:offset + size]
 
-    def region(offset, size):
-        if size and (offset < HEADER.size or offset + size > len(data)):
-            raise ValueError("Minidump data is out of bounds.")
-        return view[offset:offset + size]
 
-    def records(stream, layout):
-        if len(stream) < COUNT.size:
-            raise ValueError("Minidump record table is truncated.")
-        count, = COUNT.unpack_from(stream)
-        if len(stream) != COUNT.size + count * layout.size:
-            raise ValueError("Minidump record table has an invalid size.")
-        return layout.iter_unpack(stream[COUNT.size:])
+def records(stream, layout):
+    if len(stream) < COUNT.size:
+        raise ValueError("Minidump record table is truncated.")
+    count, = COUNT.unpack_from(stream)
+    if len(stream) != COUNT.size + count * layout.size:
+        raise ValueError("Minidump record table has an invalid size.")
+    return layout.iter_unpack(stream[COUNT.size:])
 
+
+def header(data):
     if len(data) < HEADER.size:
         raise ValueError("Minidump header is truncated.")
     signature, version, entries, directory, _, _, flags = HEADER.unpack_from(data)
     if signature != b"MDMP" or version & 0xFFFF != 0xA793:
         raise ValueError("Minidump header is invalid.")
+    return directory, entries * DIRECTORY_ENTRY.size, flags
+
+
+def belongs_to_a_stack(memory, stacks):
+    address, size, offset = memory
+    return any(start <= address and address + size <= start + length and offset == location + address - start
+               for start, length, location in stacks)
+
+
+def keep_stack_memory(data):
+    """Drop each captured memory range outside the thread stacks and clear its bytes.
+
+    The .NET runtime's dump helper adds thousands of small ranges that no dump type or callback turns off. Anything this
+    does not recognize is left as it is, for validate_dump to refuse.
+    """
+    directory, directory_size, _ = header(data)
+    entries = list(DIRECTORY_ENTRY.iter_unpack(region(data, directory, directory_size)))
+    threads = [entry for entry in entries if entry[0] == THREAD_LIST]
+    memories = [entry for entry in entries if entry[0] == MEMORY_LIST]
+    if len(threads) != 1 or len(memories) != 1:
+        return data
+    _, threads_size, threads_offset = threads[0]
+    _, memory_size, memory_offset = memories[0]
+    used = [(0, HEADER.size), (directory, directory_size)] + [(offset, size) for _, size, offset in entries]
+    stacks = []
+    for _, _, _, _, _, address, size, offset, context_size, context_offset in records(
+            region(data, threads_offset, threads_size), THREAD):
+        stacks.append((address, size, offset))
+        used += [(offset, size), (context_offset, context_size)]
+    kept, dropped = [], []
+    for memory in records(region(data, memory_offset, memory_size), MEMORY_RANGE):
+        region(data, memory[2], memory[1])
+        (kept if belongs_to_a_stack(memory, stacks) else dropped).append(memory)
+    if not dropped:
+        return data
+
+    result = bytearray(data)
+    for _, size, offset in dropped:
+        result[offset:offset + size] = bytes(size)
+    # A dropped range can share its bytes with something that stays.
+    for offset, size in used:
+        result[offset:offset + size] = data[offset:offset + size]
+    table = COUNT.pack(len(kept)) + b"".join(MEMORY_RANGE.pack(*memory) for memory in kept)
+    result[memory_offset:memory_offset + memory_size] = table.ljust(memory_size, b"\0")
+    entry = directory + entries.index(memories[0]) * DIRECTORY_ENTRY.size
+    result[entry:entry + DIRECTORY_ENTRY.size] = DIRECTORY_ENTRY.pack(MEMORY_LIST, len(table), memory_offset)
+    return bytes(result)
+
+
+def validate_dump(data, marker):
+    """Require a filtered minidump whose only captured memory ranges belong to thread stacks."""
+    directory, directory_size, flags = header(data)
     # DbgHelp need not echo the requested filters. Validate the contents even when no bits are set.
     disallowed = flags & ~ALLOWED_HEADER_FLAGS
     if disallowed:
@@ -73,13 +124,13 @@ def validate_dump(data, marker):
         )
     streams = {}
     refused = []
-    for kind, size, offset in DIRECTORY_ENTRY.iter_unpack(region(directory, entries * DIRECTORY_ENTRY.size)):
+    for kind, size, offset in DIRECTORY_ENTRY.iter_unpack(region(data, directory, directory_size)):
         if kind == 0 and size == 0:  # DbgHelp may pad its directory with unused entries.
             continue
         if kind in streams or kind not in {THREAD_LIST, MEMORY_LIST} | METADATA_STREAMS:
             refused.append(f"type {kind}, {size} bytes")
             continue
-        streams[kind] = region(offset, size)
+        streams[kind] = region(data, offset, size)
     if refused:
         raise ValueError(f"Minidump contains an unexpected or duplicate stream ({'; '.join(refused)}).")
     if not {THREAD_LIST, MEMORY_LIST} <= streams.keys():
@@ -88,17 +139,16 @@ def validate_dump(data, marker):
     stacks = []
     has_context = False
     for _, _, _, _, _, address, size, offset, context_size, context_offset in records(streams[THREAD_LIST], THREAD):
-        region(context_offset, context_size)
+        region(data, context_offset, context_size)
         if size:
-            region(offset, size)
+            region(data, offset, size)
             stacks.append((address, size, offset))
             has_context = has_context or context_size > 0
     if not has_context:
         raise ValueError("Minidump contains no thread stack with register context.")
-    for address, size, offset in records(streams[MEMORY_LIST], MEMORY_RANGE):
-        region(offset, size)
-        if not any(start <= address and address + size <= start + length and offset == location + address - start
-                   for start, length, location in stacks):
+    for memory in records(streams[MEMORY_LIST], MEMORY_RANGE):
+        region(data, memory[2], memory[1])
+        if not belongs_to_a_stack(memory, stacks):
             raise ValueError("Minidump contains memory outside thread stacks.")
 
     if not marker or any(marker.encode(encoding) in data for encoding in ("utf-8", "utf-16-le")):
@@ -188,7 +238,9 @@ def capture_dump(pid, destination, marker, job_name):
         try:
             write_dump(pid, stream, job_name)
             stream.close()
-            validate_dump(partial.read_bytes(), marker)
+            data = keep_stack_memory(partial.read_bytes())
+            validate_dump(data, marker)
+            partial.write_bytes(data)
             partial.replace(destination)
         finally:
             stream.close()

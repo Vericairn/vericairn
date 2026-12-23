@@ -345,8 +345,9 @@ for a retry. The whole CLI examples journey keeps its own retry.
 When the Windows watchdog expires, the step's log and summary list the test cases
 still running, along with their elapsed times. The watchdog attempts to capture
 filtered thread stacks, the function tables of compiled code, and thread, module,
-and system metadata from each live test host it identifies. It asks for no memory
-from the .NET runtime's own dump helper, so a frame of code compiled during the run
+and system metadata from each live test host it identifies. The .NET runtime's own
+dump helper adds small pieces of other memory. The script removes them and clears
+their bytes before it checks the dump, so a frame of code compiled during the run
 may appear by address only. The list of running tests names the test. A dump may be kept with a different set of header flags
 from those requested if all reported flags are permitted, its streams are
 allowed, its memory ranges are confined to the stacks, and the test processes'
