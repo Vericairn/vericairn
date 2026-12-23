@@ -1306,9 +1306,10 @@ the event runs passed, and for every event but a pull request it requires the fu
 planned, with every share the shard plan gives each platform. A run that failed only because GitHub's runners
 did, killed or lost while still setting up, is re-run once by `retry.yml`. The builder's queue script queues
 the pull request of a group that failed only because of its runners again. Within a test step, CI retries
-when the run accounts for every failure and at most five test cases failed, counting each theory row.
-CI runs each affected method once more, including those that reached their own time limit. The retry's
-detailed output must show a pass for each failed case's full display name. The Windows launcher invoked
+when the run's xUnit reports account for every failure and hold at most five, counting each theory row and a
+timed-out test's own cleanup error. CI runs each affected method once more, including those that reached
+their own time limit. The retry's reports must show that each failed case passed, under a full display name
+that no other row shares. The Windows launcher invoked
 by `ci.yml` bounds its share to 40 minutes from launcher start, including hang diagnostics. A timeout fails
 the job and the gate. The log and job summary show the tests still running and their elapsed times. The
 existing test-reports artifact keeps validated dumps rebuilt from thread stacks, register contexts and

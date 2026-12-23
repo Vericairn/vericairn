@@ -336,14 +336,19 @@ once. The runner places each test command in a Windows job object and returns
 its test result. CI share 5 first checks that containment closes an orphan's
 output promptly and preserves the test host's exit code.
 
-The step retries when every failure is accounted for by name and at most five test
-cases failed, counting each theory row. Each affected method runs once in its own
-process. A failed case clears only when the retry's detailed output shows every row
-with that full display name passed. Skipped, missing, conflicting or unreadable
-results still fail the step. The log and job summary name cases that hit xUnit's
-per-test execution timeout. A crashed host, an aborted run, or a cancellation
-without the timeout diagnostic is ineligible for a retry. The whole CLI examples
-journey keeps its own retry.
+The runner reads each run's results from its xUnit XML reports. They account for the
+run when every report is complete, its totals equal its rows, and together they equal
+the numbers of the platform's run summary. The step retries when the reports account
+for the run and hold at most five failures, counting each theory row and the cleanup
+error that a timed-out test can add when its token is canceled. Each affected method
+runs once in its own process. A failed case clears only when the retry's reports
+account for that run and show that the case passed, in the same assembly and under
+the same full display name. xUnit shortens long arguments, so several rows can share
+a name; their failures stay. A skipped or missing case also fails the step, as does
+another row that fails in the retry. The log and job summary name cases that hit
+xUnit's per-test execution timeout. A crashed host, an aborted run, or any other
+error, such as a fixture's, is ineligible for a retry. The whole CLI examples journey
+keeps its own retry.
 
 When the Windows watchdog expires, the step's log and summary list the test cases
 still running, along with their elapsed times. The watchdog attempts to capture
@@ -368,10 +373,12 @@ for the runner-failure re-run.
 Compare the longest share on each platform and record any test retries.
 
 Each leg uploads `artifacts/test-reports` as `test-reports-<platform>-<share>` for
-14 days. Shard measurement reads the xUnit XML files in the downloaded reports. To rebalance, download the reports of a full gate, a `merge_group` or push run
+14 days. The reports of the first run are in a `run-*` folder, by project and
+framework. A retry's reports are not kept. Shard measurement reads the xUnit XML
+files in the downloaded reports, at any depth. To rebalance, download the reports of a full gate, a `merge_group` or push run
 of `ci.yml` and never a pull request's, which holds Linux's only and ran that pull
 request's code, and write their times into the plan; review the change like any
-other. Nothing reads the reports otherwise, and the plan only weighs the classes
+other. Nothing else reads the uploaded reports, and the plan only weighs the classes
 discovery lists, so a bad time can unbalance the shares but never drop a class:
 
 ```sh
