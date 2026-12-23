@@ -407,7 +407,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         estate.Add("product", estate.OperatorId, $$"""
             {"name":"Estate","slug":"estate","summary":"Test estate.","editions":[{"name":"Community","slug":"community","summary":"Free."}],
              "surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
-             "changes":{"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":["tests"]}}
+             "changes":{"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":["tests"]} }
             """);
         estate.AdmitFileSigner();
         foreach (string file in Directory.EnumerateFiles(estate.Root, "*", SearchOption.AllDirectories))
