@@ -41,6 +41,7 @@ public class SoftwareFlowTests
         _ = flow.Estate.AdmitFileSigner(issuer: flow.Records.OperatorSigner);
 
         using var service = EstateService.Open(flow.Estate.Root);
+        service.Providers = new ProviderRegistry();
         string by = flow.Estate.OperatorId;
         var github = new FakeReleaseProvider();
         var other = new FakeReleaseProvider("other-releases");
