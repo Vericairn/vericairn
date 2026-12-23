@@ -277,6 +277,78 @@ public class ProgressReportTests
         return (order, result, acceptance, publication);
     }
 
+    [Fact]
+    public void PublishedRowsKeepTheWorkOrderRevisionThatStoodAtExactAcceptance()
+    {
+        foreach (bool keepAcceptedRevision in new[] { true, false })
+        {
+            using var estate = new TestEstate(recordFormat: 3);
+            PublishedWorkReconciliation.Check(estate, Product(estate), keepAcceptedRevision,
+                (order, result, acceptance, publication) =>
+                {
+                    EstateModel model = estate.Load();
+                    Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+
+                    using JsonDocument report = JsonDocument.Parse(ProgressReport.RenderJson(model, null));
+                    JsonElement release = Assert.Single(report.RootElement.GetProperty("releases").GetProperty("published").EnumerateArray());
+                    Assert.Equal(publication.Id, release.GetProperty("id").GetString());
+                    Assert.Empty(release.GetProperty("notAccepted").EnumerateArray());
+                    JsonElement row = Assert.Single(release.GetProperty("accepted").EnumerateArray());
+                    Assert.Equal(result.Id, row.GetProperty("result").GetString());
+                    Assert.Equal(acceptance.Id, row.GetProperty("acceptance").GetString());
+                    Assert.Equal(order.Id, row.GetProperty("workOrder").GetString());
+                    Assert.Equal("W-20", row.GetProperty("key").GetString());
+                    Assert.Equal("Accepted wording", row.GetProperty("title").GetString());
+                });
+        }
+    }
+
+    public static class PublishedWorkReconciliation
+    {
+        public static void Check(TestEstate estate, RecordEnvelope product, bool keepAcceptedRevision,
+            Action<RecordEnvelope, RecordEnvelope, RecordEnvelope, RecordEnvelope> check)
+        {
+            const string version = "0.2.0";
+            RecordEnvelope plan = FirstPartyTemplateTests.Work(estate, "REL-020",
+                plan: new JsonObject { ["product"] = product.Id, ["version"] = version });
+            RecordEnvelope first = FirstPartyTemplateTests.Work(estate, "W-20",
+                new JsonObject { ["kind"] = "release", ["carrier"] = plan.Id, ["product"] = product.Id, ["version"] = version });
+            RecordEnvelope result = Worked(estate, first);
+            RecordEnvelope publication = Publish(estate, product, version, Commit('b'));
+            RecordEnvelope covered = Revise("Accepted wording");
+            RecordEnvelope acceptance = estate.Add("acceptance", estate.OperatorId,
+                """{"statement":"Accepted this result.","basis":[],"self":false}""", result.Reference);
+            check(covered, result, acceptance, publication);
+
+            RecordEnvelope sibling = Revise("Later wording");
+            if (keepAcceptedRevision)
+            {
+                Reconcile(covered, sibling);
+                check(covered, result, acceptance, publication);
+                return;
+            }
+
+            Reconcile(sibling, covered);
+            check(covered, result, acceptance, publication);
+
+            RecordEnvelope later = Revise("Reconciled again");
+            Reconcile(later, sibling);
+            check(covered, result, acceptance, publication);
+
+            RecordEnvelope Revise(string title)
+            {
+                JsonObject body = JsonNode.Parse(first.Body.GetRawText())!.AsObject();
+                body["title"] = title;
+                return estate.Add("work-order", estate.OperatorId, body.ToJsonString(), supersedes: first.Id);
+            }
+
+            void Reconcile(RecordEnvelope kept, RecordEnvelope withdrawn) =>
+                estate.Add("reconciliation", estate.OperatorId,
+                    $$"""{"kept":"{{kept.Id}}","withdrawn":["{{withdrawn.Id}}"],"note":"Keep one revision."}""",
+                    new RecordReference("work-order", first.Id, null));
+        }
+    }
+
     [Theory]
     [InlineData(PublicationChange.LaterSecondEdit)]
     [InlineData(PublicationChange.SameSecondEdit)]

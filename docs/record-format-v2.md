@@ -254,7 +254,8 @@ and `harness-qualification` ([exact installed harness admission](#harness-qualif
 
 ## What holds a work order
 
-Release notes and the progress report omit superseded results. They list a current result in their release window as
+For a published release, the progress report and release notes list the results that stood when publication was
+recorded. Draft release notes list the results that stand when the notes are rendered. A listed result appears as
 accepted work when a current acceptance pins the result's exact hash or the current revision and hash of its work
 order, following the attempt and assignment. The latter includes results written by another principal, without
 creating an acceptance of those results or changing who may accept them. Acceptance of an earlier work-order revision

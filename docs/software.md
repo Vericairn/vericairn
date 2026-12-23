@@ -559,8 +559,9 @@ while that judgment remains current. Superseding it with a judgment of the curre
 `record.subject-stale` and `acceptance.unresolved` findings, as in FIX-05. A replacement that still names an earlier
 revision remains flagged, and historical records still have their integrity and authority checked.
 
-Only current results in that window are listed: a result superseded by a later result is omitted, even when the later
-result is outside the window. A current result appears under **Work accepted** when a current acceptance pins either
+For a published release, the progress report and release notes list the results that stood when publication was
+recorded. Draft release notes list the results that stand when the notes are rendered. A listed result appears under
+**Work accepted** when a current acceptance pins either
 that result's exact hash or its work order's current revision and hash. This includes another principal's results with
 no acceptance of their own; it classifies the work and does not accept those result records. An acceptance of an earlier
 work-order revision does not count for the current revision. From 0.7.2, **Work accepted** has one entry per work order,

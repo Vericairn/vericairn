@@ -130,9 +130,13 @@ public static class ReleaseContents
     }
 
     private static IReadOnlyList<RecordEnvelope> StandingOrders(EstateModel model, RecordEnvelope publication) =>
-        [.. model.OfType("work-order").Where(r => model.IsCurrentAt(r, publication))
-            .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal)
+        [.. StandingOrderRevisions(model, model.OfType("work-order"), publication)
             .GroupBy(r => model.Chain(r)[0], StringComparer.Ordinal).Select(g => g.Last())];
+
+    private static IEnumerable<RecordEnvelope> StandingOrderRevisions(EstateModel model, IEnumerable<RecordEnvelope> revisions,
+        RecordEnvelope cutoff) =>
+        revisions.Where(r => model.IsCurrentAt(r, cutoff))
+            .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal);
 
     private static IEnumerable<(RecordEnvelope Result, RecordEnvelope? Order)> WindowResults(EstateModel model,
         IReadOnlyList<RecordEnvelope> window, RecordEnvelope? publication)
@@ -165,6 +169,7 @@ public static class ReleaseContents
 
         var accepted = new List<(Accepted Work, string Key)>();
         var notAccepted = new List<(RecordEnvelope Result, RecordEnvelope? Order)>();
+        ILookup<string, RecordEnvelope>? orderRevisions = null;
         foreach ((RecordEnvelope result, RecordEnvelope? order) in results)
         {
             string key = order?.Id ?? result.Id;
@@ -173,11 +178,13 @@ public static class ReleaseContents
             RecordEnvelope? historicalExact = publishedAcceptances.GetValueOrDefault(resultPin);
             if ((historicalExact ?? currentAcceptances.GetValueOrDefault(resultPin)) is { } exact)
             {
-                RecordEnvelope? lineage = historicalExact is null ? current : order;
-                RecordEnvelope? covered = publication is null || lineage is null ? order
-                    : EstateStatus.StandingAt(model, model.Chain(lineage), exact);
-                if (publication is not null && covered is not null && !model.IsCurrentAt(covered, exact))
-                    covered = null;
+                RecordEnvelope? covered = order;
+                if (publication is not null && (order ?? OrderOf(model, result)) is { } lineage)
+                {
+                    // A later reconciliation can keep a different sibling from the one standing at acceptance.
+                    orderRevisions ??= model.OfType("work-order").ToLookup(r => model.Chain(r)[0], StringComparer.Ordinal);
+                    covered = StandingOrderRevisions(model, orderRevisions[model.Chain(lineage)[0]], exact).LastOrDefault();
+                }
                 accepted.Add((new Accepted(result, exact, covered), key));
             }
             else if (order is not null && publishedAcceptances.TryGetValue((order.Id, order.ComputedHash), out RecordEnvelope? historicalOrder))

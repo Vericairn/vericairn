@@ -167,6 +167,27 @@ public class DocsNotesRevisionTests
         }
     }
 
+    [Fact]
+    public void PublishedRowsKeepTheWorkOrderRevisionThatStoodAtExactAcceptance()
+    {
+        foreach (bool keepAcceptedRevision in new[] { true, false })
+        {
+            using var notes = new NotesFixture(recordFormat: 3);
+            ProgressReportTests.PublishedWorkReconciliation.Check(notes.Estate, notes.Product, keepAcceptedRevision,
+                (order, result, acceptance, publication) =>
+                {
+                    string rendered = notes.Render(publication.At, checkRecordCount: false);
+                    string accepted = rendered.Split("## Work accepted\n", StringSplitOptions.None)[1]
+                        .Split("\n## ", StringSplitOptions.None)[0];
+                    Assert.DoesNotContain("## Work recorded, not yet accepted", rendered, StringComparison.Ordinal);
+                    Assert.Contains($"Result {result.Id}", accepted, StringComparison.Ordinal);
+                    Assert.Contains($"Acceptance {acceptance.Id} pins this result.", accepted, StringComparison.Ordinal);
+                    Assert.Contains($"(work order {order.Id}).", accepted, StringComparison.Ordinal);
+                    Assert.Contains("### W-20: Accepted wording\n", accepted, StringComparison.Ordinal);
+                });
+        }
+    }
+
     [Theory]
     [InlineData(ProgressReportTests.PublicationChange.LaterSecondEdit)]
     [InlineData(ProgressReportTests.PublicationChange.SameSecondEdit)]
