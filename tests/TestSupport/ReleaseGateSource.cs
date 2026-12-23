@@ -36,13 +36,9 @@ internal sealed class ReleaseGateSource(string commit, Func<string, byte[]?>? fi
             string by = EstateModel.BodyString(model.CurrentEstate!, "operator")!;
             var body = JsonSerializer.SerializeToElement(new { kind = "repository", name = "Fixture release source", role = "Release fixture source.", location = new { github = repository }, visibility = "public" });
             ProviderRegistry providers = service.Providers;
-            var registration = new ProviderRegistry();
-            SoftwareEffectReviews.RegisterCheckedCompatibility(registration);
-            SoftwareGuardDestinations.Register(registration);
-            registration.Register(new ReleaseSourceHost(repository));
             try
             {
-                service.Providers = registration;
+                service.Providers = RegistrationProviders(repository);
                 WriteOutcome result = service.NewRecord(new("resource", by, body));
                 Assert.True(result.Ok, result.Problem?.Message);
                 id = result.Written!.Id;
@@ -52,6 +48,15 @@ internal sealed class ReleaseGateSource(string commit, Func<string, byte[]?>? fi
         else id = resource.Id;
         RepositoryClones.Register(model.Manifest!.Estate, id, service.Root);
         service.Providers.Register(new ReleaseGateSource(commit, files, trees, publications));
+    }
+
+    internal static ProviderRegistry RegistrationProviders(string repository)
+    {
+        var providers = new ProviderRegistry();
+        SoftwareEffectReviews.RegisterCheckedCompatibility(providers);
+        SoftwareGuardDestinations.Register(providers);
+        providers.Register(new ReleaseSourceHost(repository));
+        return providers;
     }
 
     private sealed class ReleaseSourceHost(string repository) : IPullRequestProvider
