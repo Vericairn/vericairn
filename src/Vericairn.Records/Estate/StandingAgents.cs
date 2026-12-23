@@ -722,13 +722,13 @@ internal static partial class StandingAgents
         return agent with { Occurrences = [.. agent.Occurrences, state] };
     }
 
-    /// <summary>The latest review by another principal when it returns the result and no acceptance of that exact revision stands.</summary>
+    /// <summary>The latest review by another principal when it returns a result without a current acceptance.</summary>
     private static RecordEnvelope? Returned(EstateModel model, RecordEnvelope result)
     {
         IReadOnlyList<string> chain = model.Chain(result);
         RecordEnvelope? latest = model.Current("review").Where(r => r.Subject is not null && chain.Contains(r.Subject.Id) && r.By != result.By)
             .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault();
-        return latest is not null && EstateModel.BodyString(latest, "outcome") is "findings" or "fail" && !HasExactAcceptance(model, result, null) ? latest : null;
+        return latest is not null && EstateModel.BodyString(latest, "outcome") is "findings" or "fail" && WorkView.ResultState(model, result) != "accepted" ? latest : null;
     }
 
     /// <summary>True when the latest review of a result by another principal than its author passes it.</summary>

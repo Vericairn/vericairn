@@ -1211,23 +1211,40 @@ public class StandingAgentTests
         }
     }
 
-    [Fact]
-    public void TheStandingRouteOffersAnotherAttemptOnTheAssignmentWithReturnedFindings()
+    [Theory]
+    [InlineData(true, "accepted", "disposed")]
+    [InlineData(false, "accepted (earlier revision)", "due")]
+    public void ReturnedFindingsRouteAnotherAttemptOnlyWhenTheResultIsUnaccepted(bool acceptWorkOrder, string resultState, string occurrenceState)
     {
         using var fixture = new StandingFixture();
         StandingAgents.Occurrence occurrence = Assert.Single(fixture.Agent(fixture.Estate.Clock).Occurrences).Occurrence;
         RecordEnvelope assignment = fixture.Assign(occurrence);
-        RecordEnvelope corrected = CorrectedAfterAcceptance(fixture, assignment);
-        RecordEnvelope review = fixture.Review(corrected, "findings");
+        RecordEnvelope result = acceptWorkOrder ? fixture.Result(assignment) : CorrectedAfterAcceptance(fixture, assignment);
+        RecordEnvelope review = fixture.Review(result, "findings");
+        if (acceptWorkOrder)
+        {
+            fixture.Add("acceptance", new JsonObject { ["statement"] = "Accept the research work order.", ["basis"] = new JsonArray(), ["self"] = true },
+                subject: fixture.Work.Reference);
+        }
+
         EstateModel model = fixture.Estate.Load();
         Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        Assert.Equal(resultState, WorkView.ResultState(model, result));
 
         StandingAgents.Agent agent = StandingAgents.Derive(model, fixture.Goal, fixture.Estate.Clock);
         var machine = new Routing.Machine([("example", "Example Agent")], _ => true, (_, _) => [], fixture.Estate.Clock);
-        NextEligible.OccurrenceRoute routed = Assert.Single(NextEligible.Standing(model, agent, machine).Occurrences);
+        NextEligible.StandingRoutes routes = NextEligible.Standing(model, agent, machine);
+        Assert.Equal((occurrenceState, !acceptWorkOrder), (Assert.Single(agent.Occurrences).State, routes.Occurrences.Any(r => r.Dispatches)));
+        if (acceptWorkOrder)
+        {
+            Assert.Empty(routes.Occurrences);
+            return;
+        }
+
+        NextEligible.OccurrenceRoute routed = Assert.Single(routes.Occurrences);
         Assert.True(routed.Dispatches, routed.Route?.Reason);
         Assert.Equal(assignment.Id, routed.Route!.Assignment?.Id);
-        Assert.Contains($"review {review.Id} found what to change in its result {corrected.Id}", routed.Route.Reason, StringComparison.Ordinal);
+        Assert.Contains($"review {review.Id} found what to change in its result {result.Id}", routed.Route.Reason, StringComparison.Ordinal);
     }
 
     private static RecordEnvelope CorrectedAfterAcceptance(StandingFixture fixture, RecordEnvelope assignment)

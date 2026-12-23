@@ -55,6 +55,44 @@ public sealed class McpReadViewTests
             Assert.Throws<McpExposureRefusal>(() => service.Record(attempt.Id));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PublishedProgressReadsThroughAWithheldSuccessor(bool withholdAcceptanceReplacement)
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        RecordEnvelope product = ProgressReportTests.Product(estate);
+        (RecordEnvelope order, RecordEnvelope result) = ProgressReportTests.Worked(estate, "W-1", contributor: estate.OperatorId);
+        (_, RecordEnvelope other) = ProgressReportTests.Worked(estate, "W-2", contributor: estate.OperatorId);
+        const string accept = """{"statement":"Accepted this work.","basis":[],"self":true}""";
+        RecordEnvelope acceptance = estate.Add("acceptance", estate.OperatorId, accept, result.Reference);
+        RecordEnvelope successor = withholdAcceptanceReplacement
+            ? estate.Add("acceptance", estate.OperatorId, accept, other.Reference, supersedes: acceptance.Id)
+            : estate.Add("work-order", estate.OperatorId,
+                order.Body.GetRawText().Replace("Order W-1", "Revised order", StringComparison.Ordinal), supersedes: order.Id);
+        ProgressReportTests.Publish(estate, product, "0.1.0", new string('a', 40));
+
+        EstateModel model = estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+        using EstateService service = EstateService.Open(estate.Root);
+        Assert.True(service.Record(successor.Id)!.Current);
+        service.Session.Live.SetMeta(ExposureOrigins.SessionWriteKey(successor), "fixture");
+
+        using IDisposable mcp = service.ForMcpRequest();
+        Assert.Throws<McpExposureRefusal>(() => service.Record(successor.Id));
+        Assert.False(service.Record(withholdAcceptanceReplacement ? acceptance.Id : order.Id)!.Current);
+        JsonElement progress = service.Progress().Json;
+        Assert.NotNull(service.Record(result.Id));
+        if (!withholdAcceptanceReplacement)
+            Assert.DoesNotContain(order.Id, progress.GetProperty("workOrders").GetRawText(), StringComparison.Ordinal);
+        JsonElement published = Assert.Single(progress.GetProperty("releases").GetProperty("published").EnumerateArray());
+        Assert.DoesNotContain(successor.Id, published.GetRawText(), StringComparison.Ordinal);
+        Assert.Single(published.GetProperty(withholdAcceptanceReplacement ? "notAccepted" : "accepted").EnumerateArray(),
+            row => row.GetProperty("result").GetString() == result.Id);
+        Assert.DoesNotContain(published.GetProperty(withholdAcceptanceReplacement ? "accepted" : "notAccepted").EnumerateArray(),
+            row => row.GetProperty("result").GetString() == result.Id);
+    }
+
     [Fact]
     public void OperatorQueueOmitsTheOutsideRequestAndKeepsTheCleanRequest()
     {

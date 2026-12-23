@@ -261,7 +261,8 @@ creating an acceptance of those results or changing who may accept them. Accepta
 does not count for its current revision. From 0.7.2, accepted results are grouped by work order, with one entry naming
 the latest accepted current result in the window, ordered by recorded time and then identifier. Earlier results remain
 reachable through `vericairn work observe <key>`. Later unaccepted results and results of other unaccepted work remain
-listed as recorded, not yet accepted. Frozen documentation sets are unchanged.
+listed as recorded, not yet accepted. A published release's rows also keep an acceptance that stood at publication and
+name the work-order revision it covered. Frozen documentation sets are unchanged.
 
 A work order's `after` and `blockedBy` order the work, and the next eligible work is derived from them (the estate's
 `design/goals.md` § 7): the planned work orders that nothing holds. A work order it starts after (`after`, by any

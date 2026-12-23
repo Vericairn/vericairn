@@ -162,9 +162,9 @@ public static class EstateStatus
             .FirstOrDefault(a => m.HasRoleAt(a.By, Roles.Operator, a)));
     }
 
-    /// <summary>The work-order revision that immediately preceded a record in the declared order.</summary>
+    /// <summary>The work-order revision in the given chain that immediately preceded a record in the declared order.</summary>
     internal static RecordEnvelope? StandingAt(EstateModel model, IReadOnlyList<string> chain, RecordEnvelope record) =>
-        Newest(chain.Select(id => model.ById[id]).Where(r => GoalRules.Before(r, record)));
+        Newest(chain.Select(id => model.ById.GetValueOrDefault(id)).OfType<RecordEnvelope>().Where(r => GoalRules.Before(r, record)));
 
     private static RecordEnvelope? Newest(IEnumerable<RecordEnvelope> records) =>
         records.OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault();

@@ -8,14 +8,15 @@ namespace Vericairn.Records.Estate;
 /// <summary>
 /// What <c>vericairn docs notes</c>, published-release progress, and the runtime documentation pass derive for a release.
 /// Work follows the release plan when the record format supports placement. Decisions and other dated context use the window.
-/// A publication bounds its window and selects the work and acceptances standing at its place in the declared record order.
+/// A publication bounds its window and selects the work standing at its place in the declared record order.
+/// Its rows count acceptances that stood at publication or stand at the current reading.
 /// Older record formats also select work from that window. Accepted work is grouped under its latest accepted result.
 /// </summary>
 public static class ReleaseContents
 {
     /// <summary>A standing result whose exact revision or work order is accepted.</summary>
     /// <param name="Result">The result.</param>
-    /// <param name="Acceptance">The earliest standing acceptance of its exact revision, or otherwise of the standing work-order revision.</param>
+    /// <param name="Acceptance">The earliest qualifying exact result or work-order acceptance, preferring exact result evidence and then evidence that stood at publication.</param>
     /// <param name="Order">For a publication, the work-order revision covered by the acceptance. Otherwise, the selected revision of the work order. Null when the order is unavailable.</param>
     public sealed record Accepted(RecordEnvelope Result, RecordEnvelope Acceptance, RecordEnvelope? Order);
 
@@ -150,12 +151,16 @@ public static class ReleaseContents
     private static (IReadOnlyList<Accepted> Accepted, IReadOnlyList<(RecordEnvelope Result, RecordEnvelope? Order)> NotAccepted) ClassifyResults(
         EstateModel model, IEnumerable<(RecordEnvelope Result, RecordEnvelope? Order)> results, RecordEnvelope? publication)
     {
-        var acceptances = new Dictionary<(string Id, string? Hash), RecordEnvelope>();
+        var currentAcceptances = new Dictionary<(string Id, string? Hash), RecordEnvelope>();
+        var publishedAcceptances = new Dictionary<(string Id, string? Hash), RecordEnvelope>();
         foreach (RecordEnvelope acceptance in model.OfType("acceptance")
-            .Where(a => a.Subject is { Type: "result" or "work-order" } && model.IsCurrentAt(a, publication))
+            .Where(a => a.Subject is { Type: "result" or "work-order" })
             .OrderBy(a => a.At, StringComparer.Ordinal).ThenBy(a => a.Id, StringComparer.Ordinal))
         {
-            acceptances.TryAdd((acceptance.Subject!.Id, acceptance.Subject.Hash), acceptance);
+            var subject = (acceptance.Subject!.Id, acceptance.Subject.Hash);
+            if (model.IsCurrent(acceptance)) currentAcceptances.TryAdd(subject, acceptance);
+            if (publication is not null && model.IsCurrentAt(acceptance, publication))
+                publishedAcceptances.TryAdd(subject, acceptance);
         }
 
         var accepted = new List<(Accepted Work, string Key)>();
@@ -163,16 +168,26 @@ public static class ReleaseContents
         foreach ((RecordEnvelope result, RecordEnvelope? order) in results)
         {
             string key = order?.Id ?? result.Id;
-            if (acceptances.TryGetValue((result.Id, result.ComputedHash), out RecordEnvelope? acceptance))
+            RecordEnvelope? current = order is null ? null : model.Latest(order);
+            var resultPin = (result.Id, result.ComputedHash);
+            RecordEnvelope? historicalExact = publishedAcceptances.GetValueOrDefault(resultPin);
+            if ((historicalExact ?? currentAcceptances.GetValueOrDefault(resultPin)) is { } exact)
             {
-                RecordEnvelope? covered = publication is null || order is null ? order
-                    : EstateStatus.StandingAt(model, model.Chain(order), acceptance);
-                accepted.Add((new Accepted(result, acceptance, covered), key));
+                RecordEnvelope? lineage = historicalExact is null ? current : order;
+                RecordEnvelope? covered = publication is null || lineage is null ? order
+                    : EstateStatus.StandingAt(model, model.Chain(lineage), exact);
+                if (publication is not null && covered is not null && !model.IsCurrentAt(covered, exact))
+                    covered = null;
+                accepted.Add((new Accepted(result, exact, covered), key));
             }
-            else if ((publication is null && order is not null ? model.Latest(order) : order) is { } standing
-                && acceptances.TryGetValue((standing.Id, standing.ComputedHash), out acceptance))
+            else if (order is not null && publishedAcceptances.TryGetValue((order.Id, order.ComputedHash), out RecordEnvelope? historicalOrder))
             {
-                accepted.Add((new Accepted(result, acceptance, order), key));
+                accepted.Add((new Accepted(result, historicalOrder, order), key));
+            }
+            else if (current is not null && model.IsCurrent(current)
+                && currentAcceptances.TryGetValue((current.Id, current.ComputedHash), out RecordEnvelope? currentOrder))
+            {
+                accepted.Add((new Accepted(result, currentOrder, publication is null ? order : current), key));
             }
             else
             {

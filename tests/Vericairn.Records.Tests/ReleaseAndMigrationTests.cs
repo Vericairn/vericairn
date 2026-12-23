@@ -80,8 +80,10 @@ public class ReleaseAndMigrationTests
         }
     }
 
-    [Fact]
-    public void LaterReconciliationKeepsAnEarlierPublicationValid()
+    [Theory]
+    [InlineData("01M00000000000000000000002", false)]
+    [InlineData("01M00000000000000000000004", true)]
+    public void ReconciliationChangesPublicationAdmissionOnlyAtItsRecordedPosition(string reconciliationId, bool remainsValid)
     {
         using var estate = new TestEstate(3);
         Grant(estate);
@@ -106,19 +108,69 @@ public class ReleaseAndMigrationTests
         estate.SetClock(publicationSecond.AddSeconds(-1));
         RecordEnvelope reconciliation = estate.Add("reconciliation", estate.OperatorId,
             $$"""{"kept":"{{kept.Id}}","withdrawn":["{{accepted.Id}}"],"note":"Keep the other acceptance going forward."}""",
-            new RecordReference("acceptance", initial.Id, null), id: "01M00000000000000000000004");
+            new RecordReference("acceptance", initial.Id, null), id: reconciliationId);
         estate.SetClock(publicationSecond.AddSeconds(-1));
         RecordEnvelope after = estate.Add("acceptance", estate.OperatorId, Accept, other.Reference, id: "01M00000000000000000000005");
         Assert.Equal(publication.At, reconciliation.At);
         Assert.Equal(reconciliation.At, after.At);
 
         model = estate.Load();
-        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
-        Assert.True(model.IsCurrentAt(accepted, publication));
+        AssertPublicationAdmission(model, publication, remainsValid);
+        Assert.Equal(remainsValid, model.IsCurrentAt(accepted, publication));
         Assert.True(model.IsCurrentAt(accepted, reconciliation));
         Assert.False(model.IsCurrentAt(accepted, after));
         Assert.False(model.IsCurrent(accepted));
         Assert.Equal(kept.Id, model.Latest(accepted).Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReconciliationCannotRestoreAnAcceptanceReplacedBeforePublication(bool keepFirst)
+    {
+        using var estate = new TestEstate(3);
+        Grant(estate);
+        RecordEnvelope product = estate.Add("product", estate.OperatorId, Product);
+        var subject = new RecordReference("product", product.Id, null);
+        RecordEnvelope candidate = estate.Add("release", estate.BuilderId, Candidate, subject);
+        RecordEnvelope other = estate.Add("release", estate.BuilderId, Candidate.Replace("\"version\":\"0.1.0\"", "\"version\":\"0.2.0\"", StringComparison.Ordinal), subject);
+        const string accept = """{"statement":"Accepted from the recorded evidence.","basis":[],"self":false}""";
+        RecordEnvelope original = estate.Add("acceptance", estate.OperatorId, accept, candidate.Reference);
+        RecordEnvelope first = estate.Add("acceptance", estate.OperatorId, accept, other.Reference, supersedes: original.Id);
+        DateTimeOffset beforePublication = estate.Clock;
+
+        estate.SetClock(beforePublication.AddSeconds(1));
+        RecordEnvelope second = estate.Add("acceptance", estate.OperatorId, accept, other.Reference, supersedes: original.Id);
+        RecordEnvelope kept = keepFirst ? first : second;
+        RecordEnvelope withdrawn = keepFirst ? second : first;
+        estate.Add("reconciliation", estate.OperatorId,
+            $$"""{"kept":"{{kept.Id}}","withdrawn":["{{withdrawn.Id}}"],"note":"Keep one revision."}""",
+            new RecordReference("acceptance", original.Id, null));
+        EstateModel model = estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+        Assert.Equal(kept.Id, model.Latest(original).Id);
+
+        // The attempted publication falls between the first and second replacements.
+        estate.SetClock(beforePublication);
+        string published = Candidate.Replace("\"status\":\"candidate\"", "\"status\":\"published\",\"publishedAt\":\"2026-10-13T20:00:00Z\",\"url\":\"https://example.invalid/releases/0.1.0\"", StringComparison.Ordinal);
+        RecordEnvelope publication = estate.Add("release", estate.BuilderId, published, subject, supersedes: candidate.Id);
+        model = estate.Load();
+        AssertPublicationAdmission(model, publication, accepted: false);
+        Assert.False(model.IsCurrentAt(original, publication));
+    }
+
+    private static void AssertPublicationAdmission(EstateModel model, RecordEnvelope publication, bool accepted)
+    {
+        if (accepted)
+        {
+            Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+        }
+        else
+        {
+            Finding error = Assert.Single(model.Findings, f => f.Severity == Severity.Error);
+            Assert.Equal("release.unaccepted", error.Code);
+            Assert.Equal(publication.ExpectedPath, error.Location);
+        }
     }
 
     [Fact]

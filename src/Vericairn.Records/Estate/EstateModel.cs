@@ -36,7 +36,7 @@ public sealed class EstateModel
 
     /// <summary>Creates a model.</summary>
     public EstateModel(string root, IReadOnlyList<RecordEnvelope> records, IReadOnlyDictionary<string, RecordEnvelope> byId, IReadOnlyDictionary<string, string> supersededBy, FindingList findings)
-        : this(root, records, byId, new SupersessionIndex(supersededBy), findings)
+        : this(root, records, byId, new SupersessionIndex(supersededBy, byId), findings)
     {
     }
 
@@ -117,13 +117,23 @@ public sealed class EstateModel
     /// <summary>Superseded record id to the id of its counting successor; a record that does not count supersedes nothing.</summary>
     public IReadOnlyDictionary<string, string> SupersededBy => Supersession.Successors;
 
-    // A reconciliation edge points at the kept record for navigation, but uses the reconciliation for its start in history.
+    // Navigation follows the kept line. Historical reads use the first end, even if the view withholds its record.
     internal readonly record struct SupersessionIndex(IReadOnlyDictionary<string, string> Successors,
-        IReadOnlyDictionary<string, RecordEnvelope> Reconciliations)
+        IReadOnlyDictionary<string, (string At, string Id)> Ends)
     {
-        internal SupersessionIndex(IReadOnlyDictionary<string, string> successors)
-            : this(successors, ImmutableDictionary<string, RecordEnvelope>.Empty)
+        internal SupersessionIndex(IReadOnlyDictionary<string, string> successors, IReadOnlyDictionary<string, RecordEnvelope> byId)
+            : this(successors, IndexEnds(successors, byId))
         {
+        }
+
+        private static Dictionary<string, (string At, string Id)> IndexEnds(
+            IReadOnlyDictionary<string, string> successors, IReadOnlyDictionary<string, RecordEnvelope> byId)
+        {
+            var ends = new Dictionary<string, (string At, string Id)>(StringComparer.Ordinal);
+            foreach (var (id, next) in successors)
+                if (byId.TryGetValue(next, out RecordEnvelope? successor))
+                    ends.Add(id, (successor.At, successor.Id));
+            return ends;
         }
     }
 
@@ -225,7 +235,7 @@ public sealed class EstateModel
     /// supersession map from those that do. The loader calls it before any rule reads the model.
     /// </summary>
     internal void ApplyCounting(EstateTrust trust, IReadOnlySet<string> excluded, IReadOnlyDictionary<string, string> countingSupersededBy) =>
-        ApplyCounting(trust, excluded, new SupersessionIndex(countingSupersededBy));
+        ApplyCounting(trust, excluded, new SupersessionIndex(countingSupersededBy, ById));
 
     internal void ApplyCounting(EstateTrust trust, IReadOnlySet<string> excluded, SupersessionIndex countingSupersession)
     {
@@ -289,8 +299,8 @@ public sealed class EstateModel
     /// <summary>Whether the record stands immediately before another record in time and ID order, or now when no cutoff is supplied.</summary>
     internal bool IsCurrentAt(RecordEnvelope record, RecordEnvelope? before) => Counts(record)
         && (before is null ? IsCurrent(record) : GoalRules.Before(record, before)
-            && (!SupersededBy.TryGetValue(record.Id, out string? next)
-                || !GoalRules.Before(Supersession.Reconciliations.GetValueOrDefault(record.Id) ?? ById[next], before)));
+            && (Supersession.Ends.TryGetValue(record.Id, out var end) ? !GoalRules.Before(end.At, end.Id, before)
+                : !SupersededBy.ContainsKey(record.Id)));
 
     /// <summary>All records of a type.</summary>
     public IEnumerable<RecordEnvelope> OfType(string type)

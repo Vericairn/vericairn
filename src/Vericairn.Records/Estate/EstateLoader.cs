@@ -748,7 +748,7 @@ public static class EstateLoader
         }
 
         // Divergent successors (two clones revising the same record) are a reconcile task, settled by a reconciliation record.
-        var withdrawnBy = new Dictionary<string, (string Kept, RecordEnvelope Reconciliation)>(StringComparer.Ordinal);
+        var withdrawnBy = new Dictionary<string, (string Kept, RecordEnvelope FirstWithdrawal)>(StringComparer.Ordinal);
         foreach (RecordEnvelope reconciliation in records.Where(r => r.Type == "reconciliation" && r.Subject is not null
             && ignoredReconciliations?.Contains(r.Id) != true))
         {
@@ -764,12 +764,16 @@ public static class EstateLoader
                 {
                     if (byId.ContainsKey(id) && id != kept)
                     {
-                        withdrawnBy.TryAdd(id, (kept, reconciliation));
+                        if (!withdrawnBy.TryGetValue(id, out var existing))
+                            withdrawnBy.Add(id, (kept, reconciliation));
+                        else if (GoalRules.Before(reconciliation, existing.FirstWithdrawal))
+                            withdrawnBy[id] = (existing.Kept, reconciliation);
                     }
                 }
             }
         }
 
+        var ends = new Dictionary<string, (string At, string Id)>(StringComparer.Ordinal);
         foreach ((string previousId, List<RecordEnvelope> list) in successors)
         {
             List<RecordEnvelope> remaining = list.Where(s => !withdrawnBy.ContainsKey(s.Id)).OrderBy(s => s.Id, StringComparer.Ordinal).ToList();
@@ -783,14 +787,12 @@ public static class EstateLoader
             }
 
             supersededBy[previousId] = (remaining.Count > 0 ? remaining[0] : list.OrderBy(s => s.Id, StringComparer.Ordinal).First()).Id;
+            RecordEnvelope first = list.OrderBy(s => s.At, StringComparer.Ordinal).ThenBy(s => s.Id, StringComparer.Ordinal).First();
+            ends.Add(previousId, (first.At, first.Id));
         }
 
-        var reconciliationEdges = new Dictionary<string, RecordEnvelope>(StringComparer.Ordinal);
         foreach (var (withdrawn, withdrawal) in withdrawnBy)
-        {
-            if (supersededBy.TryAdd(withdrawn, withdrawal.Kept))
-                reconciliationEdges.Add(withdrawn, withdrawal.Reconciliation);
-        }
+            supersededBy.TryAdd(withdrawn, withdrawal.Kept);
 
         // Conversion repairs do not run as ordinary reconciliations, and ordinary reconciliations name only direct
         // successors. Follow any withdrawn product revision back to the shared predecessor and onto the kept line.
@@ -798,8 +800,8 @@ public static class EstateLoader
         {
             foreach (string id in withdrawnProducts)
             {
-                if (byId[id].Supersedes is { } predecessor)
-                    supersededBy.TryAdd(id, predecessor);
+                if (byId[id].Supersedes is { } predecessor && supersededBy.TryAdd(id, predecessor))
+                    ends.Add(id, (byId[predecessor].At, predecessor));
             }
         }
 
@@ -813,16 +815,23 @@ public static class EstateLoader
                     && EstateModel.BodyString(byId[next], "path") == group.Key)
                 {
                     supersededBy.Remove(revision.Id);
-                    reconciliationEdges.Remove(revision.Id);
+                    ends.Remove(revision.Id);
                 }
             for (int i = 0; i + 1 < ordered.Length; i++)
             {
                 supersededBy[ordered[i].Id] = ordered[i + 1].Id;
-                reconciliationEdges.Remove(ordered[i].Id);
+                ends[ordered[i].Id] = (ordered[i + 1].At, ordered[i + 1].Id);
             }
         }
 
-        return new(supersededBy, reconciliationEdges);
+        foreach (var (withdrawn, withdrawal) in withdrawnBy)
+        {
+            RecordEnvelope first = withdrawal.FirstWithdrawal;
+            if (!ends.TryGetValue(withdrawn, out var end) || !GoalRules.Before(end.At, end.Id, first))
+                ends[withdrawn] = (first.At, first.Id);
+        }
+
+        return new(supersededBy, ends);
     }
 
     private static IRecordType? FindType(RecordEnvelope record, FindingList findings)

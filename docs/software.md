@@ -557,7 +557,7 @@ work-order revision does not count for the current revision. From 0.7.2, **Work 
 naming its latest accepted current result in the window (by recorded time, then identifier) and its acceptance. Earlier
 results and attempts are reachable from the entry with `vericairn work observe <key>`. Later unaccepted results and results
 of other unaccepted work appear under **Work recorded, not yet accepted**. Frozen sets remain unchanged.
-Classification reads current estate state, not an acceptance snapshot at the window's end.
+A published release's rows also keep an acceptance that stood at publication and name the work-order revision it covered.
 The progress report uses the same classification for each published release.
 
 ## The release and upgrade flows (0.9.2)

@@ -207,6 +207,77 @@ public class ProgressReportTests
     }
 
     [Theory]
+    [InlineData(LaterAcceptance.ExactOneSecondLater)]
+    [InlineData(LaterAcceptance.ExactOneHourLater)]
+    [InlineData(LaterAcceptance.WorkOrder)]
+    [InlineData(LaterAcceptance.Replaced)]
+    [InlineData(LaterAcceptance.ExactAfterEarlierOrderAcceptance)]
+    public void PublishedRowsCountAcceptancesThatStillStandAfterPublication(LaterAcceptance change)
+    {
+        using var estate = new TestEstate(recordFormat: 3);
+        var (order, result, acceptance, publication) = PublishWorkBeforeAcceptance(estate, Product(estate), change);
+        EstateModel model = estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+
+        using JsonDocument report = JsonDocument.Parse(ProgressReport.RenderJson(model, null));
+        JsonElement release = Assert.Single(report.RootElement.GetProperty("releases").GetProperty("published").EnumerateArray());
+        Assert.Equal(publication.Id, release.GetProperty("id").GetString());
+        if (change == LaterAcceptance.Replaced)
+        {
+            Assert.Empty(release.GetProperty("accepted").EnumerateArray());
+            JsonElement row = Assert.Single(release.GetProperty("notAccepted").EnumerateArray());
+            Assert.Equal(result.Id, row.GetProperty("result").GetString());
+            Assert.Equal(order.Id, row.GetProperty("workOrder").GetString());
+        }
+        else
+        {
+            Assert.Empty(release.GetProperty("notAccepted").EnumerateArray());
+            JsonElement row = Assert.Single(release.GetProperty("accepted").EnumerateArray());
+            Assert.Equal(result.Id, row.GetProperty("result").GetString());
+            Assert.Equal(order.Id, row.GetProperty("workOrder").GetString());
+            Assert.Equal(acceptance.Id, row.GetProperty("acceptance").GetString());
+        }
+    }
+
+    public enum LaterAcceptance
+    {
+        ExactOneSecondLater,
+        ExactOneHourLater,
+        WorkOrder,
+        Replaced,
+        ExactAfterEarlierOrderAcceptance,
+    }
+
+    public static (RecordEnvelope Order, RecordEnvelope Result, RecordEnvelope Acceptance, RecordEnvelope Publication)
+        PublishWorkBeforeAcceptance(TestEstate estate, RecordEnvelope product, LaterAcceptance change)
+    {
+        const string version = "0.2.0";
+        const string acceptingResult = """{"statement":"Accepted this result.","basis":[],"self":false}""";
+        const string acceptingOrder = """{"statement":"Accepted this order.","basis":[],"self":true}""";
+        RecordEnvelope plan = FirstPartyTemplateTests.Work(estate, "REL-020",
+            plan: new JsonObject { ["product"] = product.Id, ["version"] = version });
+        RecordEnvelope order = FirstPartyTemplateTests.Work(estate, "W-20",
+            new JsonObject { ["kind"] = "release", ["carrier"] = plan.Id, ["product"] = product.Id, ["version"] = version });
+        RecordEnvelope result = Worked(estate, order);
+        if (change == LaterAcceptance.ExactAfterEarlierOrderAcceptance)
+            estate.Add("acceptance", estate.OperatorId, acceptingOrder, order.Reference);
+        RecordEnvelope publication = Publish(estate, product, version, Commit('b'));
+        if (change == LaterAcceptance.ExactOneHourLater)
+            estate.SetClock(publication.AtTime.AddHours(1).AddSeconds(-1));
+
+        RecordEnvelope acceptance = change == LaterAcceptance.WorkOrder
+            ? estate.Add("acceptance", estate.OperatorId, acceptingOrder, order.Reference)
+            : estate.Add("acceptance", estate.OperatorId, acceptingResult, result.Reference);
+        if (change == LaterAcceptance.Replaced)
+        {
+            RecordEnvelope other = Worked(estate, "W-21").Result;
+            estate.Add("acceptance", estate.OperatorId, acceptingResult, other.Reference, supersedes: acceptance.Id);
+        }
+        Assert.Equal(publication.AtTime.AddSeconds(change == LaterAcceptance.ExactOneHourLater ? 3600 : 1), acceptance.AtTime);
+        return (order, result, acceptance, publication);
+    }
+
+    [Theory]
     [InlineData(PublicationChange.LaterSecondEdit)]
     [InlineData(PublicationChange.SameSecondEdit)]
     [InlineData(PublicationChange.EditAfterPublication)]
@@ -612,7 +683,86 @@ public class ProgressReportTests
         Assert.StartsWith("````text\n", generator.Generate(estate.Load(), "progress", []), StringComparison.Ordinal);
     }
 
-    internal static RecordEnvelope Product(TestEstate estate) =>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void PublishedRowsRememberTheFirstReplacementRegardlessOfWhichSiblingStays(
+        bool replacedBeforePublication, bool keepFirst)
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        RecordEnvelope product = Product(estate);
+        (_, RecordEnvelope result) = Worked(estate, "W-1");
+        (_, RecordEnvelope other) = Worked(estate, "W-2");
+        const string accept = """{"statement":"Accepted this work.","basis":[],"self":false}""";
+        RecordEnvelope original = estate.Add("acceptance", estate.OperatorId, accept, result.Reference);
+        RecordEnvelope? first = replacedBeforePublication ? Replace() : null;
+        RecordEnvelope publication = Publish(estate, product, "0.1.0", Commit('a'));
+        CheckReport();
+        first ??= Replace();
+        RecordEnvelope second = Replace();
+        RecordEnvelope kept = keepFirst ? first : second;
+        RecordEnvelope withdrawn = keepFirst ? second : first;
+        estate.Add("reconciliation", estate.OperatorId,
+            $$"""{"kept":"{{kept.Id}}","withdrawn":["{{withdrawn.Id}}"],"note":"Keep one revision."}""",
+            new RecordReference("acceptance", original.Id, null));
+        CheckReport();
+        Assert.Equal(kept.Id, estate.Load().Latest(original).Id);
+
+        RecordEnvelope Replace() => estate.Add("acceptance", estate.OperatorId, accept, other.Reference, supersedes: original.Id);
+
+        void CheckReport()
+        {
+            EstateModel model = estate.Load();
+            Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+            AssertPublishedAcceptance(model, result, original, !replacedBeforePublication);
+            Assert.Equal(!replacedBeforePublication, model.IsCurrentAt(original, publication));
+        }
+    }
+
+    [Theory]
+    [InlineData("01M00000000000000000000002", false)]
+    [InlineData("01M00000000000000000000004", true)]
+    public void PublishedRowsUseTheReconciliationsPositionWithinThePublicationSecond(string reconciliationId, bool accepted)
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        RecordEnvelope product = Product(estate);
+        (_, RecordEnvelope result) = Worked(estate, "W-1");
+        (_, RecordEnvelope other) = Worked(estate, "W-2");
+        const string accept = """{"statement":"Accepted this work.","basis":[],"self":false}""";
+        RecordEnvelope original = estate.Add("acceptance", estate.OperatorId, accept, other.Reference);
+        RecordEnvelope withdrawn = estate.Add("acceptance", estate.OperatorId, accept, result.Reference, supersedes: original.Id);
+        DateTimeOffset siblingClock = estate.Clock;
+        RecordEnvelope publication = Publish(estate, product, "0.1.0", Commit('a'), id: "01M00000000000000000000003");
+        EstateModel initial = estate.Load();
+        Assert.False(initial.Findings.HasErrors, string.Join("\n", initial.Findings));
+        AssertPublishedAcceptance(initial, result, withdrawn, accepted: true);
+
+        estate.SetClock(siblingClock);
+        RecordEnvelope kept = estate.Add("acceptance", estate.OperatorId, accept, other.Reference, supersedes: original.Id);
+        estate.SetClock(publication.AtTime.AddSeconds(-1));
+        RecordEnvelope reconciliation = estate.Add("reconciliation", estate.OperatorId,
+            $$"""{"kept":"{{kept.Id}}","withdrawn":["{{withdrawn.Id}}"],"note":"Keep the other acceptance."}""",
+            new RecordReference("acceptance", original.Id, null), id: reconciliationId);
+        Assert.Equal(publication.At, reconciliation.At);
+        EstateModel model = estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+        AssertPublishedAcceptance(model, result, withdrawn, accepted);
+    }
+
+    private static void AssertPublishedAcceptance(EstateModel model, RecordEnvelope result, RecordEnvelope acceptance, bool accepted)
+    {
+        using JsonDocument report = JsonDocument.Parse(ProgressReport.RenderJson(model, null));
+        JsonElement publication = Assert.Single(report.RootElement.GetProperty("releases").GetProperty("published").EnumerateArray());
+        JsonElement row = Assert.Single(publication.GetProperty(accepted ? "accepted" : "notAccepted").EnumerateArray(),
+            row => row.GetProperty("result").GetString() == result.Id);
+        Assert.DoesNotContain(publication.GetProperty(accepted ? "notAccepted" : "accepted").EnumerateArray(),
+            row => row.GetProperty("result").GetString() == result.Id);
+        if (accepted) Assert.Equal(acceptance.Id, row.GetProperty("acceptance").GetString());
+    }
+
+    public static RecordEnvelope Product(TestEstate estate) =>
         estate.Add("product", estate.OperatorId, """{"name":"Example","slug":"example","summary":"A product.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}]}""");
 
     internal static string Commit(char digit) => new(digit, 40);
@@ -621,7 +771,7 @@ public class ProgressReportTests
         $$"""{"version":"{{version}}","repository":"{{Repository}}","commit":"{{commit}}","status":"{{status}}","artifacts":[{"name":"example-{{version}}-linux-x64.zip","hash":"sha256:{{new string('1', 64)}}","bytes":10,"platform":"linux-x64"}],"recordFormat":{"reads":[1,2],"writes":2},"evidence":[],"qualified":[],"signing":"unsigned developer build","limitations":[]}""";
 
     /// <summary>A candidate, the operator's acceptance of its exact hash, and its publication.</summary>
-    internal static RecordEnvelope Publish(TestEstate estate, RecordEnvelope product, string version, string commit, string? id = null)
+    public static RecordEnvelope Publish(TestEstate estate, RecordEnvelope product, string version, string commit, string? id = null)
     {
         var subject = new RecordReference("product", product.Id, null);
         RecordEnvelope candidate = estate.Add("release", estate.OperatorId, ReleaseBody(version, commit, "candidate"), subject);
@@ -640,17 +790,18 @@ public class ProgressReportTests
         estate.Add("acceptance", estate.OperatorId, """{"statement":"Accepted.","basis":[],"self":true}""", order.Reference);
 
     /// <summary>A work order, the builder's assignment and attempt, and its completed result.</summary>
-    internal static (RecordEnvelope Order, RecordEnvelope Result) Worked(TestEstate estate, string key, string kind = "ordinary")
+    public static (RecordEnvelope Order, RecordEnvelope Result) Worked(TestEstate estate, string key, string kind = "ordinary", string? contributor = null)
     {
         RecordEnvelope order = Order(estate, key, kind);
-        return (order, Worked(estate, order));
+        return (order, Worked(estate, order, contributor));
     }
 
-    private static RecordEnvelope Worked(TestEstate estate, RecordEnvelope order)
+    private static RecordEnvelope Worked(TestEstate estate, RecordEnvelope order, string? contributor = null)
     {
-        RecordEnvelope assignment = estate.Add("assignment", estate.OperatorId, Assignment(estate.BuilderId), order.Reference);
-        RecordEnvelope attempt = estate.Add("attempt", estate.BuilderId, """{"startedAt":"2026-10-13T12:00:00Z","workspace":"example repository, work branch","note":"Do it."}""", assignment.Reference);
-        return estate.Add("result", estate.BuilderId, """{"outcome":"completed","summary":"Done.","outputs":[],"evidence":[],"checks":[],"limitations":[],"unresolvedEffects":[],"nextStep":"none"}""", attempt.Reference);
+        contributor ??= estate.BuilderId;
+        RecordEnvelope assignment = estate.Add("assignment", estate.OperatorId, Assignment(contributor), order.Reference);
+        RecordEnvelope attempt = estate.Add("attempt", contributor, """{"startedAt":"2026-10-13T12:00:00Z","workspace":"example repository, work branch","note":"Do it."}""", assignment.Reference);
+        return estate.Add("result", contributor, """{"outcome":"completed","summary":"Done.","outputs":[],"evidence":[],"checks":[],"limitations":[],"unresolvedEffects":[],"nextStep":"none"}""", attempt.Reference);
     }
 
     internal static string Ask(string to, string question, string state = "open") =>

@@ -139,6 +139,35 @@ public class DocsNotesRevisionTests
     }
 
     [Theory]
+    [InlineData(ProgressReportTests.LaterAcceptance.ExactOneSecondLater)]
+    [InlineData(ProgressReportTests.LaterAcceptance.ExactOneHourLater)]
+    [InlineData(ProgressReportTests.LaterAcceptance.WorkOrder)]
+    [InlineData(ProgressReportTests.LaterAcceptance.Replaced)]
+    [InlineData(ProgressReportTests.LaterAcceptance.ExactAfterEarlierOrderAcceptance)]
+    public void PublishedRowsCountAcceptancesThatStillStandAfterPublication(ProgressReportTests.LaterAcceptance change)
+    {
+        using var notes = new NotesFixture(recordFormat: 3);
+        var (order, result, acceptance, publication) =
+            ProgressReportTests.PublishWorkBeforeAcceptance(notes.Estate, notes.Product, change);
+        string rendered = notes.Render(publication.At, checkRecordCount: false);
+
+        if (change == ProgressReportTests.LaterAcceptance.Replaced)
+        {
+            Assert.Contains("## Work accepted\n\nNo accepted work in the release plan.", rendered, StringComparison.Ordinal);
+            Assert.Contains("## Work recorded, not yet accepted", rendered, StringComparison.Ordinal);
+            Assert.Contains($"Result {result.Id}", rendered, StringComparison.Ordinal);
+            Assert.DoesNotContain($"Acceptance {acceptance.Id}", rendered, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain("## Work recorded, not yet accepted", rendered, StringComparison.Ordinal);
+            Assert.Contains($"Result {result.Id}", rendered, StringComparison.Ordinal);
+            Assert.Contains($"Acceptance {acceptance.Id}", rendered, StringComparison.Ordinal);
+            Assert.Contains($"(work order {order.Id}).", rendered, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
     [InlineData(ProgressReportTests.PublicationChange.LaterSecondEdit)]
     [InlineData(ProgressReportTests.PublicationChange.SameSecondEdit)]
     [InlineData(ProgressReportTests.PublicationChange.EditAfterPublication)]
