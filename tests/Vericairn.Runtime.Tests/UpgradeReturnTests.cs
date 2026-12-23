@@ -87,8 +87,8 @@ public sealed class UpgradeReturnTests
 
             Assert.Equal(preview.Steps, back.Steps);
             Assert.Contains(back.Steps, step => step.Contains("runtime stop", StringComparison.Ordinal));
-            Assert.Contains(back.Steps, step => step.Contains("stash push --include-untracked", StringComparison.Ordinal));
-            Assert.Contains(back.Steps, step => step.Contains("revert --no-edit", StringComparison.Ordinal));
+            Assert.Contains(back.Steps, step => step.Contains("vericairn-after-upgrade-", StringComparison.Ordinal));
+            Assert.Contains(back.Steps, step => step.Contains("Returned from restore point", StringComparison.Ordinal));
             Assert.Contains(back.Steps, step => step.Contains("runtime start", StringComparison.Ordinal));
 
             // Work after the upgrade changes this machine's state; the way back returns it to what it was.
@@ -702,7 +702,7 @@ public sealed class UpgradeReturnTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void WithUncommittedChangesTheWayBackNamesTheStashWithOrWithoutALiveStore(bool liveStore)
+    public void TheCheckAndApplyNameWhereUnrelatedChangesAreKeptWithOrWithoutALiveStore(bool liveStore)
     {
         TestPrerequisites.RequireGit();
         using var f = new EstateLineFixture();
@@ -718,12 +718,23 @@ public sealed class UpgradeReturnTests
         using EstateService api = EstateService.OpenForUpgrade(f.Estate.Root);
         api.Providers = new Providers.ProviderRegistry();
         api.Providers.Register(new GitCommandAdapter());
+        string[] original = Snapshot(f.Estate.Root, exclude: [".git"]);
+        string clone = Path.GetDirectoryName(api.Session.Live.Path)!;
+        string[] originalState = Directory.Exists(clone) ? StateSnapshot(clone) : [];
+        (UpgradeResponse? check, Problem? checkProblem) = api.Upgrade(new("0.9.4", null, true));
+        Assert.Null(checkProblem);
+        Assert.False(check!.Applied);
+        Assert.Null(check.Return!.RestorePoint);
+        Assert.Equal(original, Snapshot(f.Estate.Root, exclude: [".git"]));
+        Assert.Equal(originalState, Directory.Exists(clone) ? StateSnapshot(clone) : []);
+
         (UpgradeResponse? applied, Problem? problem) = api.Upgrade(new("0.9.4", f.Estate.OperatorId, false));
         Assert.Null(problem);
         UpgradeRestorePoint point = applied!.Return!.RestorePoint!;
         Assert.Equal((commit, false, liveStore), (point.Commit, point.Clean, point.Files.Contains("live.db")));
-        Assert.Contains(applied.Return.Steps, step => step.Contains("The working tree has uncommitted changes.", StringComparison.Ordinal));
-        Assert.Contains(applied.Return.Steps, step => step.Contains("the stash holds those files", StringComparison.Ordinal));
+        Assert.Equal(check.Return.Steps, applied.Return.Steps);
+        Assert.Contains("The working tree has uncommitted changes.", check.Return.Steps[0], StringComparison.Ordinal);
+        Assert.Contains("saved branch", check.Return.Steps[0], StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]

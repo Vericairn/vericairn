@@ -65,6 +65,8 @@ public static class UpgradeReturns
 
     internal const string EstateFilesDirectory = "estate-files";
     internal const string EstatePathsFileName = "estate-paths";
+    internal const string EstateCopiesFileName = "estate-copies";
+    internal const string StatePathsFileName = "state-paths";
 
     /// <summary>
     /// Of what an upgrade itself can add, each manifest field and each kind of record it writes, with the first published release that reads
@@ -310,6 +312,8 @@ public static class UpgradeReturns
             names.Add(Path.GetFileName(file));
         }
 
+        ValidateEstatePaths(names);
+        OwnerOnlyState.WriteAllBytes(Path.Combine(directory, StatePathsFileName), ReturnPaths(names));
         using JsonDocument listed = JsonDocument.Parse(inventory.ToJsonString());
         string stateHash = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(CanonicalJson.SerializeUtf8(listed.RootElement)));
         string createdAt = RecordParser.FormatTimestamp(now);
@@ -386,14 +390,15 @@ public static class UpgradeReturns
         string hash = InventoryHash(inventory);
         description["estateFiles"] = inventory;
         description["estateFilesHash"] = hash;
-        OwnerOnlyState.WriteAllBytes(Path.Combine(directory, EstatePathsFileName), EstatePaths(ordered));
+        OwnerOnlyState.WriteAllBytes(Path.Combine(directory, EstatePathsFileName), ReturnPaths(ordered.Select(file => file.Path)));
+        OwnerOnlyState.WriteAllBytes(Path.Combine(directory, EstateCopiesFileName), ReturnPaths(ordered.Where(file => file.WasPresent).Select(file => file.Path)));
         WriteDescription(directory, description);
         return hash;
     }
 
-    // The return steps can read these exact UTF-8 lines with the platform shell, including paths with no earlier file to copy back.
-    private static byte[] EstatePaths(RestoreEstateFile[] files) =>
-        Encoding.UTF8.GetBytes(string.Join('\n', files.Select(file => file.Path)) + "\n");
+    // The return steps read these exact UTF-8 lines with the platform shell.
+    private static byte[] ReturnPaths(IEnumerable<string> paths) =>
+        Encoding.UTF8.GetBytes(string.Concat(paths.Select(path => path + "\n")));
 
     private static string InventoryHash(JsonArray inventory)
     {
@@ -434,10 +439,15 @@ public static class UpgradeReturns
             if (InventoryHash(inventory) != declaredHash || restore.EstateFilesHash is { } expectedHash && expectedHash != declaredHash)
                 throw new UpgradeRestorePointException("The restore point's estate file inventory hash does not match.");
 
-            byte[] expectedPaths = EstatePaths(files);
+            byte[] expectedPaths = ReturnPaths(files.Select(file => file.Path));
             using FileStream? paths = EstateFiles.TryOpen(clone, $"{point}/{EstatePathsFileName}", exactCase: true, singleLink: true);
             if (paths is null || paths.Length != expectedPaths.Length || !EstateFiles.ReadAllBytes(paths).AsSpan().SequenceEqual(expectedPaths))
                 throw new UpgradeRestorePointException("The restore point's estate path list does not match its inventory.");
+
+            byte[] expectedCopies = ReturnPaths(files.Where(file => file.WasPresent).Select(file => file.Path));
+            using FileStream? copyPaths = EstateFiles.TryOpen(clone, $"{point}/{EstateCopiesFileName}", exactCase: true, singleLink: true);
+            if (copyPaths is null || copyPaths.Length != expectedCopies.Length || !EstateFiles.ReadAllBytes(copyPaths).AsSpan().SequenceEqual(expectedCopies))
+                throw new UpgradeRestorePointException("The restore point's estate copy list does not match its inventory.");
 
             string copies = $"{point}/{EstateFilesDirectory}";
             string[] expected = [.. files.Where(file => file.WasPresent).Select(file => $"{copies}/{file.Path}").Order(StringComparer.Ordinal)];

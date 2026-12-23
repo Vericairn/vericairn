@@ -1,0 +1,516 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+namespace Vericairn.Runtime.Service;
+
+public sealed partial class EstateService
+{
+    private static string GitReturnSetup(string git, string before, bool windows) =>
+        windows
+            ? $$"""
+                function G {
+                    $encoding = [Console]::OutputEncoding
+                    try {
+                        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+                        $lines = {{git}} -c core.quotePath=false @args
+                        if ($LASTEXITCODE -ne 0) { throw "Git $($args[0]) failed (exit $LASTEXITCODE)." }
+                        $lines
+                    } finally { [Console]::OutputEncoding = $encoding }
+                }
+                $before = '{{before}}'
+                $savedBranch = 'vericairn-after-upgrade-' + (Split-Path $point -Leaf)
+                $savedRef = "refs/heads/$savedBranch"
+                $returnGit = {{ReturnQuote(git, windows)}}
+                $mark = 'Returned from restore point ' + (Split-Path $point -Leaf)
+                if ((G log --format=%s --fixed-strings "--grep=$mark" HEAD) -ccontains $mark) {
+                    Write-Output 'Already returned.'
+                    exit 0
+                }
+                """
+            : $$"""
+                G() { {{git}} -c core.quotePath=false "$@"; }
+                before='{{before}}'
+                savedBranch="vericairn-after-upgrade-${point##*/}"
+                savedRef="refs/heads/$savedBranch"
+                returnGit={{ReturnQuote(git, windows)}}
+                mark="Returned from restore point ${point##*/}"
+                marks=$(G log --format=%s --fixed-strings --grep="$mark" HEAD) || exit
+                if printf '%s\n' "$marks" | grep -Fx -- "$mark" >/dev/null; then
+                    printf '%s\n' 'Already returned.'
+                    exit 0
+                fi
+                """;
+
+    private static string PrepareGitReturn(bool windows) =>
+        windows ? PrepareWindowsGitReturn : PrepareShellGitReturn;
+
+    private const string PrepareShellGitReturn = $$"""
+        export LC_ALL=C
+        G check-ref-format "$savedRef" || exit
+        head=$(G rev-parse --verify HEAD) || exit
+        G merge-base --is-ancestor "$before" "$head" || { printf '%s\n' 'The pre-upgrade commit is missing from this history.' >&2; exit 1; }
+        scratch=$(mktemp -d "$point/return-git.XXXXXXXX") || exit
+        trap 'rm -r -- "$scratch"' EXIT
+        merge=$(G rev-parse --path-format=absolute --git-path MERGE_HEAD) || exit
+        if test -f "$merge"; then
+            printf '%s\n' 'Finish or abort the merge before running these steps again.' >&2
+            exit 1
+        fi
+        index=$(G rev-parse --path-format=absolute --git-path index) || exit
+        if test -f "$index"; then cp "$index" "$scratch/index" || exit; fi
+        stagedTree=$(export GIT_INDEX_FILE="$scratch/index"; G write-tree) || {
+            printf '%s\n' 'The index cannot be written as a tree. Finish or abort the merge before running these steps again.' >&2
+            exit 1
+        }
+        workingTree=$(
+            export GIT_INDEX_FILE="$scratch/working-index"
+            G read-tree "$stagedTree" && G add -A && G write-tree
+        ) || exit
+        original= savedTree= savedIndex=
+        refs=$(G for-each-ref --format='%(HEAD) %(refname)' "$savedRef") || exit
+        if printf '%s\n' "$refs" | grep -Fx -- "* $savedRef" >/dev/null; then
+            printf '%s\n' "Switch back to the original branch before returning. The saved branch $savedBranch must stay in place." >&2
+            exit 1
+        fi
+        if printf '%s\n' "$refs" | grep -Fx -- "  $savedRef" >/dev/null; then
+            subject=$(G log -1 --format=%s "$savedRef") || exit
+            if test "$subject" != 'The estate as it stood before the return'; then
+                printf '%s\n' "The branch $savedBranch already exists. Keep it and return manually from this restore point." >&2
+                exit 1
+            fi
+            parents=$(G rev-list --parents -n 1 "$savedRef") || exit
+            IFS=' ' read -r savedTree original savedIndex <<EOF
+        $parents
+        EOF
+            if test -z "$original"; then printf '%s\n' "Cannot reuse $savedBranch without its original HEAD." >&2; exit 1; fi
+        fi
+        path_error() {
+            printf '%s\n' "Cannot return this estate path: $1" 'Copy the page aside and use the saved point to return that page manually before retrying with a supported path.' >&2
+            exit 1
+        }
+        printf '%s\n' records estate docs/registers > "$scratch/names" || exit
+        for tree in "$before" "$head" "$original" "$savedTree" "$savedIndex" "$stagedTree" "$workingTree"; do
+            test -n "$tree" || continue
+            revisions=$(G grep -h -I -e '^[[:space:]]*"path"[[:space:]]*:' "$tree" -- records/document-revision) || test "$?" -eq 1 || exit
+            printf '%s\n' "$revisions" | while IFS= read -r line; do
+                test -n "$line" || continue
+                name=$(printf '%s\n' "$line" | sed -n 's/^[[:space:]]*"path"[[:space:]]*:[[:space:]]*"\([^"\\]*\)"[,]\{0,1\}[[:space:]]*$/\1/p')
+                case "/$name/" in
+                    *//*|*/./*|*/../*|*/.[gG][iI][tT]/*|*'\'*|*:*|*[.\ ]/*) path_error "$line" ;;
+                esac
+                if printf '%s' "$name" | grep '[[:cntrl:]]' >/dev/null; then path_error "$line"; fi
+                printf '%s\n' "$name" || exit
+            done >> "$scratch/names" || exit
+        done
+        entries() {
+            if test -n "$1"; then G ls-tree -r "$1"; fi
+        }
+        entries "$before" > "$scratch/before" && entries "$head" > "$scratch/head" &&
+        entries "$original" > "$scratch/original" && entries "$savedTree" > "$scratch/saved" &&
+        entries "$savedIndex" > "$scratch/saved-index" && entries "$stagedTree" > "$scratch/staged" &&
+        entries "$workingTree" > "$scratch/working" && G ls-files --others --ignored --exclude-standard > "$scratch/ignored" || exit
+        : > "$scratch/commit" && : > "$scratch/stage" && : > "$scratch/restore" || exit
+        check=0
+        RETURN_GIT_SCRATCH="$scratch" awk -v retry="$savedTree" -v stagedSaved="$savedIndex" '
+            BEGIN { dir=ENVIRON["RETURN_GIT_SCRATCH"] }
+            NR==FNR { names[$0]=1; next }
+            function selected(p) {
+                do { if (p in names) return 1 } while (sub(/\/[^\/]*$/, "", p))
+                return 0
+            }
+            function known(p, value) {
+                return value==entry["before",p] || value==entry["head",p] || value==entry["original",p] ||
+                    value==entry["saved",p] || (stagedSaved!="" && value==entry["saved-index",p])
+            }
+            function collision(p) {
+                if (p in beforeParents) return 1
+                do { if (entry["before",p]!="") return 1 } while (sub(/\/[^\/]*$/, "", p))
+                return 0
+            }
+            {
+                tab=index($0,"\t")
+                path=slot=="ignored" ? $0 : substr($0,tab+1)
+                if (!selected(path) && !(substr(path,1,1)=="\"" && selected(substr(path,2,length(path)-2)))) next
+                if (substr(path,1,1)=="\"" || ("/" path "/") ~ /\/\/|\/(\.|\.\.|\.[gG][iI][tT])\/|[. ]\/|[:\\[:cntrl:]]/) {
+                    print "Cannot return this estate path: " path
+                    bad=1
+                    next
+                }
+                if (slot=="ignored") { ignored[path]=1; next }
+                if (slot=="before" && substr($0,1,6)=="120000") {
+                    print "Cannot restore a symbolic link: " path
+                    bad=1
+                    next
+                }
+                paths[path]=1
+                entry[slot,path]=substr($0,1,tab-1)
+                if (slot=="before") {
+                    parent=path
+                    while (sub(/\/[^\/]*$/, "", parent)) beforeParents[parent]=1
+                }
+            }
+            END {
+                if (bad) exit 2
+                for (p in ignored) if (collision(p)) { print p; exit 3 }
+                for (p in paths) {
+                    if (retry!="" && (!known(p,entry["staged",p]) || !known(p,entry["working",p]))) { print p; exit 3 }
+                    if (entry["head",p]!="" || entry["before",p]!="") print p >> (dir "/commit")
+                    if (entry["working",p]!="") print p >> (dir "/stage")
+                    if (entry["staged",p]!="" || entry["working",p]!="" || entry["before",p]!="") print p >> (dir "/restore")
+                }
+            }
+        ' "$scratch/names" slot=before "$scratch/before" slot=head "$scratch/head" slot=original "$scratch/original" \
+          slot=saved "$scratch/saved" slot=saved-index "$scratch/saved-index" slot=staged "$scratch/staged" \
+          slot=working "$scratch/working" slot=ignored "$scratch/ignored" > "$scratch/refused" || check=$?
+        case "$check" in
+            0) ;;
+            2) cat "$scratch/refused" >&2; path_error 'See the path above.' ;;
+            3) refused=$(cat "$scratch/refused") || exit
+               printf 'An unsaved version would be replaced: %s\n' "$refused" >&2
+               printf '%s\n' 'Copy that version aside (including the staged version if different). Then put back the saved version and run the steps again.' >&2
+               printf 'Set returnBranch to %s and returnPath to the path printed above.\n' "$savedBranch" >&2
+               printf '%s restore --source="$returnBranch" --staged --worktree -- "$returnPath"\n' "$returnGit" >&2
+               printf '%s\n' 'If the saved branch has no such path, remove the copied-aside file from the working tree and index before retrying.' >&2
+               exit 1 ;;
+            *) exit 1 ;;
+        esac
+        {{ShellReturnPathGuard}}
+        sort -u "$scratch/commit" "$scratch/restore" > "$scratch/affected" || exit
+        while IFS= read -r name; do GuardReturnPath "$name" || exit; done < "$scratch/affected"
+        if test -z "$savedTree"; then
+            headTree=$(G rev-parse "$head^{tree}") || exit
+            snapshot=$(
+                set -- -p "$head"
+                if test "$stagedTree" != "$headTree" && test "$stagedTree" != "$workingTree"; then
+                    stagedCommit=$(G commit-tree "$stagedTree" -p "$head" -m 'The staged estate before the return') || exit
+                    set -- "$@" -p "$stagedCommit"
+                fi
+                G commit-tree "$workingTree" "$@" -m 'The estate as it stood before the return'
+            ) &&
+            G branch -- "$savedBranch" "$snapshot" || exit
+        fi
+        printf 'Saved Git branch: %s\n' "$savedBranch"
+        """;
+
+    private const string PrepareWindowsGitReturn = $$"""
+        G check-ref-format $savedRef
+        $head = G rev-parse --verify HEAD
+        G merge-base --is-ancestor $before $head
+        $scratch = Join-Path $point ([IO.Path]::GetRandomFileName())
+        [IO.Directory]::CreateDirectory($scratch) | Out-Null
+        $returnIndex = Join-Path $scratch 'index'
+        $merge = G rev-parse --path-format=absolute --git-path MERGE_HEAD
+        if (Test-Path -LiteralPath $merge -PathType Leaf) { throw 'Finish or abort the merge before running these steps again.' }
+        $index = G rev-parse --path-format=absolute --git-path index
+        if (Test-Path -LiteralPath $index -PathType Leaf) { Copy-Item -LiteralPath $index -Destination $returnIndex -ErrorAction Stop }
+        $oldIndex = $env:GIT_INDEX_FILE
+        try {
+            $env:GIT_INDEX_FILE = $returnIndex
+            try { $stagedTree = G write-tree }
+            catch { throw 'The index cannot be written as a tree. Finish or abort the merge before running these steps again.' }
+            $env:GIT_INDEX_FILE = Join-Path $scratch 'working-index'
+            G read-tree $stagedTree
+            G add -A
+            $workingTree = G write-tree
+        } finally {
+            Remove-Item Env:GIT_INDEX_FILE -ErrorAction Ignore
+            if ($null -ne $oldIndex) { $env:GIT_INDEX_FILE = $oldIndex }
+        }
+        $original = $savedTree = $savedIndex = $null
+        $refs = @(G for-each-ref '--format=%(HEAD) %(refname)' $savedRef)
+        if ($refs -ccontains "* $savedRef") {
+            throw "Switch back to the original branch before returning. The saved branch $savedBranch must stay in place."
+        }
+        if ($refs -ccontains "  $savedRef") {
+            if ((G log -1 --format=%s $savedRef) -cne 'The estate as it stood before the return') {
+                throw "The branch $savedBranch already exists. Keep it and return manually from this restore point."
+            }
+            $parents = (G rev-list --parents -n 1 $savedRef).Split(' ')
+            $savedTree = $parents[0]
+            if ($parents.Count -lt 2 -or $parents.Count -gt 3) { throw "Cannot reuse $savedBranch without its original HEAD." }
+            $original = $parents[1]
+            if ($parents.Count -eq 3) { $savedIndex = $parents[2] }
+        }
+        function PathError($name) {
+            throw "Cannot return this estate path: $name. Copy the page aside and use the saved point to return that page manually before retrying with a supported path."
+        }
+        function CheckPath($name) {
+            if (!$name -or $name -match '[:\\"\x00-\x1f\x7f]') { PathError $name }
+            foreach ($part in $name.Split('/')) {
+                if (!$part -or $part -ieq '.git' -or $part.TrimEnd([char[]]' .') -cne $part) { PathError $name }
+            }
+        }
+        $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($name in 'records', 'estate', 'docs/registers') { [void]$names.Add($name) }
+        foreach ($tree in @($before, $head, $original, $savedTree, $savedIndex, $stagedTree, $workingTree) | Where-Object { $_ }) {
+            foreach ($path in @(G ls-tree -r --name-only $tree -- records/document-revision)) {
+                CheckPath $path
+                $json = (G show "${tree}:$path") -join "`n"
+                $record = ConvertFrom-Json -InputObject $json -ErrorAction Stop
+                $name = $record.body.path
+                CheckPath $name
+                [void]$names.Add($name)
+            }
+        }
+        function Selected($path) {
+            do {
+                if ($names.Contains($path)) { return $true }
+                $slash = $path.LastIndexOf('/')
+                if ($slash -lt 0) { return $false }
+                $path = $path.Substring(0, $slash)
+            } while ($true)
+        }
+        function Entries($tree) {
+            $map = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+            if ($tree) {
+                foreach ($line in @(G ls-tree -r $tree)) {
+                    $tab = $line.IndexOf("`t")
+                    $path = $line.Substring($tab + 1)
+                    if ((Selected $path) -or ($path.StartsWith('"') -and (Selected $path.Trim('"')))) {
+                        CheckPath $path
+                        if ($tree -ceq $before -and $line.StartsWith('120000 ')) { PathError $path }
+                        $map.Add($path, $line.Substring(0, $tab))
+                    }
+                }
+            }
+            return ,$map
+        }
+        $beforeEntries = Entries $before
+        $headEntries = Entries $head
+        $originalEntries = Entries $original
+        $savedEntries = Entries $savedTree
+        $savedIndexEntries = Entries $savedIndex
+        $stageEntries = Entries $stagedTree
+        $workEntries = Entries $workingTree
+        $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($map in $beforeEntries, $headEntries, $originalEntries, $savedEntries, $savedIndexEntries, $stageEntries, $workEntries) {
+            $paths.UnionWith($map.Keys)
+        }
+        function Unsaved($path) {
+            Write-Error -ErrorAction Continue "An unsaved version would be replaced: $path"
+            Write-Error -ErrorAction Continue 'Copy that version aside (including the staged version if different). Then put back the saved version and run the steps again.'
+            Write-Error -ErrorAction Continue ('Set $returnBranch to {0} and $returnPath to the path printed above.' -f $savedBranch)
+            Write-Error -ErrorAction Continue ($returnGit + ' restore "--source=$returnBranch" --staged --worktree -- $returnPath')
+            throw 'If the saved branch has no such path, remove the copied-aside file from the working tree and index before retrying.'
+        }
+        foreach ($path in @(G ls-files --others --ignored --exclude-standard)) {
+            if (!(Selected $path) -and !($path.StartsWith('"') -and (Selected $path.Trim('"')))) { continue }
+            CheckPath $path
+            foreach ($old in $beforeEntries.Keys) {
+                if ($old -ceq $path -or $old.StartsWith("$path/", [StringComparison]::Ordinal) -or $path.StartsWith("$old/", [StringComparison]::Ordinal)) { Unsaved $path }
+            }
+        }
+        {{WindowsReturnPathGuard}}
+        $commitPaths = [Collections.Generic.List[string]]::new()
+        $stagePaths = [Collections.Generic.List[string]]::new()
+        $restorePaths = [Collections.Generic.List[string]]::new()
+        foreach ($path in $paths) {
+            GuardReturnPath $path
+            if ($savedTree) {
+                $known = @($beforeEntries[$path], $headEntries[$path], $originalEntries[$path], $savedEntries[$path])
+                if ($savedIndex) { $known += $savedIndexEntries[$path] }
+                if ($stageEntries[$path] -cnotin $known -or $workEntries[$path] -cnotin $known) { Unsaved $path }
+            }
+            if ($headEntries.ContainsKey($path) -or $beforeEntries.ContainsKey($path)) { $commitPaths.Add($path) }
+            if ($workEntries.ContainsKey($path)) { $stagePaths.Add($path) }
+            if ($stageEntries.ContainsKey($path) -or $workEntries.ContainsKey($path) -or $beforeEntries.ContainsKey($path)) { $restorePaths.Add($path) }
+        }
+        $utf8 = [Text.UTF8Encoding]::new($false)
+        [IO.File]::WriteAllLines((Join-Path $scratch 'commit'), $commitPaths, $utf8)
+        [IO.File]::WriteAllLines((Join-Path $scratch 'stage'), $stagePaths, $utf8)
+        [IO.File]::WriteAllLines((Join-Path $scratch 'restore'), $restorePaths, $utf8)
+        if (!$savedTree) {
+            $headTree = G rev-parse "$head^{tree}"
+            $parents = @('-p', $head)
+            if ($stagedTree -cne $headTree -and $stagedTree -cne $workingTree) {
+                $stagedCommit = G commit-tree $stagedTree -p $head -m 'The staged estate before the return'
+                $parents += '-p', $stagedCommit
+            }
+            $snapshot = G commit-tree $workingTree @parents -m 'The estate as it stood before the return'
+            G branch -- $savedBranch $snapshot
+        }
+        Write-Output "Saved Git branch: $savedBranch"
+        """;
+
+    private static string CommitGitReturn(bool windows) =>
+        windows
+            ? """
+                $oldIndex = $env:GIT_INDEX_FILE
+                try {
+                    $env:GIT_INDEX_FILE = $returnIndex
+                    G read-tree $head
+                    if ($commitPaths.Count) { G restore "--source=$before" --staged "--pathspec-from-file=$(Join-Path $scratch 'commit')" }
+                    $tree = G write-tree
+                } finally {
+                    Remove-Item Env:GIT_INDEX_FILE -ErrorAction Ignore
+                    if ($null -ne $oldIndex) { $env:GIT_INDEX_FILE = $oldIndex }
+                }
+                if ($stagePaths.Count) { G restore "--source=$workingTree" --staged "--pathspec-from-file=$(Join-Path $scratch 'stage')" }
+                if ($restorePaths.Count) { G restore "--source=$before" --staged --worktree "--pathspec-from-file=$(Join-Path $scratch 'restore')" }
+                $commit = G commit-tree $tree -p $head -m $mark
+                G update-ref -m $mark HEAD $commit $head
+                Remove-Item -LiteralPath $scratch -Recurse -ErrorAction Stop
+                """
+            : """
+                tree=$(
+                    export GIT_INDEX_FILE="$scratch/index"
+                    G read-tree "$head" &&
+                    { ! test -s "$scratch/commit" || G restore --source="$before" --staged --pathspec-from-file="$scratch/commit"; } &&
+                    G write-tree
+                ) || exit
+                if test -s "$scratch/stage"; then G restore --source="$workingTree" --staged --pathspec-from-file="$scratch/stage" || exit; fi
+                if test -s "$scratch/restore"; then G restore --source="$before" --staged --worktree --pathspec-from-file="$scratch/restore" || exit; fi
+                commit=$(G commit-tree "$tree" -p "$head" -m "$mark") && G update-ref -m "$mark" HEAD "$commit" "$head" || exit
+                """;
+
+    private static string RestoreWantedRecord(string git, bool windows) =>
+        windows
+            ? $$"""
+                $savedBranch = Read-Host 'Saved Git branch'
+                $wanted = Read-Host 'Estate-relative record path'
+                $page = Read-Host 'Estate-relative generated page path, or Enter'
+                $paths = @($wanted)
+                if ($page) { $paths += $page }
+                $estateRoot = {{git}} rev-parse --show-toplevel
+                if ($LASTEXITCODE -ne 0) { throw 'Could not locate the estate repository.' }
+                {{WindowsReturnPathGuard}}
+                foreach ($name in $paths) {
+                    if (!$name -or $name -match '[:\\"\x00-\x1f\x7f]') { throw "Unsafe estate path: $name" }
+                    foreach ($part in $name.Split('/')) {
+                        if (!$part -or $part -ieq '.git' -or $part.TrimEnd([char[]]' .') -cne $part) { throw "Unsafe estate path: $name" }
+                    }
+                    GuardReturnPath $name
+                }
+                $changes = {{git}} status --porcelain --ignored --untracked-files=all -- @paths
+                if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Copy changes to the selected files aside before restoring them.' }
+                {{git}} restore "--source=refs/heads/$savedBranch" --staged --worktree -- @paths
+                if ($LASTEXITCODE -ne 0) { throw 'Could not restore the selected files.' }
+                """
+            : $$"""
+                (
+                    printf '%s\n' 'Saved Git branch:'
+                    IFS= read -r savedBranch || exit
+                    printf '%s\n' 'Estate-relative record path:'
+                    IFS= read -r wanted || exit
+                    printf '%s\n' 'Estate-relative generated page path, or Enter:'
+                    IFS= read -r page || exit
+                    estateRoot=$({{git}} rev-parse --show-toplevel) || exit
+                    {{ShellReturnPathGuard}}
+                    set -- "$wanted"
+                    if test -n "$page"; then set -- "$@" "$page"; fi
+                    for name do
+                        case "/$name/" in *//*|*/./*|*/../*|*/.[gG][iI][tT]/*|*'\'*|*:*) printf 'Unsafe estate path: %s\n' "$name" >&2; exit 1 ;; esac
+                        GuardReturnPath "$name" || exit
+                    done
+                    changes=$({{git}} status --porcelain --ignored --untracked-files=all -- "$@") || exit
+                    if test -n "$changes"; then printf '%s\n' 'Copy changes to the selected files aside before restoring them.' >&2; exit 1; fi
+                    {{git}} restore --source="refs/heads/$savedBranch" --staged --worktree -- "$@"
+                )
+                """;
+
+    private static string RestoreSiblingRecords(string git, string before, bool windows) =>
+        windows
+            ? $$"""
+                $point = Read-Host 'Restore point directory'
+                $savedBranch = 'vericairn-after-upgrade-' + (Split-Path $point -Leaf)
+                $range = "{{before}}..refs/heads/$savedBranch^1"
+                $all = {{git}} rev-list --no-merges $range
+                if ($LASTEXITCODE -ne 0) { throw 'Could not list saved commits.' }
+                $after = {{git}} rev-list --no-merges --ancestry-path $range
+                if ($LASTEXITCODE -ne 0) { throw 'Could not list commits after the restore point.' }
+                $estateRoot = {{git}} rev-parse --show-toplevel
+                if ($LASTEXITCODE -ne 0) { throw 'Could not locate the estate repository.' }
+                {{WindowsReturnPathGuard}}
+                $siblings = @(
+                    foreach ($commit in $all) {
+                        if ($commit -cin $after) { continue }
+                        {{git}} -c core.quotePath=false diff-tree -r --no-renames --no-commit-id --name-only --diff-filter=AM $commit -- records docs/registers
+                        if ($LASTEXITCODE -ne 0) { throw "Could not list paths in $commit." }
+                    }
+                )
+                $paths = @(
+                    foreach ($name in ($siblings | Sort-Object -CaseSensitive -Unique)) {
+                        if ($name -match '[:\\"\x00-\x1f\x7f]') { throw "Cannot recover path automatically: $name. Recover it manually from $savedBranch." }
+                        foreach ($part in $name.Split('/')) {
+                            if (!$part -or $part -ieq '.git' -or $part.TrimEnd([char[]]' .') -cne $part) { throw "Unsafe estate path: $name" }
+                        }
+                        GuardReturnPath $name
+                        $changes = {{git}} status --porcelain --ignored --untracked-files=all -- $name
+                        if ($LASTEXITCODE -ne 0 -or $changes) { throw "Copy changes to $name aside before restoring it." }
+                        {{git}} cat-file -e "refs/heads/${savedBranch}:$name" 2>$null
+                        if ($LASTEXITCODE -eq 0) { $name }
+                    }
+                )
+                if ($paths.Count) {
+                    $list = Join-Path $point 'return-siblings'
+                    [IO.File]::WriteAllLines($list, [string[]]$paths, [Text.UTF8Encoding]::new($false))
+                    {{git}} restore "--source=refs/heads/$savedBranch" --staged --worktree "--pathspec-from-file=$list"
+                    if ($LASTEXITCODE -ne 0) { throw 'Could not restore the sibling records.' }
+                }
+                """
+            : $$"""
+                (
+                    export LC_ALL=C
+                    G() { {{git}} -c core.quotePath=false "$@"; }
+                    printf '%s\n' 'Restore point directory:'
+                    IFS= read -r point || exit
+                    point="${point%/}"
+                    savedBranch="vericairn-after-upgrade-${point##*/}"
+                    range="{{before}}..refs/heads/$savedBranch^1"
+                    all=$(G rev-list --no-merges "$range") && after=$(G rev-list --no-merges --ancestry-path "$range") || exit
+                    scratch=$(mktemp -d "$point/return-siblings.XXXXXXXX") || exit
+                    trap 'rm -r -- "$scratch"' EXIT
+                    printf '%s\n' "$all" | sort > "$scratch/all" || exit
+                    printf '%s\n' "$after" | sort > "$scratch/after" || exit
+                    comm -23 "$scratch/all" "$scratch/after" > "$scratch/commits" || exit
+                    while IFS= read -r commit; do
+                        test -n "$commit" || continue
+                        G diff-tree -r --no-renames --no-commit-id --name-only --diff-filter=AM "$commit" -- records docs/registers || exit
+                    done < "$scratch/commits" > "$scratch/names" || exit
+                    sort -u "$scratch/names" > "$scratch/unique" || exit
+                    estateRoot=$(G rev-parse --show-toplevel) || exit
+                    {{ShellReturnPathGuard}}
+                    while IFS= read -r name; do
+                        case "/$name/" in
+                            *//*|*/./*|*/../*|*/.[gG][iI][tT]/*|*'\'*|*:*|*/\"*)
+                                printf 'Cannot recover path automatically: %s. Recover it manually from %s.\n' "$name" "$savedBranch" >&2; exit 1 ;;
+                        esac
+                        GuardReturnPath "$name" || exit
+                        changes=$(G status --porcelain --ignored --untracked-files=all -- "$name") || exit
+                        if test -n "$changes"; then printf 'Copy changes to %s aside before restoring it.\n' "$name" >&2; exit 1; fi
+                        if G cat-file -e "refs/heads/$savedBranch:$name" 2>/dev/null; then printf '%s\n' "$name"; fi
+                    done < "$scratch/unique" > "$scratch/paths" || exit
+                    if test -s "$scratch/paths"; then G restore --source="refs/heads/$savedBranch" --staged --worktree --pathspec-from-file="$scratch/paths"; fi
+                )
+                """;
+
+    // Git restore can unlink an untracked link in the path to a selected file.
+    private const string ShellReturnPathGuard = """
+        GuardReturnPath() {
+            part="$1"
+            while :; do
+                full="$estateRoot/$part"
+                if test -L "$full" || { test "$part" != "$1" && test -e "$full" && ! test -d "$full"; }; then
+                    printf 'The estate path is blocked by %s. Copy it aside before retrying.\n' "$part" >&2
+                    return 1
+                fi
+                case "$part" in */*) part="${part%/*}" ;; *) break ;; esac
+            done
+        }
+        """;
+
+    private const string WindowsReturnPathGuard = """
+        function GuardReturnPath($name) {
+            $part = $name
+            while ($part) {
+                $item = Get-Item -LiteralPath (Join-Path $estateRoot $part) -Force -ErrorAction SilentlyContinue
+                if ($item -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($part -cne $name -and !$item.PSIsContainer))) {
+                    throw "The estate path is blocked by $part. Copy it aside before retrying."
+                }
+                $slash = $part.LastIndexOf('/')
+                if ($slash -lt 0) { break }
+                $part = $part.Substring(0, $slash)
+            }
+        }
+        """;
+}
