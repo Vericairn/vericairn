@@ -71,6 +71,7 @@
     "GET /v1/writing-exceptions": {"cli": "built", "api": "built", "sdk": "built", "mcp": "built", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "GET /v1/writing-exceptions/{id}": {"cli": "built", "api": "built", "sdk": "built", "mcp": "built", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/attention/acknowledge": {"cli": "planned:DESIGN-72", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "built", "web": "planned:DESIGN-73"},
+    "POST /v1/changes/audit": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/changes/merge": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/changes/observe": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/changes/open": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
@@ -259,6 +260,7 @@
     "Checked repository changes": {
       "cliCommands": [
         "changes",
+        "changes audit",
         "changes guard",
         "changes merge",
         "changes observe",
@@ -266,6 +268,7 @@
         "changes push"
       ],
       "operations": [
+        "POST /v1/changes/audit",
         "POST /v1/changes/merge",
         "POST /v1/changes/observe",
         "POST /v1/changes/open",

@@ -37,7 +37,24 @@ public sealed record ChangesObserveRequest(string Operation, string By, string? 
     public bool Resume { get; init; }
 }
 
+/// <summary>Audit the selected repository's target branch against recorded checked merges.</summary>
+public sealed record ChangesAuditRequest(string Product, string By)
+{
+    /// <summary>The declaration key. May be omitted when the product declares exactly one repository.</summary>
+    public string? Repository { get; init; }
+
+    /// <summary>An operator-selected starting commit on the target's first-parent history.</summary>
+    public string? From { get; init; }
+}
+
 /// <summary>The recorded effect and its latest observation. A successful merge receipt does not claim its target's checks passed.</summary>
 public sealed record ChangeResponse(string Identity, string Status, string Message, bool Ok, RecordWritten? Operation = null,
     RecordWritten? Observation = null, RecordWritten? Ask = null, string? PullRequest = null, string? Head = null,
-    string? MergeCommit = null, string? CheckStatus = null, Problem? Problem = null);
+    string? MergeCommit = null, string? CheckStatus = null, Problem? Problem = null)
+{
+    /// <summary>The target history audited after the checked merge lands.</summary>
+    public RecordWritten? Audit { get; init; }
+
+    /// <summary>The operator ask raised by that audit, when it found a discrepancy.</summary>
+    public RecordWritten? AuditAsk { get; init; }
+}

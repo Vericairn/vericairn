@@ -159,6 +159,7 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
         foreach (OperatorActReview review in item.Reviews ?? [])
             text.Append("\nReview ").Append(review.Id).Append(" at ").Append(review.Hash).Append(" by ").Append(review.By).Append(": ").Append(review.Outcome).Append(", ").Append(review.Independence).Append(", of ").Append(review.SubjectHash);
         if (item.Recommendation is not null) text.Append("\nRecommendation ").Append(item.RecommendationHash).Append(": ").Append(item.Recommendation);
+        foreach (string finding in item.SubjectEvidence ?? []) text.Append("\nPinned evidence: ").Append(finding);
         return text.ToString();
     }
 

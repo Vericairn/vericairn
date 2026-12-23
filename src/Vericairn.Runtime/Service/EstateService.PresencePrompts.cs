@@ -140,6 +140,8 @@ public sealed partial class EstateService
     private static PresenceSignature[] OpenPresence(string key) =>
         [OperationSignature("change-open", "not-started", key), OperationSignature("change-open", "dispatched", key), OperationSignature("change-open", "observed-success", key)];
 
+    private static PresenceSignature[] MergeAuditPresence(string key) => ObservationPresence(key, AuditProfile.Kind);
+
     private static PresenceSignature[] MergePresence(string key) =>
     [
         OperationSignature("change-merge", "not-started", key), .. ObservationPresence(key, "pull-request"),
@@ -150,6 +152,7 @@ public sealed partial class EstateService
     /// <summary>What observing a recorded change signs on its base path: one observation of what the operation names.</summary>
     private static PresenceSignature[] ObservePresence(RecordEnvelope operation, string? key = null)
     {
+        if (AuditProfile.IsAudit(operation)) return [];
         string action = EstateModel.BodyString(operation, "action") ?? "";
         bool merged = action == "change-merge" && EstateModel.BodyString(operation, "status") == "observed-success"
             && operation.Body.TryGetProperty("target", out JsonElement target) && BodyText(target, "mergeCommit") is not null;

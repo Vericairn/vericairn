@@ -213,7 +213,7 @@ public partial interface IEstateApi
     /// <summary>This clone's unfinished operator action: its record, pull request and stage, and what finishing it needs. Reading changes nothing.</summary>
     OperatorUnfinishedResponse OperatorUnfinished() => new(null, new("unsupported", "This API implementation does not support reading an unfinished operator action.", []));
 
-    /// <summary>Finishes this clone's unfinished operator action from its own records once its recorded merge's target checks pass; nothing is signed, branched or committed.</summary>
+    /// <summary>Finishes this clone's unfinished operator action once passing target checks and the merge audit are recorded. It can record missing observations and their asks.</summary>
     OperatorRecordResponse OperatorFinish(OperatorFinishRequest request) =>
         new("operator-record", "refused", "This API implementation does not support finishing an operator action.", false, "Use a runtime that supports operator unfinished --finish.");
 
@@ -369,6 +369,10 @@ public partial interface IEstateApi
 
     /// <summary>Record an observation of an original change, including the target run.</summary>
     ChangeResponse ChangesObserve(ChangesObserveRequest request);
+
+    /// <summary>Record an audit of target history in the selected checked repository.</summary>
+    ChangeResponse ChangesAudit(ChangesAuditRequest request) => new("", "not-started", "This API implementation does not support target audits.", false,
+        Problem: new("unsupported", "Target audit is unavailable.", []));
 
 
     /// <summary>Plan or apply an upgrade; a problem when the plan cannot be made.</summary>

@@ -4,6 +4,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
@@ -193,6 +194,84 @@ public sealed class OperatorActTests
         Assert.Equal(acted.Written.Select(s => s.Record.Hash).Order(StringComparer.Ordinal), helper.SignedHashes.Order(StringComparer.Ordinal));
         Assert.Equal(["acceptance", "decision", "operator-request-close"], terms.Entries.Select(e => e.Type));
         Assert.DoesNotContain(model.Current("decision"), d => OperatorAnswers.Of(d)?.Ask == waiting.Id);
+    }
+
+    [Fact]
+    public void OneActSignsTheExactAuditAnswerAndPublicationClose()
+    {
+        string uncheckedCommit = ChangesFlowTests.Head;
+        var provider = new TargetAuditTests.AuditProvider
+        {
+            TargetHistory = (baseline, _) => new(uncheckedCommit, [new(uncheckedCommit, false, baseline)]),
+        };
+        using var f = new ChangesFlowTests.Fixture(provider: provider);
+        string by = f.Estate.OperatorId;
+        string signer = f.Estate.AdmitFileSigner().DeviceId;
+        ChangeResponse audited = f.Service.ChangesAudit(new(f.Product, by) { From = ChangesFlowTests.Basis });
+        Assert.True(audited.Ok, audited.Message);
+        RecordEnvelope ask = f.Estate.Load().ById[Assert.IsType<RecordWritten>(audited.Ask).Id];
+        Assert.Equal(new RecordReference("operation", audited.Observation!.Id, audited.Observation.Hash), ask.Subject);
+        RecordEnvelope work = Records.Tests.OperatorRequestTests.Work(f.Estate);
+        JsonObject body = Records.Tests.OperatorRequestTests.Body(f.Estate);
+        body["kind"] = "publication";
+        RecordEnvelope publication = f.Estate.Add("operator-request", f.Estate.BuilderId, body.ToJsonString(), work.Reference);
+        const string link = "https://example.test/observed?edition=final";
+
+        var custody = new RecordingCustody(VericairnHome.Path());
+        var helpers = new List<PresenceHelperStandIn>();
+        f.Service.KeyStores = [custody];
+        f.Service.PresenceRequired = device => device == signer;
+        f.Service.HostsEmbedded = true;
+        f.Service.PresenceHost = StandInSessions.Host(helpers);
+
+        OperatorActListResponse listed = f.Service.OperatorActItems(by);
+        Assert.True(listed.Ok, listed.Problem?.Message);
+        Assert.Equal(["answer:" + ask.Id, "request:" + publication.Id], listed.Items.Select(item => item.Id));
+        OperatorActItem answer = listed.Items[0], close = listed.Items[1];
+        Assert.Equal(new(ask.Id, ask.ComputedHash), answer.Subject);
+        Assert.Equal(new(publication.Id, publication.ComputedHash), close.Subject);
+        Assert.Equal(OperatorAnswers.RecommendationHash(ask), answer.RecommendationHash);
+        JsonElement items = JsonSerializer.SerializeToElement(listed, ProtocolJson.Options).GetProperty("items");
+        Assert.Contains(uncheckedCommit, Assert.Single(items[0].GetProperty("subjectEvidence").EnumerateArray()).GetString(), StringComparison.Ordinal);
+        Assert.False(items[0].TryGetProperty("publicationDestination", out _));
+        Assert.Equal(EstateModel.BodyString(publication, "destination"), items[1].GetProperty("publicationDestination").GetString());
+        Assert.False(items[1].TryGetProperty("subjectEvidence", out _));
+
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        OperatorActResponse missing = f.Service.OperatorAct(new(by, [answer.Choose(), close.Choose()], All: true), cancellation);
+        Assert.Equal("refused", missing.Problem?.Code);
+        Assert.Contains("needs its observed link", missing.Problem!.Message, StringComparison.Ordinal);
+        OperatorActResponse misplaced = f.Service.OperatorAct(new(by, [answer.Choose() with { Link = link }, close.Choose() with { Link = link }], All: true), cancellation);
+        Assert.Equal("refused", misplaced.Problem?.Code);
+        Assert.Contains("does not take an observed link", misplaced.Problem!.Message, StringComparison.Ordinal);
+        Assert.Empty(missing.Written);
+        Assert.Empty(misplaced.Written);
+        Assert.Empty(helpers);
+
+        OperatorActResponse acted = f.Service.OperatorAct(new(by, [answer.Choose(), close.Choose() with { Link = link }], All: true), cancellation);
+
+        Assert.True(acted.Ok, acted.Problem?.Message);
+        Assert.Equal(listed.Items.Select(item => (item.Id, "sign")), acted.Written.Select(receipt => (receipt.Item, receipt.Choice)));
+        PresenceHelperStandIn helper = Assert.Single(helpers);
+        PresenceSessionRules terms = PresenceSessionRules.ReadTerms(Assert.Single(helper.Terms));
+        Assert.Equal(["decision", "operator-request-close"], terms.Entries.Select(entry => entry.Type));
+        Assert.Equal(acted.Written.Select(receipt => receipt.Record.Hash), terms.Entries.Select(entry => entry.Hash));
+        Assert.Equal(acted.Written.Select(receipt => receipt.Record.Hash), helper.SignedHashes);
+        EstateModel model = f.Estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings.Select(finding => finding.Message)));
+        RecordEnvelope decision = model.ById[acted.Written[0].Record.Id];
+        RecordEnvelope closed = model.ById[acted.Written[1].Record.Id];
+        Assert.Equal(new OperatorAnswers.Act(acted.Act!, ask.Id, ask.ComputedHash, answer.RecommendationHash!, 1), OperatorAnswers.Of(decision));
+        AssertCanonicalRecord(decision, JsonSerializer.SerializeToElement(OperatorAnswers.DecisionBody(ask, by, acted.Act!, decision.At, 1, "low")), subject: null);
+        AssertCanonicalRecord(closed, JsonSerializer.SerializeToElement(new { outcome = "done", link }), publication.Reference);
+
+        void AssertCanonicalRecord(RecordEnvelope record, JsonElement expectedBody, RecordReference? subject)
+        {
+            byte[] expected = RecordAuthor.Create(new(record.Type, by, expectedBody, subject, At: record.AtTime, Id: record.Id, Format: record.Format)).Bytes;
+            byte[] stored = File.ReadAllBytes(Path.Combine(f.Estate.Root, record.ExpectedPath));
+            Assert.Equal(RecordAuthor.ContentBytes(expected), RecordAuthor.ContentBytes(stored));
+            Assert.Equal(signer, Assert.Single(record.Signatures).Device);
+        }
     }
 
     [Fact]

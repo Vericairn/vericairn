@@ -430,6 +430,10 @@ public partial interface IEstateApi
     Task<ChangeResponse> ChangesObserveAsync(ChangesObserveRequest request, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(ChangesObserve), () => ChangesObserve(request), true, this as IClientOperationLifetime, cancellationToken);
 
+    /// <summary>The cancellable counterpart of <see cref="ChangesAudit"/>.</summary>
+    Task<ChangeResponse> ChangesAuditAsync(ChangesAuditRequest request, CancellationToken cancellationToken = default) =>
+        ClientOperation.RunSynchronousAsync(nameof(ChangesAudit), () => ChangesAudit(request), true, this as IClientOperationLifetime, cancellationToken);
+
     /// <summary>The cancellable counterpart of <see cref="Upgrade"/>; a stopped observation does not undo an effect.</summary>
     Task<(UpgradeResponse? Plan, Problem? Problem)> UpgradeAsync(UpgradeRequest request, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(Upgrade), () => Upgrade(request), true, this as IClientOperationLifetime, cancellationToken);

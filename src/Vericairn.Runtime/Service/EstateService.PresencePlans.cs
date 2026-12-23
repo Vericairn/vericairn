@@ -89,7 +89,9 @@ public sealed partial class EstateService
             if (CheckedChangeFacade.ResolvePushObservation(Providers, pinned) is { } additional
                 && step.Action == additional.ObservedAction && step.Observations.Any(item => item.Observation == additional.AfterObservation))
                 observations = observations.Append((additional.Kind, additional.Count, true, additional.Label));
-            foreach ((string observation, int count, bool atMost, string? label) in observations)
+            if (step.Action == "change-merge" && step.Observations.Any(item => item.Observation == "target-run"))
+                observations = observations.Append((AuditProfile.Kind, 3, true, PresenceSessionProtocol.PackObservations[AuditProfile.Kind].Label));
+            foreach ((string observation, int count, bool atMost, string? label) in observations.Where(item => item.Count > 0))
             {
                 string what = label ?? (observation switch
                 {
@@ -192,7 +194,9 @@ public sealed partial class EstateService
             if (id is null) return null;
             OperatorProgress? progress = checkpoint is null ? null : OperatorProgressLocked(identity, checkpoint);
             string stage = progress?.Stage ?? "prepared";
-            int repetitions = Math.Min(request.WaitSeconds / ObservationPauseSeconds, 17);
+            // Reserve room for both follow-up observations when the declaration also records a status after its push.
+            int maxRepetitions = CheckedChangeFacade.ResolvePushObservation(Providers, configuration) is null ? 17 : 16;
+            int repetitions = Math.Min(request.WaitSeconds / ObservationPauseSeconds, maxRepetitions);
             List<RecordDraft> exact = draft is not null && (progress?.Record is null) ? [draft] : [];
             var steps = new List<PresenceChangeStep>();
             if (stage is "prepared" or "recorded" or "committed") steps.Add(new("change-push", "operator/" + id, null, null, 3, [("push-head", 3, true)]));
@@ -202,42 +206,46 @@ public sealed partial class EstateService
             if (stage != "merged")
                 steps.Add(new("change-merge", null, progress?.PullRequest, openPending ? opening : null, 3, [("pull-request", 3, true), ("target-run", 3 * (1 + repetitions), true)]));
             else
-                steps.Add(new("change-merge", null, progress?.PullRequest, null, 0, [("target-run", 3 * (1 + repetitions), true)]));
+                steps.Add(new("change-merge", null, progress?.PullRequest, null, 0,
+                    [("target-run", progress?.CheckStatus == "passed" ? 0 : 3 * (1 + repetitions), true)]));
             (List<PresencePlannedKind> kinds, List<string> references) = ChangeKinds(configuration, checkpoint?.Head, steps, model);
-            // An earlier action finished from its own records first observes its merge's target run.
+            // The outer session also covers observations needed to complete an earlier action.
             if (!string.IsNullOrEmpty(earlierAction) && earlierAction != identity && OperatorCheckpointLocked(earlierAction) is { } earlier
-                && OperatorProgressLocked(earlierAction, earlier) is { Finishable: true, Merge: { } merge } before && before.CheckStatus != "passed")
+                && OperatorProgressLocked(earlierAction, earlier) is { Finishable: true, Merge: { } merge } before)
             {
-                references.Add(merge.Id);
-                kinds.Add(new PresencePlannedKind(new PresenceListEntry
-                {
-                    Type = "operation", Action = "change-observe", Count = 3 * (1 + repetitions), AtMost = true, Statuses = AllStatuses,
-                    Fixed = new Dictionary<string, string>(StringComparer.Ordinal), Observation = "target-run", ObservesReference = merge.Id,
-                }, "records what is observed of the earlier action's target run", "adds observations of the earlier action's merge " + merge.Id));
+                (List<PresencePlannedKind> priorKinds, List<string> priorReferences) =
+                    FinishChangeKinds(model, merge, before.CheckStatus == "passed" ? 0 : 3 * (1 + repetitions));
+                references.AddRange(priorReferences);
+                kinds.AddRange(priorKinds);
             }
 
             return new PresenceSessionPlan { Action = "operator record", Identity = identity, Exact = exact, Kinds = kinds, References = references };
         }
     });
 
-    /// <summary>The session of operator unfinished --finish: the observations of the recorded merge's target run.</summary>
-    private static PresenceSessionAction FinishSession(string identity, RecordEnvelope merge, int waitSeconds) => new(_ =>
+    /// <summary>The session of operator unfinished --finish authorizes follow-up observations of the recorded merge.</summary>
+    private PresenceSessionAction FinishSession(string identity, RecordEnvelope merge, int waitSeconds, bool checksPassed) => new(_ =>
     {
-        int repetitions = Math.Min(waitSeconds / ObservationPauseSeconds, 40);
-        return new PresenceSessionPlan
+        lock (gate)
         {
-            Action = "operator unfinished", Identity = identity + ":finish",
-            Kinds =
-            [
-                new PresencePlannedKind(new PresenceListEntry
-                {
-                    Type = "operation", Action = "change-observe", Count = 3 * (1 + repetitions), AtMost = true, Statuses = AllStatuses,
-                    Fixed = new Dictionary<string, string>(StringComparer.Ordinal), Observation = "target-run", ObservesReference = merge.Id,
-                }, "records what is observed of the target branch's run at the merge commit", "adds observations of recorded merge " + merge.Id),
-            ],
-            References = [merge.Id],
-        };
+            int repetitions = Math.Min(waitSeconds / ObservationPauseSeconds, 40);
+            (List<PresencePlannedKind> kinds, List<string> references) =
+                FinishChangeKinds(session.Load(), merge, checksPassed ? 0 : 3 * (1 + repetitions));
+            return new PresenceSessionPlan
+            {
+                Action = "operator unfinished", Identity = identity + ":finish", Kinds = kinds, References = references,
+            };
+        }
     });
+
+    private (List<PresencePlannedKind> Kinds, List<string> References) FinishChangeKinds(EstateModel model, RecordEnvelope merge, int targetRunRecords)
+    {
+        ChangeConfiguration configuration = ChangeConfigurationForOperation(model, merge);
+        JsonElement target = merge.Body.GetProperty("target");
+        var step = new PresenceChangeStep("change-merge", null, ChangeText(target, "pullRequest"), null, 0,
+            [("target-run", targetRunRecords, true)]);
+        return ChangeKinds(configuration, ChangeText(target, "head"), [step], model, merge);
+    }
 
     /// <summary>
     /// The release build's kind entry (§ 5): its provider, its destination (the release's repository), its version, its product, the

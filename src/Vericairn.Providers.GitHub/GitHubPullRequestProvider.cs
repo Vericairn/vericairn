@@ -11,22 +11,25 @@ using Vericairn.Runtime.Providers;
 namespace Vericairn.Providers.GitHub;
 
 /// <summary>Pull requests over bounded gh processes using the user's own login. No credential or diagnostic output is retained.</summary>
-public sealed partial class GitHubPullRequestProvider : ICheckedPushProvider
+public sealed partial class GitHubPullRequestProvider : ICheckedPushProvider, ITargetHistoryProvider
 {
     private const string GitHubHost = "github.com";
-    private readonly Func<ProcessStartInfo, ProcessResult> run;
+    private readonly Func<ProcessStartInfo, CancellationToken, ProcessResult> run;
 
     /// <summary>Each invocation has a two-minute deadline and bounded output.</summary>
-    public GitHubPullRequestProvider() : this(info => BoundedProcess.Run(info, TimeSpan.FromMinutes(2))) { }
+    public GitHubPullRequestProvider() : this((info, cancellationToken) =>
+        BoundedProcess.Run(info, TimeSpan.FromMinutes(2), cancellationToken: cancellationToken)) { }
 
-    internal GitHubPullRequestProvider(Func<ProcessStartInfo, ProcessResult> run) => this.run = run;
+    internal GitHubPullRequestProvider(Func<ProcessStartInfo, ProcessResult> run) : this((info, _) => run(info)) { }
+
+    private GitHubPullRequestProvider(Func<ProcessStartInfo, CancellationToken, ProcessResult> run) => this.run = run;
 
     /// <inheritdoc />
     public string Provider => "github-pull-requests";
 
     /// <inheritdoc />
     public ProviderDescriptor Descriptor { get; } = new("github-pull-requests-gh", IPullRequestProvider.Contract, "implemented",
-        ["open", "observe", "merge", "observe-target", "enqueue", "observe-queue", "set-checked-push-status"],
+        ["open", "observe", "merge", "observe-target", "enqueue", "observe-queue", "set-checked-push-status", "observe-target-history"],
         ["Requires the user's own gh login. Fork pull requests are refused. Check names, including matrix jobs, must be declared.",
          "Observes once per request; pending runs require another observation. An unconfirmed merge remains uncertain.",
          "Where the target branch requires a merge queue, enqueues the pinned head and observes the queue's outcome and its merge_group run of the merge commit."], Locations: ["github"]);
@@ -518,9 +521,13 @@ public sealed partial class GitHubPullRequestProvider : ICheckedPushProvider
         return new(name, head, status, conclusion);
     }
 
-    private JsonDocument Read(params string[] arguments)
+    private JsonDocument Read(params string[] arguments) => Read(CancellationToken.None, arguments);
+
+    private JsonDocument Read(CancellationToken cancellationToken, params string[] arguments)
     {
-        ProcessResult result = Invoke(arguments);
+        cancellationToken.ThrowIfCancellationRequested();
+        ProcessResult result = Invoke(arguments, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (result.Outcome != ProcessOutcome.Exited || result.ExitCode != 0)
             throw new ProviderRefusedException("GitHub could not be observed completely; check gh installation, login and repository access.");
         try { return JsonDocument.Parse(result.StandardOutput); }
@@ -535,7 +542,7 @@ public sealed partial class GitHubPullRequestProvider : ICheckedPushProvider
             throw new ProviderUncertainException("The GitHub request may have taken effect; observe it before any retry.");
     }
 
-    private ProcessResult Invoke(string[] arguments)
+    private ProcessResult Invoke(string[] arguments, CancellationToken cancellationToken = default)
     {
         var info = new ProcessStartInfo("gh") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (string argument in arguments) info.ArgumentList.Add(argument);
@@ -545,7 +552,7 @@ public sealed partial class GitHubPullRequestProvider : ICheckedPushProvider
             info.ArgumentList.Add(GitHubHost);
         }
         info.Environment["GH_PROMPT_DISABLED"] = "1";
-        return run(info);
+        return run(info, cancellationToken);
     }
 
     private static void Destination(string destination)
