@@ -547,6 +547,19 @@ The release as intent, then observed effect:
 
    Publish by hand using the command from that observation. Vericairn's comparison covers the draft at observation
    time. The draft can change between observation and publication.
+
+   While a check is still finishing in Workbench, asking for another check does nothing. The release page and the
+   line at the bottom of the window keep the answer of the first check. The line refers to the publish command under
+   Publish by hand. It shows the command itself when the page listed no destination at the time of the check, and in
+   an estate on record format 1 or 2. Observe again after the check has finished, and use the command that the
+   release page shows.
+
+   A release provider that does not put the accepted commit into its publish command can publish a newer commit when
+   the draft names a branch that has moved. Vericairn checks the commit after publication, and the answer says so when
+   the provider reports a branch as the draft's target. Before you run such a command, check at the provider that the
+   branch still points to the candidate's commit. If the provider reports another commit after publication, observation
+   refuses and records nothing. The GitHub provider sets the accepted commit when the draft names a branch and the
+   release tag does not exist.
 4. `vericairn release observe` again records the observed publication as the `published` revision of the
    candidate. The runtime requires the operator's acceptance (`release.unaccepted`). When publication
    observation follows redirects in a format-3 estate, it signs a separate release observation pinned to the
