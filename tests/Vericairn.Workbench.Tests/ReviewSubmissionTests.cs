@@ -4,8 +4,10 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Styling;
@@ -29,46 +31,54 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
     private static readonly string[] FactReads = ["acceptance", "amendment", "work-status", "verification", "retirement", "attempt", "result"];
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    public static TheoryData<string, bool> SendWaits
+    public static TheoryData<string, bool, int, int> SendWaits
     {
         get
         {
-            var cases = new TheoryData<string, bool>();
+            var cases = new TheoryData<string, bool, int, int>();
             foreach (string wait in new[] { Presence, Subject, "review", Reply }.Concat(FactReads))
             {
-                cases.Add(wait, false);
-                cases.Add(wait, true);
+                foreach ((int width, int height) in Sizes)
+                {
+                    cases.Add(wait, false, width, height);
+                    cases.Add(wait, true, width, height);
+                }
             }
 
             return cases;
         }
     }
 
-    public static TheoryData<string> OpenReads
+    private static readonly (int Width, int Height)[] Sizes = [(1200, 800), (720, 480)];
+
+    public static TheoryData<string, int, int> OpenReads
     {
         get
         {
-            var cases = new TheoryData<string>();
-            foreach (string read in new[] { Subject, Attempt, Principal, Profile, "review" }.Concat(FactReads)) cases.Add(read);
+            var cases = new TheoryData<string, int, int>();
+            foreach (string read in new[] { Subject, Attempt, Principal, Profile, "review" }.Concat(FactReads))
+                foreach ((int width, int height) in Sizes) cases.Add(read, width, height);
             return cases;
         }
     }
 
-    public static TheoryData<string> SendReads
+    public static TheoryData<string, int, int> SendReads
     {
         get
         {
-            var cases = new TheoryData<string>();
-            foreach (string read in new[] { Presence, Subject, "review" }.Concat(FactReads)) cases.Add(read);
+            var cases = new TheoryData<string, int, int>();
+            foreach (string read in new[] { Presence, Subject, "review" }.Concat(FactReads))
+                foreach ((int width, int height) in Sizes) cases.Add(read, width, height);
             return cases;
         }
     }
 
     [Theory]
     [MemberData(nameof(SendWaits))]
-    public async Task SendCapturesTheFormBeforeEachWaitAndRendersItsOwnReceipt(string wait, bool acceptance)
+    public async Task SendCapturesTheFormBeforeEachWaitAndRendersItsOwnReceipt(string wait, bool acceptance, int width, int height)
     {
         using var run = await StartAsync();
+        await using var view = await ShowAsync(run, width, height);
         string basis = run.Arrive(Passing);
         ReviewWorkspace page = await OpenAsync(run);
         var gate = new ReplyGate();
@@ -88,16 +98,16 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
             page.ReviewSummary = ReviewText;
             page.ReviewFindings = "error: " + Finding;
             page.AcceptanceStatement = AcceptanceText;
-            Task send = SubmitAsync(run.Shell, page, acceptance);
+            Task send = SendFromWindow(view.Window, run.Shell, page, acceptance);
             try
             {
                 await gate.Entered.WaitAsync(TestTiming.HangTimeout, Token);
                 page.ReviewOutcome = "pass";
-                page.ReviewSummary = "Changed after Send.";
+                TypeIn(view.Window, "Review summary", "Changed after Send.");
                 page.ReviewFindings = "info: Typed after Send.";
-                page.AcceptanceStatement = "The next acceptance.";
+                TypeIn(view.Window, "Acceptance statement", "The next acceptance.");
                 selected.Selected = false;
-                await SubmitAsync(run.Shell, page, acceptance).WaitAsync(TestTiming.HangTimeout, Token);
+                Assert.Same(send, SendFromWindow(view.Window, run.Shell, page, acceptance));
             }
             finally { gate.Release(); }
             await send.WaitAsync(TestTiming.HangTimeout, Token);
@@ -134,13 +144,15 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
         Assert.Contains("review", calls.Skip(throughWrite.Length + 1));
         await fixture.UiAsync(() => run.Shell.CheckPreparedAsync(page, Token));
         Assert.StartsWith("reusable", page.PreparedState, StringComparison.Ordinal);
+        await AssertNoticeAsync(view.Window, page);
     }
 
     [Theory]
     [MemberData(nameof(OpenReads))]
-    public async Task AReviewArrivingAtEachOpenReadIsOnThePage(string at)
+    public async Task AReviewArrivingAtEachOpenReadIsOnThePage(string at, int width, int height)
     {
         using var run = await StartAsync();
+        await using var view = await ShowAsync(run, width, height);
         var gate = new ReplyGate();
         var reads = new ConcurrentQueue<string>();
         string? arrived = null;
@@ -173,13 +185,15 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
         Assert.Equal(arrived, row.Id);
         Assert.Contains("fail", row.Display, StringComparison.Ordinal);
         Assert.Equal("review", reads.Last());
+        await fixture.Ui(() => AssertReachable(view.Window, ControlIn<CheckBox>(view.Window, row)));
     }
 
     [Theory]
     [MemberData(nameof(SendReads))]
-    public async Task AReviewArrivingAtEachSendReadRefusesTheWriteAndIsShown(string at)
+    public async Task AReviewArrivingAtEachSendReadRefusesTheWriteAndIsShown(string at, int width, int height)
     {
         using var run = await StartAsync();
+        await using var view = await ShowAsync(run, width, height);
         ReviewWorkspace page = await OpenAsync(run);
         var gate = new ReplyGate();
         string? arrived = null;
@@ -193,8 +207,8 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
 
         await fixture.UiAsync(async () =>
         {
-            page.AcceptanceStatement = AcceptanceText;
-            Task send = SubmitAsync(run.Shell, page, acceptance: true);
+            TypeIn(view.Window, "Acceptance statement", AcceptanceText);
+            Task send = SendFromWindow(view.Window, run.Shell, page, acceptance: true);
             if (at != "review")
             {
                 try
@@ -213,16 +227,22 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
         Assert.Contains("fail", row.Display, StringComparison.Ordinal);
         Assert.Contains("needs review", page.Status, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(AcceptanceText, page.AcceptanceStatement);
+        await AssertNoticeAsync(view.Window, page);
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task AReviewArrivingAfterTheLastSnapshotIsFlaggedBesideTheWrite(bool acceptance, bool whileWriteReplyIsHeld)
+    [InlineData(false, false, 1200, 800)]
+    [InlineData(false, false, 720, 480)]
+    [InlineData(true, false, 1200, 800)]
+    [InlineData(true, false, 720, 480)]
+    [InlineData(false, true, 1200, 800)]
+    [InlineData(false, true, 720, 480)]
+    [InlineData(true, true, 1200, 800)]
+    [InlineData(true, true, 720, 480)]
+    public async Task AReviewArrivingAfterTheLastSnapshotIsFlaggedBesideTheWrite(bool acceptance, bool whileWriteReplyIsHeld, int width, int height)
     {
         using var run = await StartAsync();
+        await using var view = await ShowAsync(run, width, height);
         await fixture.UiAsync(async () =>
         {
             run.Shell.SelectedRegion = run.Shell.Regions.First(region => region.Name == "Work");
@@ -236,7 +256,7 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
         {
             page.AcceptanceStatement = AcceptanceText;
             page.ReviewSummary = ReviewText;
-            Task send = SubmitAsync(run.Shell, page, acceptance);
+            Task send = SendFromWindow(view.Window, run.Shell, page, acceptance);
             string id;
             try
             {
@@ -257,20 +277,25 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
         ReviewRow late = Assert.Single(page.Reviews, row => row.Id == arrived);
         Assert.Contains("fail", late.Display, StringComparison.Ordinal);
         Assert.False(late.Selected);
+        await AssertNoticeAsync(view.Window, page);
 
         run.Connection.Intercept = null;
-        await fixture.UiAsync(() => SubmitAsync(run.Shell, page, acceptance));
+        await fixture.UiAsync(() => SendFromWindow(view.Window, run.Shell, page, acceptance));
         Assert.Single(run.Connection.Service.Records(type), record => record.Id != arrived);
         Assert.Contains("needs review", page.Status, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
-    [InlineData("open")]
-    [InlineData("send")]
-    [InlineData("after write")]
-    public async Task AnUnreadableReviewListIsReportedAtEveryStage(string stage)
+    [InlineData("open", 1200, 800)]
+    [InlineData("open", 720, 480)]
+    [InlineData("send", 1200, 800)]
+    [InlineData("send", 720, 480)]
+    [InlineData("after write", 1200, 800)]
+    [InlineData("after write", 720, 480)]
+    public async Task AnUnreadableReviewListIsReportedAtEveryStage(string stage, int width, int height)
     {
         using var run = await StartAsync();
+        await using var view = await ShowAsync(run, width, height);
         ReviewWorkspace? page = stage == "open" ? null : await OpenAsync(run);
         run.Arrive();
         if (stage == "after write") page = await OpenAsync(run);
@@ -290,14 +315,22 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
             ReviewWorkspace? opened = await fixture.UiAsync(() => run.Shell.OpenReviewAsync(run.Result.Id, Token));
             Assert.Null(opened);
             Assert.Contains("review", run.Shell.Status, StringComparison.OrdinalIgnoreCase);
+            await fixture.Ui(() =>
+            {
+                view.Window.UpdateLayout();
+                Control notice = Assert.Single(view.Window.GetVisualDescendants().OfType<Control>(), control =>
+                    AutomationProperties.GetAutomationId(control) == "ReviewOpenNotice" && control.IsEffectivelyVisible);
+                Rect bounds = new Rect(notice.Bounds.Size).TransformToAABB(notice.TransformToVisual(view.Window)!.Value);
+                Assert.True(new Rect(view.Window.ClientSize).Inflate(0.5).Contains(bounds));
+            });
             Assert.Empty(run.Connection.Service.Records("acceptance"));
             return;
         }
 
         await fixture.UiAsync(async () =>
         {
-            page.AcceptanceStatement = AcceptanceText;
-            await SubmitAsync(run.Shell, page, acceptance: true);
+            TypeIn(view.Window, "Acceptance statement", AcceptanceText);
+            await SendFromWindow(view.Window, run.Shell, page, acceptance: true);
         });
         Assert.Equal(AcceptanceText, page.AcceptanceStatement);
         if (stage == "after write")
@@ -312,12 +345,16 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
             Assert.Contains("review", page.Status, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("Written:", page.Status, StringComparison.Ordinal);
         }
+        await AssertNoticeAsync(view.Window, page);
     }
 
-    [Fact]
-    public async Task AReviewWithTheSameIdAndADifferentHashMustBeSeenAgain()
+    [Theory]
+    [InlineData(1200, 800)]
+    [InlineData(720, 480)]
+    public async Task AReviewWithTheSameIdAndADifferentHashMustBeSeenAgain(int width, int height)
     {
         using var run = await StartAsync();
+        await using var view = await ShowAsync(run, width, height);
         string arrived = run.Arrive();
         ReviewWorkspace page = await OpenAsync(run);
         run.Connection.Intercept = (method, arguments, call) => Step(run, method, arguments) == "review"
@@ -325,28 +362,33 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
 
         await fixture.UiAsync(async () =>
         {
-            page.AcceptanceStatement = AcceptanceText;
-            await SubmitAsync(run.Shell, page, acceptance: true);
+            TypeIn(view.Window, "Acceptance statement", AcceptanceText);
+            await SendFromWindow(view.Window, run.Shell, page, acceptance: true);
         });
         Assert.Empty(run.Connection.Service.Records("acceptance"));
         Assert.Equal(AcceptanceText, page.AcceptanceStatement);
         Assert.Contains("needs review", page.Status, StringComparison.OrdinalIgnoreCase);
+
+        await AssertNoticeAsync(view.Window, page);
 
         async Task<IReadOnlyList<RecordResponse>> ChangedHashAsync(Task<IReadOnlyList<RecordResponse>> answer) =>
             [.. (await answer).Select(row => row.Id == arrived ? row with { Hash = "sha256:" + new string('a', 64) } : row)];
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AReceiptClaimsASignatureOnlyIfTheStoredReviewCarriesOne(bool withDevice)
+    [InlineData(false, 1200, 800)]
+    [InlineData(false, 720, 480)]
+    [InlineData(true, 1200, 800)]
+    [InlineData(true, 720, 480)]
+    public async Task AReceiptClaimsASignatureOnlyIfTheStoredReviewCarriesOne(bool withDevice, int width, int height)
     {
         using var run = await StartAsync(withDevice);
+        await using var view = await ShowAsync(run, width, height);
         ReviewWorkspace page = await OpenAsync(run);
         await fixture.UiAsync(async () =>
         {
-            page.ReviewSummary = ReviewText;
-            await SubmitAsync(run.Shell, page, acceptance: false);
+            TypeIn(view.Window, "Review summary", ReviewText);
+            await SendFromWindow(view.Window, run.Shell, page, acceptance: false);
         });
 
         RecordResponse stored = Assert.Single(run.Connection.Service.Records("review"));
@@ -354,6 +396,7 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
         Assert.Equal(withDevice, hasSignature);
         Assert.StartsWith("Written: review", page.Status, StringComparison.Ordinal);
         Assert.Equal(hasSignature, page.Status.Split([' ', '.', ',', ':', ';'], StringSplitOptions.RemoveEmptyEntries).Contains("signed", StringComparer.OrdinalIgnoreCase));
+        await AssertNoticeAsync(view.Window, page);
     }
 
     [Theory]
@@ -396,10 +439,12 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
 
             Assert.Contains("outcome is unknown", page.Status, StringComparison.OrdinalIgnoreCase);
             Assert.False(page.CanSubmit);
+            Assert.Contains("outcome is unknown", page.PreparedState, StringComparison.OrdinalIgnoreCase);
             ReviewWorkspace reopened = await OpenAsync(run);
             Assert.Equal(draft, acceptance ? reopened.AcceptanceStatement : reopened.ReviewSummary);
             Assert.Contains("outcome is unknown", reopened.Status, StringComparison.OrdinalIgnoreCase);
             Assert.False(reopened.CanSubmit);
+            Assert.Contains("outcome is unknown", reopened.PreparedState, StringComparison.OrdinalIgnoreCase);
 
             await fixture.UiAsync(async () =>
             {
@@ -412,6 +457,44 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
             Assert.Single(run.Connection.Service.Records(acceptance ? "acceptance" : "review"));
         }
         finally { await fixture.Ui(window.Close); }
+    }
+
+    [Theory]
+    [InlineData(false, 1200, 800)]
+    [InlineData(false, 720, 480)]
+    [InlineData(true, 1200, 800)]
+    [InlineData(true, 720, 480)]
+    public async Task ACheckCannotMakeAnUnresolvedSendReusable(bool acceptance, int width, int height)
+    {
+        using var run = await StartAsync();
+        await using var view = await ShowAsync(run, width, height);
+        ReviewWorkspace page = await OpenAsync(run);
+        int writes = 0;
+        run.Connection.Intercept = (method, arguments, call) =>
+        {
+            if (Step(run, method, arguments) != Reply) return call();
+            Interlocked.Increment(ref writes);
+            // The client's wait ends before the runtime has confirmed whether the write arrived.
+            return Task.FromException<WriteOutcome>(new ClientTimeoutException(outcomeUnknown: true));
+        };
+
+        await fixture.UiAsync(async () =>
+        {
+            TypeIn(view.Window, acceptance ? "Acceptance statement" : "Review summary", acceptance ? AcceptanceText : ReviewText);
+            await SendFromWindow(view.Window, run.Shell, page, acceptance);
+            Button check = ControlIn<Button>(view.Window, page, button => Equals(button.Content, "Check the subject"));
+            check.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await run.Shell.PendingOperation;
+        });
+
+        Assert.Contains("outcome is unknown", page.Status, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("outcome is unknown", page.PreparedState, StringComparison.OrdinalIgnoreCase);
+        Assert.False(page.CanSubmit);
+        await AssertNoticeAsync(view.Window, page);
+        await fixture.Ui(() => AssertReachable(view.Window,
+            ControlIn<TextBlock>(view.Window, page, control => control.Text == page.PreparedState)));
+        await fixture.UiAsync(() => SendFromWindow(view.Window, run.Shell, page, acceptance));
+        Assert.Equal(1, writes);
     }
 
     [Fact]
@@ -484,12 +567,77 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
                 Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(message));
                 Assert.Contains("needs review", message.Text, StringComparison.OrdinalIgnoreCase);
                 Assert.Contains("draft", message.Text, StringComparison.OrdinalIgnoreCase);
+                AssertReachable(window, message);
             });
             Assert.Equal(arrived, Assert.Single(page.Reviews).Id);
             Assert.Equal(AcceptanceText, page.AcceptanceStatement);
             Assert.Empty(run.Connection.Service.Records("acceptance"));
         }
         finally { await fixture.Ui(window.Close); }
+    }
+
+    private async Task<ShownWindow> ShowAsync(ReviewRun run, int width, int height) =>
+        new(fixture, await fixture.Ui(() =>
+        {
+            var window = new MainWindow(run.Shell)
+            {
+                Width = width, Height = height, RequestedThemeVariant = width < 1000 ? ThemeVariant.Dark : ThemeVariant.Light,
+            };
+            window.Show();
+            window.UpdateLayout();
+            Assert.Equal(new Size(width, height), window.ClientSize);
+            Assert.Equal(window.RequestedThemeVariant, window.ActualThemeVariant);
+            return window;
+        }));
+
+    private sealed class ShownWindow(HeadlessFixture fixture, MainWindow window) : IAsyncDisposable
+    {
+        internal MainWindow Window { get; } = window;
+        public async ValueTask DisposeAsync() => await fixture.Ui(Window.Close);
+    }
+
+    private static T ControlIn<T>(MainWindow window, object context, Func<T, bool>? matches = null) where T : Control
+    {
+        window.UpdateLayout();
+        return Assert.Single(window.GetVisualDescendants().OfType<T>(), control => control.IsEffectivelyVisible
+            && ReferenceEquals(control.DataContext, context) && (matches is null || matches(control)));
+    }
+
+    private static void AssertReachable(MainWindow window, Control control)
+    {
+        var viewport = Assert.IsType<ScrollContentPresenter>(control.FindAncestorOfType<ScrollContentPresenter>());
+        // A wrapped notice can be taller than the pane. Its start must be reachable with the whole width visible.
+        var start = new Rect(0, 0, control.Bounds.Width, Math.Min(control.Bounds.Height, 24));
+        Assert.True(start.Width > 0 && start.Height > 0);
+        control.BringIntoView(start);
+        window.UpdateLayout();
+        Rect inViewport = start.TransformToAABB(control.TransformToVisual(viewport)!.Value);
+        Assert.True(new Rect(viewport.Bounds.Size).Inflate(0.5).Contains(inViewport),
+            $"Control is clipped: {inViewport} in {viewport.Bounds.Size}.");
+    }
+
+    private Task AssertNoticeAsync(MainWindow window, ReviewWorkspace page) => fixture.Ui(() =>
+        AssertReachable(window, ControlIn<SelectableTextBlock>(window, page,
+            text => AutomationProperties.GetAutomationId(text) == "ReviewStatus" && text.Text == page.Status)));
+
+    private static void TypeIn(MainWindow window, string field, string words)
+    {
+        Keys.Focus(window, field);
+        TextBox box = Assert.Single(window.GetVisualDescendants().OfType<TextBox>(), control => control.IsFocused
+            && AutomationProperties.GetName(control) == field);
+        box.SelectAll();
+        Keys.Type(window, words, field);
+    }
+
+    private static Task SendFromWindow(MainWindow window, ShellViewModel shell, ReviewWorkspace page, bool acceptance)
+    {
+        string field = acceptance ? "Acceptance statement" : "Review summary";
+        Keys.Focus(window, field);
+        TextBox box = ControlIn<TextBox>(window, page, text => AutomationProperties.GetName(text) == field);
+        AssertReachable(window, box);
+        RawInputModifiers shortcut = acceptance ? RawInputModifiers.Control | RawInputModifiers.Shift : RawInputModifiers.Control;
+        window.KeyPress(Key.Enter, shortcut, PhysicalKey.Enter, null);
+        return shell.PendingOperation;
     }
 
     private static Task SubmitAsync(ShellViewModel shell, ReviewWorkspace page, bool acceptance) =>

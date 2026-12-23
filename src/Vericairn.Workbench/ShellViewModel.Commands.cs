@@ -428,17 +428,19 @@ public sealed partial class ShellViewModel
         string? author = page.OpenedPrincipal;
         string? lastReceipt = page.WrittenId;
         IEstateConnection? target = page.OpenedConnection;
+        string? refusal = null;
         return DocumentCommandAsync(page, "Send assignment for " + page.WorkOrderKey, async token =>
         {
             if (Matches()) await WithPresenceAsync(api, t => Matches() ? page.SubmitAsync(api!, author, t) : Task.CompletedTask,
                 token).ConfigureAwait(true);
+            if (refusal is not null) ShowShellRefusal(refusal);
         }, submission: true, followPresence: false, refreshWhenWritten: () => lastReceipt != page.WrittenId, cancellationToken: cancellationToken);
 
         bool Matches()
         {
-            string? mismatch = DraftMismatch(page, target, api, author);
-            if (mismatch is null) return true;
-            page.Status = mismatch;
+            refusal = DraftMismatch(page, target, api, author);
+            if (refusal is null) return true;
+            page.Status = refusal;
             return false;
         }
     }
@@ -457,31 +459,39 @@ public sealed partial class ShellViewModel
         IEstateApi? api = Api;
         ReviewWorkspace.Submission? submission = api is null ? null : page.Capture(api, type);
         string? lastReceipt = page.WrittenId;
+        string? mismatch = null;
         return DocumentCommandAsync(page, "Send " + type, async token =>
         {
-            if (!Matches()) return;
-            await WithPresenceAsync(api, t => Matches() ? page.SendAsync(submission!, t) : Task.CompletedTask,
-                token, t => page.CheckSubmissionAsync(submission!, t)).ConfigureAwait(true);
+            if (Matches())
+                await WithPresenceAsync(api, t => Matches() ? page.SendAsync(submission!, t) : Task.CompletedTask,
+                    token, t => page.CheckSubmissionAsync(submission!, t)).ConfigureAwait(true);
+            if (mismatch is not null)
+            {
+                page.ShowNotice(mismatch);
+                ShowShellRefusal(mismatch);
+            }
         }, submission: true, followPresence: false, refreshWhenWritten: () => lastReceipt != page.WrittenId, cancellationToken: cancellationToken);
 
         bool Matches()
         {
-            string? mismatch = DraftMismatch(page, submission?.Connection, api, submission?.Record.By);
-            if (mismatch is null) return true;
-            page.ShowNotice(mismatch);
-            return false;
+            mismatch = DraftMismatch(page, submission?.Connection, api, submission?.Record.By);
+            return mismatch is null;
         }
     }
 
     private string? DraftMismatch(Document page, IEstateConnection? target, IEstateApi? api, string? author)
     {
         string? currentAuthor = ActingPrincipalId;
-        if (target is not null && ReferenceEquals(target, connection) && api is not null && ReferenceEquals(api, Api)
+        IEstateApi? currentApi = Api;
+        if (target is not null && ReferenceEquals(target, connection) && api is not null && ReferenceEquals(api, currentApi)
             && Equals(page.OpenedRuntime, RuntimeIdentity(connection, api))
             && (author ?? string.Empty) == (currentAuthor ?? string.Empty)) return null;
-        string openedAs = page.OpenedPrincipalName ?? ActingName(author);
+        string openedRuntime = page.OpenedConnection?.Root ?? "no runtime";
+        string currentRuntime = connection is null ? "unavailable"
+            : currentApi is null ? $"{connection.Root} (unavailable)" : connection.Root;
+        string openedAs = page.OpenedPrincipalName ?? ActingName(page.OpenedPrincipal);
         string currentAs = ActingName(currentAuthor);
-        return $"This tab was opened over {target?.Root ?? "no runtime"} as {openedAs}. The current runtime is {connection?.Root ?? "unavailable"} and the acting principal is {currentAs}. Return to the intended runtime, select the intended principal and reopen the subject. Your draft is kept and nothing was sent.";
+        return $"This tab was opened over {openedRuntime} as {openedAs}. The current runtime is {currentRuntime} and the acting principal is {currentAs}. Return to the intended runtime, select the intended principal and reopen the subject. Your draft is kept and nothing was sent.";
     }
 
     /// <summary>Rechecks a prepared subject without sending its draft.</summary>
@@ -494,13 +504,18 @@ public sealed partial class ShellViewModel
             if (mismatch is not null)
             {
                 page.ShowNotice(mismatch);
-                Status = mismatch;
+                ShowShellRefusal(mismatch);
                 return;
             }
 
             await page.CheckPreparedAsync(api!, token).ConfigureAwait(true);
-            Status = page.UncertainEffect is null ? page.PreparedState : page.UncertainNotice;
-            if (page.UncertainEffect is not null) page.ShowNotice(Status);
+            if (page.UncertainEffect is null) Status = page.PreparedState;
+            else
+            {
+                // The page and the shell's reconciliation notice already describe this outcome.
+                Status = string.Empty;
+                page.ShowNotice(page.UncertainNotice);
+            }
         }, cancellationToken);
 
     /// <summary>Checks a release form without submitting or requiring signing presence.</summary>

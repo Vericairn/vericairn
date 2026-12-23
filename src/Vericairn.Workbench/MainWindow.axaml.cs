@@ -3,6 +3,7 @@
 
 using System.ComponentModel;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
@@ -500,6 +501,11 @@ public partial class MainWindow : Window
             // From 0.9.7 (FIX-205) an estate that opens, or stays open after an open stopped, gets the picker layout with it.
             ApplyEstatePickerLayout();
         }
+        else if (e.PropertyName == nameof(ShellViewModel.StatusIsRefusal) && shell.StatusIsRefusal)
+        {
+            UpdateLayout();
+            StatusRefusalNotice.Focus(NavigationMethod.Tab);
+        }
     }
 
     private void OnPaneSplitterDragCompleted(object? sender, VectorEventArgs e) => RememberPaneSizes();
@@ -883,12 +889,14 @@ public partial class MainWindow : Window
 
     private void FocusReviewNotice(ReviewWorkspace page)
     {
-        if (!page.NeedsAttention || !ReferenceEquals(shell.SelectedDocument, page)) return;
+        if (!page.NeedsAttention || shell.StatusIsRefusal || !ReferenceEquals(shell.SelectedDocument, page)) return;
         DocumentTabs.UpdateLayout();
         var notice = DocumentTabs.GetVisualDescendants().OfType<SelectableTextBlock>().FirstOrDefault(text =>
-            ReferenceEquals(text.DataContext, page) && Avalonia.Automation.AutomationProperties.GetAutomationId(text) == "ReviewStatus");
-        notice?.BringIntoView();
-        notice?.Focus(NavigationMethod.Tab);
+            ReferenceEquals(text.DataContext, page) && AutomationProperties.GetAutomationId(text) == "ReviewStatus");
+        if (notice is null) return;
+        notice.Focus(NavigationMethod.Tab);
+        // A long refusal can extend below a compact viewport. Start at its first line.
+        notice.BringIntoView(notice.TextLayout.HitTestTextPosition(0).Translate(new Vector(notice.Padding.Left, notice.Padding.Top)));
     }
 
     private void OnOpenRelease(object? sender, RoutedEventArgs e)

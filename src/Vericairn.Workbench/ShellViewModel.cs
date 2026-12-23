@@ -44,6 +44,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     private Region selectedRegion;
     private string inspector = "Select something to inspect it.";
     private string status = "No estate open.";
+    private bool statusIsRefusal;
     private string actingPrincipal = "read-only: no admitted device on this machine";
     private DeviceRow? selectedActing;
     private bool choosingActing;
@@ -183,7 +184,9 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         set
         {
             if (actingOverride == value) return;
+            string? previous = ActingPrincipalId;
             actingOverride = value;
+            if (connection is not null && previous != ActingPrincipalId) ShowActingWithoutDetails();
             ClearRemoteHandoffViews();
             RefreshHeldPreviewAccess();
         }
@@ -206,6 +209,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
                     ActingOverride = null;
                 }
 
+                ShowActingWithoutDetails();
                 ClearRemoteHandoffViews();
                 RefreshHeldPreviewAccess();
                 if (IsBusy) actingRefreshPending = true;
@@ -246,7 +250,24 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     public string Inspector { get => inspector; private set => Set(ref inspector, value); }
 
     /// <summary>The status line.</summary>
-    public string Status { get => status; internal set => Set(ref status, value); }
+    public string Status
+    {
+        get => status;
+        internal set
+        {
+            if (status != value) StatusIsRefusal = false;
+            Set(ref status, value);
+        }
+    }
+
+    /// <summary>Whether the status line carries a refusal that should take focus.</summary>
+    public bool StatusIsRefusal { get => statusIsRefusal; private set => Set(ref statusIsRefusal, value); }
+
+    private void ShowShellRefusal(string message)
+    {
+        Status = message;
+        StatusIsRefusal = true;
+    }
 
     /// <summary>The machine-local release check's disclosure and off switch, visible even without an estate.</summary>
     public string UpdateDisclosure { get => updateDisclosure; private set => Set(ref updateDisclosure, value); }
@@ -349,7 +370,9 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             return;
         }
 
-        ClearPairedTargetViews();
+        bool reconnecting = connection is PairedEstateConnection previous
+            && PairedRuntimeIdentity(previous.Connection) == PairedRuntimeIdentity(target);
+        ClearPairedTargetViews(keepDrafts: reconnecting);
         connection?.Dispose();
         updatePin = default;
         UpdateNotice = string.Empty;
@@ -371,10 +394,17 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         if (ReferenceEquals(sender, connection)) Raise(nameof(RuntimeLabel));
     }
 
-    private void ClearPairedTargetViews()
+    private void ClearPairedTargetViews(bool keepDrafts = false)
     {
         InvalidateCompanions();
-        Documents.Clear();
+        if (keepDrafts)
+        {
+            foreach (Document page in Documents.Where(page => !page.IsBoundDraft).ToArray()) Documents.Remove(page);
+        }
+        else
+        {
+            Documents.Clear();
+        }
         SelectedDocument = null;
         Inspector = "Select something to inspect it.";
         estate = EstateView.From(default(JsonElement), string.Empty);
@@ -621,47 +651,62 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         }
     }
 
+    private void ShowActingWithoutDetails()
+    {
+        string? id = ActingPrincipalId;
+        string? device = ActingDeviceName(id);
+        actingRole = string.Empty;
+        ActingPrincipal = id is null
+            ? "read-only: no admitted device on this machine"
+            : $"{ActingName(id)} ({(device is null ? "named with --as" : "device " + device)}, details unavailable)";
+        Raise(nameof(ActingPrincipalId));
+    }
+
+    private string? ActingDeviceName(string? id) => connection is PairedEstateConnection paired
+        ? paired.Connection.Device
+        : selectedActing is not null && selectedActing.Principal == id ? selectedActing.Name ?? selectedActing.Id : null;
+
     private async Task<RecordResponse?> DescribeActingAsync(CancellationToken cancellationToken = default)
     {
         string? id = ActingPrincipalId;
-        if (id is null)
-        {
-            ActingPrincipal = "read-only: no admitted device on this machine";
-            actingRole = string.Empty;
-            return null;
-        }
+        IEstateConnection? target = connection;
+        DeviceRow? device = selectedActing;
+        ShowActingWithoutDetails();
+        if (id is null || target?.Api is not IEstateApi api) return null;
 
-        string name = ActingCandidates.FirstOrDefault(d => d.Principal == id)?.PrincipalName ?? id;
-        actingRole = string.Empty;
-        RecordResponse? principal = null;
+        string? deviceName = ActingDeviceName(id);
+        string name = ActingName(id);
+        string role = string.Empty;
+        RecordResponse? principal;
         try
         {
             // A principal is identified by its first record; its name and roles are those of its current revision.
-            principal = connection?.Api is IEstateApi api ? (await CurrentPrincipalAsync(api, id, cancellationToken: cancellationToken).ConfigureAwait(true)) : null;
-            if (principal is not null && principal.Envelope.TryGetProperty("body", out JsonElement body))
+            principal = await CurrentPrincipalAsync(api, id, cancellationToken: cancellationToken).ConfigureAwait(true);
+            if (principal is null || !principal.Envelope.TryGetProperty("body", out JsonElement body)) return principal;
+            name = body.TryGetProperty("name", out JsonElement n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? name : name;
+            if (body.TryGetProperty("roles", out JsonElement roles) && roles.ValueKind == JsonValueKind.Array)
             {
-                name = body.TryGetProperty("name", out JsonElement n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? name : name;
-                if (body.TryGetProperty("roles", out JsonElement roles) && roles.ValueKind == JsonValueKind.Array)
-                {
-                    actingRole = roles.EnumerateArray().Any(r => r.GetString() == "operator") ? "operator" : roles.EnumerateArray().Select(r => r.GetString()).FirstOrDefault() ?? string.Empty;
-                }
+                role = roles.EnumerateArray().Any(r => r.GetString() == "operator") ? "operator" : roles.EnumerateArray().Select(r => r.GetString()).FirstOrDefault() ?? string.Empty;
             }
         }
         catch (Exception exception) when ((exception is IOException or InvalidOperationException or HttpRequestException or JsonException) && ClientFailure.FromException(exception) is null)
         {
             Log("principal lookup failed: " + exception.Message);
+            return null;
         }
 
-        describedPrincipal = id;
-        describedPrincipalName = name;
-        ActingPrincipal = connection is PairedEstateConnection paired
-            ? $"{name} (device {paired.Connection.Device})"
-            : selectedActing is not null && selectedActing.Principal == id
-            ? $"{name} (device {selectedActing.Name ?? selectedActing.Id})"
-            : (await SignaturesRequiredAsync(cancellationToken: cancellationToken).ConfigureAwait(true))
+        string line = deviceName is not null
+            ? $"{name} (device {deviceName})"
+            : (await SignaturesRequiredAsync(api, cancellationToken).ConfigureAwait(true))
                 ? $"{name}: writes will be refused (named with --as; no admitted device of this principal is held here)"
                 : $"{name}: writes will be unsigned (named with --as; no device of this principal is held here)";
-        Raise(nameof(ActingPrincipalId));
+        // A new choice can replace this one while either read is waiting.
+        if (!ReferenceEquals(target, connection) || !ReferenceEquals(api, Api)
+            || !ReferenceEquals(device, selectedActing) || id != ActingPrincipalId) return null;
+        describedPrincipal = id;
+        describedPrincipalName = name;
+        actingRole = role;
+        ActingPrincipal = line;
         return principal;
     }
 
@@ -674,11 +719,11 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         : " Workbench's writes are authored as this principal; the chooser beside this line lists the admitted devices held on this machine.");
 
     /// <summary>Whether the estate's current policy requires every record to be signed, read as the runtime reads it.</summary>
-    private async Task<bool> SignaturesRequiredAsync(CancellationToken cancellationToken = default)
+    private async Task<bool> SignaturesRequiredAsync(IEstateApi api, CancellationToken cancellationToken)
     {
         try
         {
-            IReadOnlyList<RecordResponse> charters = connection?.Api is IEstateApi current ? (await current.RecordsAsync("estate", cancellationToken).ConfigureAwait(true)) : [];
+            IReadOnlyList<RecordResponse> charters = await api.RecordsAsync("estate", cancellationToken).ConfigureAwait(true);
             RecordResponse? charter = charters.Count > 0 ? charters[0] : null;
             return charter is not null
                 && charter.Envelope.TryGetProperty("body", out JsonElement body)
@@ -1304,7 +1349,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             }
             catch (Exception exception) when (ReviewWorkspace.IsReadFailure(exception))
             {
-                Status = "The reviews could not be read. Open the subject again to read its reviews. Any open draft is kept.";
+                ShowShellRefusal("The reviews could not be read. Open the subject again to read its reviews. Any open draft is kept.");
                 Log(Status);
                 return null;
             }
@@ -1558,15 +1603,23 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     private static object? RuntimeIdentity(IEstateConnection? target, IEstateApi? api) => target switch
     {
         DaemonConnection local => local.Where,
-        PairedEstateConnection paired => (paired.Connection.Id, paired.Connection.Estate, paired.Connection.Identity),
+        PairedEstateConnection paired => PairedRuntimeIdentity(paired.Connection),
         _ => api,
     };
+
+    private static (string Id, string Estate, string Identity) PairedRuntimeIdentity(RuntimeConnection target) =>
+        (target.Id, target.Estate, target.Identity);
 
     private static (string? Target, string Kind, string Identity) DraftIdentity(Document page) =>
         (page.IsBoundDraft ? DraftTarget(page.OpenedConnection) : null, page.Kind, page.PageIdentity);
 
-    private static string? DraftTarget(IEstateConnection? target) => target is PairedEstateConnection paired
-        ? paired.Connection.Id : target?.Root;
+    // Use the same checkout path that daemon discovery uses.
+    private static string? DraftTarget(IEstateConnection? target) => target switch
+    {
+        PairedEstateConnection paired => paired.Connection.Id,
+        null => null,
+        _ => Path.GetFullPath(target.Root),
+    };
 
     private string ActingName(string? principal) => principal is null ? "no acting principal"
         : ActingCandidates.FirstOrDefault(device => device.Principal == principal)?.PrincipalName

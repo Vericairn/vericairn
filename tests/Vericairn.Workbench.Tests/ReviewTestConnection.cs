@@ -28,8 +28,10 @@ internal sealed class ReviewTestConnection : IEstateConnection
     }
 
     public string Root { get; }
+    internal bool IsAvailable { get; set; } = true;
     public IEstateApi Api { get; }
-    public string Mode => "daemon";
+    IEstateApi? IEstateConnection.Api => IsAvailable ? Api : null;
+    public string Mode => IsAvailable ? "daemon" : "unavailable";
     public string Where => "in-process review test service";
     public void Refresh() { }
     public void Dispose() => Service.Dispose();

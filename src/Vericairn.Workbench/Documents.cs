@@ -17,7 +17,18 @@ public abstract class Document(string title, string kind) : Observable
     private ClientFailure? uncertainEffect;
 
     /// <summary>An interrupted effect on this editor, retained until its original operation is reconciled outside the editor.</summary>
-    public ClientFailure? UncertainEffect { get => uncertainEffect; internal set { if (Set(ref uncertainEffect, value)) Raise(nameof(CanSubmit)); } }
+    public ClientFailure? UncertainEffect
+    {
+        get => uncertainEffect;
+        internal set
+        {
+            if (!Set(ref uncertainEffect, value)) return;
+            Raise(nameof(CanSubmit));
+            OnUncertainEffectChanged();
+        }
+    }
+
+    internal virtual void OnUncertainEffectChanged() { }
 
     /// <summary>Whether the editor may submit; an uncertain previous effect must be reconciled before another submission.</summary>
     public bool CanSubmit => UncertainEffect is null;
@@ -865,8 +876,14 @@ public sealed class ReviewWorkspace : Document
     /// <summary>What the runtime answered last.</summary>
     public string Status { get => status; internal set => Set(ref status, value); }
 
-    /// <summary>The prepared action's state on the last check.</summary>
-    public string PreparedState { get => preparedState; private set => Set(ref preparedState, value); }
+    /// <summary>The prepared action's state, including any unresolved send.</summary>
+    public string PreparedState
+    {
+        get => UncertainEffect is null ? preparedState : "The previous send's outcome is unknown. Check the original runtime before starting a fresh submission.";
+        private set => Set(ref preparedState, value);
+    }
+
+    internal override void OnUncertainEffectChanged() => Raise(nameof(PreparedState));
 
     /// <summary>Last written record id.</summary>
     public string? WrittenId { get; private set; }
@@ -983,15 +1000,16 @@ public sealed class ReviewWorkspace : Document
             if (state == Presentation.PreparedState.Reusable) state = Presentation.PreparedState.NeedsReview;
         }
 
-        PreparedState = state == Presentation.PreparedState.NeedsReview && reviewsChanged
+        string label = state == Presentation.PreparedState.NeedsReview && reviewsChanged
             ? "needs review: the reviews on record changed. Your draft is kept and nothing was sent"
             : PreparedAction.Label(state);
         if (state == Presentation.PreparedState.NeedsReview)
-            PreparedState += ". Review what changed and reopen the subject before sending.";
+            label += ". Review what changed and reopen the subject before sending.";
         if (state == Presentation.PreparedState.Withdrawn)
-            PreparedState += ". Open the current subject to start a new draft.";
+            label += ". Open the current subject to start a new draft.";
+        PreparedState = label;
         if (state != Presentation.PreparedState.Reusable) ShowNotice(PreparedState);
-        return state == Presentation.PreparedState.Reusable;
+        return state == Presentation.PreparedState.Reusable && CanSubmit;
     }
 
     /// <summary>Sends the review as it stood when requested.</summary>
