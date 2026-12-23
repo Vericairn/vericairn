@@ -1794,6 +1794,10 @@ filter the canonical queue. Record errors suppress authoring commands. The compl
 required-input bodies are described in [Operator actions](operator-actions.md). There is no MCP tool
 for this surface.
 
+Before applying an upgrade, call `UpgradeAsync` (or `Upgrade`) with an `UpgradeRequest` whose `Check` is true.
+Read the return steps for any uncommitted-work warning. This check writes nothing. The applied answer repeats
+the warning. A repository-synced Git estate must have its current manifest and pinned release observation committed.
+
 In a .NET 10 project, install the Community SDK with:
 
 ```sh
@@ -1938,6 +1942,11 @@ From 0.9.4 (FIX-145), `UpgradeRequest` adds `oneWay` (default false), the explic
 one-way upgrade answers the problem `one-way` and changes nothing. `UpgradeResponse` adds `return`: `previousPin`, `readability`
 (`readable`, `one-way` or `unconfirmed`), `oneWay`, `reasons`, `steps` (the way back with the runtime's paths, or for a check what
 applying will do) and, once applied, `restorePoint` (`id`, `createdAt`, `commit`, `clean`, `directory`, `stateHash`, `files`).
+
+From 0.9.7 (FIX-252), call `POST /v1/estate/upgrade` with `check: true` before applying. It writes nothing and
+reports the warning about uncommitted changes in the return steps. The applied answer repeats the warning. In a
+repository-synced Git estate, both calls refuse the upgrade while the current manifest or the release observation it
+names is uncommitted. Other uncommitted files are covered by the warning. The request and response shapes are unchanged.
 
 From 0.9.4 canonical status and the progress JSON add `standingAgents` while the estate has one: each standing agent's summary as of the
 estate's newest record, the fields of `vericairn.due/1` without `triggers` and `occurrences`.

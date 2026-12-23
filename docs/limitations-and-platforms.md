@@ -1574,10 +1574,10 @@ App's own allowance.
   sidecars during the copy, retry the refused upgrade. A repository-synced clone with no on-disk live store keeps
   no live store in its restore point.
 - From 0.9.7 (FIX-252), the restore point also keeps the estate files an upgrade replaces, and their paths and hashes are checked
-  before the upgrade goes ahead and before the steps name the files. An older point without those copies relies on the exact
-  pre-upgrade files from a backup of the estate directory for a local-only return. The steps retain later records in the
-  databases moved aside for a local-only estate, and in the stash or the original commits for a repository-synced estate.
-  Records in a newer format stay in the retained state for reading with the upgraded release.
+  before the upgrade goes ahead and before the steps name the files. Return stops on a missing listed copy before moving
+  live files. Later records stay in the retained databases for a local-only estate and on the named saved branch for a
+  repository-synced estate. Use the upgraded release to read any retained records the earlier release cannot read. The
+  branch saves all files Git does not ignore and can hold a distinct staged tree. Review it before pushing.
 - Observers (OPS-20) are this machine's: their declarations and reports are kept beside the clone's live store, never recorded, so another machine, or a fresh Vericairn home, knows none of them and shows no attention for their silence. A host that runs CI elsewhere cannot report to this machine; a watcher that reads the host's runs reports for it, and reports only what the host's answer says. A report is a claim of the principal named by `--by`, which the runtime does not verify beyond its being a principal of the estate; the reporting process runs as the same user as the runtime. Silence is judged by the runtime's clock when status or attention is read, and the event journal notices it at its next derivation pass while a reader listens.
 - The stop drill (OPS-21) measures the worker of the runtime's machine with a scratch run that ignores the stop it is sent, so it measures containment by escalation, the longest path; an agent that stops when asked is contained sooner, and a run another machine's worker observes is measured only by a drill there. Its times come from this machine's monotonic clock and, for the last write, from the time the scratch run wrote into its own file, to within its write interval of 50 milliseconds; a real run's effects outside its workspace, such as a push or a provider call already sent, are not observed. On Windows there is no signal a windowless process receives, so the stop file is the transmission there and containment is always by escalation. The drill runs only on the runtime's machine, over its local socket.
 

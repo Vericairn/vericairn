@@ -777,16 +777,18 @@ estate and an export of this machine's local state for the clone. From 0.9.7 (FI
 `estate/manifest.json` and the other estate files the upgrade replaces. The paths and hashes are in `restore-point.json`.
 The migration record names the restore point's id, commit and inventory hash and the verdict, never its directory.
 
-`--check` and an applied upgrade print the same steps for the estate. The applied response identifies the restore point directory
-for those commands. A preview or apply on a dirty repository-synced estate warns about uncommitted work. In the return, the stash
-holds that work. The printed steps retain the original commits, then revert the upgrade and each later commit that holds estate
-records, newest first. If the upgrade is still uncommitted, press Enter at the upgrade commit prompt to revert any record-bearing
-commits after the pre-upgrade commit. Bring back only compatible files from the stash or retained history. For
-local-only estates, the steps move the present databases and their companion files to a named folder before restoring the files
-and databases from the restore point. That folder holds the records written since the upgrade. If an earlier restore point
-lacks the pre-upgrade manifest or other replaced files, get the exact copies from a backup of the estate directory before
-moving any state. The daemon starts a fresh event journal after the return. Use the upgraded release to read retained records
-in a format the previous release cannot read. See [the operator's guide](operator-guide.md#the-restore-point-and-the-way-back-094).
+`--check` and an applied upgrade print the same return steps. The applied response identifies the restore point directory.
+In a repository-synced Git estate, both forms refuse the upgrade if the current manifest or the release observation it
+names is uncommitted. Other uncommitted work produces a warning. The return saves the working files that Git does not
+ignore and any distinct staged versions on one local branch. Review it before pushing. One marked commit restores the
+estate paths from the pre-upgrade commit, leaving other files and their staging in place. A repeat after the mark
+changes nothing. Use the printed recovery commands for compatible records and their pages, and run the earlier
+release's estate check before committing.
+
+For local-only estates, the return finishes and marks all moves to `after-upgrade` before restoring the saved files and
+state. Rerun the same steps after an interruption. The retained databases hold the later records. The steps check for
+missing saved copies before moving live files. The earlier runtime starts a fresh event journal. See
+[the operator's guide](operator-guide.md#the-restore-point-and-the-way-back-094).
 
 With `--json`, `return` has `previousPin`, `readability`, `oneWay`, `reasons`, `steps` and, once applied, `restorePoint`
 (`id`, `createdAt`, `commit`, `clean`, `directory`, `stateHash`, `files`). A restore point is removed again when the upgrade is not

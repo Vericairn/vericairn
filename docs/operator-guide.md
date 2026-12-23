@@ -1559,28 +1559,27 @@ keeps the exact bytes of `estate/manifest.json` and any other estate files the u
 checked hash. The migration record names the restore point by id, commit and inventory hash.
 
 The preview and applied upgrade print the same return steps for the estate. Save the applied output for its restore point
-directory, and follow the commands in the shell they name. Stop the runtime serving the estate here, close any other process
-using it, and wait for those processes to exit before moving files.
+directory. Run the printed return blocks together as a script in the named shell. Close other writers and stop the runtime
+with the estate's own bootstrap when it is present. The return checks that the listed saved copies exist before moving
+any live files.
 
-- For a local-only estate, the steps put back the exact pre-upgrade estate files. If a restore point made by an earlier
-  release lacks those files, find the exact pre-upgrade copies, including `estate/manifest.json`, in a backup of the estate
-  directory. Have them ready before moving the live state. If they are unavailable, stop and keep the upgraded estate.
-- For a repository-synced estate, commit or stash your own work before applying, then commit the upgrade by itself. The
-  preview and apply warn about uncommitted changes. The return stash keeps tracked and untracked changes, which may
-  include uncommitted upgrade files and later records. Keep the stash and take back only the files you want. The return
-  keeps the original commits on a local branch and reverts the upgrade and each later commit that holds estate records,
-  newest first. If the upgrade is still uncommitted, press Enter at the upgrade commit prompt to revert any record-bearing
-  commits after the pre-upgrade commit. Select individual files from the retained commits or stash after checking their
-  compatibility and dependencies, including any dependencies on signed-history checkpoints. Keep the restored manifest
-  and leave the upgrade's own records on the retained branch or in the stash.
+- For a local-only estate, the steps finish moving the live and object stores and their companions, the event journal and the
+  replaced estate files into `after-upgrade` before putting back anything from the restore point. The folder holds the records
+  written since the upgrade. Rerun the same steps after an interruption. A completed move phase is marked and skipped.
+- For a repository-synced estate in Git, commit the current `estate/manifest.json` and the release observation it names
+  before upgrading. Both the preview and the applied output warn about other uncommitted changes. On return, one named
+  local branch saves the current files that Git does not ignore, including uncommitted files. Look at that branch before
+  pushing it. A distinct staged version is available from `git show <branch>^2:<path>` when the saved commit has a second
+  parent. If an unfinished merge prevents a save, finish or abort it before running the steps again.
+- The repository return puts the records, the estate folder, the generated registers and the pages named by document
+  revision records back to the pre-upgrade commit in one marked commit. Other files and their staging stay in place.
+  A retry reuses the saved branch. If it finds a selected path with a version the return would lose, copy that version
+  aside and follow the printed recovery command before retrying. A repeat after the marked commit changes nothing.
+- The optional recovery commands bring back a record with its generated page or records from sibling branches. Run
+  the earlier release's estate check before committing. Leave records that it cannot read on the saved branch.
 
-The restore point's `after-upgrade` folder receives the present live store, object store, event journal, their companions and
-any other local files that the steps will replace.
-For a local-only estate, the retained databases are where the records written since the upgrade are kept. For a repository-synced
-estate, the retained commits and stash hold those records. Read records and objects that require the newer format with the upgraded
-release. Keep the retained state and Git history until you have accounted for the records you need. The old event journal is
-moved aside and the daemon starts a fresh one. Clients with saved cursors are told to re-read state. Start the earlier release
-with the printed command, which uses the restored manifest for a release-pinned estate.
+The earlier release starts with a fresh event journal. Clients with saved cursors are told to re-read state. Start
+the earlier release with the printed command, which uses the restored manifest for a release-pinned estate.
 
 From 0.9.5 (FIX-174), the restore point exports the live store from its file on disk, whichever runtime applies the upgrade. In 0.9.4, upgrading a repository-synced estate from the command line with no daemon serving it kept no live store: that command opens
 the estate read-only, and the export came from an in-memory stand-in, which wrote no file. The records themselves stayed in the

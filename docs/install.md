@@ -301,26 +301,25 @@ From 0.9.4 (FIX-145), the upgrade says whether the release pinned before can sti
 The verdict is `readable`, `one-way` (the upgrade adds a format, field or record the previous release predates) or `unconfirmed`
 (the previous pin is a source build of unknown release). A one-way upgrade requires `--one-way`. From 0.9.7 (FIX-252),
 `--check` and the applied upgrade print the same return steps for the estate, with commands for the shell the output names.
-Keep the applied upgrade's output. It identifies the restore point to use. Before applying, commit or stash your own changes
-to a repository-synced estate, and commit the upgrade by itself.
+Keep the applied upgrade's output. It identifies the restore point to use. For a repository-synced estate in Git,
+commit `estate/manifest.json` and the release observation it names before upgrading. Other uncommitted work
+produces a warning in the check and applied output.
 
-1. Stop the runtime serving the estate and close other processes using it before moving any files.
-2. Follow the steps for your estate. For a local-only estate, they restore the exact pre-upgrade manifest and any other
-   estate files the upgrade replaced. With an older restore point, get those exact files from a pre-upgrade backup before
-   moving any live state. Stop if you cannot find them. For a repository-synced estate, keep the original commits on
-   the named local branch and keep the stash that saves tracked and untracked changes. Revert the upgrade's commit and
-   later commits that hold estate records, newest first. If the upgrade is still uncommitted, press Enter at the upgrade
-   commit prompt to revert any record-bearing commits after the pre-upgrade commit. Bring back individual files from
-   the stash or the retained commits only after checking that the earlier release reads them and their dependencies.
-3. Move the live store, object store, event journal and their companion files to the restore point's `after-upgrade` folder
-   before putting back the exported state. The daemon starts a fresh event journal and tells clients with old cursors to
-   re-read state.
-4. Start the previous release with the command in the output. For a release-pinned estate, the bootstrap script reads the
-   restored manifest and fetches that release.
+1. Close other writers and follow the printed stop step. It uses the estate's bootstrap when present.
+2. The return checks that the listed saved copies exist before moving live files. For a local-only estate, it retains
+   the current databases, their companions and the replaced estate files in `after-upgrade`. It finishes and marks
+   the moves before copying back the pre-upgrade files and state. Rerun the same steps after an interruption.
+3. For a repository-synced estate, the steps save the current state of Git on one named branch, including uncommitted
+   files and any distinct staged versions. Review that branch before pushing it. One marked commit restores the older
+   estate's records, estate folder, generated registers and revision pages. Other files and their staging stay in place.
+   Rerunning after the marked commit changes nothing.
+4. Start the earlier release with the command in the output. The bootstrap for a release-pinned estate reads the
+   restored manifest. The earlier release starts a fresh event journal and tells clients with old cursors to refresh.
 
-Records written since a local-only upgrade are in the retained local databases. For a repository-synced estate they are in
-the stash or the retained commits. Use the upgraded release for records the earlier release cannot read. See
-[the operator's guide](operator-guide.md#the-restore-point-and-the-way-back-094) for the restore point and where to find the retained files.
+The retained databases hold later local-only records. The saved branch holds later repository-synced records. Use the
+optional commands to bring back a compatible record and its generated page, or records from sibling branches. Run the
+earlier release's estate check before committing and leave records it cannot read on the saved branch.
+See [the operator's guide](operator-guide.md#the-restore-point-and-the-way-back-094).
 
 From 0.9.2 the upgrade also names the estate's first authority in the manifest's `firstAuthority`, the root
 operator's admission of its own first device, when the manifest names none, and the migration's changes say so.
