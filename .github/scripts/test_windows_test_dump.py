@@ -77,8 +77,9 @@ class WindowsTestDumpTests(unittest.TestCase):
                 self.dump.validate_dump(dump_bytes(flags=0, **contents), MARKER)
 
     def test_rejects_full_memory_and_unexpected_streams(self):
-        for stream in (9, 0xFFFF):
-            with self.subTest(stream=stream), self.assertRaisesRegex(ValueError, "stream"):
+        for stream in (3, 9, 0xFFFF):
+            with self.subTest(stream=stream), self.assertRaisesRegex(
+                    ValueError, rf"unexpected or duplicate stream \(type {stream}, 4 bytes\)"):
                 self.dump.validate_dump(dump_bytes(extra_stream=stream), MARKER)
 
     def test_rejects_environment_marker_in_either_encoding(self):

@@ -71,12 +71,16 @@ def validate_dump(data, marker):
             f"disallowed {disallowed:#010x})."
         )
     streams = {}
+    refused = []
     for kind, size, offset in DIRECTORY_ENTRY.iter_unpack(region(directory, entries * DIRECTORY_ENTRY.size)):
         if kind == 0 and size == 0:  # DbgHelp may pad its directory with unused entries.
             continue
         if kind in streams or kind not in {THREAD_LIST, MEMORY_LIST} | METADATA_STREAMS:
-            raise ValueError("Minidump contains an unexpected or duplicate stream.")
+            refused.append(f"type {kind}, {size} bytes")
+            continue
         streams[kind] = region(offset, size)
+    if refused:
+        raise ValueError(f"Minidump contains an unexpected or duplicate stream ({'; '.join(refused)}).")
     if not {THREAD_LIST, MEMORY_LIST} <= streams.keys():
         raise ValueError("Minidump is missing a thread list or memory list stream.")
 
