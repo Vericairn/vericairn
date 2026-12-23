@@ -420,6 +420,23 @@ public static partial class FlowPosition
         return then is null || EstateModel.BodyString(then, "kind") != "human" || !TJson.Strings(then.Body, "roles").Contains(Roles.Operator, StringComparer.Ordinal);
     }
 
+    // A release run that names its destination counts publications there. Bind the destination at derivation time so the
+    // historical flow definitions keep their exact pins and reservation checks can use the same predicate as completion.
+    internal static JsonElement BindDonePredicate(EstateModel model, JsonElement predicate, IReadOnlyDictionary<string, string> bindings)
+    {
+        JsonElement bound = FlowRuns.Bind(predicate, bindings);
+        string? destination = bindings.GetValueOrDefault("subject.destination") ?? bindings.GetValueOrDefault("subject.repository");
+        JsonElement fields = TJson.Object(bound, "fields");
+        if (model.Manifest?.RecordFormat is not >= 3 || string.IsNullOrWhiteSpace(destination)
+            || TJson.Text(bound, "type") != "release" || TJson.Text(fields, "status") != "published"
+            || fields.TryGetProperty("repository", out _))
+            return bound;
+
+        JsonObject scoped = JsonNode.Parse(bound.GetRawText())!.AsObject();
+        scoped["fields"]!["repository"] = destination;
+        return JsonSerializer.SerializeToElement(scoped);
+    }
+
     /// <summary>Derives a run's position from the records at a time (due times, watches and backoffs read it); nothing is stored.</summary>
     public static Position Derive(EstateModel model, RecordEnvelope goal, DateTimeOffset at) => Derive(model, goal, at, deliver: true);
 
@@ -476,15 +493,40 @@ public static partial class FlowPosition
         // From 0.9.4 (PROC-19) a decision that ended the run turns off every step not done, whatever their order.
         List<StepInstance> derivedSteps = deriving.Ended();
         IReadOnlyList<StepInstance> steps = closing is null ? derivedSteps : Unsettle(derivedSteps, closing);
+        string? retirement = RetiredReleaseRun(model, current, flow, work);
+        if (retirement is not null && closing is null)
+        {
+            steps = steps.Select(step => step.State is "done" or "off" ? step : step with
+            {
+                State = "unsettled",
+                Reasons = [retirement],
+                Principal = null,
+                Stop = null,
+                Command = null,
+                AskedSince = null,
+                Due = null,
+                ReminderDue = null,
+                Attention = null,
+                Reviews = [],
+                WaitingWork = [],
+                Waiting = false,
+                Rerun = false,
+            }).ToList();
+        }
         // An ended run keeps its derived step history, while only a live run can wait on placed work.
         if (steps.Any(step => step.WaitingWork.Count > 0) && !GoalRules.IsLiveRunStatus(GoalRules.Status(model, current)))
         {
             steps = steps.Select(step => step.WaitingWork.Count == 0 ? step : step with { WaitingWork = [] }).ToList();
         }
 
-        var position = new Position(current, flow, null, configuration, work, steps) { RunAttention = closing is null ? deriving.RunAttention() : [], At = at, Closing = closing };
+        var position = new Position(current, flow, null, configuration, work, steps)
+        {
+            RunAttention = closing is null && retirement is null ? deriving.RunAttention() : [],
+            At = at,
+            Closing = closing,
+        };
         if (includeTransitionInputs) position = position with { TransitionInputs = deriving.TransitionInputs(steps) };
-        position = position with { Stops = FlowStops.Of(model, position, at) };
+        if (retirement is null) position = position with { Stops = FlowStops.Of(model, position, at) };
         if (!deliver)
         {
             return position;
@@ -492,6 +534,25 @@ public static partial class FlowPosition
 
         (IReadOnlyList<FlowStops.RunStop> stops, IReadOnlyDictionary<string, int> reaching) = FlowStops.Deliver(model, position, at, confirmation);
         return position with { Stops = stops, Reaching = reaching };
+    }
+
+    // A release run binds an exact version and a work order that plans that edition. A carrier may since have been revised
+    // for a different version, so read its retained plans when identifying the edition of this run.
+    private static string? RetiredReleaseRun(EstateModel model, RecordEnvelope goal, FlowDefinition flow, RecordEnvelope? work)
+    {
+        if (model.Manifest is not { RecordFormat: >= 3 } || work is null
+            || TJson.Text(TJson.Object(FlowRuns.Plan(goal), "subject"), "version") is not string version
+            || FlowRuns.Product(model, goal, flow) is not string product)
+            return null;
+
+        bool carriesRelease = model.Chain(work).Select(id => TJson.Object(model.ById[id].Body, "releasePlan"))
+            .Any(plan => TJson.Text(plan, "version") == version && TJson.Text(plan, "product") is string planned
+                && LivingDocuments.ProductIdentity(model, planned) == product);
+        if (!carriesRelease || ReleaseEditionAuthority.Read(model).For(product, version) is not { State: "retired" } edition)
+            return null;
+
+        return $"Release {version} is historical by operator decision {edition.Decision.Id}."
+            + (edition.ActiveVersion is string successor ? $" Release {successor} is authorized to advance." : string.Empty);
     }
 
     /// <summary>
@@ -2490,7 +2551,7 @@ public static partial class FlowPosition
                 string? provider = TJson.Text(predicate, "bindings");
                 if (provider is null)
                 {
-                    JsonElement bound = FlowRuns.Bind(predicate, bindings);
+                    JsonElement bound = BindDonePredicate(model, predicate, bindings);
                     var (judgment, matches, blockers) = GoalPredicates.Count(model, bound, admit, includeWaitingWork: includeWaitingWork);
                     return new Check(bound, PublicationBasis(step, judgment, matches, actDueAt)) { WaitingWork = blockers };
                 }
@@ -2499,7 +2560,7 @@ public static partial class FlowPosition
                     ?? new(null, $"The predicate's binding provider {provider} is unavailable.");
                 if (values.Fields is null)
                 {
-                    return new Check(FlowRuns.Bind(predicate, bindings), new GoalPredicates.Verdict("not-met", values.Reason, []))
+                    return new Check(BindDonePredicate(model, predicate, bindings), new GoalPredicates.Verdict("not-met", values.Reason, []))
                     {
                         Bound = false, BindingReason = values.Reason,
                     };
@@ -2511,7 +2572,7 @@ public static partial class FlowPosition
                     combined[name] = value;
                 }
 
-                JsonElement resolved = FlowRuns.Bind(predicate, combined);
+                JsonElement resolved = BindDonePredicate(model, predicate, combined);
                 string evaluatedAt = Time(at);
                 bool CurrentMatch(RecordEnvelope record) =>
                     (EstateModel.BodyString(record, "expires") is not string expires || string.CompareOrdinal(expires, evaluatedAt) > 0)
@@ -2613,11 +2674,23 @@ public static partial class FlowPosition
         /// subject, instance, goal and work order, and the id or hash of each of its inputs as handed on. Null, with why, when a value is
         /// missing or is not one a command takes unquoted, so that no bound text can change what the command does.
         /// </summary>
-        private static (string? Command, IReadOnlyList<string> Unbound) CommandOf(FlowStep step, IReadOnlyDictionary<string, string> bindings, List<Input> inputs)
+        private (string? Command, IReadOnlyList<string> Unbound) CommandOf(FlowStep step, IReadOnlyDictionary<string, string> bindings, List<Input> inputs)
         {
             if (step.Action is not string action)
             {
                 return (null, ["the step declares no action"]);
+            }
+
+            RecordEnvelope? release = model.Manifest?.RecordFormat >= 3 && step.Reserved == "publish"
+                && inputs.FirstOrDefault(input => input.Name == "candidate")?.Carrier is { Type: "release" } candidate ? candidate : null;
+            string? releaseDestination = release is null ? null : EstateModel.BodyString(release, "repository");
+            if (release is not null && SoftwareFlows.PublicationProvider(step) is string provider
+                && bindings.TryGetValue("subject.product", out string? product) && bindings.TryGetValue("subject.version", out string? version)
+                && bindings.TryGetValue("subject.repository", out string? destination)
+                && releaseDestination == destination
+                && !MatchesPublicationCommand(release, new(product, version, provider, destination)))
+            {
+                return (null, [$"The publication command requires an accepted candidate built by {provider} at {destination}."]);
             }
 
             var unbound = new List<string>();
@@ -2647,9 +2720,31 @@ public static partial class FlowPosition
                     return match.Value;
                 }
 
+                if (releaseDestination is not null && (name is "subject.destination" or "subject.repository") && value != releaseDestination)
+                {
+                    unbound.Add($"The candidate records {releaseDestination}. Select that destination to publish.");
+                    return match.Value;
+                }
+
                 return value;
             });
             return unbound.Count == 0 ? (command, []) : (null, unbound);
+        }
+
+        private bool MatchesPublicationCommand(RecordEnvelope release, ReleaseDestinationBinding selected)
+        {
+            if (!selected.MatchesRelease(model, release)) return false;
+            if (ReleaseDestinationBinding.BuildEvidence(release).Any() || Dispatches(model.OfType("operation"), "observed-success").Any())
+                return selected.Matches(model, release);
+
+            // An older candidate recorded before its build was observed can still be attributed to a sole matching dispatch.
+            return Dispatches(model.Current("operation"), "dispatched").Select(build => build.Provider)
+                .Distinct(StringComparer.Ordinal).Take(2).SequenceEqual([selected.Provider]);
+
+            IEnumerable<ReleaseDestinationBinding> Dispatches(IEnumerable<RecordEnvelope> operations, string state) => operations
+                .Where(operation => EstateModel.BodyString(operation, "status") == state && model.Counts(operation))
+                .Select(ReleaseDestinationBinding.FromOperation).OfType<ReleaseDestinationBinding>()
+                .Where(build => build.MatchesRelease(model, release));
         }
 
         /// <summary>Every attempt under a step's assignments, oldest first, each with its result at its current revision.</summary>
@@ -3402,7 +3497,7 @@ public static partial class FlowPosition
         /// by design, so it is no change of an input a step used as the candidate. Null for any other record.
         /// </summary>
         private RecordEnvelope? Published(RecordEnvelope carrier) =>
-            carrier.Type == "release" && carrier.Supersedes is string previous && model.ById.TryGetValue(previous, out RecordEnvelope? candidate) && ReleaseType.IsPublicationOf(candidate, carrier)
+            carrier.Type == "release" && carrier.Supersedes is string previous && model.ById.TryGetValue(previous, out RecordEnvelope? candidate) && ReleaseType.IsPublicationOf(model, candidate, carrier)
                 ? candidate : null;
 
         /// <summary>The review an item takes, as <see cref="FlowRuns.ReviewRequirement"/> derives it for this run's configuration.</summary>

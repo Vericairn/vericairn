@@ -22,6 +22,7 @@ using Vericairn.Runtime.Objects;
 using Vericairn.Runtime.Policies;
 using Vericairn.Runtime.Portability;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Upgrade;
 using Vericairn.Runtime.Workers;
@@ -69,7 +70,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         session.MatchExternalEvidence = (name, record, criteria, reads) => Providers.MatchExternalEvidence(name, record, criteria, reads);
         runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
         recordAccess.Sessions = PresenceSessions;
-        releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecord,
+        releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecordWith,
             (draft, current, checks) => WriteLocked(draft, current, publicationObservation: checks),
             AssessReleasePolicies, SerializeReleaseBasis, RetainReleaseBasis, () => PolicyClock.GetUtcNow(), boundary => ReleaseBoundary?.Invoke(boundary),
             SecurityReportObjections, () => ReleaseBasisBound, SetOutwardExposure, EnsureOutwardExposureRequest);
@@ -451,18 +452,48 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             var rows = new List<RecordResponse>();
             if (runMcpTicket.Value is string ticket && (RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket) is not { } bound
                 || RunMcpBinding.BriefOnly(bound.Run))) return rows;
+            // The release workspace consumes this projection. Scoped MCP reads keep the original record list and its visibility rules.
+            bool releaseDestinations = type == "operation" && session.Manifest.RecordFormat >= 3 && !McpActive;
+            ReleaseEditionAuthority? editions = releaseDestinations ? ReleaseEditionAuthority.Read(model) : null;
+            ILookup<string, RecordEnvelope>? releases = releaseDestinations
+                ? model.Current("release").ToLookup(r => EstateModel.BodyString(r, "version") ?? string.Empty, StringComparer.Ordinal)
+                : null;
             foreach (RecordEnvelope record in ReportedCurrent(model, type).Where(record => McpCanServe(model, record)).OrderBy(r => r.Id, StringComparer.Ordinal))
             {
                 using JsonDocument document = JsonDocument.Parse(session.LoadedFile(record.ExpectedPath)?.Bytes ?? []);
-                rows.Add(new RecordResponse(record.ExpectedPath, record.Id, record.Type, record.ComputedHash, true, document.RootElement.Clone()));
+                rows.Add(new RecordResponse(record.ExpectedPath, record.Id, record.Type, record.ComputedHash, true, document.RootElement.Clone())
+                {
+                    ReleaseDestination = editions is not null && releases is not null && EstateModel.BodyString(record, "action") == ReleaseFlow.DispatchAction
+                        ? DescribeReleaseDestination(model, record, releases, editions) : null,
+                });
             }
 
             return rows;
         }
     }
 
+    private static ReleaseDestinationStatus DescribeReleaseDestination(EstateModel model, RecordEnvelope operation,
+        ILookup<string, RecordEnvelope> releases, ReleaseEditionAuthority editions)
+    {
+        ReleaseDestinationBinding? binding = ReleaseDestinationBinding.FromOperation(operation);
+        RecordEnvelope? release = binding is null ? null : releases[binding.Version].FirstOrDefault(r => binding.Matches(model, r));
+        string? releaseStatus = release is null ? null : EstateModel.BodyString(release, "status");
+        JsonElement target = PolicyRecords.Property(operation.Body, "target");
+        ReleaseEditionAuthority.Edition? edition = editions.For(PolicyRecords.Text(target, "product"), PolicyRecords.Text(target, "version"));
+        string? observation = releaseStatus == "published"
+            ? $"Publication observed at {EstateModel.BodyString(release!, "url")}."
+            : model.Chain(operation).Reverse().Select(id => model.ById[id]).Where(model.Counts)
+                .Select(r => r.Body.TryGetProperty("observed", out JsonElement observed) && observed.ValueKind == JsonValueKind.Object
+                    && observed.TryGetProperty("summary", out JsonElement summary) && summary.ValueKind == JsonValueKind.String ? summary.GetString() : null)
+                .FirstOrDefault(summary => summary is not null);
+        return new(binding?.Destination, release?.Id, releaseStatus, observation, edition?.State, edition?.ActiveVersion);
+    }
+
     /// <inheritdoc />
-    public WriteOutcome NewRecord(NewRecordRequest request)
+    public WriteOutcome NewRecord(NewRecordRequest request) => NewRecordWith(request, []);
+
+    // From 0.9.7 (FIX-201) a record that pins evidence the Runtime observed carries that evidence with it, so both are stored or neither is.
+    private WriteOutcome NewRecordWith(NewRecordRequest request, ImmutableArray<byte[]> objects)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (SuppliesPairingEvidence(request.Type, request.Body)) return Refuse(PairingEvidenceOnly);
@@ -503,7 +534,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return Refuse("An explicit id must be a ULID.");
         }
 
-        var draft = new RecordDraft(request.Type, request.By, request.Body, subject, request.Supersedes, at, request.Id);
+        var draft = new RecordDraft(request.Type, request.By, request.Body, subject, request.Supersedes, at, request.Id) { Objects = objects };
         if (request.Type == "history-checkpoint" && (request.At is not null || request.Id is not null))
         {
             return Refuse("A history checkpoint is written at the runtime's time with a fresh identity; it states no earlier time.");
@@ -3106,6 +3137,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return WriteOutcome.Fail(unread);
         }
 
+        // The judgments of this write read the objects the draft pins. They are stored with the record, and only then (FIX-201).
+        using IDisposable? staged = session.Stage(draft.Objects);
+
         // A write outside an operator action states its own batch's presence prompts before the first (FIX-124): the record, and the
         // checkpoint or closing it carries. Inside an action, the action has stated them.
         using IDisposable? counted = presence.Counting ? null : presence.Action("Writing the " + draft.Type + " record", PresenceOfWrite(draft, current, signers));
@@ -3354,6 +3388,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             draft = draft with { Format = Math.Min(current.Manifest?.RecordFormat ?? session.Manifest.RecordFormat, RecordFormats.Current) };
         }
+
+        if (draft.Format >= 3 && draft.Type == "release" && PolicyRecords.Text(draft.Body, "status") == "published"
+            && draft.Supersedes is string candidateId && current.ById.GetValueOrDefault(candidateId) is { Type: "release" } candidate
+            && !PolicyRecords.ReleaseMatchesProduct(current, candidate, draft.Subject?.Id))
+            return Refused("Publication keeps the accepted candidate's product.");
 
         // A successor is never older than the record it supersedes, even when clocks or fast scripts put them in the same second.
         if (draft.Supersedes is not null && current.ById.TryGetValue(draft.Supersedes, out RecordEnvelope? predecessor) && (draft.At ?? DateTimeOffset.UtcNow) < predecessor.AtTime)

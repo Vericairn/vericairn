@@ -120,27 +120,35 @@ public class ReleaseFlowJourneyTests
             string? legacy = null;
             if (legacyPublication)
             {
-                // Recreate the old release manager's valid publication record without asking the fixed command to write it.
-                RecordEnvelope accepted = EstateLoader.Load(root).ById[candidate];
+                // Recreate the release manager's earlier publication with the same bound evidence the current candidate requires.
+                EstateModel recorded = EstateLoader.Load(root);
+                RecordEnvelope accepted = recorded.ById[candidate];
+                string operationId = built.Json.GetProperty("operation").GetProperty("id").GetString()!;
                 ReleaseObservation live = provider.ObserveRelease(Repository, "v" + Version, Assert.Single(provider.Dispatches).Settings)!;
-                JsonObject published = ReleaseFlow.PublishedBody(accepted.Body, live);
+                JsonObject published = ReleaseFlow.PublishedBody(recorded, accepted, recorded.ById[operationId], live, out byte[]? observation);
+                using (EstateService service = EstateService.Open(root))
+                {
+                    service.Session.Objects.Put(Assert.IsType<byte[]>(observation));
+                }
                 legacy = CliHarness.Ok("--estate", root, "--json", "records", "new", "release", "--by", builder,
                     "--subject", $"product:{product}", "--supersedes", candidate, "--expected", candidateHash,
                     "--body", CliHarness.WriteJson(scratch, "legacy-publication.json", published.ToJsonString())).Id;
                 Assert.Equal("stopped", State(root, goal, "publish"));
             }
-            else
-            {
-                CliHarness.Outcome denied = CliHarness.Run([.. observe, "--by", builder]);
-                Assert.True(denied.Code != 0, denied.Out);
-                RecordEnvelope operatorPrincipal = EstateLoader.Load(root).CurrentPrincipal(op)!;
-                string? operatorName = EstateModel.BodyString(operatorPrincipal, "name");
-                Assert.Contains($"{operatorName} ({op})", denied.Json.GetProperty("message").GetString(), StringComparison.Ordinal);
-                Assert.Contains($"vericairn release observe --version {Version} --provider {provider.Provider} --repository {Repository} --by {op}", denied.Json.GetProperty("message").GetString(), StringComparison.Ordinal);
-                Assert.Equal(candidate, Assert.Single(EstateLoader.Load(root).Current("release")).Id);
-            }
 
-            CliHarness.Outcome observed = CliHarness.Ok([.. observe, "--by", op]);
+            CliHarness.Outcome denied = CliHarness.Run([.. observe, "--by", builder]);
+            Assert.True(denied.Code != 0, denied.Out);
+            EstateModel beforeObservation = EstateLoader.Load(root);
+            string? operatorName = EstateModel.BodyString(beforeObservation.CurrentPrincipal(op)!, "name");
+            string refusal = denied.Json.GetProperty("message").GetString()!;
+            Assert.Contains($"{operatorName} ({op})", refusal, StringComparison.Ordinal);
+            string[] messageParts = refusal.Split('`');
+            Assert.Equal(3, messageParts.Length);
+            string command = messageParts[1];
+            Assert.Equal($"vericairn release observe --version {Version} --provider {provider.Provider} --repository {Repository} --by {op}", command);
+            Assert.Equal(legacy ?? candidate, Assert.Single(beforeObservation.Current("release")).Id);
+
+            CliHarness.Outcome observed = CliHarness.Ok(["--estate", root, "--json", .. command["vericairn ".Length..].Split(' ')]);
             Assert.Equal("published", observed.Json.GetProperty("status").GetString());
             EstateModel model = EstateLoader.Load(root);
             RecordEnvelope current = Assert.Single(model.Current("release"));
