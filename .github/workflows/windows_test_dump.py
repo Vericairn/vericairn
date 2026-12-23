@@ -155,6 +155,32 @@ def validate_dump(data, marker):
         raise ValueError("Minidump environment marker is missing from the check or present in the dump.")
 
 
+def describe_dump(data, marker):
+    """Hang check only, never merged: print the dump's shape (types, sizes and counts), and no address, name or content."""
+    def say(text):
+        print(f"ci-22 dump shape: {text}", file=sys.stderr, flush=True)
+
+    try:
+        _, _, entries, directory, _, _, flags = HEADER.unpack_from(data)
+        say(f"{len(data)} bytes, flags {flags:#010x}, {entries} streams")
+        table = list(DIRECTORY_ENTRY.iter_unpack(data[directory:directory + entries * DIRECTORY_ENTRY.size]))
+        allowed = {THREAD_LIST, MEMORY_LIST} | METADATA_STREAMS
+        for kind, size, _ in table:
+            say(f"stream type {kind}, {size} bytes{'' if kind in allowed or kind == size == 0 else ', NOT ALLOWED'}")
+        parts = {kind: data[offset:offset + size] for kind, size, offset in table}
+        threads = list(THREAD.iter_unpack(parts[THREAD_LIST][COUNT.size:]))
+        stacks = [(row[5], row[6], row[7]) for row in threads if row[6]]
+        say(f"{len(threads)} threads, {len(stacks)} with a stack, context sizes {sorted({row[8] for row in threads})}")
+        ranges = list(MEMORY_RANGE.iter_unpack(parts[MEMORY_LIST][COUNT.size:]))
+        outside = [size for address, size, offset in ranges
+                   if not any(start <= address and address + size <= start + length and offset == location + address - start
+                              for start, length, location in stacks)]
+        say(f"{len(ranges)} memory ranges, {len(outside)} outside thread stacks, their sizes {sorted(outside)[:40]}")
+        say(f"environment marker present: {any(marker.encode(e) in data for e in ('utf-8', 'utf-16-le'))}")
+    except (KeyError, struct.error) as error:
+        say(f"could not be read further: {type(error).__name__}")
+
+
 def write_dump(pid, stream, job_name):
     # Load this only in the Windows diagnostic worker. The validator also runs in the cross-platform script tests.
     import ctypes
@@ -238,7 +264,10 @@ def capture_dump(pid, destination, marker, job_name):
         try:
             write_dump(pid, stream, job_name)
             stream.close()
-            data = keep_stack_memory(partial.read_bytes())
+            raw = partial.read_bytes()
+            describe_dump(raw, marker)
+            data = keep_stack_memory(raw)
+            describe_dump(data, marker)
             validate_dump(data, marker)
             partial.write_bytes(data)
             partial.replace(destination)
