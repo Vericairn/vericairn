@@ -53,7 +53,7 @@ public class ContinuousIntegrationTests
     [InlineData("ci.yml", "docs-check:", 30)]
     [InlineData("ci.yml", "ci-gate:", 10)]
     [InlineData("retry.yml", "runner-failures:", 10)]
-    [InlineData("release.yml", "verify:", 60)]
+    [InlineData("release.yml", "verify:", 90)]
     [InlineData("package.yml", "enclave-helper:", 20)]
     [InlineData("package.yml", "package:", 45)]
     [InlineData("package.yml", "published-cli:", 30)]
