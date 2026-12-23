@@ -153,7 +153,7 @@ public sealed partial class EstateService
                 if (bad) exit 2
                 for (p in ignored) if (collision(p)) { print p; exit 3 }
                 for (p in paths) {
-                    if (retry!="" && (!known(p,entry["staged",p]) || !known(p,entry["working",p]))) { print p; exit 3 }
+                    if (retry!="" && (!known(p,entry["staged",p] "") || !known(p,entry["working",p] ""))) { print p; exit 3 }
                     if (entry["head",p]!="" || entry["before",p]!="") print p >> (dir "/commit")
                     if (entry["working",p]!="") print p >> (dir "/stage")
                     if (entry["staged",p]!="" || entry["working",p]!="" || entry["before",p]!="") print p >> (dir "/restore")

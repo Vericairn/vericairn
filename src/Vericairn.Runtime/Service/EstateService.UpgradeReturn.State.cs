@@ -237,7 +237,7 @@ public sealed partial class EstateService
                         $temp = Join-Path (Split-Path $present -Parent) ([IO.Path]::GetRandomFileName())
                         try {
                             [IO.File]::Copy((Join-Path $estateBefore $name), $temp)
-                            if ([IO.File]::Exists($present)) { [IO.File]::Replace($temp, $present, $null) } else { [IO.File]::Move($temp, $present) }
+                            if ([IO.File]::Exists($present)) { [IO.File]::Replace($temp, $present, [NullString]::Value) } else { [IO.File]::Move($temp, $present) }
                         } finally {
                             if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
                         }
