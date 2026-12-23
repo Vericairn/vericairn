@@ -161,6 +161,10 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
     internal static string Workflow(string commit) => $"Target commit `{commit}` changed the checked-push queue workflow.";
     internal static string Visibility(string host, string? recorded) =>
         $"The host reports {host} visibility. The repository resource records {recorded ?? "no visibility"}.";
+
+    private static bool RaisesVisibilityFinding(string host, string? recorded, bool historical = false) =>
+        host != recorded && (host == "public" || historical);
+
     internal const string Drift = "The host target rules differ from the declaration on the merge route or required checked-push check.";
 
     internal override ILookup<string, string?> CoveredLandings(EstateModel model, ChangeAuditScope scope) =>
@@ -341,7 +345,7 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             var findings = new List<string>(unmatched);
             if (notEstablished > 0) findings.Add(NotEstablished(notEstablished));
             findings.AddRange(workflows);
-            if (host is not null && host != recorded) findings.Add(Visibility(host, recorded));
+            if (host is not null && RaisesVisibilityFinding(host, recorded)) findings.Add(Visibility(host, recorded));
             if (drift) findings.Add(Drift);
             facts["attention"] = findings.Count > 0 || rewrite || omittedEvidence || historyAttention ? "true" : "false";
             if (gap is not null) findings.Add(gap);
@@ -626,11 +630,14 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         var findings = new List<string>(uncheckedCommits);
         if (unknown > 0) findings.Add(NotEstablished(unknown));
         findings.AddRange(workflows);
-        if (host is not null && host != recorded) findings.Add(Visibility(host, recorded));
+        // Keep the findings and attention of receipts written before the visibility revision was pinned.
+        string? visibilityFinding = host is not null && RaisesVisibilityFinding(host, recorded,
+            historical: Fact(receipt, "visibilityRepository") is null) ? Visibility(host, recorded) : null;
+        if (visibilityFinding is not null) findings.Add(visibilityFinding);
         if (drift) findings.Add(Drift);
         if (gap is not null) findings.Add(gap);
         if (retentionGap is not null) findings.Add(retentionGap);
-        bool attention = uncheckedCommits.Count != 0 || workflows.Count != 0 || host is not null && host != recorded || drift
+        bool attention = uncheckedCommits.Count != 0 || workflows.Count != 0 || visibilityFinding is not null || drift
             || rewrite || retentionGap is not null || historyAttention;
         return Fact(receipt, "attention") == (attention ? "true" : "false") && findings.SequenceEqual(Findings(receipt), StringComparer.Ordinal);
 
