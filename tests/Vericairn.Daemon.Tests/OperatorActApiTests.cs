@@ -440,6 +440,11 @@ public sealed class OperatorActApiTests
         JsonElement schemas = contract.RootElement.GetProperty("components").GetProperty("schemas");
         Assert.Equal(["by", "choices"], schemas.GetProperty("OperatorActRequest").GetProperty("required").EnumerateArray().Select(v => v.GetString()));
         Assert.Equal(["sign", "wait", "dismiss"], schemas.GetProperty("OperatorActChoice").GetProperty("properties").GetProperty("choice").GetProperty("enum").EnumerateArray().Select(v => v.GetString()));
+        JsonElement actItem = schemas.GetProperty("OperatorActItem"), actChoice = schemas.GetProperty("OperatorActChoice");
+        Assert.Equal("string", actItem.GetProperty("properties").GetProperty("publicationDestination").GetProperty("type").GetString());
+        Assert.DoesNotContain(actItem.GetProperty("required").EnumerateArray(), field => field.GetString() == "publicationDestination");
+        Assert.Equal("string", actChoice.GetProperty("properties").GetProperty("link").GetProperty("type").GetString());
+        Assert.DoesNotContain(actChoice.GetProperty("required").EnumerateArray(), field => field.GetString() == "link");
         // From 0.9.7 (FIX-202): both listings carry the held items, each with its hold, reason, what clears it and its reviews.
         foreach (string listing in new[] { "OperatorActListResponse", "OperatorCloseCandidatesResponse" })
             Assert.Equal("#/components/schemas/OperatorHeldItem", schemas.GetProperty(listing).GetProperty("properties").GetProperty("held").GetProperty("items").GetProperty("$ref").GetString());

@@ -4,9 +4,11 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Policies;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
@@ -17,6 +19,46 @@ public sealed class ReleaseRetirementReproductionTests
     private const string Beta = "Example/beta";
     private const string Earlier = "1.0.0";
     private const string Successor = "2.0.0";
+
+    [Fact]
+    public void AHolderCannotRecoverThePublishedEditionAfterRetirement()
+    {
+        using var fixture = new EditionFixture(3);
+        RunEstate run = fixture.Run;
+        string op = run.Estate.OperatorId;
+        string builder = run.Estate.BuilderId;
+        RecordWritten grant = RunEstate.Ok(fixture.Api.NewRecord(new("decision", op,
+            PolicyFixture.Element(TemplateFixture.Decision(run.Estate, "Delegate release work.")))));
+        RunEstate.Ok(fixture.Api.NewRecord(new("authority", op, RunEstate.Json($$"""
+            {"grantee":"{{builder}}","scope":["local-engineering"],"reserved":["publication"],"conditions":[],"basis":"{{grant.Id}}"}
+            """))));
+        fixture.Prepare(Earlier, Alpha);
+        RecordWritten candidate = fixture.Accept(fixture.Observe(Earlier, Alpha));
+        fixture.Provider.Publish(Alpha, "v" + Earlier);
+        ReleaseObservation live = Assert.IsType<ReleaseObservation>(fixture.Provider.ObserveRelease(Alpha, "v" + Earlier,
+            Assert.Single(fixture.Provider.Dispatches).Settings));
+        RecordWritten published = ReleasePublicationReservationTests.RecordEarlierPublication(run, candidate, live);
+        JsonObject flow = FlowFixture.Gate();
+        flow["steps"] = new JsonArray(ReleasePublicationReservationTests.Publish(fixture.Product.Id, version: Earlier));
+        string goal = ReleasePublicationReservationTests.Start(run, flow);
+        EstateModel model = fixture.Api.Session.Load();
+        Assert.Equal("stopped", Assert.Single(FlowPosition.Derive(model, model.ById[goal], DateTimeOffset.UtcNow).Steps).State);
+
+        RecordWritten decision = fixture.SelectSuccessor();
+        fixture.SetStatus(fixture.EarlierCarrier, "retired", $"Retired under decision {decision.Id}; successor {Successor}.");
+        fixture.SetStatus(fixture.SuccessorCarrier, "active", $"Active under decision {decision.Id}; succeeds {Earlier}.");
+        string[] objects = [.. fixture.Api.Session.Objects.List().Order(StringComparer.Ordinal)];
+        RecordReference[] records = [.. fixture.Api.Session.Load().Records.OrderBy(record => record.Id, StringComparer.Ordinal).Select(record => record.Reference)];
+
+        ReleaseResponse retired = fixture.Observe(Earlier, Alpha);
+
+        Assert.Equal("retired", retired.Status);
+        Assert.Null(retired.Publish);
+        Assert.Null(retired.Release);
+        Assert.Equal(records, fixture.Api.Session.Load().Records.OrderBy(record => record.Id, StringComparer.Ordinal).Select(record => record.Reference));
+        Assert.Equal(objects, fixture.Api.Session.Objects.List().Order(StringComparer.Ordinal));
+        Assert.Empty(fixture.Api.Session.Load().About(published.Id, "observation"));
+    }
 
     [Theory]
     [InlineData(2)]
@@ -247,6 +289,10 @@ public sealed class ReleaseRetirementReproductionTests
         private string By => run.Estate.OperatorId;
 
         internal EstateService Api => run.Service;
+
+        internal RunEstate Run => run;
+
+        internal RecordWritten Product => product;
 
         internal FakeReleaseProvider Provider { get; } = new();
 

@@ -491,7 +491,7 @@ and the exact hash reviewed:
 | `answer` | An ask waits on you, as `operator answer` lists it | A decision answering it with its recommendation, as [one act](#answer-open-asks-with-their-recommendations-in-one-act-094) records it |
 | `goal-acceptance` | `operator list` offers you its acceptance command: activated, every predicate holding, evaluated, and you neither its evaluator nor a step's author | An acceptance of the goal relying on its current evaluation |
 | `release-acceptance`, `milestone-acceptance`, `milestone-result-acceptance` | `operator list` offers you its acceptance command, and, as `operator close` admits a step, its exact revision has at least one current review and every current review of it passes; a result must be completed | An acceptance of that exact candidate, milestone or result on the basis of those reviews; it publishes nothing |
-| `request` | An open action request put to you; a run's reserved step and a publication's close are not listed, since their own commands complete them | A close of the request as done, recording that you did what it asks; dismissed, your reason |
+| `request` | An open action or publication request put to you that is available to close | A close of the exact request as done, with the observed link for a publication. A dismissal records your reason. |
 
 A candidate, milestone or result with a failed review, a review with findings, no review, or a result that is not completed is not
 listed and is never signed by the act: accept it, if you do, with its own acceptance command from `operator list`. From 0.9.7
@@ -509,14 +509,20 @@ Only a request is dismissed; any other item is left waiting. The act is shown be
 and what its signature records. The runtime compares every chosen item's subject, basis and recommendation with the current records,
 again after signing and before storing: an item that changed or is no longer ready, a review arriving among them, refuses the whole
 act and writes nothing. `--stake` (default `low`) is each answer's decision stake. In Workbench and Remote an acceptance starts
-waiting and signs only when you choose it; an answer or a request starts chosen to sign.
+waiting and signs only when you choose it. Answers and action requests start chosen to sign. Publication requests start waiting
+and may be dismissed with a reason. Use the CLI to sign a publication close as done.
+
+From 0.9.7 (FIX-221), the listing gives each publication's intended destination. After observing the publication, supply its
+link with `--link 'request:<id>=<observed-link>'` for every publication you choose to sign. Keep the exact saved listing when
+using `--from`. A missing link refuses the whole act before signing. A publication waiting or dismissed needs no link.
 
 Each chosen record is authored completely before the first signature and stored together with the others; nothing outside the list
-of choices is signed. Where presence sessions are on, the records sign under one presence check whose announced list names each
-by type and exact hash, under the session action `operator act`, which decision `01M8001M0T9XRGF7SKHW3B45KF` adds to the closed
+of choices is signed. Where presence sessions apply, each announced list names its records by type and exact hash and uses one
+presence check under the session action `operator act`, which decision `01M8001M0T9XRGF7SKHW3B45KF` adds to the closed
 vocabulary: the dialog reads "open Vericairn session", its fingerprint, "operator act", the count and the limit, then the records by
 type; the runtime opens sessions only with the release helper shipped beside it, which knows the name. A list holds at most 16 exact entries and 128 signatures, and every record of the act is an exact entry, so an act of more
-than 16 records announces one list for each 16, in the order shown, each just before its own check. While an agent run this
+than 16 records announces one list for each 16, in the order shown, each just before its own check. Fifty use four checks.
+A rendered cut keeps its individual check. While an agent run this
 machine's worker started is unsettled under your user, each record asks its own check. A declined or unanswered check signs nothing
 and stops the act. Only a person holding the operator role performs the act, for their own items, never an agent; no MCP tool
 performs it. The local-network ledger keeps a refused act as failed and names the last record of an act that stored its records, as
@@ -526,7 +532,8 @@ it does for `operator close`.
 `OperatorActItems(principal)` and `OperatorAct(OperatorActRequest)`, or their `Async` counterparts. From 0.9.7 the listing's `Held`
 (`held`), like `operator close`'s, carries each `OperatorHeldItem`: `id`, `kind`, `key`, `title`, `subjectType`, `subject`, `hold`,
 `reason`, `clears` and the `reviews` that hold it. Each item provides
-`Choose(choice, reason)` to copy its pins with your choice (`sign`, `wait` or `dismiss`) and carries its `reviews`. The request
+`Choose(choice, reason)` to copy its pins with your choice (`sign`, `wait` or `dismiss`) and carries its `reviews`. A publication
+item includes `publicationDestination`. Set `link` on each publication choice of `sign` to its observed link. The request
 carries `by`, `choices`, optional `all` (default `false`) and `stake`; the response carries the act's `act` id, each stored record
 in `written` (`item`, `choice`, `record`), `ok` and `problem`. Workbench (Work → Operator act: ready items) and Remote (Attention →
 Ready items) offer the same reviewed list ([Workbench](workbench.md#what-exists), [Remote](remote.md#ready-items-in-one-reviewed-act-094)).
@@ -692,8 +699,15 @@ When a release runs on the software pack's release flow
 No command of a later step appears before its step is next: publication's never shows while the acceptance that names the
 candidate is missing. Closing a request completes nothing by itself, except for a step whose record of your act is that close,
 such as a draft's deletion or an announcement; even then an agent's close citing your words completes nothing, and `goal step`
-asks you again. Only records you signed count: an agent's acceptance, publication observation or close is kept and shown as
-not counting. From 0.9.4, dismissing the request of an optional reserved step done by your close of its request, such as an
+asks you again. Your signed act supplies the evidence the reserved step counts. From 0.9.7 (FIX-210), `release observe`
+refuses to record a publication for a principal who does not hold its enabled `publish` reservation. If an earlier publication
+record cannot settle the step, the current holder can observe the same publication again to supply evidence against it.
+For timed publication, recovery uses the flow's confirmed due time, including a delay that starts when live evidence
+closes an earlier step. If the runtime cannot confirm the evidence it needs, it reports what is unavailable.
+Other writers can use the estate while you decide whether to sign. If the estate, your authorization, the
+holder or the evidence changes before storage, the runtime reports the change. Run the observation again
+to review the current publication.
+From 0.9.4, dismissing the request of an optional reserved step done by your close of its request, such as an
 optional post an estate's extension adds, with `vericairn operator dismiss <request> --by <operator-id> --reason <text>` settles
 the step as skipped, with no revision of the goal; the request of a required step you dismiss stays closed, and the step waits
 for your act. Dismissing the request of any other step skips nothing. A step placed after a skipped one is asked only from the

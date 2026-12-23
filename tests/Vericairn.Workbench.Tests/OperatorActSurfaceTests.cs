@@ -434,6 +434,25 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
         Assert.Equal("sign", row.Choice);
     }
 
+    [Fact]
+    public void APublicationRequestWaitsForItsObservedLinkAndCanBeDismissed()
+    {
+        const string guidance = "Supply the observed link in operator act on the command line.";
+        var action = new OperatorActItem("request:x", "request", "op", "Publish the book", guidance, "operator-request-close", "operator-request",
+            new("x", "sha256:" + new string('a', 64)), [], false, true);
+        var row = new OperatorActRow(action with { PublicationDestination = "Book catalog\nDigital editions" }, () => { });
+
+        Assert.Equal("sign", new OperatorActRow(action, () => { }).Choice);
+        Assert.Contains(guidance, row.Label, StringComparison.Ordinal);
+        Assert.Contains(@"Intended destination: Book catalog\nDigital editions", row.Label, StringComparison.Ordinal);
+        Assert.Equal(["wait", "dismiss"], row.Choices);
+        Assert.Equal("wait", row.Choice);
+        row.Choice = "sign";
+        Assert.Equal("wait", row.Choice);
+        row.Choice = "dismiss";
+        Assert.Equal("dismiss", row.Choice);
+    }
+
     private static string Ask(ShellViewModel shell, string person, string question, string recommendation)
     {
         WriteOutcome written = shell.Api!.NewRecord(new NewRecordRequest("ask", person,

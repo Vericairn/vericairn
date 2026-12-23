@@ -3,8 +3,11 @@
 
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
+using Vericairn.Records.Templates;
+using Vericairn.Records.Tests;
 using Vericairn.Runtime.Policies;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
@@ -40,6 +43,84 @@ public partial class ReleaseJourneyTests
             string[] actual = page.Destinations.OrderBy(row => row.Repository, StringComparer.Ordinal)
                 .Select(row => $"{row.Repository}: {row.Availability}").ToArray();
             Assert.True(expected.SequenceEqual(actual), "Actual destination rows: " + string.Join(" | ", actual));
+        });
+    }
+
+    [Fact]
+    public async Task ARecoveredPublicationRemainsOnItsOwnWorkbenchDestinationRow()
+    {
+        (string root, string op, _, string product, FakeReleaseProvider provider) = PrepareDestinationRows(publishAlpha: true);
+        using (var setup = new ServiceConnection(root))
+        {
+            EstateService api = setup.Service!;
+            JsonObject flow = FlowFixture.Gate();
+            flow["subject"]!["fields"] = new JsonArray(
+                new JsonObject { ["name"] = "product", ["type"] = "record", ["recordType"] = "product" },
+                new JsonObject { ["name"] = "repository", ["type"] = "text" });
+            flow["steps"] = new JsonArray(FlowFixture.Step("publish", "operation", "approver", reserved: "publish",
+                action: "provider publish --repository {subject.repository}",
+                done: new JsonArray(new JsonObject
+                {
+                    ["type"] = "release", ["subject"] = "{subject.product}",
+                    ["fields"] = new JsonObject { ["status"] = "published", ["version"] = DestinationVersion },
+                })));
+            TemplateDefinition definition = TemplateDefinition.Read(TemplateFixture.Element(flow));
+            string path = Path.Combine(root, TemplateFixture.TemplatePath(definition.Id, definition.Version));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, flow.ToJsonString());
+            WriteOutcome work = api.NewRecord(new("work-order", op, Seed.Json("""
+                {"key":"PUB-1","kind":"ordinary","title":"Record publication","intent":"Record the Alpha publication.","scope":["Observe at Alpha."],"exitQuestion":"Is the Alpha publication recorded?","inputs":[],"deliverables":["Publication record"]}
+                """)));
+            Assert.True(work.Ok, work.Problem?.Message);
+            var goal = new JsonObject
+            {
+                ["title"] = "Release Widget at Alpha", ["objective"] = "Record the reserved act of publication.",
+                ["kind"] = "finite", ["sponsor"] = op, ["budget"] = new JsonObject { ["wallMinutes"] = 30, ["attemptsPerStep"] = 1 },
+                ["completion"] = new JsonArray(new JsonObject { ["record"] = FlowFixture.Marker("PUBLISHED") }),
+                ["constraints"] = new JsonArray(), ["roles"] = new JsonArray(FlowFixture.Role("approver", op)), ["inputs"] = new JsonArray(),
+                ["plan"] = new JsonObject
+                {
+                    ["policy"] = "given", ["approval"] = "sponsor-approves", ["workOrders"] = new JsonArray(work.Written!.Id),
+                    ["flow"] = new JsonObject
+                    {
+                        ["pin"] = FlowFixture.Pin(definition),
+                        ["subject"] = new JsonObject
+                        {
+                            ["product"] = new JsonObject { ["type"] = "product", ["id"] = product },
+                            ["repository"] = AlphaDestination,
+                        },
+                    },
+                },
+            };
+            WriteOutcome proposed = api.GoalPropose(new(op, TemplateFixture.Element(goal)));
+            Assert.True(proposed.Ok, proposed.Problem?.Message);
+            WriteOutcome activated = api.GoalActivate(proposed.Written!.Id, new(op));
+            Assert.True(activated.Ok, activated.Problem?.Message);
+        }
+
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var shell = new ShellViewModel(r =>
+        {
+            var connection = new ServiceConnection(r);
+            SetDestinationProvider(connection.Service!, provider);
+            return connection;
+        }, new FakeRuntimeManager(), new Preferences(DestinationTemp("prefs-recovered-publication"))) { ActingOverride = op };
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(root, cancellationToken);
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
+            page.Selected = Assert.Single(page.Destinations, row => row.Repository == AlphaDestination);
+
+            await shell.ObserveReleaseAsync(page, cancellationToken);
+
+            ReleaseResponse recovery = Assert.IsType<ReleaseResponse>(page.LastResponse);
+            Assert.True(recovery.Ok, recovery.Message);
+            Assert.Contains("observed published again", recovery.Message, StringComparison.Ordinal);
+            DestinationRow alpha = Assert.Single(page.Destinations, row => row.Repository == AlphaDestination);
+            DestinationRow beta = Assert.Single(page.Destinations, row => row.Repository == BetaDestination);
+            Assert.Equal((recovery.ReleaseId, "published, observed"), (alpha.ReleaseId, alpha.Availability));
+            Assert.Null(beta.ReleaseId);
+            Assert.Equal("no candidate recorded", beta.Availability);
         });
     }
 

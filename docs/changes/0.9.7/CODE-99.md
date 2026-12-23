@@ -5,6 +5,8 @@
 ### In "28. Operator records and checked changes", after the checked repository selection paragraph
 
 > From 0.9.7, a checked repository can set its commit-message level and trailer.
+> A replacement trailer is looser if it fails any estate trailer requirement
+> when it is the commit's only trailer.
 > Each setting looser than its default needs a reason and a decision the
 > operator recorded before signing the product revision. The operator's
 > signature binds the exact repository, setting and value. Validation checks

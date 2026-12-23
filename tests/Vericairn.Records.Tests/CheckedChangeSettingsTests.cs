@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
@@ -40,7 +41,7 @@ public sealed class CheckedChangeSettingsTests
         JsonObject site = Entry(fixture, "site");
         site["settings"] = new JsonObject
         {
-            ["messages"] = new JsonObject { ["trailer"] = "Reviewed-by: Site Maintainer" },
+            ["messages"] = new JsonObject { ["trailer"] = "Reviewed-by: Test Reviewer" },
             ["requiresReader"] = true,
             ["workflows"] = new JsonObject { ["allowList"] = "checks/actions.allow" },
         };
@@ -66,7 +67,7 @@ public sealed class CheckedChangeSettingsTests
         CheckedChangeSettings siteSettings = declarations[1].Settings;
         CommitMessages.Settings siteMessages = siteSettings.Messages(estate, "site");
         Assert.Equal(CommitMessages.Refuse, siteMessages.Level);
-        Assert.Equal("Reviewed-by: Site Maintainer", Assert.Single(siteMessages.Trailers).Line);
+        Assert.Equal("Reviewed-by: Test Reviewer", Assert.Single(siteMessages.Trailers).Line);
         Assert.Equal("checks/actions.allow", siteSettings.Domain.Value.GetProperty("workflows").GetProperty("allowList").GetString());
         Assert.Empty(siteSettings.EffectiveRelaxations(estate));
 
@@ -75,6 +76,117 @@ public sealed class CheckedChangeSettingsTests
         Assert.Equal(JsonValueKind.Undefined, docsSettings.Domain.Value.ValueKind);
         Assert.Empty(docsSettings.Domain.LooserSettings);
         Assert.Empty(docsSettings.EffectiveRelaxations(estate));
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void AProposedReplacementThatDropsTheEstateTrailerRequiresApproval(bool delegated, bool marked)
+    {
+        using var fixture = new PolicyFixture();
+        const string estateTrailer = "Reviewed-by: Estate Reviewer";
+        DeclareMessages(fixture, new() { ["trailer"] = estateTrailer });
+        if (delegated)
+            fixture.Add("authority", new()
+            {
+                ["grantee"] = fixture.Estate.BuilderId, ["scope"] = new JsonArray(Scopes.Administer),
+                ["reserved"] = new JsonArray(), ["conditions"] = new JsonArray(), ["basis"] = fixture.Decision.Id,
+            });
+        JsonObject entry = Entry(fixture, "code");
+        var settings = new JsonObject { ["messages"] = new JsonObject { ["trailer"] = "Signed-off-by: Repository Builder" } };
+        if (marked) settings["requiresReader"] = true;
+        entry["settings"] = settings;
+        var draft = new RecordDraft("product", delegated ? fixture.Estate.BuilderId : fixture.Estate.OperatorId,
+            PolicyFixture.Element(ProductBody([entry])), At: fixture.Estate.Clock.AddSeconds(1), Format: fixture.Estate.RecordFormat);
+        AuthoredRecord proposal = RecordAuthor.Create(draft, [delegated ? fixture.BuilderSigner : fixture.OperatorSigner]);
+
+        Finding refusal = Assert.Single(EstateLoader.CheckRecordBody(fixture.Estate.Load(), proposal.Envelope));
+        Assert.Equal("product.changes-relaxation", refusal.Code);
+        Assert.EndsWith(".changes.repositories[0].relaxations", refusal.Location, StringComparison.Ordinal);
+
+        IReadOnlyList<RecordFile> files =
+            [.. EstateLoader.EnumerateRecordFiles(fixture.Estate.Root), new(proposal.RelativePath, proposal.Bytes)];
+        EstateModel proposed = EstateLoader.Load(fixture.Estate.Root, files, cache: null,
+            proposedRecords: new HashSet<RecordReference> { proposal.Envelope.Reference });
+        Finding writeRefusal = Assert.Single(proposed.Findings, finding => finding.Severity == Severity.Error);
+        Assert.Equal(refusal, writeRefusal);
+
+        RecordAuthor.Write(fixture.Estate.Root, proposal);
+        EstateModel stored = fixture.Estate.Load();
+        Assert.False(stored.Findings.HasErrors);
+        Assert.Equal(proposal.Envelope.Reference, stored.ById[proposal.Envelope.Id].Reference);
+        settings["messages"]!["trailer"] = estateTrailer;
+        fixture.Estate.SetClock(proposal.Envelope.AtTime);
+        fixture.Add("product", ProductBody([(JsonObject)entry.DeepClone()]), supersedes: proposal.Envelope.Id);
+        fixture.AssertValid();
+    }
+
+    [Theory]
+    [InlineData(false, false, false, false, false)]
+    [InlineData(true, false, false, false, false)]
+    [InlineData(false, true, false, false, true)]
+    [InlineData(true, true, false, false, true)]
+    [InlineData(false, false, true, false, false)]
+    [InlineData(true, false, true, false, false)]
+    [InlineData(false, false, true, true, true)]
+    [InlineData(false, false, false, true, true)]
+    public void OnlyAnExactLineMeetingEveryEstateRequirementNeedsNoApproval(
+        bool requiresSame, bool requiresOther, bool offersSame, bool offersOnlyOther, bool looser)
+    {
+        const string line = "Reviewed-by: Both Reviewers";
+        const string otherLine = "Reviewed-by: Another Reviewer";
+        List<CommitMessages.Trailer> required = [];
+        if (requiresSame) required.Add(new(line, "same-line"));
+        if (requiresOther) required.Add(new(otherLine, "other-line"));
+        List<CommitMessages.TrailerAlternatives> alternatives = [];
+        if (offersSame) alternatives.Add(new("group-including-line", [otherLine, line]));
+        if (offersOnlyOther) alternatives.Add(new("another-group", [otherLine, "Reviewed-by: Third Reviewer"]));
+        CommitMessages.Settings estate = CommitMessages.Settings.None with { Trailers = [.. required], Alternatives = [.. alternatives] };
+        var repository = new CheckedChangeSettings { Trailer = line };
+
+        Assert.Equal(looser, CommitMessages.Check(estate, [("head", "Record an update\n\n" + line)]).Refusal is not null);
+        Assert.Equal(looser, repository.IsLooser(CheckedChangeSettings.TrailerSetting, estate));
+    }
+
+    [Theory]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(false, false, false, false)]
+    [InlineData(false, true, true, false)]
+    public void EqualLinesAndTrailerWaiversKeepTheirExistingApprovalRules(
+        bool matchesEstate, bool approved, bool delegated, bool valid)
+    {
+        using var fixture = new PolicyFixture();
+        const string line = "Reviewed-by: Estate Reviewer";
+        DeclareMessages(fixture, new() { ["trailer"] = line });
+        if (delegated)
+            fixture.Add("authority", new()
+            {
+                ["grantee"] = fixture.Estate.BuilderId, ["scope"] = new JsonArray(Scopes.Administer),
+                ["reserved"] = new JsonArray(), ["conditions"] = new JsonArray(), ["basis"] = fixture.Decision.Id,
+            });
+        JsonObject entry = Entry(fixture, "code");
+        entry["settings"] = new JsonObject
+        {
+            ["messages"] = new JsonObject { ["trailer"] = matchesEstate ? line : "none" },
+            ["requiresReader"] = true,
+        };
+        if (approved) entry["relaxations"] = new JsonArray(Approval(fixture, "messages.trailer"));
+
+        RecordEnvelope product = Product(fixture, [entry], builder: delegated, sign: true);
+        EstateModel model = fixture.Estate.Load();
+
+        Assert.Equal(valid, !model.Findings.HasErrors);
+        if (!valid)
+            Assert.Contains(model.Findings, finding => finding.Code == "product.changes-relaxation");
+        else
+        {
+            CheckedChangeSettings settings = Assert.Single(ProductChanges.Read(product.Body)!).Settings;
+            CommitMessages.Settings estate = CommitMessages.In(model, fixture.Estate.Clock);
+            Assert.Equal(matchesEstate, settings.Messages(estate, "code").RequiresTrailers);
+            Assert.Equal(approved, settings.EffectiveRelaxations(estate).Any());
+        }
     }
 
     [Theory]
@@ -377,11 +489,14 @@ public sealed class CheckedChangeSettingsTests
 
     private static RecordEnvelope Product(PolicyFixture fixture, params JsonObject[] entries) => Product(fixture, entries, builder: false, sign: true);
 
-    private static RecordEnvelope Product(PolicyFixture fixture, JsonObject[] entries, bool builder, bool sign) => fixture.Add("product", new JsonObject
+    private static RecordEnvelope Product(PolicyFixture fixture, JsonObject[] entries, bool builder, bool sign) =>
+        fixture.Add("product", ProductBody(entries), builder: builder, sign: sign);
+
+    private static JsonObject ProductBody(JsonObject[] entries) => new()
     {
         ["name"] = "Widget", ["slug"] = "widget", ["summary"] = "A widget.",
         ["editions"] = new JsonArray(new JsonObject { ["name"] = "Community", ["slug"] = "community", ["summary"] = "Free." }),
         ["surfaces"] = new JsonArray(new JsonObject { ["name"] = "CLI", ["slug"] = "cli", ["summary"] = "Commands." }),
         ["changes"] = new JsonObject { ["repositories"] = new JsonArray(entries) },
-    }, builder: builder, sign: sign);
+    };
 }

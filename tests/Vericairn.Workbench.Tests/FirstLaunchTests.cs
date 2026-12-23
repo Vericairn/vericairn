@@ -10,6 +10,7 @@ using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
+using Vericairn.Cli;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using Vericairn.Records.Processes;
@@ -156,16 +157,14 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
         }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task FirstLaunchDoesNotDiscoverAnotherDaemonWhenTheCommandReportsNoLaunch(bool ok)
+    [Fact]
+    public async Task FirstLaunchDoesNotDiscoverAnotherDaemonWhenTheSuccessfulCommandDoesNotIdentifyItsLaunch()
     {
         using var estate = new TestEstate();
         string preferences = Seed.Temp("first-launch-no-identity");
         var unrelated = new DaemonInstance(1234, Guid.NewGuid());
-        string detail = ok ? "An existing daemon answered" : "The CLI could not start the child";
-        var manager = new StartingRuntime(new RuntimeOutcome(ok, detail));
+        const string detail = "An existing daemon answered";
+        var manager = new StartingRuntime(new RuntimeOutcome(true, detail));
         int healthReads = 0;
         using var connection = TestConnection(estate.Root, manager, unrelated, _ =>
         {
@@ -181,8 +180,98 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
             Assert.Null(connection.Api);
             Assert.Equal("unavailable", shell.RuntimeMode);
             Assert.Equal(0, healthReads);
-            Assert.Contains(ok ? "did not identify a newly launched daemon" : "The start command failed", shell.Status, StringComparison.Ordinal);
+            Assert.Contains("did not identify a newly launched daemon", shell.Status, StringComparison.Ordinal);
             Assert.Contains(detail, shell.Status, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(preferences, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AStartThatLosesTheDaemonRaceConnectsWithoutRefresh()
+    {
+        using var estate = new TestEstate();
+        var winner = new DaemonInstance(1234, Guid.NewGuid());
+        using var daemon = new LaunchedEstate(estate, winner);
+        using var connection = daemon.FromPublication();
+        string preferences = Seed.Temp("first-launch-race");
+        string publication = DaemonDiscovery.EndpointFilePath(estate.Root);
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        var manager = new StartingRuntime(Start);
+        using var shell = new ShellViewModel(_ => connection, manager, new Preferences(preferences));
+        try
+        {
+            daemon.AnswerStatus();
+            await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, cancellationToken: cancellation));
+
+            output.WriteLine($"After start, before Refresh: {shell.RuntimeMode}. {shell.Status}");
+            Assert.Equal("daemon", shell.RuntimeMode);
+            Assert.Equal("Test Estate", shell.EstateName);
+            Assert.Equal(["/v1/health", "/v1/status"], daemon.Requests.Take(2));
+            IEstateApi accepted = Assert.IsAssignableFrom<IEstateApi>(connection.Api);
+            Assert.Equal(winner.ProcessId, (await accepted.HealthAsync(cancellation)).ProcessId);
+            Assert.DoesNotContain("The start command failed", shell.Status, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(publication);
+            Directory.Delete(preferences, recursive: true);
+        }
+
+        RuntimeOutcome Start(string root)
+        {
+            using var error = new StringWriter();
+            var lifecycle = new DaemonLifecycle(new CommandContext(error: error, cancellationToken: cancellation), _ => daemon.Health);
+            int exit = lifecycle.RuntimeStart(root, json: false, Launch);
+            string diagnostic = error.ToString().Trim();
+            output.WriteLine($"runtime start exit {exit}: {diagnostic}");
+            Assert.NotEqual(0, exit);
+            Assert.Contains($"Daemon {winner.ProcessId} already serves this estate", diagnostic, StringComparison.Ordinal);
+            return new RuntimeOutcome(false, diagnostic);
+
+            string? Launch(string target, Action launched, out (DaemonEndpoint, HealthResponse)? ready)
+            {
+                Assert.False(File.Exists(publication));
+                launched();
+                // The CLI has missed discovery and called the launcher. The winner publishes before the launched daemon checks.
+                Directory.CreateDirectory(Path.GetDirectoryName(publication)!);
+                File.WriteAllBytes(publication, JsonSerializer.SerializeToUtf8Bytes(daemon.Published, ProtocolJson.Options));
+
+                using var daemonError = new StringWriter();
+                var child = new DaemonLifecycle(new CommandContext(error: daemonError, cancellationToken: cancellation), _ => daemon.Health);
+                int childExit = child.RuntimeServe(target, loopback: false);
+                Assert.NotEqual(0, childExit);
+                ready = null;
+                return $"The daemon exited with code {childExit} before serving: {daemonError.ToString().Trim()}";
+            }
+        }
+    }
+
+    [Fact]
+    public async Task AFailedStartKeepsItsDiagnosticWhenRediscoveryFindsNoDaemon()
+    {
+        using var estate = new TestEstate();
+        string preferences = Seed.Temp("first-launch-failed-discovery");
+        const string detail = "The CLI could not start the child";
+        var manager = new StartingRuntime(new RuntimeOutcome(false, detail));
+        int discoveries = 0;
+        using var connection = new DaemonConnection(estate.Root, _ =>
+        {
+            discoveries++;
+            return null;
+        }, _ => throw new InvalidOperationException("There is no discovered endpoint to connect to."));
+        using var shell = new ShellViewModel(_ => connection, manager, new Preferences(preferences));
+        try
+        {
+            await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, cancellationToken: TestContext.Current.CancellationToken));
+
+            Assert.Null(connection.Api);
+            Assert.Equal("unavailable", shell.RuntimeMode);
+            Assert.Contains("The start command failed", shell.Status, StringComparison.Ordinal);
+            Assert.Contains(detail, shell.Status, StringComparison.Ordinal);
+            Assert.Equal(2, discoveries);
         }
         finally
         {
@@ -760,7 +849,7 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
     private static DaemonConnection TestConnection(string root, StartingRuntime manager, DaemonInstance endpoint, Func<CancellationToken, Task<HttpResponseMessage>> health)
     {
         DaemonEndpoint published = PublishedEndpoint(root, endpoint);
-        return new DaemonConnection(root, _ => manager.Started ? published : null, _ =>
+        return new DaemonConnection(root, _ => manager.StartSucceeded ? published : null, _ =>
             new VericairnClient(new HttpClient(new FixtureHttp((request, token) =>
             {
                 Assert.Equal("/v1/health", request.RequestUri!.AbsolutePath);
@@ -826,6 +915,9 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
 
         internal DaemonEndpoint Published { get; set; } = PublishedEndpoint(estate.Root, launch);
 
+        internal HealthResponse Health => new(ApiVersion.Current, "0.9.7", estate.Estate.Id, estate.Root, "repository-synced",
+            estate.RecordFormat, Published.StartedAt, launch.ProcessId);
+
         // Completes when the first status read reaches the daemon.
         internal Task StatusRead => statusRead.Task;
 
@@ -837,17 +929,26 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
         // The production connection, discovering this daemon's publication once a start was made; the client's deadlines are judged
         // by the given clock.
         internal DaemonConnection Connection(StartingRuntime manager, TimeProvider? clientClock = null) =>
-            Connect(() => manager.Started, clientClock);
+            Connect(() => manager.StartSucceeded, clientClock);
 
         // The production connection to a daemon that serves before the estate opens: its publication is there from the first.
         internal DaemonConnection Serving(TimeProvider? clientClock = null) => Connect(() => true, clientClock);
 
+        internal DaemonConnection FromPublication() => new(estate.Root, (endpoint, launched) =>
+        {
+            Assert.Equal(Published, endpoint);
+            Assert.Null(launched);
+            return Client();
+        });
+
         private DaemonConnection Connect(Func<bool> published, TimeProvider? clientClock) =>
-            new(estate.Root, _ => published() ? Published : null, _ =>
-                new VericairnClient(new HttpClient(new FixtureHttp(RespondAsync)) { BaseAddress = new("http://fixture.invalid") })
-                {
-                    OperationClock = clientClock ?? TimeProvider.System,
-                });
+            new(estate.Root, _ => published() ? Published : null, _ => Client(clientClock));
+
+        private VericairnClient Client(TimeProvider? clientClock = null) =>
+            new(new HttpClient(new FixtureHttp(RespondAsync)) { BaseAddress = new("http://fixture.invalid") })
+            {
+                OperationClock = clientClock ?? TimeProvider.System,
+            };
 
         private async Task<HttpResponseMessage> RespondAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -861,8 +962,7 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
 
             object? body = path switch
             {
-                "/v1/health" => new HealthResponse(ApiVersion.Current, "0.9.7", estate.Estate.Id, estate.Root, "repository-synced",
-                    estate.RecordFormat, Published.StartedAt, launch.ProcessId),
+                "/v1/health" => Health,
                 "/v1/status" => await StatusAsync(cancellationToken),
                 "/v1/devices" => await Api.DevicesAsync(cancellationToken),
                 "/v1/progress" => await Api.ProgressAsync(cancellationToken),
@@ -1020,23 +1120,38 @@ public class FirstLaunchTests(HeadlessFixture fixture, ITestOutputHelper output)
     private static StartingRuntime StartMetered(MeteredConnection connection) =>
         new(new RuntimeOutcome(true, "Fixture service started") { Launch = connection.Launch }, connection.Start);
 
-    // Answers each start with the next outcome, and with the last once they run out.
-    private sealed class StartingRuntime(RuntimeOutcome[] outcomes, Action? start = null) : IRuntimeManager
+    private sealed class StartingRuntime(Func<string, RuntimeOutcome> start) : IRuntimeManager
     {
-        private int starts;
+        public StartingRuntime(RuntimeOutcome[] outcomes, Action? start = null) : this(ScriptedStarts(outcomes, start))
+        {
+        }
 
         public StartingRuntime(RuntimeOutcome outcome, Action? start = null) : this([outcome], start)
         {
         }
 
         public bool Started { get; private set; }
+        public bool StartSucceeded { get; private set; }
 
         public Task<RuntimeOutcome> StartAsync(string root)
         {
-            start?.Invoke();
+            RuntimeOutcome outcome = start(root);
             Started = true;
-            return Task.FromResult(outcomes[Math.Min(starts++, outcomes.Length - 1)]);
+            StartSucceeded = outcome.Ok;
+            return Task.FromResult(outcome);
         }
+
+        // Answers each start with the next outcome, and with the last once they run out.
+        private static Func<string, RuntimeOutcome> ScriptedStarts(RuntimeOutcome[] outcomes, Action? start)
+        {
+            int starts = 0;
+            return _ =>
+            {
+                start?.Invoke();
+                return outcomes[Math.Min(starts++, outcomes.Length - 1)];
+            };
+        }
+
         public Task<RuntimeOutcome> StopAsync(string root) => throw new NotSupportedException();
         public Task<RuntimeOutcome> InstallPlanAsync(string root) => throw new NotSupportedException();
         public Task<RuntimeOutcome> InstallAsync(string root) => throw new NotSupportedException();

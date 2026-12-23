@@ -278,22 +278,36 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
         RecordEnvelope first = Ask(estate, "First?", "Take the first.");
         RecordEnvelope second = Ask(estate, "Second?", "Take the second.");
         RecordEnvelope request = Request(estate);
+        JsonObject publicationBody = RequestBody(estate, 2);
+        publicationBody["kind"] = "publication";
+        publicationBody["destination"] = "Book catalog\nDigital editions";
+        RecordEnvelope publication = estate.Add("operator-request", estate.BuilderId, publicationBody.ToJsonString(),
+            request.Subject);
         using var connections = new FakeConnections(estate.Root) { EnableSignedWrites = true };
         await fixture.UiAsync(async () =>
         {
             RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
             await model.ReadActCommand.ExecuteAsync();
-            Assert.Equal(["answer:" + first.Id, "answer:" + second.Id, "request:" + request.Id], model.ActChoices.Select(c => c.Item.Id));
-            Assert.Equal(["sign", "wait", "dismiss"], model.ActChoices[2].Choices);
+            Assert.Equal(["answer:" + first.Id, "answer:" + second.Id, "request:" + request.Id, "request:" + publication.Id],
+                model.ActChoices.Select(c => c.Item.Id));
+            RemoteActChoice action = model.ActChoices[2];
+            RemoteActChoice publicationChoice = model.ActChoices[3];
+            Assert.Equal(["sign", "wait", "dismiss"], action.Choices);
+            Assert.Equal("sign", action.Choice);
             Assert.Equal(["sign", "wait"], model.ActChoices[0].Choices);
+            Assert.Contains(@"Intended destination: Book catalog\nDigital editions", publicationChoice.Label, StringComparison.Ordinal);
+            Assert.Equal(["wait", "dismiss"], publicationChoice.Choices);
+            Assert.Equal("wait", publicationChoice.Choice);
+            publicationChoice.Choice = "sign";
+            Assert.Equal("wait", publicationChoice.Choice);
             model.ActChoices[1].Choice = "wait";
-            model.ActChoices[2].Choice = "dismiss";
+            action.Choice = "dismiss";
             model.ActReviewed = true;
             Assert.False(model.SignActCommand.CanExecute(null));
-            model.ActChoices[2].Reason = "No longer needed.";
+            action.Reason = "No longer needed.";
             model.ActReviewed = true;
             Assert.True(model.SignActCommand.CanExecute(null));
-            Assert.Contains("signs 1 and dismisses 1 of 3 ready items", model.ActReview, StringComparison.Ordinal);
+            Assert.Contains("signs 1 and dismisses 1 of 4 ready items", model.ActReview, StringComparison.Ordinal);
 
             await model.SignActCommand.ExecuteAsync();
 
@@ -303,10 +317,11 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
             RecordEnvelope decision = Assert.Single(after.Current("decision"));
             Assert.Equal(first.Id, OperatorAnswers.Of(decision)!.Ask);
             RecordEnvelope close = Assert.Single(after.OfType("operator-request-close"));
+            Assert.Equal(request.Reference, close.Subject);
             Assert.Equal(("dismissed", "No longer needed."), (EstateModel.BodyString(close, "outcome"), EstateModel.BodyString(close, "reason")));
             Assert.All(new[] { decision, close }, r => Assert.Equal(model.Selected!.Connection.PresenceDevice, Assert.Single(r.Signatures).Device));
             Assert.Equal("open", Asks.State(after, second).State);
-            Assert.Equal(["answer:" + second.Id], model.ActChoices.Select(c => c.Item.Id));
+            Assert.Equal(["answer:" + second.Id, "request:" + publication.Id], model.ActChoices.Select(c => c.Item.Id));
             Assert.StartsWith("Act ", model.ActMessage, StringComparison.Ordinal);
             return true;
         });

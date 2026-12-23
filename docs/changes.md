@@ -67,7 +67,7 @@ message of the merge commit at the selected repository's blocked-term level.
 | Setting | Default | Looser value |
 | --- | --- | --- |
 | `messages.blockedTerms` | The estate level, which defaults to `refuse` | `warn` when the estate refuses |
-| `messages.trailer` | The estate's required trailers | `none` when the estate requires a trailer |
+| `messages.trailer` | The estate's required trailers | `none` when the estate requires a trailer, or an exact line that on its own fails any estate trailer requirement |
 | `guard.state` | `on` | `off` |
 | `guard.exemptBranches` | No exempt branches | Up to eight patterns that exempt matching branches from the guard's fast-forward rule |
 | `guard.tags` | `refused` | `allowed` |
@@ -82,7 +82,8 @@ unmarked exact trailer or refuse settings remain readable and use the estate's
 message rules. An exemption pattern can use `*` within a branch-name segment and
 `**` across segments. A pattern that
 matches the target is refused. CODE-101 will apply the workflow setting before
-a push and CODE-103 will apply the host status setting. The Software Domain Pack
+a push and CODE-99 applies the host-status setting on the checked push, checked
+merge, observation, and presence-planning paths. The Software Domain Pack
 supplies the default workflow allow-list path.
 
 Record each looser setting once in the entry's `relaxations` array. Each item
@@ -92,6 +93,14 @@ signature on the marked product revision binds the repository and the setting's
 value. Validation checks who recorded the decision and when. Default and
 tighter values take no relaxation on a marked entry.
 
+An exact repository trailer replaces the estate's requirements. It needs a
+`messages.trailer` relaxation if it differs from any line the estate requires
+or appears in none of the lines in any one required alternatives group.
+The write is refused without approval. A previously stored revision with an
+unapproved replacement stays valid and uses the estate's current trailer
+requirements until the operator records an approved revision. An exact line
+needs no approval when it meets every estate requirement on its own.
+
 Historical relaxations on unmarked entries remain inactive, including entries
 carried forward by the single-to-list conversion. To activate one after the
 upgrade, the operator signs a new product revision that restates the setting,
@@ -99,10 +108,17 @@ its reason and its earlier decision and sets `settings.requiresReader: true`
 on the entry.
 
 Before handing off an effect, the runtime records the judgment and the approvals
-it used. Completion is recorded after verification. `status`, `progress` and
-`operator list` list the effective relaxations by repository, including inherited
-warnings on undeclared repository resources. An existing version 1 warning
-remains effective and appears without a recorded reason.
+it used. Completion is recorded after verification. When the runtime confirms
+the pinned landing after a merge retry, the pull-request observation records
+the trailer approval used by the original dispatch. `status`, `progress` and
+`operator list` show an exact trailer relaxation only while it has a valid
+approval and is looser than the current estate rule. If an agent session can
+read the repository declaration but cannot read the decision record, its
+status and progress still show the declaration's reason, with credential-shaped
+text redacted, and its decision ID. The views list relaxations by repository,
+including inherited warnings on undeclared repository resources.
+An existing version 1 warning remains effective and appears without a recorded
+reason.
 
 The `vericairn.estate/commit-messages` version 2 rule accepts a `warn` level with
 its reason and the id of a decision the operator recorded before the policy,

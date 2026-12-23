@@ -368,12 +368,15 @@ answered no longer wait on you. The act uses the same presence device and runtim
 ## Ready items in one reviewed act (0.9.4)
 
 From 0.9.4 (OPS-24), Remote offers the same reviewed list as `vericairn operator act --ready`. In Attention, open **Ready items:
-one reviewed act** and choose **Read my ready items**: every operator item whose command is ready for you is listed with what its
-signature records, its exact subject and basis, an acceptance's reviews (who reviewed, the outcome, the independence and the exact
-hash reviewed), and an ask's recommendation by hash. An answer or a request starts chosen to sign; an acceptance starts waiting until
-you choose **sign**; choose **wait** to leave an item waiting, or, for a request, **dismiss** with your reason. Read the act as it will be signed, confirm it, then choose **Sign
-the act**. Reading signs nothing. From 0.9.5 the act signs the actions, reasons and stake you confirmed, which cannot be edited
-while it signs; clearing the confirmation stops it.
+one reviewed act** and choose **Read my ready items**. Each item shows what its signature records, its exact subject and basis,
+the authors, outcomes, independence and exact hashes of an acceptance's reviews, and an ask's recommendation by hash.
+An answer or an action request starts chosen to sign. An acceptance starts waiting until you choose **sign**.
+Choose **wait** to leave an item waiting, or **dismiss** with your reason for a request. From 0.9.7 (FIX-221), publication requests
+show their intended destinations and start waiting. You can dismiss them here or record them as done with their observed links
+through `vericairn operator act` on the command line.
+
+Read the act as it will be signed, confirm it, then choose **Sign the act**. Reading signs nothing. From 0.9.5 the act signs the
+actions, reasons and stake you confirmed. Clearing the confirmation stops it. Choices stay fixed while it signs.
 
 Before the first signature Remote reads the list again, and the act refuses whole, signing and sending nothing, if any item changed
 or the list changed. Each chosen record is the one the runtime's act would sign, prepared by the runtime and signed by the phone's
