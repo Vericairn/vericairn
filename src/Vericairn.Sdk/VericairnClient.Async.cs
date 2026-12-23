@@ -504,6 +504,10 @@ public sealed partial class VericairnClient
     public Task<ChangeResponse> ChangesMergeAsync(ChangesMergeRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<ChangeResponse>(nameof(ChangesMerge), async token => (await PostAsync<ChangesMergeRequest, ChangeResponse>("/v1/changes/merge", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(ChangesMerge)), cancellationToken);
 
+    /// <summary>The cancellable ChangesScan operation, with a deadline covering the complete response.</summary>
+    public Task<ChangeResponse> ChangesScanAsync(ChangesScanRequest request, CancellationToken cancellationToken = default) =>
+        RunOperationAsync<ChangeResponse>(nameof(ChangesScan), async token => (await PostAsync<ChangesScanRequest, ChangeResponse>("/v1/changes/scan", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(ChangesScan)), cancellationToken);
+
     /// <summary>The cancellable ChangesObserve operation, with a deadline covering the complete response.</summary>
     public Task<ChangeResponse> ChangesObserveAsync(ChangesObserveRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<ChangeResponse>(nameof(ChangesObserve), async token => (await PostAsync<ChangesObserveRequest, ChangeResponse>("/v1/changes/observe", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(ChangesObserve)), cancellationToken);

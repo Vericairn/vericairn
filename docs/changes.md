@@ -242,6 +242,57 @@ committing again. Operation receipts are written after that commit; from 0.9.3
 the next operator action in the same clone carries them into its own commit.
 See [Operator actions](operator-actions.md) for prerequisites and recovery.
 
+## Make a repository public (0.9.7)
+
+Every repository resource needs a passing whole-history scan before a revision
+can record it as public. A runtime without a pack that judges repository
+publication refuses the revision with `change.public-unscanned`. The Software
+Domain Pack resolves the destination from the checked-change declaration and
+the repository location fields supported by its provider.
+
+Record an operator request of kind `publication` with the current repository
+resource as its exact `resource:<id>:<hash>` subject. Set `destination` to the
+host destination from that resource, such as `owner/name` for GitHub. The
+[operator request guide](operator-requests.md#record-and-revise-a-request)
+describes the other required request fields.
+
+1. On the runtime's machine, scan the selected repository and review the result.
+   The scan uses the registered clone and reads every advertised ref, including
+   branches, tags, pull-request refs for branches that were deleted, and other
+   refs the host advertises. It scans the reachable Git history with the checked
+   push scanner's rules and checks commit messages for blocked terms and active
+   disclosure hold keys. The signed `change-scan` operation records the tool,
+   version, verdict, finding count when available, and a digest of the advertised
+   refs. A passing scan of a nonpublic repository also pins the exact effective
+   resource revision. The scan carries only aggregate findings. If the refs
+   move during the scan, run it again.
+
+   ```sh
+   vericairn changes scan --history --product <product-id> --repository code --by <principal-id>
+   ```
+
+   Omit `--repository` when the product declares one repository. Review objects
+   beyond the advertised refs, pull-request, issue and discussion text, release
+   assets, Actions logs and artifacts, and the wiki on the host. The scan result
+   lists these gaps.
+
+2. Once the scan passes and the host review is complete, write a resource
+   revision with `visibility` set to `public` and the same repository location.
+   The runtime returns `change.public-unscanned` unless a passing signed scan
+   matches a fresh read of the advertised refs. If a ref changed since the scan,
+   scan again before retrying the resource write. For an initial registration,
+   record the repository's existing visibility. An already-public repository can
+   register before scanning. Its [first push](#first-push-to-an-already-public-repository-097)
+   requires a passing receipt.
+
+3. Change the host's visibility to public, then close the operator request with
+   `operator done <request-id> --by <operator-id> --expected <request-hash>`.
+   Completion requires both the public resource revision and a live provider
+   observation confirming public visibility at the requested destination.
+
+The runtime checks the resource revision and observes the host's visibility
+before closing the request. The operator changes visibility on the host.
+
 ## Push and open
 
 ```sh
@@ -315,6 +366,39 @@ Shallow clones are refused because they cannot establish the complete commit ran
 From 0.9.4 (FIX-154) a push to the declared target branch itself is refused before
 anything is recorded, with the code `change.target-push`, and nothing relaxes it:
 a target takes commits only through a checked merge.
+
+From 0.9.7 (CODE-100), a checked push reads current repository visibility from
+its provider before dispatch. GitHub supplies the repository identity and
+visibility through `gh repo view`. If the host reports public while the resource
+records a different visibility, the push refuses with
+`change.visibility-mismatch`. A failed or incomplete host read refuses with
+`change.visibility-unavailable`. A resource recorded as public remains subject
+to the public disclosure hold while the host transition is pending.
+
+### First push to an already-public repository (0.9.7)
+
+A declared repository already public at registration or when the runtime
+upgraded to this rule needs a passing signed `change-scan` receipt that matches
+every ref the host currently advertises. The guard and checked dispatch refuse
+with `change.public-unscanned` if the receipt is missing or stale. The finding
+names the required receipt and the command to produce it.
+
+```sh
+vericairn changes scan --history --product <product-id> --repository <key> --by <principal-id>
+```
+
+The receipt is required until checked dispatch records a successful push
+made after registration or that upgrade. The checked push records the observed
+remote head and settles as `observed-success`. A plain guarded push can
+proceed with a current receipt. If the advertised refs then change before
+that first checked success, run the scan again. After the recorded success,
+each push still needs its outgoing-range scan. The [target audit](#audit-a-declared-target-097)
+reports outside changes to the declared target.
+
+A repository that first becomes public through the [publication write check](#make-a-repository-public-097)
+can proceed with the outgoing-range scan even if refs move after publication.
+On a bound SSH remote, the guard compares the first-push receipt against the
+advertisement from that same remote.
 
 ### Coverage (0.9.4)
 
@@ -597,6 +681,10 @@ The hold ends when the release that carries the work order (its placement) is re
 discloses stays the operator's choice. A push to a private repository is not held. If a hold is in force and the push adapter
 cannot read the push's text, the push is refused.
 
+From 0.9.7 (CODE-100), the hold treats the repository as public when the resource records public visibility or the host
+reports it. The guard also applies the public hold if it cannot read host visibility. Both the guard and checked dispatch
+refuse with `change.visibility-mismatch` when the host reports public and the resource records a different visibility.
+
 From 0.9.4 (FIX-137), one push may carry the held text before then: the carrying release's documentation set, with the held
 fixes it carries, once the operator has approved that release's Security section for the held work order, as the release
 procedure merges the set just before the candidate's submission. Every other push that would add the held text stays refused
@@ -796,6 +884,11 @@ are off. The required remote, target, range, complete message read, secret scan
 and disclosure checks still apply. The guard prints the setting, reason and
 decision for relaxations it applies. Missing inputs, failed reads and timeouts
 stop the push. The guard writes no operation record.
+
+For a declared repository, the guard reads visibility from the provider for
+the bound destination and checks the
+[first-push receipt](#first-push-to-an-already-public-repository-097)
+when required. The guard writes no operation record.
 
 From 0.9.7 (CODE-177), `changes push` records a held push and
 sends no commits, so it no longer makes an exact, recorded checked push. In 0.9.7
@@ -1101,10 +1194,10 @@ The host registers implementations explicitly. An unavailable declared provider
 is refused; the runtime never chooses a replacement destination.
 
 The API routes are `POST /v1/changes/push`, `/open`, `/merge`, `/observe`, and
-`/audit`. Their SDK methods are `ChangesPush`, `ChangesOpen`, `ChangesMerge`,
-`ChangesObserve`, and `ChangesAudit`, with matching request types and a shared
+`/audit`, and `/scan`. Their SDK methods are `ChangesPush`, `ChangesOpen`, `ChangesMerge`,
+`ChangesObserve`, `ChangesAudit`, and `ChangesScan`, with matching request types and a shared
 `ChangeResponse`. Each has a cancellable `Async` counterpart. The push, open,
-merge, and audit requests accept the optional `repository` key. Push also
+merge, audit, and scan requests accept the optional `repository` key. Push also
 accepts `worktree`, an absolute path to the checkout on the runtime machine.
 Audit accepts `from`, an exact starting commit chosen by the operator. Use
 `Repository`, `Worktree`, and `From` on the SDK request objects. The on-demand

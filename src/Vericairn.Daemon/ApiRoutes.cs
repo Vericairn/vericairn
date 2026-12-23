@@ -211,6 +211,7 @@ public static class ApiRoutes
         app.MapPost($"{v}/changes/push", (ChangesPushRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesPush), () => service.ChangesPush(request)), ProtocolJson.Options));
         app.MapPost($"{v}/changes/open", (ChangesOpenRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesOpen), () => service.ChangesOpen(request)), ProtocolJson.Options));
         app.MapPost($"{v}/changes/merge", (ChangesMergeRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesMerge), () => service.ChangesMerge(request)), ProtocolJson.Options));
+        app.MapPost($"{v}/changes/scan", (ChangesScanRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesScan), () => service.ChangesScan(request)), ProtocolJson.Options));
         app.MapPost($"{v}/changes/observe", (ChangesObserveRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesObserve), () => service.ChangesObserve(request)), ProtocolJson.Options));
         app.MapPost($"{v}/changes/audit", (ChangesAuditRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesAudit), () => service.ChangesAudit(request)), ProtocolJson.Options));
         app.MapPost($"{v}/packages/observe", async (PackagesObserveRequest request, CancellationToken cancellationToken) => Results.Json(await service.PackagesObserveAsync(request, cancellationToken).ConfigureAwait(false), ProtocolJson.Options));

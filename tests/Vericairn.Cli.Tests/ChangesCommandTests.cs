@@ -20,7 +20,7 @@ namespace Vericairn.Cli.Tests;
 [Collection("cli")]
 public sealed class ChangesCommandTests
 {
-    private static readonly string[] Actions = ["audit", "guard", "merge", "observe", "open", "push"];
+    private static readonly string[] Actions = ["audit", "guard", "merge", "observe", "open", "push", "scan"];
 
     [Fact]
     public void ObserveHelpDisclosesTheRemoteStatusWrite()
@@ -114,6 +114,24 @@ public sealed class ChangesCommandTests
         ParseResult worktree = root.Parse([.. required, "--worktree", "linked"]);
         if (action == "push") Assert.Empty(worktree.Errors);
         else Assert.NotEmpty(worktree.Errors);
+    }
+
+    [Fact]
+    public void HistoryScanRequiresAnExplicitProductPrincipalAndHistoryFlag()
+    {
+        RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
+        Command scan = root.Subcommands.Single(c => c.Name == "changes").Subcommands.Single(c => c.Name == "scan");
+        Option<string?> repository = Assert.IsType<Option<string?>>(scan.Options.Single(o => o.Name == "--repository"));
+        Assert.False(repository.Required);
+        Assert.DoesNotContain(scan.Options, option => option.Name is "--worktree" or "--branch" or "--head");
+
+        Assert.NotEmpty(root.Parse(["changes", "scan", "--product", "product", "--by", "operator"]).Errors);
+        Assert.NotEmpty(root.Parse(["changes", "scan", "--history", "false", "--product", "product", "--by", "operator"]).Errors);
+        Assert.NotEmpty(root.Parse(["changes", "scan", "--history", "--by", "operator"]).Errors);
+        Assert.NotEmpty(root.Parse(["changes", "scan", "--history", "--product", "product"]).Errors);
+        ParseResult selected = root.Parse(["changes", "scan", "--history", "--product", "product", "--by", "operator", "--repository", "tools"]);
+        Assert.Empty(selected.Errors);
+        Assert.Equal("tools", selected.GetValue(repository));
     }
 
     [Fact]

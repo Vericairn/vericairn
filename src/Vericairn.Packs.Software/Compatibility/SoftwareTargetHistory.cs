@@ -171,16 +171,17 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
 
     internal override ChangeAuditRead Unavailable(ChangeAuditRange range, RecordEnvelope resource) =>
         Receipt(range, null, [], [], Array.Empty<string>().ToLookup(commit => commit, _ => (string?)null), null,
-            EstateModel.BodyString(resource, "visibility"), false, false,
+            resource, false, false,
             "The provider has no target history and visibility capability.");
 
     internal static ChangeAuditRead Receipt(ChangeAuditRange range, string? head,
         IReadOnlyList<(string Commit, string? Parent, bool Workflow, bool Prior)> rows,
         IReadOnlyList<Addition> additions,
-        ILookup<string, string?> covered, string? host, string? recorded, bool drift, bool rewrite, string? gap,
+        ILookup<string, string?> covered, string? host, RecordEnvelope visibilityRepository, bool drift, bool rewrite, string? gap,
         bool historyComplete = false, long availableBytes = EstateLayout.MaxFileBytes, bool historyAttention = false,
         Func<ChangeAuditRead, long>? measureReceipt = null)
     {
+        string? recorded = EstateModel.BodyString(visibilityRepository, "visibility");
         HashSet<string> originallyCovered = CoveredAdditions(covered, additions.ToDictionary(addition => addition.Commit, StringComparer.Ordinal));
         IReadOnlyList<Addition> eligible = additions;
         long parentCount = additions.Sum(addition => (long)addition.Parents.Count);
@@ -247,6 +248,8 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
                 ["showEvidenceInAsk"] = "true",
                 ["rulesDrift"] = drift ? "true" : "false",
                 ["rewrite"] = rewrite ? "true" : "false",
+                ["visibilityRepository"] = visibilityRepository.Id,
+                ["visibilityRepositoryHash"] = visibilityRepository.ComputedHash,
             };
             if (head is not null) facts["observedHead"] = head;
             if (host is not null) facts["hostVisibility"] = host;
@@ -464,14 +467,17 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             return;
         }
 
-        if (!SettledFactsAgree(context.Model, receipt, scope))
+        if (!SettledFactsAgree(receipt))
             context.BodyError(code, "The audit's coverage and observation facts must agree.");
+
+        if (!VisibilityPinMatches(context, target, scope))
+            context.BodyError(code, "The audit must pin the exact repository revision used for the visibility comparison.");
 
         if (!ValidFindings(context.Model, context.CheckingBody, scope, receipt, target))
             context.Error(code, "The target audit must preserve ordered first-parent links, exact counts, and attention consistent with its findings.");
     }
 
-    private static bool SettledFactsAgree(EstateModel model, RecordEnvelope receipt, ChangeAuditScope scope)
+    private static bool SettledFactsAgree(RecordEnvelope receipt)
     {
         string? status = EstateModel.BodyString(receipt, "status");
         string? head = Fact(receipt, "observedHead");
@@ -488,9 +494,24 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             && Fact(receipt, "rulesDrift") is "true" or "false"
             && Fact(receipt, "showEvidenceInAsk") == "true" && Commit(Fact(receipt, "baseline"))
             && (head is null || Commit(head)) && (through is null || head is null || through == head)
-            && host is null or "private" or "public" or "internal"
-            && Fact(receipt, "recordedVisibility") == (model.ById.TryGetValue(scope.Repository, out RecordEnvelope? repository)
-                ? EstateModel.BodyString(repository, "visibility") : null);
+            && host is null or "private" or "public" or "internal";
+    }
+
+    private static bool VisibilityPinMatches(ValidationContext context, JsonElement target, ChangeAuditScope scope)
+    {
+        RecordEnvelope receipt = context.Record;
+        RecordEnvelope? declared = context.Find(scope.Repository);
+        string? recorded = Fact(receipt, "recordedVisibility");
+        if (!target.TryGetProperty("visibilityRepository", out _) && !target.TryGetProperty("visibilityRepositoryHash", out _))
+            return recorded == (declared is null ? null : EstateModel.BodyString(declared, "visibility"));
+
+        return declared is { Type: "resource" }
+            && context.Find(Fact(receipt, "visibilityRepository")) is { Type: "resource" } resource
+            && resource.ComputedHash == Fact(receipt, "visibilityRepositoryHash")
+            && context.Model.Counts(resource) && context.Model.Chain(resource).Contains(declared.Id)
+            && RepositoryPublication.SameLocation(declared, resource)
+            && EstateModel.BodyString(resource, "kind") == "repository"
+            && EstateModel.BodyString(resource, "visibility") == recorded;
     }
 
     private static bool ValidFindings(EstateModel model, bool checkingBody, ChangeAuditScope scope, RecordEnvelope receipt, JsonElement target)

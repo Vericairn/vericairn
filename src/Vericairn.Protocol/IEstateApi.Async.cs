@@ -426,6 +426,10 @@ public partial interface IEstateApi
     Task<ChangeResponse> ChangesMergeAsync(ChangesMergeRequest request, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(ChangesMerge), () => ChangesMerge(request), true, this as IClientOperationLifetime, cancellationToken);
 
+    /// <summary>The cancellable counterpart of <see cref="ChangesScan"/>.</summary>
+    Task<ChangeResponse> ChangesScanAsync(ChangesScanRequest request, CancellationToken cancellationToken = default) =>
+        ClientOperation.RunSynchronousAsync(nameof(ChangesScan), () => ChangesScan(request), true, this as IClientOperationLifetime, cancellationToken);
+
     /// <summary>The cancellable counterpart of <see cref="ChangesObserve"/>; a stopped observation does not undo an effect.</summary>
     Task<ChangeResponse> ChangesObserveAsync(ChangesObserveRequest request, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(ChangesObserve), () => ChangesObserve(request), true, this as IClientOperationLifetime, cancellationToken);

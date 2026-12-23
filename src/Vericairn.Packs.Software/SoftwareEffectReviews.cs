@@ -37,6 +37,7 @@ public static class SoftwareEffectReviews
     public static void RegisterCheckedCompatibility(ProviderRegistry registry)
     {
         ArgumentNullException.ThrowIfNull(registry);
+        SoftwareRepositoryPublication.Register(registry);
         registry.CheckedChanges ??= new(ChangeExposure.ReadCheckedIntent, ChangePayload.PutOpening,
             (home, estate, hash) => ChangePayload.ReadOpening(home, estate, hash), CheckedEffectCompatibility.MergeRangeHoldMessage)
         {

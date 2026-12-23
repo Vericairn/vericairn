@@ -50,8 +50,18 @@ public sealed partial class EstateService
         string target = declaration?.Entry.Target ?? adapter.ObserveDefaultTarget(directory, remote);
         string destination = declaration?.Destination.DeclarationKey ?? expected.Address;
         string coverageRepository = declaration?.Repository.Id ?? resource.Id;
-        RecordEnvelope disclosureRepository = declaration?.Repository is { } declared
-            && EstateModel.BodyString(declared, "visibility") == "public" ? declared : resource;
+        RecordEnvelope effectiveRepository = declaration?.EffectiveRepository ?? resource;
+        bool recordedPublic = EstateModel.BodyString(effectiveRepository, "visibility") == "public";
+        IPullRequestProvider? hostProvider = Providers.PullRequests(provider.Provider);
+        bool usesHostVisibility = provider.UsesHostVisibility || hostProvider is not null;
+        ChangeVisibility visibility = hostProvider is not null && expected.VisibilityKey is { } visibilityKey
+            ? ChangeVisibility.Observe(hostProvider, visibilityKey, recordedPublic, cancellationToken)
+            : new(recordedPublic, RepositoryVisibility.Unavailable);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (visibility.Mismatch is { } mismatch)
+            throw new GuardRefusedException(mismatch.Code, mismatch.Message);
+        bool applyPublicHold = usesHostVisibility && visibility.ApplyPublicHold;
+        RecordEnvelope disclosureRepository = recordedPublic ? effectiveRepository : resource;
         var warnings = new List<string>();
         var applied = new HashSet<string>(StringComparer.Ordinal);
         string? optional = rules.OptionalChecksExemption;
@@ -116,14 +126,21 @@ public sealed partial class EstateService
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                RefuseHeldDisclosure(model, disclosureRepository, declaration?.Product.Id, adapter, directory, plan, prepared.PublishedName);
-                RefusePublicOutsideRecords(disclosureRepository, adapter, directory, plan, (model, files));
+                RefuseHeldDisclosure(model, disclosureRepository, declaration?.Product.Id, adapter, directory, plan,
+                    prepared.PublishedName, treatAsPublic: applyPublicHold);
+                RefusePublicOutsideRecords(disclosureRepository, adapter, directory, plan, (model, files),
+                    treatAsPublic: applyPublicHold);
             }
             catch (ProviderRefusedException error)
             {
                 throw new GuardRefusedException("guard.disclosure", $"Commit `{plan.Head}`. {error.Message}");
             }
         }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (declaration is not null && usesHostVisibility
+            && FirstPublicPushProblem(model, effectiveRepository, provider.Provider, destination, declaration.Entry.Key, remote,
+                out _, guarded: true) is { } historyProblem)
+            throw new GuardRefusedException(historyProblem.Code, historyProblem.Message);
         cancellationToken.ThrowIfCancellationRequested();
         if (warnings.Count != 0)
         {
@@ -143,8 +160,8 @@ public sealed partial class EstateService
         ChangeRelaxationSummary(setting, decision, policy)
         + (SafeChangeRelaxationReason(reason) is { } safe ? " " + safe : string.Empty);
 
-    private sealed record GuardDeclaration(RecordEnvelope Product, RecordEnvelope Repository, ProductChangeDeclaration Entry,
-        IGuardDestinationProvider Provider, GuardDestination Destination);
+    private sealed record GuardDeclaration(RecordEnvelope Product, RecordEnvelope Repository, RecordEnvelope EffectiveRepository,
+        ProductChangeDeclaration Entry, IGuardDestinationProvider Provider, GuardDestination Destination);
 
     private GuardDeclaration? FindGuardDeclaration(EstateModel model, RecordEnvelope resource)
     {
@@ -166,11 +183,13 @@ public sealed partial class EstateService
                     continue;
                 if (selected is not null)
                     throw new GuardRefusedException("guard.unavailable", "More than one declaration applies to this repository. Resolve the declaration conflict and retry.");
-                if (declared.Type != "resource" || EstateModel.BodyString(declared, "kind") != "repository" || !model.IsCurrent(declared))
-                    throw new GuardRefusedException("guard.unavailable", "The declared repository resource is unavailable or superseded.");
+                // A same-location revision supplies current visibility without changing the declaration or the push coverage pin.
+                if (declared.Type != "resource" || EstateModel.BodyString(declared, "kind") != "repository"
+                    || CurrentChangeResource(model, declared) is not { } effective)
+                    throw new GuardRefusedException("guard.unavailable", "The declared repository is unavailable or changed its kind or location. Update the declaration and retry.");
                 if (provider.Resolve(declaredLocation) is not { DeclarationKey: not null } destination)
                     throw new GuardRefusedException("guard.remote", "The declared provider cannot identify a destination from this repository resource.");
-                selected = new(product, declared, entry, provider, destination);
+                selected = new(product, declared, effective, entry, provider, destination);
             }
         }
         return selected;

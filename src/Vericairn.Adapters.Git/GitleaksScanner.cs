@@ -17,7 +17,7 @@ using Vericairn.Runtime.Service;
 namespace Vericairn.Adapters.Git;
 
 /// <summary>Scans a pinned commit range with redaction and a count-only report. Matched text never enters a record.</summary>
-public sealed partial class GitleaksScanner : ISecretScanner
+public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScanner
 {
     /// <summary>
     /// gitleaks' default rules with every built-in allowlist removed, then Vericairn's own allowances, none of which exempts a
@@ -113,6 +113,18 @@ public sealed partial class GitleaksScanner : ISecretScanner
         ArgumentNullException.ThrowIfNull(plan);
         if (!Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.Head))
             throw new ProviderRefusedException("The scan requires two exact commit ids.");
+        return Scan(directory, plan.Range, plan.Range);
+    }
+
+    /// <inheritdoc />
+    public SecretScan ScanHistory(string directory, string refsDigest)
+    {
+        if (!ContentHash.IsValid(refsDigest)) throw new ProviderRefusedException("The history scan requires an exact advertisement digest.");
+        return Scan(directory, "--all", refsDigest);
+    }
+
+    private SecretScan Scan(string directory, string revision, string evidence)
+    {
         // The scan's own folder holds the rules, the ignore file and the report it writes, beside the empty folder in which every process
         // of the scan runs (FIX-160, ScanFolder).
         string temporary = Path.Combine(Path.GetTempPath(), "vericairn-scan-" + Guid.NewGuid().ToString("N"));
@@ -126,26 +138,27 @@ public sealed partial class GitleaksScanner : ISecretScanner
             number = version.StandardOutput.Trim();
             Match parsed = VersionPattern().Match(number);
             if (version.Outcome != ProcessOutcome.Exited || version.ExitCode != 0 || !parsed.Success)
-                return new("gitleaks", "unknown", plan.Range, "unavailable", null);
+                return new("gitleaks", "unknown", evidence, "unavailable", null);
             if (new Version(int.Parse(parsed.Groups["major"].Value, CultureInfo.InvariantCulture), int.Parse(parsed.Groups["minor"].Value, CultureInfo.InvariantCulture),
                     int.Parse(parsed.Groups["patch"].Value, CultureInfo.InvariantCulture)) < Minimum)
-                return new("gitleaks", number, plan.Range, "unavailable", null);
+                return new("gitleaks", number, evidence, "unavailable", null);
             folder = folder with { GitDirectory = GitDirectory(folder, directory) };
-            SortedDictionary<string, SortedSet<string>>? objects = folder.GitDirectory is null ? null : ObjectFiles(folder, plan.Range);
+            SortedDictionary<string, SortedSet<string>>? objects = folder.GitDirectory is null ? null : ObjectFiles(folder, revision);
             bool inventories = objects is not null && OnlyInventoriesHoldInventoryLines(folder, objects);
             byte[] rules = inventories ? Configuration : ConfigurationWithoutInventories;
             // FIX-168: the git revisions each release basis the range carries records, in the objects that hold that basis's bytes.
-            if (objects is not null && ReleaseBasisEvidence(folder, objects) is { } evidence)
-                rules = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(rules) + "\n" + ReleaseBasisAllowance(evidence.Paths, evidence.Revisions));
+            if (objects is not null && ReleaseBasisEvidence(folder, objects) is { } releaseBasis)
+                rules = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(rules) + "\n" + ReleaseBasisAllowance(releaseBasis.Paths, releaseBasis.Revisions));
             number += "; rules sha256:" + Convert.ToHexStringLower(SHA256.HashData(rules));
-            int? commits = folder.GitDirectory is null ? null : Count(folder, plan.Range);
-            if (commits is null) return new("gitleaks", number, plan.Range, "incomplete", null);
+            int? commits = folder.GitDirectory is null ? null : Count(folder, revision);
+            if (commits is null) return new("gitleaks", number, evidence, "incomplete", null);
             // Gitleaks reports no finding when git log -p stops early, at an unreadable or corrupt object, and still exits 0. Before it runs,
             // every commit, tree and blob the push carries is read and checked against its id, and the range's patches are read exactly as
             // gitleaks reads them, parents' sides included; a read that fails or stops early leaves the scan incomplete (FIX-150).
-            if (!Reads(folder, "rev-list", "--objects", "--verify-objects", "--quiet", plan.Range)
-                || !Reads(folder, ["log", "-p", "-U0", plan.Range, .. LogOptions, "--output=" + NullDevice]))
-                return new("gitleaks", number, plan.Range, "incomplete", null);
+            // The quiet verification still walks every object; the patch read then covers the same revisions as gitleaks.
+            if (!Reads(folder, "rev-list", "--objects", "--verify-objects", "--quiet", revision)
+                || !Reads(folder, ["log", "-p", "-U0", revision, .. LogOptions, "--output=" + NullDevice]))
+                return new("gitleaks", number, evidence, "incomplete", null);
             string template = Path.Combine(temporary, "count.tmpl");
             string report = Path.Combine(temporary, "count.txt");
             File.WriteAllText(template, "{{ len . }}");
@@ -154,24 +167,24 @@ public sealed partial class GitleaksScanner : ISecretScanner
             File.WriteAllBytes(configuration, rules);
             File.WriteAllText(ignored, string.Empty);
             // Gitleaks' source is still the empty folder the scan created, so nothing gitleaks reads from it is the clone's.
-            if (Directory.EnumerateFileSystemEntries(folder.Source).Any()) return new("gitleaks", number, plan.Range, "incomplete", null);
+            if (Directory.EnumerateFileSystemEntries(folder.Source).Any()) return new("gitleaks", number, evidence, "incomplete", null);
             // Gitleaks writes only the aggregate count to disk, even for a finding. No JSON findings report is created or read.
             ProcessResult result = run(Start("gitleaks", folder, ["git", "--redact=100", "--no-banner", "--log-level=error", "--ignore-gitleaks-allow",
                 "--config=" + configuration, "--gitleaks-ignore-path=" + ignored,
-                "--log-opts=" + plan.Range + " " + string.Join(' ', LogOptions),
+                "--log-opts=" + revision + " " + string.Join(' ', LogOptions),
                 "--report-format=template", "--report-template=" + template, "--report-path=" + report, folder.Source]));
             if (result.Outcome != ProcessOutcome.Exited || result.ExitCode is not (0 or 1) || !File.Exists(report) || new FileInfo(report).Length > 16
                 || !int.TryParse(File.ReadAllText(report).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int count) || count < 0)
-                return new("gitleaks", number, plan.Range, "incomplete", null);
-            if (Count(folder, plan.Range) != commits) return new("gitleaks", number, plan.Range, "incomplete", null);
-            if (count > 0) return new("gitleaks", number, plan.Range, "findings", count);
+                return new("gitleaks", number, evidence, "incomplete", null);
+            if (Count(folder, revision) != commits) return new("gitleaks", number, evidence, "incomplete", null);
+            if (count > 0) return new("gitleaks", number, evidence, "findings", count);
             // Gitleaks logs at error level, the only level asked for, when its own read of the history fails or stops early: it relays git's
             // standard error and stops reading, and still exits 0. Such a scan saw only part of the range. Its words never enter the record.
-            if (result.ExitCode != 0 || !string.IsNullOrWhiteSpace(result.StandardError)) return new("gitleaks", number, plan.Range, "incomplete", count);
-            return new("gitleaks", number, plan.Range, "passed", 0);
+            if (result.ExitCode != 0 || !string.IsNullOrWhiteSpace(result.StandardError)) return new("gitleaks", number, evidence, "incomplete", count);
+            return new("gitleaks", number, evidence, "passed", 0);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        { return new("gitleaks", number, plan.Range, "incomplete", null); }
+        { return new("gitleaks", number, evidence, "incomplete", null); }
         finally
         {
             try { Directory.Delete(temporary, recursive: true); }

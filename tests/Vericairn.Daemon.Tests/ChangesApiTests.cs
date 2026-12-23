@@ -86,6 +86,35 @@ public sealed class ChangesApiTests
         }
     }
 
+    [Fact]
+    public async Task HistoryScanRoutesTheSelectedRepositoryAndReportsItsGaps()
+    {
+        using var estate = new TestEstate(3);
+        string repository = estate.Add("resource", estate.OperatorId,
+            """{"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"private"}""").Id;
+        string product = estate.Add("product", estate.OperatorId, $$"""
+            {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
+             "changes":{"repositories":[{"key":"code","role":"code","provider":"memory-pull-requests","repository":"{{repository}}","target":"main","requiredChecks":[]}]} }
+            """).Id;
+        using EstateService service = EstateService.Open(estate.Root);
+        service.Providers = new();
+        SoftwareEffectReviews.Register(service.Providers);
+        var scope = new RequestScope(service, new LocalNetworkLedger(estate.Root));
+        using var client = new VericairnClient(new HttpClient(new PolicyAdoptionApiTests.RouteHandler(service, scope)) { BaseAddress = new Uri("http://fixture.invalid") });
+        var request = new ChangesScanRequest(product, estate.OperatorId, "tools");
+
+        ChangeResponse response = await client.ChangesScanAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.True(RequestScope.Covers("POST /v1/changes/scan"));
+        Assert.True(RequestScope.Covers(request.GetType()));
+        Assert.False(response.Ok);
+        Assert.Equal("change.history-scan", response.Problem?.Code);
+        Assert.Contains("The selected repository declaration key is unavailable.", response.Message, StringComparison.Ordinal);
+        Assert.Contains("objects unreachable from advertised refs", response.Message, StringComparison.Ordinal);
+        Assert.Contains("pull-request, issue and discussion text, release assets, Actions logs and artifacts, and the wiki", response.Message, StringComparison.Ordinal);
+        Assert.Empty(service.Records("operation"));
+    }
+
     [Theory(Timeout = TestTiming.HangTimeoutMilliseconds)]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -283,6 +312,8 @@ public sealed class ChangesApiTests
             StatusRequests++;
         }
         public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => new(true, [CheckedPushStatus.Context], false);
+        public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default) =>
+            Memory.ObserveRepositoryVisibility(destination, cancellationToken);
         public string ObserveVisibility(string destination) => "private";
         public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through = null,
             CancellationToken cancellationToken = default)

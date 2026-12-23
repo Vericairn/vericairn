@@ -933,14 +933,20 @@ public sealed class OperatorRecordGitTests : IDisposable
         Assert.True(declaration.Ok, declaration.Problem?.Message);
         WriteOutcome previous = service.NewRecord(new("decision", estate.OperatorId, Decision("Original terms")));
         Assert.True(previous.Ok, previous.Problem?.Message);
-        Git("add", ".");
-        Git("commit", "-m", "Prepare the public estate and its decision register");
         Git("remote", "add", "origin", "https://github.com/Example/estate");
         string parent = Git("rev-parse", "HEAD");
         var remote = new RecordedRemote(() => parent) { ScanPasses = true };
+        remote.Memory.HostVisibility = RepositoryVisibility.Public;
         service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
         service.Providers.Register(new GitCommandAdapter(Run));
         service.Providers.Register((IPullRequestProvider)remote);
+        SoftwareRepositoryPublication.Register(service.Providers);
+        string? selection = input == "repository trailer" ? "estate" : null;
+        ChangeResponse scanned = service.ChangesScan(new(product.Id, estate.OperatorId, selection));
+        Assert.True(scanned.Ok, scanned.Message);
+        Git("add", ".");
+        Git("commit", "-m", "Prepare the public estate and its decision register");
+        parent = Git("rev-parse", "HEAD");
         int observations = 0;
         remote.BeforeMergeObservation = () =>
         {
@@ -1212,8 +1218,9 @@ public sealed class OperatorRecordGitTests : IDisposable
         return result.StandardOutput;
     }
 
-    private sealed class RecordedRemote(Func<string> targetTip) : IPushAdapter, ISecretScanner, ICheckedPushProvider
+    private sealed class RecordedRemote(Func<string> targetTip) : IPushAdapter, IRepositoryHistoryAdapter, ISecretScanner, ICheckedPushProvider
     {
+        private static readonly string AdvertisedRefs = ContentHash.Sha256("fixture advertised refs"u8);
         internal MemoryPullRequestProvider Memory { get; } = new();
         private readonly GitPushAdapter git = new();
         internal bool ScanPasses { get; set; }
@@ -1236,6 +1243,9 @@ public sealed class OperatorRecordGitTests : IDisposable
             return new(branch, target, head, basis, null, basis);
         }
         public SecretScan Scan(string directory, PushPlan plan) => new("scanner", "1.0.0", plan.Range, ScanPasses ? "passed" : "unavailable", ScanPasses ? 0 : null);
+        public RepositoryHistoryScan ScanHistory(string directory, string remote, ISecretScanner scanner) =>
+            new(AdvertisedRefs, new("scanner", "1.0.0", AdvertisedRefs, "passed", 0), []);
+        public string ObserveHistory(string remote) => AdvertisedRefs;
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan) =>
             throw new InvalidOperationException("The runtime pushes with the records' heads.");
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded) { Assert.True(scan.Passed(plan)); pushed = plan.Head; Pushes++; }
@@ -1248,6 +1258,8 @@ public sealed class OperatorRecordGitTests : IDisposable
         public string Provider => Memory.Provider;
         public ProviderDescriptor Descriptor => Memory.Descriptor;
         public string PushRemote(string destination) => Memory.PushRemote(destination);
+        public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default) =>
+            Memory.ObserveRepositoryVisibility(destination, cancellationToken);
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body) => Memory.Open(destination, branch, target, head, title, body);
         public PullRequestObservation? Observe(string destination, string numberOrBranch)
         {

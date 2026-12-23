@@ -14,6 +14,7 @@ public sealed class ChangesProtocolTests
     [InlineData("merge", typeof(ChangesMergeRequest))]
     [InlineData("observe", typeof(ChangesObserveRequest))]
     [InlineData("audit", typeof(ChangesAuditRequest))]
+    [InlineData("scan", typeof(ChangesScanRequest))]
     public void EachOperationHasAnApiMethodAndAnExplicitSchema(string action, Type request)
     {
         Assert.Contains(("POST", "/v1/changes/" + action), OpenApiDocument.Routes);
@@ -31,6 +32,7 @@ public sealed class ChangesProtocolTests
     [InlineData("ChangesPushRequest", true)]
     [InlineData("ChangesOpenRequest", false)]
     [InlineData("ChangesMergeRequest", false)]
+    [InlineData("ChangesScanRequest", false)]
     public void DiscoveryAdvertisesRepositorySelectionAndPushWorktreeAsOptional(string name, bool acceptsWorktree)
     {
         using JsonDocument document = JsonDocument.Parse(OpenApiDocument.Json);

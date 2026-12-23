@@ -3297,6 +3297,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     private (AuthoredRecord? Record, Problem? Problem) AuthorCheckedLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers, bool scanContent = true,
         bool batchReconciliation = false, bool permitCheckedChangeInventory = false, string? verifiedRemoteCutSigner = null)
     {
+        RecordWriteRequirement? required = WriteRequirement(draft.Type, draft.Body);
+        if (required is not null &&
+            (!admittedDrafts.TryGetValue(draft, out RecordWriteRequirement? admitted) || !ReferenceEquals(required, admitted)))
+            return (null, required.DedicatedActionRequired);
         if (!batchReconciliation && IsBatchLivenessObservation(draft.Type, draft.Body))
             return Refused("Use run reconcile to observe process liveness and prepare a batch reconciliation.");
         // Every record authorized on this machine passes the same unread-record check.
@@ -3443,6 +3447,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         if (acknowledgesGitDeletion && !signers.Any(signer => NeedsPresence(signer, draft, current)))
             return Refused("Not written: a Git deletion acknowledgment requires the root operator's presence at signing on this machine.");
 
+        if (required is not null && signers.Count == 0) return (null, required.SigningDeviceRequired);
         if (signers.Count == 0) return (unsigned, null);
         if (PerRunReconciliationSignerProblem(current, unsigned.Envelope, signers.Select(signer => signer.DeviceId)) is Problem listed)
             return (null, listed);
@@ -3483,6 +3488,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return (null, InstructionInventoryPresenceRefusal());
 
             if (reviewed is not null) renderedCuts.Add(authored.Envelope, reviewed);
+            if (required is not null) admittedWrites.Add(authored, required);
             return (authored, null);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or CanonicalJsonException)
@@ -3564,7 +3570,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         UnderWriteLock(() => StoreTogetherUnderLock(records, purpose, workOrder, precondition, additionalOutputs, permitCheckedChangeInventory: permitCheckedChangeInventory), problem => ((IReadOnlyList<RecordWritten>)[], (Problem?)problem));
 
     private (IReadOnlyList<RecordWritten> Written, Problem? Problem) StoreTogetherUnderLock(IReadOnlyList<AuthoredRecord> records, string purpose, string? workOrder,
-        Func<EstateModel, Problem?>? precondition, IReadOnlyList<DocumentOutputChange>? additionalOutputs, bool permitCheckedChangeForks = false, bool permitCheckedChangeInventory = false)
+        Func<EstateModel, Problem?>? precondition, IReadOnlyList<DocumentOutputChange>? additionalOutputs, bool permitCheckedChangeForks = false,
+        bool permitCheckedChangeInventory = false)
     {
         EstateModel current = session.Load();
         if (RequestDeviceRefusal(current) is Problem denied)
@@ -3906,6 +3913,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     {
         var relevant = new FindingList();
         findings = relevant;
+        if (RuntimeRecordStoreRefusal(records) is Problem runtimeOnly) return runtimeOnly;
         // Every store judges its records here first: under device signing only the requesting device's signed record passes.
         if (DeviceSignedStoreRefusal(records) is Problem unsigned)
         {
@@ -4022,12 +4030,37 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 });
             }
 
+            Problem? writeRefusal = null;
+            if (!relevant.HasErrors && basisRefusal is null && interrupted is null)
+            {
+                IReadOnlyList<RecordWriteJudgment> judgments = Providers.WriteJudgments;
+                bool hasPublicationJudgment = judgments.Any(judgment => judgment.Contract == RepositoryPublication.HostWriteContract);
+                foreach (AuthoredRecord record in parsed)
+                {
+                    Validate("checking runtime write judgments", record.RelativePath, () =>
+                    {
+                        writeRefusal = PublicationWriteCustody(proposed, record.Envelope, hasPublicationJudgment);
+                        if (writeRefusal is not null) return;
+                        foreach (RecordWriteJudgment judgment in judgments)
+                        {
+                            if (judgment.Applies(record.Envelope)
+                                && judgment.Judge(this, current ??= session.Load(), proposed, record.Envelope) is Problem denied)
+                            {
+                                writeRefusal = denied;
+                                return;
+                            }
+                        }
+                    });
+                    if (writeRefusal is not null || interrupted is not null) break;
+                }
+            }
+
             bool errorsBeforePolicy = relevant.HasErrors;
             Problem? policy = JudgePolicySources(parsed, proposed, Validate);
             if (policy is not null) Keep(policy);
             AttachAdvisories(proposed, records, relevant);
 
-            Problem? named = instructionRefusal ?? basisRefusal ?? interrupted ?? (errorsBeforePolicy ? null : policy);
+            Problem? named = instructionRefusal ?? basisRefusal ?? interrupted ?? writeRefusal ?? (errorsBeforePolicy ? null : policy);
             if (named is not null) return WithValidationFindings(named, relevant);
             return relevant.HasErrors
                 ? WithValidationFindings(new Problem("rejected",

@@ -55,6 +55,33 @@ public sealed class ProviderRegistry
 
     internal CheckedChangeFacade? CheckedChanges { get; set; }
 
+    private IReadOnlyList<RecordWriteRequirement> runtimeWrites = [];
+    private IReadOnlyList<RecordWriteJudgment> writeJudgments = [];
+
+    internal IReadOnlyList<RecordWriteRequirement> RuntimeWrites
+    {
+        get { lock (gate) return runtimeWrites; }
+    }
+
+    internal IReadOnlyList<RecordWriteJudgment> WriteJudgments
+    {
+        get { lock (gate) return writeJudgments; }
+    }
+
+    internal RepositoryHistoryPolicy? RepositoryHistory { get; private set; }
+
+    internal void RegisterRepositoryHistory(RepositoryHistoryPolicy policy, RecordWriteRequirement scan,
+        RecordWriteRequirement dispatch, RecordWriteJudgment judgment)
+    {
+        lock (gate)
+        {
+            if (RepositoryHistory is not null) return;
+            runtimeWrites = [.. runtimeWrites, scan, dispatch];
+            writeJudgments = [.. writeJudgments, judgment];
+            RepositoryHistory = policy;
+        }
+    }
+
     internal Func<CheckedChangeSettings, GuardRules>? CheckedChangeGuardRules { get; set; }
 
     /// <summary>Registers the installed Domain Pack's review provider if the action does not already have one.</summary>
