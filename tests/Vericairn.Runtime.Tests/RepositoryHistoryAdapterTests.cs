@@ -43,7 +43,7 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
             snapshot = directory;
             scannedDigest = digest;
             Assert.NotEqual(Clone, directory);
-            Assert.Equal(tag, Git(directory, "rev-parse", "refs/vericairn/history/tags/reviewed"));
+            Assert.Contains(tag, Git(directory, "for-each-ref", "--format=%(objectname)", "refs/vericairn/history").Split('\n'));
             Assert.Contains("Tag annotation", Git(directory, "show", "refs/vericairn/non-commit-objects:tag-" + tag), StringComparison.Ordinal);
         });
 
@@ -97,8 +97,74 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
 
         Assert.Equal(!beforeFetch, scanned);
         Assert.Contains(beforeFetch ? "complete snapshot" : "refs changed", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains(original, refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("run the history scan again", refusal.Message, StringComparison.OrdinalIgnoreCase);
         Assert.NotNull(snapshot);
         Assert.False(Directory.Exists(snapshot));
+    }
+
+    [Fact]
+    public void TheSnapshotKeepsCaseDistinctRefsEvenOnACaseInsensitiveDisk()
+    {
+        string basis = Start();
+        string upper = Publish(basis, "refs/archive/upper", "Uppercase branch");
+        string lower = Publish(basis, "refs/archive/lower", "Lowercase branch");
+        Git(Remote, "update-ref", "-d", "refs/archive/upper");
+        Git(Remote, "update-ref", "-d", "refs/archive/lower");
+        File.WriteAllText(Path.Combine(Remote, "packed-refs"),
+            $"# pack-refs with: sorted\n{upper} refs/heads/Case\n{lower} refs/heads/case\n{basis} refs/heads/main\n");
+        var scanner = new HistoryScanner((directory, _) =>
+        {
+            string[] fetched = Git(directory, "for-each-ref", "--format=%(objectname) %(refname)", "refs/vericairn/history").Split('\n');
+            Assert.Contains(upper + " refs/vericairn/history/00000001", fetched);
+            Assert.Contains(lower + " refs/vericairn/history/00000002", fetched);
+        });
+
+        RepositoryHistoryScan scan = Adapter().ScanHistory(Clone, Remote, scanner);
+
+        Assert.Equal("passed", scan.Secrets.Verdict);
+        Assert.Contains(scan.Commits, commit => commit.Commit == upper);
+        Assert.Contains(scan.Commits, commit => commit.Commit == lower);
+    }
+
+    [Fact]
+    public void AShallowRegisteredCloneContributesNoObjectsToTheScan()
+    {
+        string basis = Start();
+        string head = Publish(basis, "refs/heads/main", "Remote head");
+        WorkspaceCleanup.Delete(Clone);
+        Git(root, "clone", "--quiet", "--depth=1", "--no-hardlinks", "--", new Uri(Remote).AbsoluteUri, Clone);
+        Assert.Equal("true", Git(Clone, "rev-parse", "--is-shallow-repository"));
+        var scanner = new HistoryScanner((directory, _) =>
+        {
+            Assert.False(File.Exists(Path.Combine(directory, "objects", "info", "alternates")));
+            Assert.Equal("false", Git(directory, "rev-parse", "--is-shallow-repository"));
+        });
+
+        RepositoryHistoryScan scan = Adapter().ScanHistory(Clone, Remote, scanner);
+
+        Assert.Equal("passed", scan.Secrets.Verdict);
+        Assert.Contains(scan.Commits, commit => commit.Commit == head);
+        Assert.Contains(scan.Commits, commit => commit.Commit == basis);
+    }
+
+    [Fact]
+    public void AShallowRemoteNamesItsBoundaryAndTheRemedy()
+    {
+        string basis = Start();
+        string head = CommitFrom(basis, "Remote shallow boundary");
+        Git(Source, "update-ref", "refs/heads/main", head);
+        WorkspaceCleanup.Delete(Remote);
+        Git(root, "clone", "--quiet", "--bare", "--depth=1", "--no-hardlinks", "--", new Uri(Source).AbsoluteUri, Remote);
+        Assert.Equal("true", Git(Remote, "rev-parse", "--is-shallow-repository"));
+        bool scanned = false;
+
+        ProviderRefusedException refusal = Assert.Throws<ProviderRefusedException>(() =>
+            Adapter().ScanHistory(Clone, Remote, new HistoryScanner((_, _) => scanned = true)));
+
+        Assert.False(scanned);
+        Assert.Contains(head, refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("Restore the remote's complete history", refusal.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -282,7 +348,9 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
 
     private GitPushAdapter Adapter(Action<ProcessStartInfo>? before = null) => new(info =>
     {
-        if (info.ArgumentList.Contains("ls-remote") || info.ArgumentList.Contains("fetch")) Assert.Contains(Remote, info.ArgumentList);
+        if (info.ArgumentList.Contains("ls-remote")) Assert.Contains(Remote, info.ArgumentList);
+        if (info.ArgumentList.Contains("fetch"))
+            Assert.Contains(info.ArgumentList, argument => argument == Remote || argument == "remote.vericairn-history.url=" + Remote);
         if (info.ArgumentList.Contains("config")) Configure(info);
         before?.Invoke(info);
         return BoundedProcess.Run(info, TestTiming.HangTimeout);

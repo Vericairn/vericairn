@@ -12,8 +12,10 @@ namespace Vericairn.Adapters.Git;
 public sealed partial class GitPushAdapter
 {
     private const string HistoryRefs = "refs/vericairn/history/";
-    private const string HistoryHead = "refs/vericairn/remote-head";
-    private const string HistoryError = "Git could not establish a complete snapshot of the remote's advertised history.";
+    private const string HistoryRemote = "vericairn-history";
+    private const string HistoryError = "Git could not establish a complete snapshot of the remote's advertised history. Check the remote and run the history scan again.";
+
+    private sealed record SnapshotRef(string Original, string Id, string Local);
 
     /// <inheritdoc />
     public string ObserveHistory(string remote) => ObserveHistory(remote, allowSsh: false);
@@ -39,21 +41,30 @@ public sealed partial class GitPushAdapter
                 string digest = RefDigest(advertised);
                 if (advertised.Count > 0)
                 {
-                    BorrowObjects(control, Objects(directory));
-                    string[] refspecs = advertised.ContainsKey("HEAD")
-                        ? ["+refs/*:" + HistoryRefs + "*", "+HEAD:" + HistoryHead]
-                        : ["+refs/*:" + HistoryRefs + "*"];
-                    _ = HistoryRead(RunRemote(control, protocol, settings, ["-c", "core.longpaths=true", "fetch", "--no-tags",
-                        "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-gc", "--", remote, .. refspecs]));
+                    SnapshotRef[] snapshot = ConfigureSnapshot(control, advertised);
+                    string shallowClone = HistoryRead(Invoke(directory, ["rev-parse", "--is-shallow-repository"])).Trim();
+                    // A shallow clone cannot be a source of objects for a complete fetch. The temporary repository has no shallow boundary of its own.
+                    if (shallowClone == "false") BorrowObjects(control, Objects(directory));
+                    else if (shallowClone != "true") throw new ProviderRefusedException(HistoryError);
+
+                    ProcessResult fetched = RunRemote(control, protocol, settings, ["-c", "remote." + HistoryRemote + ".url=" + remote,
+                        "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-gc", "--update-shallow", "--", HistoryRemote]);
+                    if (fetched is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 })
+                    {
+                        if (ChangedObject(advertised, Observe()) is { } changed) throw SnapshotChanged(changed);
+                        if (snapshot.All(reference => reference.Id == snapshot[0].Id)) throw SnapshotChanged(snapshot[0].Id);
+                        throw new ProviderRefusedException(HistoryError);
+                    }
+
+                    // Compare the installed refs with the observation before reading. A different snapshot must never be recorded as this one.
+                    VerifySnapshot(control, snapshot);
                 }
 
-                // Compare the installed refs with the observation before reading. A different snapshot must never be recorded as this one.
-                VerifySnapshot(control, advertised);
                 List<PushedCommit> commits = IncludeHistoryText(control, advertised.Keys);
                 IncludeNonCommitObjects(control);
                 SecretScan secrets = history.ScanHistory(control, digest);
-                if (digest != RefDigest(Observe()))
-                    throw new ProviderRefusedException("The remote refs changed during the whole-history scan. Run the scan again.");
+                if (ChangedObject(advertised, Observe()) is { } moved)
+                    throw new ProviderRefusedException($"The remote refs changed during the whole-history scan for object {moved}. Run the history scan again.");
                 return new RepositoryHistoryScan(digest, secrets, commits);
             });
         }
@@ -61,6 +72,23 @@ public sealed partial class GitPushAdapter
         {
             throw new ProviderRefusedException(HistoryError, error);
         }
+    }
+
+    private static SnapshotRef[] ConfigureSnapshot(string control, SortedDictionary<string, string> advertised)
+    {
+        // Each advertised name has a different, filesystem-safe local name, even when two names differ only by case.
+        SnapshotRef[] snapshot = [.. advertised.Select((reference, index) =>
+            new SnapshotRef(reference.Key, reference.Value, HistoryRefs + index.ToString("D8", CultureInfo.InvariantCulture)))];
+        var configuration = new StringBuilder("\n[remote \"" + HistoryRemote + "\"]\n");
+        foreach (SnapshotRef reference in snapshot)
+        {
+            // Git does not permit backslashes in refnames. Quote the remaining character special to git config.
+            configuration.Append("\tfetch = \"+").Append(reference.Original.Replace("\"", "\\\"", StringComparison.Ordinal))
+                .Append(':').Append(reference.Local).Append("\"\n");
+        }
+
+        File.AppendAllText(Path.Combine(control, "config"), configuration.ToString());
+        return snapshot;
     }
 
     private static void BorrowObjects(string control, string objects)
@@ -100,9 +128,10 @@ public sealed partial class GitPushAdapter
         foreach (string row in output[..^1].Split('\n'))
         {
             string[] fields = row.TrimEnd('\r').Split('\t');
-            if (fields.Length != 2 || !Patterns.Commit.IsMatch(fields[0]) || fields[1].Length == 0
-                || fields[1].Any(c => char.IsControl(c) || c == '\uFFFD'))
-                throw new ProviderRefusedException(HistoryError);
+            if (!Patterns.Commit.IsMatch(fields[0])) throw new ProviderRefusedException(HistoryError);
+            if (fields.Length != 2 || fields[1].Length == 0
+                || fields[1].Any(c => char.IsControl(c) || c is '\uFFFD' or '\\' or ':' or '*' or '?' or '[' or '~' or ' '))
+                throw new ProviderRefusedException($"Git could not read the advertised name for object {fields[0]}. Check the ref at that object on the remote and run the history scan again.");
             yield return (fields[1], fields[0]);
         }
     }
@@ -110,17 +139,29 @@ public sealed partial class GitPushAdapter
     private static string RefDigest(SortedDictionary<string, string> refs) => ContentHash.Sha256(Encoding.UTF8.GetBytes(
         "vericairn.remote-refs/1\n" + string.Concat(refs.Select(pair => pair.Value + "\t" + pair.Key + "\n"))));
 
-    private void VerifySnapshot(string control, SortedDictionary<string, string> advertised)
+    private static string? ChangedObject(SortedDictionary<string, string> before, SortedDictionary<string, string> after) =>
+        before.FirstOrDefault(pair => after.GetValueOrDefault(pair.Key) != pair.Value).Value
+        ?? after.FirstOrDefault(pair => !before.ContainsKey(pair.Key)).Value;
+
+    private static ProviderRefusedException SnapshotChanged(string id) =>
+        new($"Git could not establish a complete snapshot for advertised object {id}. Check that the ref is available on the remote and run the history scan again.");
+
+    private void VerifySnapshot(string control, SnapshotRef[] snapshot)
     {
-        var fetched = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        foreach ((string name, string id) in ReadRefRows(HistoryRead(Invoke(control, ["for-each-ref", "--format=%(objectname)%09%(refname)"]))))
-        {
-            string? source = name == HistoryHead ? "HEAD" : name.StartsWith(HistoryRefs, StringComparison.Ordinal) ? "refs/" + name[HistoryRefs.Length..] : null;
-            if (source is null || !fetched.TryAdd(source, id)) throw new ProviderRefusedException(HistoryError);
-        }
-        if (!advertised.SequenceEqual(fetched)) throw new ProviderRefusedException(HistoryError);
         if (HistoryRead(Invoke(control, ["rev-parse", "--is-shallow-repository"])).Trim() != "false")
-            throw new ProviderRefusedException("The remote advertised a shallow history. A whole-history scan requires complete history.");
+        {
+            string? boundary = File.ReadLines(Path.Combine(control, "shallow")).FirstOrDefault();
+            string commit = boundary is not null && Patterns.Commit.IsMatch(boundary) ? boundary : snapshot[0].Id;
+            throw new ProviderRefusedException($"The remote advertised a shallow history at {commit}. Restore the remote's complete history and run the history scan again.");
+        }
+
+        var fetched = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach ((string name, string id) in ReadRefRows(HistoryRead(Invoke(control, ["for-each-ref", "--format=%(objectname)%09%(refname)"]))))
+            if (!fetched.TryAdd(name, id)) throw SnapshotChanged(id);
+
+        foreach (SnapshotRef reference in snapshot)
+            if (!fetched.Remove(reference.Local, out string? id) || id != reference.Id) throw SnapshotChanged(reference.Id);
+        if (fetched.Count != 0) throw SnapshotChanged(fetched.First().Value);
     }
 
     private List<PushedCommit> IncludeHistoryText(string control, IEnumerable<string> names)
@@ -205,21 +246,23 @@ public sealed partial class GitPushAdapter
         {
             using GitHardening hardening = Harden();
             if (GitFileSource.Run(Local(control, hardening, ["cat-file", "tag", id]), out byte[] bytes) != 0)
-                throw new ProviderRefusedException(HistoryError);
+                throw UnreadableObject(id);
             int end = Array.IndexOf(bytes, (byte)'\n');
             if (end != "object ".Length + id.Length || !bytes.AsSpan(0, "object ".Length).SequenceEqual("object "u8))
-                throw new ProviderRefusedException(HistoryError);
+                throw UnreadableObject(id);
             string tagged = Encoding.ASCII.GetString(bytes.AsSpan("object ".Length, id.Length));
-            if (!Patterns.Commit.IsMatch(tagged)) throw new ProviderRefusedException(HistoryError);
+            if (!Patterns.Commit.IsMatch(tagged)) throw UnreadableObject(id);
 
             string path = Path.Combine(control, "history-tag");
             File.WriteAllBytes(path, bytes);
             string blob = HistoryRead(Invoke(control, ["hash-object", "-w", "--no-filters", "--", path])).Trim();
             File.Delete(path);
-            if (!Patterns.Commit.IsMatch(blob)) throw new ProviderRefusedException(HistoryError);
+            if (!Patterns.Commit.IsMatch(blob)) throw UnreadableObject(id);
             entries.Add("tag-" + id, "100644 blob " + blob);
             id = tagged;
-            type = HistoryRead(Invoke(control, ["cat-file", "-t", id])).Trim();
+            ProcessResult target = Invoke(control, ["cat-file", "-t", id]);
+            if (target is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 }) throw UnreadableObject(id);
+            type = target.StandardOutput.Trim();
         }
 
         if (type is "tag" or "commit" || !seen.Add(id)) return;
@@ -227,9 +270,12 @@ public sealed partial class GitPushAdapter
         {
             "blob" => "100644 blob " + id,
             "tree" => "040000 tree " + id,
-            _ => throw new ProviderRefusedException(HistoryError),
+            _ => throw UnreadableObject(id),
         });
     }
+
+    private static ProviderRefusedException UnreadableObject(string id) =>
+        new($"Git could not read advertised object {id}. Verify that the object is intact on the remote and run the history scan again.");
 
     private static string HistoryRead(ProcessResult result) => result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }
         ? result.StandardOutput : throw new ProviderRefusedException(HistoryError);
