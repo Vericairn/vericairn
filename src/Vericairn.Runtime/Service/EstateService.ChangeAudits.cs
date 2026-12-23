@@ -4,6 +4,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
@@ -104,8 +105,12 @@ public sealed partial class EstateService
         lock (gate) covered = AuditProfile.CoveredLandings(session.Load(), scope);
         using CancellationTokenSource cooperating = ClientOperationActivity.Cooperating(CancellationToken.None);
         ClientOperationActivity.Report("auditing the declared target");
+        // Measure the pinned declaration and existing fields with their indentation in a record.
+        // The pack budgets its evidence and reserves room for the signed envelope and settlement fields.
+        long bodyBytes = CanonicalJson.SerializePrettyUtf8(JsonSerializer.SerializeToElement(new { body = audit.Body })).LongLength;
+        long available = EstateLayout.MaxFileBytes - bodyBytes;
         ChangeAuditRead result = configuration.Provider.ReadCheckedAudit(
-            new(configuration, scope, range, covered, PushObservation(audit) is not null), cooperating.Token)
+            new(configuration, scope, range, covered, PushObservation(audit) is not null, available), cooperating.Token)
             ?? AuditProfile.Unavailable(range, configuration.Repository);
         lock (gate)
         {

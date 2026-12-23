@@ -88,7 +88,7 @@ internal static class SoftwareTargetAudit
         if (input.RequiresStatus && rules is not { Complete: true }) gaps.Add("The required host rules could not be read.");
         return SoftwareTargetHistory.Receipt(range, head, rows, additions, input.Covered, visibility,
             EstateModel.BodyString(input.Configuration.Repository, "visibility"), rulesDrift, rewrite,
-            gaps.Count == 0 ? null : string.Join(' ', gaps), linked);
+            gaps.Count == 0 ? null : string.Join(' ', gaps), linked, input.AvailableReceiptBytes);
     }
 
     private static bool ValidLinks(TargetHistoryObservation observation, string baseline)

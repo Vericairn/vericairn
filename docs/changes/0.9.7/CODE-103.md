@@ -33,6 +33,11 @@
 > Use `changes observe` with the audit observation's ID to recover its ask after
 > interruption. Finishing an operator action checks its audit and ask even
 > after a passing target run. See [Checked repository changes](changes.md#audit-a-declared-target-097).
+> Git has no fixed parent count. A target audit keeps up to 11,264 ordered parent IDs for one side merge,
+> in facts with up to 11 parents each, within the receipt's remaining space. Records allow 500 characters
+> per target value and have no separate fact count limit. The signed receipt must fit in 1 MiB. If the
+> evidence exceeds either retention limit, the audit records incomplete coverage, keeps the evidence that fits,
+> and raises an ask stating how much history or parent evidence the receipt could not retain.
 
 ### In "Presence prompts, announced and counted (0.9.3)", in the signature table
 

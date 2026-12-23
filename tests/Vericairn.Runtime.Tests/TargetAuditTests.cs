@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Packs.Software;
@@ -109,6 +110,181 @@ public sealed class TargetAuditTests
             }
         }
         Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData(9)]
+    [InlineData(10)]
+    [InlineData(97)]
+    [InlineData(11264)]
+    [InlineData(11265)]
+    public void AnAuditSettlesWithItsExactAskAtAndBeyondTheSideParentLimit(int count)
+    {
+        using var fixture = new Fixture(provider: new AuditProvider());
+        string[] parents = CommitIds(count);
+        SetSideMerge(fixture, parents);
+
+        ChangeResponse result = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Basis });
+
+        bool retained = count <= 11264;
+        Assert.Equal(retained, result.Ok);
+        Assert.Equal(retained ? "observed-success" : "uncertain", result.Status);
+        RecordWritten receipt = Assert.IsType<RecordWritten>(result.Observation);
+        JsonElement target = AuditTarget(fixture, receipt);
+        Assert.Equal(retained ? "true" : "false", Value(target, "complete"));
+        Assert.Equal("2", Value(target, "unmatched"));
+        Assert.All(target.EnumerateObject(), property => Assert.InRange(property.Value.GetString()!.Length, 1, 500));
+        string[][] pieces = [.. target.EnumerateObject().Where(fact => fact.Name.StartsWith("parents-", StringComparison.Ordinal))
+            .OrderBy(fact => int.Parse(fact.Name["parents-0-".Length..], CultureInfo.InvariantCulture))
+            .Select(fact => fact.Value.GetString()!.Split(' '))];
+        Assert.All(pieces, piece => Assert.Equal(DirectPush, piece[0]));
+        Assert.Equal(retained ? parents : [], pieces.SelectMany(piece => piece.Skip(1)).ToArray());
+        RecordEnvelope ask = AssertPinnedAsk(fixture, result, receipt);
+        string question = EstateModel.BodyString(ask, "question")!;
+        Assert.Contains(OutsideMerge, question, StringComparison.Ordinal);
+        Assert.Contains(DirectPush, question, StringComparison.Ordinal);
+        if (!retained)
+        {
+            Assert.Contains("11265 parent links of retained side commits", result.Message, StringComparison.Ordinal);
+            Assert.Contains(Value(target, "retentionGap"), question, StringComparison.Ordinal);
+        }
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("repeated")]
+    [InlineData("out of order")]
+    [InlineData("foreign")]
+    [InlineData("extra")]
+    [InlineData("substituted")]
+    public void AnAuditRefusesInconsistentSideParentPieces(string corruption)
+    {
+        using var fixture = new Fixture(provider: new AuditProvider());
+        SetSideMerge(fixture, CommitIds(22));
+        RecordEnvelope expected = CaptureAuditSettlement(fixture);
+        JsonObject changed = JsonNode.Parse(expected.Body.GetRawText())!.AsObject();
+        JsonObject target = changed["target"]!.AsObject();
+        const string first = "parents-0-0";
+        const string second = "parents-0-1";
+        switch (corruption)
+        {
+            case "missing":
+                target.Remove(second);
+                break;
+            case "repeated":
+                target[second] = target[first]!.DeepClone();
+                break;
+            case "out of order":
+                JsonNode original = target[first]!.DeepClone();
+                target[first] = target[second]!.DeepClone();
+                target[second] = original;
+                break;
+            case "foreign":
+                target[second] = target[second]!.GetValue<string>().Replace(DirectPush, LaterMerge, StringComparison.Ordinal);
+                break;
+            case "extra":
+                target["parents-1-0"] = target[first]!.DeepClone();
+                break;
+            case "substituted":
+                target[second] = target[second]!.GetValue<string>().Replace(CommitIds(1, 12)[0], LaterMerge, StringComparison.Ordinal);
+                break;
+        }
+
+        WriteOutcome refused = WriteAuditSettlement(fixture, expected, JsonSerializer.SerializeToElement(changed));
+
+        Assert.False(refused.Ok);
+        Assert.Contains(refused.Problem!.Findings, finding => finding.Code == "operation.target-history");
+        Assert.Empty(fixture.Service.Session.Load().Current("ask"));
+        Assert.True(WriteAuditSettlement(fixture, expected, expected.Body).Ok);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void ARevisionThreeAuditStillRecoversItsExactAsk()
+    {
+        using var fixture = new Fixture(provider: new AuditProvider());
+        string[] parents = CommitIds(9);
+        SetSideMerge(fixture, parents);
+        RecordEnvelope expected = CaptureAuditSettlement(fixture);
+        JsonObject legacy = JsonNode.Parse(expected.Body.GetRawText())!.AsObject();
+        JsonObject target = legacy["target"]!.AsObject();
+        Assert.True(target.Remove("parents-0-0"));
+        target["historyVersion"] = "2";
+        target["addition-0"] = $"{DirectPush} {OutsideMerge} unmatched {string.Join(' ', parents)}";
+        WriteOutcome saved = WriteAuditSettlement(fixture, expected, JsonSerializer.SerializeToElement(legacy));
+        Assert.True(saved.Ok, saved.Problem?.Message);
+        RecordWritten receipt = Assert.IsType<RecordWritten>(saved.Written);
+
+        ChangeResponse result = fixture.Service.ChangesObserve(new(receipt.Id, fixture.Estate.OperatorId));
+
+        Assert.True(result.Ok, result.Message);
+        RecordEnvelope ask = AssertPinnedAsk(fixture, result, receipt);
+        Assert.Equal("How should the target audit findings be resolved? "
+            + $"Target commit `{OutsideMerge}` has no recorded checked merge. Target commit `{DirectPush}` has no recorded checked merge.",
+            EstateModel.BodyString(ask, "question"));
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void AnOversizedHistoryStillRecordsItsEndpointAndExactAsk()
+    {
+        using var fixture = new Fixture(provider: new AuditProvider());
+        string[] history = [.. CommitIds(4000), OutsideMerge];
+        SetSideMerge(fixture, CommitIds(2, 4001), history);
+
+        ChangeResponse result = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Basis });
+
+        Assert.Equal("uncertain", result.Status);
+        RecordWritten receipt = Assert.IsType<RecordWritten>(result.Observation);
+        JsonElement target = AuditTarget(fixture, receipt);
+        Assert.Equal(OutsideMerge, Value(target, "observedHead"));
+        Assert.Equal("false", Value(target, "complete"));
+        Assert.NotEqual("0", Value(target, "omittedHistory"));
+        RecordEnvelope ask = AssertPinnedAsk(fixture, result, receipt);
+        string question = EstateModel.BodyString(ask, "question")!;
+        Assert.Contains(Value(target, "retentionGap"), question, StringComparison.Ordinal);
+        Assert.InRange(question.Length, 1, 4000);
+        JsonElement findings = fixture.Service.Session.Load().ById[receipt.Id].Body.GetProperty("evidence");
+        Assert.Contains(findings.EnumerateArray(), item => Value(item, "summary").Contains(OutsideMerge, StringComparison.Ordinal));
+        Assert.InRange(new FileInfo(Path.Combine(fixture.Service.Session.Root, receipt.Path)).Length, 1, 1048576);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    private static string[] CommitIds(int count, int start = 1) =>
+        [.. Enumerable.Range(start, count).Select(number => number.ToString("x40", CultureInfo.InvariantCulture))];
+
+    private static void SetSideMerge(Fixture fixture, string[] parents, string[]? history = null) =>
+        Provider(fixture).TargetHistory = (baseline, _) => History(baseline, history ?? [OutsideMerge]) with
+        {
+            AdditionalCommits = [new(DirectPush, OutsideMerge, parents)],
+        };
+
+    private static RecordEnvelope CaptureAuditSettlement(Fixture fixture)
+    {
+        RecordEnvelope? expected = null;
+        fixture.Service.BeforeValidatingRecords = records =>
+        {
+            expected = records.Select(record => record.Envelope).FirstOrDefault(record =>
+                EstateModel.BodyString(record, "status") == "observed-success");
+            if (expected is not null) throw new IOException("Interrupt the final audit write.");
+        };
+        fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Basis });
+        fixture.Service.BeforeValidatingRecords = null;
+        return Assert.IsType<RecordEnvelope>(expected);
+    }
+
+    private static WriteOutcome WriteAuditSettlement(Fixture fixture, RecordEnvelope expected, JsonElement body) =>
+        fixture.Service.NewRecord(new("operation", fixture.Estate.OperatorId, body,
+            $"product:{expected.Subject!.Id}:{expected.Subject.Hash}", expected.Supersedes));
+
+    private static RecordEnvelope AssertPinnedAsk(Fixture fixture, ChangeResponse result, RecordWritten receipt)
+    {
+        EstateModel model = fixture.Service.Session.Load();
+        RecordEnvelope ask = Assert.Single(model.Current("ask"));
+        Assert.Equal(result.Ask?.Id, ask.Id);
+        Assert.Equal(model.ById[receipt.Id].Reference, ask.Subject);
+        return ask;
     }
 
     [Fact]
