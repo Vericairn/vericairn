@@ -8,6 +8,7 @@ using System.Text.Json;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
+using Vericairn.Sdk;
 
 namespace Vericairn.Workbench;
 
@@ -48,18 +49,25 @@ public sealed class OperatorEffectStopRow(OperatorHeldItem item) : Observable
 /// <summary>One ready operator item and the operator's choice for it: sign it, leave it waiting, or, for a request, dismiss it with a reason.</summary>
 public sealed class OperatorActRow : Observable
 {
-    private string choice = "sign";
+    private string choice;
     private string reason = string.Empty;
 
     /// <summary>
-    /// Creates the row: an answer or a request starts chosen to sign; an acceptance, a judgment, starts waiting until the operator selects it.
+    /// Answers and action requests start chosen to sign. Acceptances and publication requests start waiting.
     /// </summary>
     public OperatorActRow(OperatorActItem item, Action changed)
     {
         Item = item;
         Changed = changed;
-        Choices = item.Dismissable ? ["sign", "wait", "dismiss"] : ["sign", "wait"];
-        choice = item.IsAcceptance ? "wait" : "sign";
+        bool publication = item.PublicationDestination is not null;
+        Choices = (publication, item.Dismissable) switch
+        {
+            (true, true) => ["wait", "dismiss"],
+            (true, false) => ["wait"],
+            (false, true) => ["sign", "wait", "dismiss"],
+            _ => ["sign", "wait"],
+        };
+        choice = item.IsAcceptance || publication ? "wait" : "sign";
     }
 
     /// <summary>The item as the runtime listed it, with its exact subject, basis and what its signature records.</summary>
@@ -83,8 +91,8 @@ public sealed class OperatorActRow : Observable
 /// <summary>
 /// From 0.9.4 (OPS-24): the same reviewed list as vericairn operator act --ready. Every operator item whose command is ready for the acting
 /// principal, each with what its signature records; the operator unselects any item to leave it waiting or dismisses a request with a
-/// reason, reviews the act as it will be signed and confirms it; the runtime then signs the rest on the operator's own device under one
-/// presence session whose announced list names each record, and signs nothing outside the list. A changed item refuses the whole act.
+/// reason, reviews the act as it will be signed and confirms it. The runtime signs on the operator's own device, one check per
+/// announced list of up to 16 exact records where presence sessions apply. A changed item refuses the whole act.
 /// </summary>
 public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> author, Func<string?, string?> previewRestriction,
     Func<string?>? signingDevice = null) : Document("Operator act", "operator-act")
@@ -143,7 +151,10 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
     public static string Describe(OperatorActItem item)
     {
         ArgumentNullException.ThrowIfNull(item);
-        var text = new StringBuilder($"[{item.Kind}] {item.Title}\nSigns: {item.Records}\nSubject: {item.SubjectType} {item.Subject.Id} at {item.Subject.Hash}");
+        string? destination = item.PublicationDestination;
+        string Show(string value) => destination is null ? value : PresenceNoticeReader.Sanitize(value);
+        var text = new StringBuilder($"[{item.Kind}] {Show(item.Title)}\nSigns: {Show(item.Records)}\nSubject: {item.SubjectType} {item.Subject.Id} at {item.Subject.Hash}");
+        if (destination is not null) text.Append("\nIntended destination: ").Append(Show(destination));
         foreach (OperatorClosePin basis in item.Basis) text.Append("\nBasis: ").Append(basis.Id).Append(" at ").Append(basis.Hash);
         foreach (OperatorActReview review in item.Reviews ?? [])
             text.Append("\nReview ").Append(review.Id).Append(" at ").Append(review.Hash).Append(" by ").Append(review.By).Append(": ").Append(review.Outcome).Append(", ").Append(review.Independence).Append(", of ").Append(review.SubjectHash);

@@ -16,13 +16,14 @@ namespace Vericairn.Cli;
 internal sealed partial class OperatorActCommand : Command
 {
     public OperatorActCommand(CommandContext context)
-        : base("act", "With --ready, list every operator item whose command is ready (acceptances of reviewed results, answers with their recommendations, a goal's, a release candidate's or a milestone's acceptance, and request closes), each with what its signature records, and apart from them each item held back with the review or state that holds it. Choose with --all or --select, such as operator act --ready --by <operator-id> --select close:FIX-12, leave items waiting with --skip and dismiss a request with --dismiss; the rest sign in one reviewed act on your own admitted device, under one presence check where presence sessions apply. A changed item refuses the whole act, and a refusal prints a corrected command or asks for the inputs needed to retry. Use --review-request and --device to read a complete held rendering over the signed local connection. Not exposed through MCP.")
+        : base("act", "With --ready, list every operator item whose command is ready (acceptances of reviewed results, answers with their recommendations, a goal's, a release candidate's or a milestone's acceptance, and request closes), each with what its signature records, and apart from them each item held back with the review or state that holds it. Choose with --all or --select, such as operator act --ready --by <operator-id> --select close:FIX-12, leave items waiting with --skip and dismiss a request with --dismiss. Supply an observed --link for each publication you close as done. Sign in one reviewed act on your own admitted device, with one presence check for each list of up to 16 exact records where presence sessions apply. A changed item refuses the whole act, and a refusal prints a corrected command or asks for the inputs needed to retry. Use --review-request and --device to read a complete held rendering over the signed local connection. Not exposed through MCP.")
     {
         var ready = new Option<bool>("--ready") { Description = "List, or act on, every operator item whose command is ready. Required." };
         var all = new Option<bool>("--all") { Description = "Sign every listed item except those skipped or dismissed; refuses if the list changes." };
         var select = new Option<string[]>("--select") { Description = "Item id to sign, as listed, such as close:FIX-12; a work-order key names the one item about that work order and is refused when it names more than one. Repeat to select more than one. Unselected items wait.", AllowMultipleArgumentsPerToken = true };
         var skip = new Option<string[]>("--skip") { Description = "With --all, item id to leave waiting; repeatable.", AllowMultipleArgumentsPerToken = true };
         var dismiss = new Option<string[]>("--dismiss") { Description = "A request to dismiss, as <item id>=<your reason>; repeatable. Only a request is dismissed." };
+        var link = new Option<string[]>("--link") { Description = "Observed link for a publication request chosen to sign, as request:<id>=<observed link>. Repeat once per publication.", Arity = ArgumentArity.OneOrMore };
         var by = new Option<string?>("--by") { Description = "Operator acting on their own admitted device; required to act. The listing is theirs; without it, the root operator's." };
         var stake = new Option<string>("--stake") { Description = "Each answer's decision stake: low, medium, high or critical.", DefaultValueFactory = _ => "low" };
         stake.AcceptOnlyFromAmong("low", "medium", "high", "critical");
@@ -31,8 +32,8 @@ internal sealed partial class OperatorActCommand : Command
         var replayItems = new Option<string?>(OperatorCommandLines.ReplayItemsOption) { Hidden = true };
         var reviewRequest = new Option<string?>("--review-request") { Description = "Read the complete canonical rendering of this current held request on the runtime's desktop." };
         var device = new Option<string?>("--device") { Description = "The addressed operator's admitted local device for --review-request." };
-        foreach (Option option in new Option[] { ready, all, select, skip, dismiss, by, stake, from, reviewRequest, device, output, replayItems }) Options.Add(option);
-        var encoding = OperatorShellCommand.AddEncodingOption(this, context.EstateOption, by, from, output, select, skip, dismiss);
+        foreach (Option option in new Option[] { ready, all, select, skip, dismiss, link, by, stake, from, reviewRequest, device, output, replayItems }) Options.Add(option);
+        var encoding = OperatorShellCommand.AddEncodingOption(this, context.EstateOption, by, from, output, select, skip, dismiss, link);
         SetAction(parse =>
         {
             if (parse.GetValue(reviewRequest) is { } heldRequest)
@@ -41,7 +42,7 @@ internal sealed partial class OperatorActCommand : Command
                     return context.Fail("A complete held rendering requires --device <id>.");
                 if (parse.GetValue(ready) || parse.GetValue(all) || parse.GetResult(select) is { Implicit: false }
                     || parse.GetResult(skip) is { Implicit: false } || parse.GetResult(dismiss) is { Implicit: false }
-                    || parse.GetResult(stake) is { Implicit: false } || parse.GetValue(from) is not null)
+                    || parse.GetResult(link) is { Implicit: false } || parse.GetResult(stake) is { Implicit: false } || parse.GetValue(from) is not null)
                     return context.Fail("Read a held rendering with --review-request and --device before choosing or signing any item.");
                 return ReadHeldRendering(context, parse.GetValue(context.EstateOption)!, parse.GetValue(by), heldRequest, signer,
                     parse.GetValue(context.JsonOption));
@@ -77,6 +78,19 @@ internal sealed partial class OperatorActCommand : Command
                 }
             }
 
+            var links = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string value in parse.GetValue(link) ?? [])
+            {
+                string raw = Decode(value)!;
+                int equals = raw.IndexOf('=', StringComparison.Ordinal);
+                if (equals <= "request:".Length || !raw.StartsWith("request:", StringComparison.OrdinalIgnoreCase)
+                    || !OperatorShellCommand.IsRepresentable(raw))
+                    return context.Fail("Supply each --link as request:<id>=<observed link> using valid Unicode text.");
+                string item = raw[..equals];
+                if (!links.TryAdd(item, raw[(equals + 1)..]))
+                    return context.Fail($"Supply --link for {OperatorCommandLines.Plain(item)} once.");
+            }
+
             bool acting = every || selected.Length > 0 || dismissedRaw.Length > 0;
             string? actor = Decode(parse.GetValue(by));
             if (string.IsNullOrWhiteSpace(actor)) actor = null;
@@ -91,7 +105,8 @@ internal sealed partial class OperatorActCommand : Command
                 actor, every, selected, skipped, dismissals,
                 parse.GetResult(stake) is { Implicit: false } ? parse.GetValue(stake) : null, saved, json, context.UseEmbedded,
                 parse.GetResult(all)?.Tokens is [var allArgument] ? allArgument.Value : null,
-                parse.GetResult(context.EmbeddedOption)?.Tokens is [var embeddedArgument] ? embeddedArgument.Value : null, expectedItems);
+                parse.GetResult(context.EmbeddedOption)?.Tokens is [var embeddedArgument] ? embeddedArgument.Value : null, expectedItems)
+            { Links = [.. links] };
             string[] named = [.. selected, .. skipped, .. dismissed.Keys];
             // From the review of OPS-24: an act binds to a listing the operator read, a saved one (--from) or the one shown here and confirmed
             // in a terminal; never to a listing this command fetches and signs at once.
@@ -107,6 +122,7 @@ internal sealed partial class OperatorActCommand : Command
                 : every && selected.Length > 0 ? "Use either --select or --all."
                 : skipped.Length > 0 && !every ? "--skip leaves items waiting from --all; without --all, an unselected item waits. Choose with --select or explicitly use --all."
                 : named.Distinct(StringComparer.OrdinalIgnoreCase).Count() != named.Length ? "Name each item once, in one of --select, --skip or --dismiss."
+                : !acting && links.Count > 0 ? "Use --link with --select or --all to close a publication request as done."
                 : !acting && saved is not null ? "Use --from with a choice. Choose with --select, --all or --dismiss."
                 : acting && actor is null ? "An act requires --by <operator>, the operator acting on their own admitted device; without it the listing is the root operator's."
                 : null);
@@ -187,14 +203,14 @@ internal sealed partial class OperatorActCommand : Command
                             guidance: Guidance(api, listing, live));
                     }
 
-                    string[] selectedIds = [.. selected.Select(n => original.Names[n])], skippedIds = [.. skipped.Select(n => original.Names[n])];
-                    Dictionary<string, string> dismissedIds = dismissed.ToDictionary(d => original.Names[d.Key], d => d.Value, StringComparer.Ordinal);
-                    OperatorActChoice[] choices = [.. listing.Items.Select(i => dismissedIds.TryGetValue(i.Id, out string? reason) ? i.Choose("dismiss", reason)
-                        : (every ? !skippedIds.Contains(i.Id, StringComparer.Ordinal) : selectedIds.Contains(i.Id, StringComparer.Ordinal)) ? i.Choose() : i.Choose("wait"))
-                        .Where(c => every || c.Choice != "wait")];
                     if (OperatorCommandLines.PinsChanged(every, original.Names.Values, listing.Items, live.Items, i => i.Id))
                         return Refused(new("conflict", "The saved listing differs from the current ready items. Read operator act --ready again; nothing was written.", []),
                             guidance: Guidance(api, listing, live, allowReplay: true));
+
+                    OperatorActChoice[] choices = Choose(listing.Items, original);
+                    if (PublicationInput(listing.Items, choices) is string linkProblem)
+                        return Refused(new("refused", linkProblem + " Nothing was written.", []),
+                            guidance: Guidance(api, listing, live));
 
                     // Keep machine output one JSON response; the reviewed act is still shown before signing on standard error.
                     TextWriter display = json ? context.Error : context.Output;
@@ -256,6 +272,34 @@ internal sealed partial class OperatorActCommand : Command
                 return choice;
             }
 
+            OperatorActChoice[] Choose(IReadOnlyList<OperatorActItem> items, OperatorSelection selection)
+            {
+                HashSet<string> selectedIds = selected.Select(n => selection.Names[n]).ToHashSet(StringComparer.Ordinal);
+                HashSet<string> skippedIds = skipped.Select(n => selection.Names[n]).ToHashSet(StringComparer.Ordinal);
+                Dictionary<string, string> dismissedIds = dismissed.ToDictionary(d => selection.Names[d.Key], d => d.Value, StringComparer.Ordinal);
+                return [.. items.Select(ChoiceOf).Where(choice => every || choice.Choice != "wait")];
+
+                OperatorActChoice ChoiceOf(OperatorActItem item)
+                {
+                    if (dismissedIds.TryGetValue(item.Id, out string? reason)) return item.Choose("dismiss", reason);
+                    if (every ? skippedIds.Contains(item.Id) : !selectedIds.Contains(item.Id)) return item.Choose("wait");
+                    return item.Choose() with { Link = links.GetValueOrDefault(item.Id) };
+                }
+            }
+
+            string? PublicationInput(IReadOnlyList<OperatorActItem> items, IReadOnlyList<OperatorActChoice> choices)
+            {
+                HashSet<string> publications = items.Where(item => item.PublicationDestination is not null)
+                    .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+                OperatorActChoice[] signing = [.. choices.Where(choice => choice.Choice == "sign" && publications.Contains(choice.Item))];
+                HashSet<string> signedIds = signing.Select(choice => choice.Item).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (links.Keys.FirstOrDefault(id => !signedIds.Contains(id)) is string unused)
+                    return $"--link applies to publication requests chosen to sign. Check the item ID {OperatorCommandLines.Plain(unused)} and its choice.";
+                if (signing.FirstOrDefault(choice => string.IsNullOrWhiteSpace(choice.Link)) is { } missing)
+                    return $"Supply the observed link with --link {OperatorCommandLines.Plain(missing.Item)}=<observed link>.";
+                return null;
+            }
+
             string Guidance(IEstateApi api, OperatorActListResponse? source = null, OperatorActListResponse? live = null,
                 bool allowReplay = false, string? request = null, string? output = null, bool unreadable = false, bool addReady = false)
             {
@@ -276,9 +320,21 @@ internal sealed partial class OperatorActCommand : Command
                     return Intact(original, actor ?? live.By) ? original.Items : null;
                 }
 
+                OperatorSelection SelectForReplay(IReadOnlyList<OperatorActItem> items, IReadOnlyList<OperatorHeldItem> held)
+                {
+                    OperatorSelection selection = Select(items, held);
+                    if (allowReplay && selection.Problems.Count == 0 && PublicationInput(items, Choose(items, selection)) is string linkProblem)
+                        return selection with { Problems = [linkProblem] };
+                    return selection;
+                }
+
+                string? ChangedLinkInputs(IReadOnlyList<OperatorActItem> before, IReadOnlyList<OperatorActItem> after) =>
+                    OperatorCommandLines.PinsChanged(false, before.Select(i => i.Id).Where(links.ContainsKey), before, after, i => i.Id)
+                        ? "Review the changed publication request and supply its observed link again." : null;
+
                 return OperatorCommandLines.Replay(line, live.Ok ? live.Items : null, live.Held ?? [], "listing.json",
-                    saved is not null || source is not null ? Read : null, Select, i => i.Id, h => h.Id,
-                    request, allowReplay, output, unreadable, addReady).ToString();
+                    saved is not null || source is not null ? Read : null, SelectForReplay, i => i.Id, h => h.Id,
+                    request, allowReplay, output, unreadable, addReady, links.Count == 0 ? null : ChangedLinkInputs).ToString();
             }
         });
     }
@@ -298,7 +354,8 @@ internal sealed partial class OperatorActCommand : Command
 
         foreach (OperatorActItem item in items)
         {
-            string choice = choices?.FirstOrDefault(c => c.Item == item.Id)?.Choice ?? (choices is null ? string.Empty : "wait");
+            OperatorActChoice? selection = choices?.FirstOrDefault(c => c.Item == item.Id);
+            string choice = selection?.Choice ?? (choices is null ? string.Empty : "wait");
             output.WriteLine($"{P(item.Id)}  [{P(item.Kind)}] {P(item.Title)}{(choice.Length == 0 ? string.Empty : "  -> " + choice)}");
             output.WriteLine($"  Signs: {P(item.Records)}");
             output.WriteLine($"  Subject: {P(item.SubjectType)} {P(item.Subject.Id)} at {P(item.Subject.Hash)}");
@@ -306,6 +363,14 @@ internal sealed partial class OperatorActCommand : Command
             foreach (OperatorActReview review in item.Reviews ?? []) output.WriteLine($"  Review {P(review.Id)} at {P(review.Hash)} by {P(review.By)}: {P(review.Outcome)}, {P(review.Independence)}, of {P(review.SubjectHash)}");
             if (item.Recommendation is not null) output.WriteLine($"  Recommendation {P(item.RecommendationHash)}: {P(item.Recommendation)}");
             foreach (string finding in item.SubjectEvidence ?? []) output.WriteLine($"  Pinned evidence: {P(finding)}");
+            if (item.PublicationDestination is string destination)
+            {
+                output.WriteLine($"  Requested publication destination: {P(destination)}");
+                if (selection?.Link is string observed)
+                    output.WriteLine($"  Observed link: {DisplayText.SingleLinePreservingSpaces(observed)}");
+                else if (choices is null)
+                    output.WriteLine($"  To close as done, supply --link {P(item.Id)}=<observed link>.");
+            }
             if (item.Dismissable) output.WriteLine("  May be dismissed with a reason.");
         }
     }

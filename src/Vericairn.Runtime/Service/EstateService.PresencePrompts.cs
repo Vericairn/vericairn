@@ -9,6 +9,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.History;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Templates;
 using Vericairn.Records.Types;
 
 namespace Vericairn.Runtime.Service;
@@ -176,6 +177,9 @@ public sealed partial class EstateService
                 "withdrawn" => "withdraws the release candidate",
                 _ => "records the release candidate for your acceptance",
             }),
+            "observation" when BodyText(body, "kind") == "release" && draft.Subject?.Type == "release"
+                && BodyText(TJson.Object(body, "facts"), "event") == ReleasePublicationObservations.Event =>
+                PublicationObservationSignature(subject ?? "release"),
             "observation" when BodyText(body, "kind") == ObservationType.RunReconciliation
                 && body.TryGetProperty("facts", out JsonElement facts) && facts.ValueKind == JsonValueKind.Object
                 && facts.TryGetProperty("settlements", out JsonElement settlements) && settlements.ValueKind == JsonValueKind.Array =>
@@ -196,6 +200,9 @@ public sealed partial class EstateService
             _ => new(draft.Type, BodyText(body, "key") ?? subject ?? draft.Supersedes ?? "new", $"records {revision} {draft.Type}"),
         };
     }
+
+    internal static PresenceSignature PublicationObservationSignature(string version) =>
+        new("observation", version, "records the reserved act of observing the publication");
 
     private static PresenceSignature ReconciliationPresence(int count) =>
         new("observation", "run reconciliation",

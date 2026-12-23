@@ -75,7 +75,7 @@ public sealed partial class EstateService
             ? ChangeIntent(configuration, "change-observe", "change-audit:" + Ulid.NewUlid().Value, range.Baseline)
             : ChangeObservationIntent(merge, AuditProfile.Kind);
         RecordCheckRelaxation(configuration, body);
-        foreach (JsonNode? item in body["evidence"]!.AsArray()) item!["location"] = "declaration";
+        foreach (JsonNode? item in body["evidence"]!.AsArray()) item!["location"] ??= "declaration";
         JsonObject target = body["target"]!.AsObject();
         target["observation"] = AuditProfile.Kind;
         target["baseline"] = range.Baseline;

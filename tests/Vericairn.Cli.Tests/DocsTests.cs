@@ -104,6 +104,24 @@ public class DocsTests
     }
 
     [Fact]
+    public void GeneratedActSchemaDescribesPublicationDestinationsAndPinnedAnswerEvidence()
+    {
+        using JsonDocument input = JsonDocument.Parse(OpenApiDocument.Json);
+        JsonElement item = input.RootElement.GetProperty("components").GetProperty("schemas").GetProperty("OperatorActItem");
+        JsonElement properties = item.GetProperty("properties");
+        Assert.True(properties.TryGetProperty("publicationDestination", out JsonElement destination));
+        Assert.True(properties.TryGetProperty("subjectEvidence", out JsonElement evidence));
+
+        Assert.Equal("string", destination.GetProperty("type").GetString());
+        Assert.Contains("observed link", destination.GetProperty("description").GetString(), StringComparison.Ordinal);
+        Assert.Equal("array", evidence.GetProperty("type").GetString());
+        Assert.Equal("string", evidence.GetProperty("items").GetProperty("type").GetString());
+        Assert.Contains("exact pinned subject", evidence.GetProperty("description").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(item.GetProperty("required").EnumerateArray(), field =>
+            field.GetString() is "publicationDestination" or "subjectEvidence");
+    }
+
+    [Fact]
     public void GeneratedApiReferencesNameWorkerRunInTheGoalProposalSummary()
     {
         string output = CliHarness.TempDirectory("docs-goal-proposal");

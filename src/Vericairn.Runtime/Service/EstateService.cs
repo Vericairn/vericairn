@@ -70,6 +70,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
         recordAccess.Sessions = PresenceSessions;
         releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecord,
+            (draft, current, checks) => WriteLocked(draft, current, publicationObservation: checks),
             AssessReleasePolicies, SerializeReleaseBasis, RetainReleaseBasis, () => PolicyClock.GetUtcNow(), boundary => ReleaseBoundary?.Invoke(boundary),
             SecurityReportObjections, () => ReleaseBasisBound, SetOutwardExposure, EnsureOutwardExposureRequest);
     }
@@ -175,7 +176,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             using IDisposable pin = EstateFiles.Pin(session.Root);
             EstateModel judged = MeasureStatus("load-and-validate", session.Load, observe);
             EstateModel model = McpReadView(judged);
-            PolicySections sections = SharedPolicySections(model, observe);
+            PolicySections sections = SharedPolicySections(model, observe, judged);
             // Paired clients use this response to decide whether the device can proceed with a judgment.
             bool trusted = !McpActive && (requestDevice.Value is { Closed: false } || journal is not null && PresentsStatusAttention);
             FindingList checks = MeasureStatus("repository-and-section-checks", () => SectionChecks(model, McpChecks(judged, model, forView: true, trusted: trusted), sections), observe);
@@ -262,17 +263,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             using ViewRead view = BeginView();
             EstateModel judged = session.Load();
             EstateModel model = McpReadView(judged);
-            ProgressResponse progress = McpActive ? ProgressCore(model, McpChecks(judged, model, forView: true)) : SharedProgress(model);
+            ProgressResponse progress = McpActive ? ProgressCore(model, McpChecks(judged, model, forView: true), judged) : SharedProgress(model);
             JsonObject json = JsonNode.Parse(progress.Json.GetRawText())!.AsObject();
             json["attention"] = JsonSerializer.SerializeToNode(RequiredAttention(model, () => progress), ProtocolJson.Options);
             return view.Complete(progress with { Json = Element(json), EventsCursor = EventsCursorLocked(judged, null, new EventPass { Runs = true }) });
         }
     }
 
-    private ProgressResponse ProgressCore(EstateModel model, FindingList checks)
+    private ProgressResponse ProgressCore(EstateModel model, FindingList checks, EstateModel? judged = null)
     {
         using IDisposable stage = ClientOperationActivity.Stage("deriving progress");
-        PolicySections sections = SharedPolicySections(model);
+        PolicySections sections = SharedPolicySections(model, judged: judged);
         checks = SectionChecks(model, checks, sections);
         JsonObject json = JsonNode.Parse(ProgressReport.RenderJson(model, checks))!.AsObject();
         AddPolicySections(json, sections);
@@ -3063,7 +3064,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
 
     /// <summary>Signs and judges the proposed state before publishing; no rejected record needs rollback. Caller holds the gate.</summary>
     private WriteOutcome WriteLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers = null,
-        bool fenceHeldIntent = false)
+        bool fenceHeldIntent = false, PublicationObservationChecks? publicationObservation = null)
     {
         if (RequestDeviceRefusal(current) is Problem denied)
         {
@@ -3082,17 +3083,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             // An act a closing precedes, in an estate that has adopted, needs a closing the request's device cannot sign with it (OPS-07).
             if (ClosingRequired(current, draft.Type, draft.Body, draft.Subject, draft.Supersedes) is { } closes) return Refuse(SignedElsewhereRefusal(closes));
             return signers is null
-                ? DeviceSignedWriteLocked(draft, current, device, signing)
+                ? DeviceSignedWriteLocked(draft, current, device, signing, publicationObservation)
                 : Refuse("A device-signed request is signed by its own device only; this write signs on the runtime's machine, and nothing was written.");
         }
 
         if (RunMcpWriteProblem(current, draft, out _) is Problem scope) return WriteOutcome.Fail(scope);
-        return WriteAuthoredLocked(draft, current, signers, fenceHeldIntent);
+        return WriteAuthoredLocked(draft, current, signers, fenceHeldIntent, publicationObservation);
     }
 
     /// <summary>Authors with the signers given, or this machine's for the author, then judges and stores. Caller holds the gate.</summary>
     private WriteOutcome WriteAuthoredLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers,
-        bool fenceHeldIntent = false)
+        bool fenceHeldIntent = false, PublicationObservationChecks? publicationObservation = null)
     {
         if (RequestDeviceRefusal(current) is Problem denied)
         {
@@ -3132,13 +3133,31 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 : UnderWriteLock(() => StoreWithClosingLocked(record, current, signers), WriteOutcome.Fail);
         }
 
-        // A write that sets off a history checkpoint stores it in the same batch (design/signed-history.md § 9; OPS-07).
-        if (TriggerOf(draft, current, signers) is string trigger)
-        {
-            return UnderWriteLock(() => NamingFirstAuthorityLocked(draft, current, StoreWithCheckpointLocked(record, current, trigger, draft.By)), WriteOutcome.Fail);
-        }
+        if (publicationObservation?.Confirm() is Problem confirmationChanged)
+            return WriteOutcome.Fail(confirmationChanged);
 
-        return UnderWriteLock(() => NamingFirstAuthorityLocked(draft, current, StoreAuthoredLocked(record, current, fenceHeldIntent)), WriteOutcome.Fail);
+        // A write that sets off a history checkpoint stores it in the same batch (design/signed-history.md § 9; OPS-07).
+        string? trigger = TriggerOf(draft, current, signers);
+        return UnderWriteLock(() =>
+        {
+            if (publicationObservation is not null)
+            {
+                current = session.JudgeAfresh().Model;
+                if (RequestDeviceRefusal(current) is Problem changedRequest)
+                    return WriteOutcome.Fail(changedRequest);
+                if (ActingRefusal.BeforeSigning(current, draft) is Problem unreadNow)
+                    return WriteOutcome.Fail(unreadNow);
+                if (signers is null && (current.Manifest?.RecordFormat >= 3 || record.Envelope.Signatures.Count != 0)
+                    && (HeldSigner(draft, current).Device is not string device || !record.Envelope.Signatures.Any(signature => signature.Device == device)))
+                    return WriteOutcome.Fail(new("conflict", "The authorization of the device that signed the publication observation changed. Observe again.", []));
+                if (publicationObservation.Check(current, record.Envelope) is Problem changedPublication)
+                    return WriteOutcome.Fail(changedPublication);
+            }
+
+            return NamingFirstAuthorityLocked(draft, current, trigger is not null
+                ? StoreWithCheckpointLocked(record, current, trigger, draft.By)
+                : StoreAuthoredLocked(record, current, fenceHeldIntent));
+        }, WriteOutcome.Fail);
     }
 
     /// <summary>

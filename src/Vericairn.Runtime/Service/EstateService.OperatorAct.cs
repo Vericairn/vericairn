@@ -21,7 +21,7 @@ namespace Vericairn.Runtime.Service;
 /// is listed with what its signature records: an acceptance of a reviewed result (as operator close lists it), an answer with the ask's
 /// recommendation (OPS-16), a goal's acceptance, a release candidate's, a milestone's or a milestone result's, and a request's close. The
 /// operator unselects any item, to leave it waiting or, for a request, to dismiss it with a reason; the rest are authored completely and
-/// signed under one presence session whose announced list names each record by exact hash, at most 16 to a list, a list for each 16, and
+/// signed under presence sessions whose announced lists name each record by exact hash, up to 16 per list, and
 /// nothing outside the choices is signed. An item that changed between listing and signing refuses the whole act; only a person holding
 /// the operator role performs it, never an agent and never through MCP.
 /// </summary>
@@ -153,7 +153,7 @@ public sealed partial class EstateService
     public Task<OperatorActResponse> OperatorActAsync(OperatorActRequest request, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(OperatorAct), () => OperatorAct(request, cancellationToken), true, this, cancellationToken);
 
-    /// <summary>Authors a record for each item chosen to sign or dismiss, signs them under the act's presence check, rechecks every item, then stores them together.</summary>
+    /// <summary>Authors a record for each item chosen to sign or dismiss, signs them under the applicable presence checks, rechecks every item, then stores them together.</summary>
     public OperatorActResponse OperatorAct(OperatorActRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -169,6 +169,8 @@ public sealed partial class EstateService
                 return ActRefused("Choose each listed item once.");
             if (choices.Any(c => c.Choice == "dismiss" && string.IsNullOrWhiteSpace(c.Reason)) || choices.Any(c => c.Choice != "dismiss" && c.Reason is not null))
                 return ActRefused("A dismissal carries your reason, and only a dismissal does.");
+            if (choices.Any(c => c.Choice != "sign" && c.Link is not null))
+                return ActRefused("An observed link is only for signing a publication request as done.");
             if (!DecisionType.Stakes.Contains(request.Stake, StringComparer.Ordinal))
                 return ActRefused("The stake is one of low, medium, high or critical.");
             OperatorActChoice[] acting = [.. choices.Where(c => c.Choice != "wait")];
@@ -199,7 +201,7 @@ public sealed partial class EstateService
                 RecordDraft draft = item.Kind switch
                 {
                     "answer" => new RecordDraft("decision", request.By, JsonSerializer.SerializeToElement(OperatorAnswers.DecisionBody(model.ById[item.Subject.Id], request.By, act, decidedAt, answers, request.Stake))),
-                    "request" => new RecordDraft("operator-request-close", request.By, JsonSerializer.SerializeToElement(OperatorActs.RequestClose(choice.Choice == "dismiss" ? choice.Reason : null)), model.ById[item.Subject.Id].Reference),
+                    "request" => new RecordDraft("operator-request-close", request.By, JsonSerializer.SerializeToElement(OperatorActs.RequestClose(choice.Reason, choice.Link)), model.ById[item.Subject.Id].Reference),
                     _ => new RecordDraft("acceptance", request.By, JsonSerializer.SerializeToElement(OperatorActs.Acceptance(item.Kind, item.Basis.Select(b => b.Id), item.Self)), model.ById[item.Subject.Id].Reference),
                 };
                 draft = Fixed(draft, at);
@@ -251,6 +253,17 @@ public sealed partial class EstateService
                         return new("refused", $"Item {choice.Item} is not a request; only a request is dismissed, and any other item is left waiting.", []);
                 }
 
+                foreach (OperatorActChoice choice in acting)
+                {
+                    if (choice.Choice == "sign" && ready[choice.Item].PublicationDestination is not null)
+                    {
+                        if (string.IsNullOrWhiteSpace(choice.Link) || choice.Link.Length > 2000)
+                            return new("refused", $"Publication request {choice.Item} needs its observed link (1 to 2,000 UTF-16 code units). Nothing was written.", []);
+                    }
+                    else if (choice.Link is not null)
+                        return new("refused", $"Item {choice.Item} does not take an observed link. Nothing was written.", []);
+                }
+
                 return current.UnreadableLines.Count == 0 ? null : ActingRefusal.BeforeClosingRequests(current, "signing the operator act",
                     acting.Where(choice => ready[choice.Item].Kind == "request")
                         .Select(choice => new RecordReference("operator-request", choice.Subject.Id, choice.Subject.Hash)));
@@ -265,8 +278,8 @@ public sealed partial class EstateService
 
     /// <summary>
     /// Every operator item whose command is ready for one operator, in the order of <see cref="OperatorActs.Kinds"/>, each with what its
-    /// signature records and the reviews it rests on. A run's reserved step and a publication's close are not ready here: their own commands
-    /// complete them. A release candidate's, a milestone's or a milestone result's acceptance is ready only as operator close would accept a
+    /// signature records and the reviews it rests on. A run's reserved step has its own command. A ready publication close needs the
+    /// operator's observed link. A release candidate's, a milestone's or a milestone result's acceptance is ready only as operator close would accept a
     /// step: its exact revision has at least one current review and every current review of it passes, and a result is completed.
     /// An outside-derived result also needs a rendered operator review. From 0.9.7 (FIX-202), when <paramref name="held"/> is given,
     /// each item that cannot be offered joins it with what holds it, after the steps operator close holds.
@@ -355,10 +368,18 @@ public sealed partial class EstateService
         void AddRequestItems()
         {
             foreach (RecordEnvelope request in Requests.WaitingOf(model, by, FlowClock.GetUtcNow()).Open
-                .Where(r => FlowStops.StepOf(r) is null && EstateModel.BodyString(r, "kind") == "action" && HeldEffectFor(model, r) is null))
-                items.Add(new("request:" + request.Id, "request", by, EstateModel.BodyString(request, "action") ?? "Request",
-                    $"a close of request {request.Id} at its exact hash as done, recording that you did what it asks; dismissed instead, it records your reason",
-                    "operator-request-close", "operator-request", new(request.Id, request.ComputedHash), [], false, true));
+                .Where(r => FlowStops.StepOf(r) is null && HeldEffectFor(model, r) is null))
+            {
+                string? kind = EstateModel.BodyString(request, "kind");
+                if (kind is not ("action" or "publication")) continue;
+                string? destination = kind == "publication" ? EstateModel.BodyString(request, "destination") : null;
+                if (kind == "publication" && destination is null) continue;
+                string records = destination is null
+                    ? $"a close of request {request.Id} at its exact hash as done, recording that you did what it asks; dismissed instead, it records your reason"
+                    : $"a close of publication request {request.Id} at its exact hash as done, recording the observed link you supply with operator act --link; dismissed instead, it records your reason";
+                items.Add(new("request:" + request.Id, "request", by, EstateModel.BodyString(request, "action") ?? "Request", records,
+                    "operator-request-close", "operator-request", new(request.Id, request.ComputedHash), [], false, true) { PublicationDestination = destination });
+            }
         }
 
         static string Count(int count, string what) => count.ToString(CultureInfo.InvariantCulture) + " " + what + (count == 1 ? string.Empty : "s");

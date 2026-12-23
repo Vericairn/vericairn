@@ -30,6 +30,10 @@ public sealed record OperatorActItem(string Id, string Kind, string By, string T
     /// <summary>For an answer, evidence shown from the ask's exact pinned subject.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? SubjectEvidence { get; init; }
+
+    /// <summary>The intended destination of a publication request. Its done close requires a separately supplied observed link.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? PublicationDestination { get; init; }
 }
 
 /// <summary>A current review an acceptance rests on: who reviewed, its outcome and independence, and the exact subject hash it reviewed.</summary>
@@ -72,7 +76,12 @@ public sealed record OperatorActListResponse(string? By, IReadOnlyList<OperatorA
 public sealed record OperatorHeldReview(OperatorClosePin Request, OperatorClosePin Effect, string Hash, JsonElement Rendering);
 
 /// <summary>One listed item's choice: sign its record, wait (sign nothing) or dismiss it with a reason, pinned to what was shown.</summary>
-public sealed record OperatorActChoice(string Item, string Choice, OperatorClosePin Subject, IReadOnlyList<OperatorClosePin> Basis, string? RecommendationHash = null, string? Reason = null);
+public sealed record OperatorActChoice(string Item, string Choice, OperatorClosePin Subject, IReadOnlyList<OperatorClosePin> Basis, string? RecommendationHash = null, string? Reason = null)
+{
+    /// <summary>The operator's observed link, required only when signing a publication request as done.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Link { get; init; }
+}
 
 /// <summary>
 /// Sign the chosen items as the operator in one act. With all, the choices cover every ready item exactly, each signed, waiting or
