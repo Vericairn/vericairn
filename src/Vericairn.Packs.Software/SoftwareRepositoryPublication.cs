@@ -15,7 +15,8 @@ namespace Vericairn.Packs.Software;
 internal static class SoftwareRepositoryPublication
 {
     private static readonly RepositoryHistoryPolicy History = new(
-        "The scan excludes objects unreachable from advertised refs, pull-request, issue and discussion text, release assets, Actions logs and artifacts, and the wiki. Review those on the host before changing its visibility.",
+        "The scan excludes objects unreachable from advertised refs, pull-request, issue and discussion text, release assets, Actions logs and artifacts, and the wiki. "
+        + "It does not read the repositories that submodules point to, the contents of compressed archives, or files kept in large-file storage. Review these gaps before changing the repository's visibility.",
         HistoryMessageFindings);
 
     private static readonly RecordWriteRequirement HistoryScanWrite = new(

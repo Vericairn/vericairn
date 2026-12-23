@@ -273,8 +273,11 @@ describes the other required request fields.
 
    Omit `--repository` when the product declares one repository. Review objects
    beyond the advertised refs, pull-request, issue and discussion text, release
-   assets, Actions logs and artifacts, and the wiki on the host. The scan result
-   lists these gaps.
+   assets, Actions logs and artifacts, and the wiki on the host. Also review
+   the repositories that submodules point to, the contents of compressed
+   archives, and files kept in large-file storage. The scan result lists these
+   gaps. The scan does not fetch submodule repositories or large-file
+   payloads, and it does not unpack archives.
 
 2. Once the scan passes and the host review is complete, write a resource
    revision with `visibility` set to `public` and the same repository location.

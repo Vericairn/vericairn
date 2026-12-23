@@ -110,8 +110,7 @@ public sealed class ChangesApiTests
         Assert.False(response.Ok);
         Assert.Equal("change.history-scan", response.Problem?.Code);
         Assert.Contains("The selected repository declaration key is unavailable.", response.Message, StringComparison.Ordinal);
-        Assert.Contains("objects unreachable from advertised refs", response.Message, StringComparison.Ordinal);
-        Assert.Contains("pull-request, issue and discussion text, release assets, Actions logs and artifacts, and the wiki", response.Message, StringComparison.Ordinal);
+        AssertHistoryScanGaps(response.Message);
         Assert.Empty(service.Records("operation"));
     }
 
@@ -139,7 +138,18 @@ public sealed class ChangesApiTests
         Assert.Equal((estate.Root, remote), Assert.Single(adapter.HistoryScans));
         RecordEnvelope observation = estate.Load().ById[response.Operation!.Id];
         Assert.Equal(repository.Reference, observation.Subject);
+        AssertHistoryScanGaps(response.Message);
+        Assert.Equal(response.Message, observation.Body.GetProperty("observed").GetProperty("summary").GetString());
         Assert.Equal(0, service.Validate().Errors);
+    }
+
+    private static void AssertHistoryScanGaps(string message)
+    {
+        Assert.Contains("objects unreachable from advertised refs", message, StringComparison.Ordinal);
+        Assert.Contains("pull-request, issue and discussion text, release assets, Actions logs and artifacts, and the wiki", message, StringComparison.Ordinal);
+        Assert.Contains("repositories that submodules point to", message, StringComparison.Ordinal);
+        Assert.Contains("contents of compressed archives", message, StringComparison.Ordinal);
+        Assert.Contains("files kept in large-file storage", message, StringComparison.Ordinal);
     }
 
     [Theory(Timeout = TestTiming.HangTimeoutMilliseconds)]
