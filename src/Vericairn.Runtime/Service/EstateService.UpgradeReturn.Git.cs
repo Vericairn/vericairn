@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.RegularExpressions;
+using Vericairn.Records.Estate;
+
 namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
@@ -13,7 +16,9 @@ public sealed partial class EstateService
                     try {
                         [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
                         $lines = {{git}} -c core.quotePath=false @args
-                        if ($LASTEXITCODE -ne 0) { throw "Git $($args[0]) failed (exit $LASTEXITCODE)." }
+                        if ($LASTEXITCODE -ne 0 -and !($args[0] -ceq 'grep' -and $LASTEXITCODE -eq 1)) {
+                            throw "Git $($args[0]) failed (exit $LASTEXITCODE)."
+                        }
                         $lines
                     } finally { [Console]::OutputEncoding = $encoding }
                 }
@@ -41,10 +46,23 @@ public sealed partial class EstateService
                 fi
                 """;
 
+    private static IEnumerable<DocumentGeneratorDescriptor> RegisterDescriptors() => DocumentGenerators.All
+        .Select(generator => generator.Descriptor).OfType<DocumentGeneratorDescriptor>()
+        .Where(descriptor => descriptor.RequiredPattern?.StartsWith("docs/registers/", StringComparison.Ordinal) == true);
+
+    // Use the generator's own header and destination pattern to recognize exact generated members.
+    private static string RegisterHeaderArguments(bool windows) =>
+        string.Join(' ', RegisterDescriptors().Select(descriptor => "-e " + ReturnQuote(
+            $"^Recorded revision; Internal[.] Generator: {DocumentMarkdown.Text(descriptor.Id)}; contract {descriptor.ContractVersion}[.]$", windows)));
+
+    private static string RegisterNamePattern() =>
+        "^(" + string.Join('|', RegisterDescriptors().Select(descriptor => Regex.Escape(DocumentPatterns.Prefix(descriptor.RequiredPattern!))))
+        + ")[0-9]{4}-[0-9]{2}/[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9-]+-[0-9A-HJKMNP-TV-Z]{26}[.]md$";
+
     private static string PrepareGitReturn(bool windows) =>
         windows ? PrepareWindowsGitReturn : PrepareShellGitReturn;
 
-    private const string PrepareShellGitReturn = $$"""
+    private static string PrepareShellGitReturn => $$"""
         export LC_ALL=C
         G check-ref-format "$savedRef" || exit
         head=$(G rev-parse --verify HEAD) || exit
@@ -88,13 +106,19 @@ public sealed partial class EstateService
             printf '%s\n' "Cannot return this estate path: $1" 'Copy the page aside and use the saved point to return that page manually before retrying with a supported path.' >&2
             exit 1
         }
-        printf '%s\n' records estate docs/registers > "$scratch/names" || exit
+        # The first line keeps the awk name input nonempty, even when there are no named pages.
+        printf '\n' > "$scratch/names" || exit
         for tree in "$before" "$head" "$original" "$savedTree" "$savedIndex" "$stagedTree" "$workingTree"; do
             test -n "$tree" || continue
+            generated=$(G grep -l -I -E {{RegisterHeaderArguments(false)}} "$tree" -- docs/registers) ||
+                test "$?" -eq 1 || exit
+            printf '%s\n' "$generated" | sed 's/^[^:]*://' | grep -E {{ReturnQuote(RegisterNamePattern(), false)}} >> "$scratch/names" ||
+                test "$?" -eq 1 || exit
             revisions=$(G grep -h -I -e '^[[:space:]]*"path"[[:space:]]*:' "$tree" -- records/document-revision) || test "$?" -eq 1 || exit
             printf '%s\n' "$revisions" | while IFS= read -r line; do
                 test -n "$line" || continue
                 name=$(printf '%s\n' "$line" | sed -n 's/^[[:space:]]*"path"[[:space:]]*:[[:space:]]*"\([^"\\]*\)"[,]\{0,1\}[[:space:]]*$/\1/p')
+                if test -z "$name"; then path_error "$line"; fi
                 case "/$name/" in
                     *//*|*/./*|*/../*|*/.[gG][iI][tT]/*|*'\'*|*:*|*[.\ ]/*) path_error "$line" ;;
                 esac
@@ -112,25 +136,36 @@ public sealed partial class EstateService
         : > "$scratch/commit" && : > "$scratch/stage" && : > "$scratch/restore" || exit
         check=0
         RETURN_GIT_SCRATCH="$scratch" awk -v retry="$savedTree" -v stagedSaved="$savedIndex" '
-            BEGIN { dir=ENVIRON["RETURN_GIT_SCRATCH"] }
+            BEGIN {
+                dir=ENVIRON["RETURN_GIT_SCRATCH"]
+                split("head staged working ignored", current, " ")
+            }
             NR==FNR { names[$0]=1; next }
             function selected(p) {
-                do { if (p in names) return 1 } while (sub(/\/[^\/]*$/, "", p))
-                return 0
+                return p in names || p ~ /^(records|estate)(\/|$)/
             }
             function known(p, value) {
                 return value==entry["before",p] || value==entry["head",p] || value==entry["original",p] ||
                     value==entry["saved",p] || (stagedSaved!="" && value==entry["saved-index",p])
             }
-            function collision(p) {
-                if (p in beforeParents) return 1
-                do { if (entry["before",p]!="") return 1 } while (sub(/\/[^\/]*$/, "", p))
-                return 0
+            function conflict(slot, p, part) {
+                if ((slot,p) in descendant) return descendant[slot,p]
+                part=p
+                while (sub(/\/[^\/]*$/, "", part)) if ((slot,part) in files) return part
+                return ""
+            }
+            function refuseCollision(p, other) {
+                print "File and directory paths conflict: " p " and " other ". Move the blocking version aside before retrying."
+                exit 4
             }
             {
                 tab=index($0,"\t")
                 path=slot=="ignored" ? $0 : substr($0,tab+1)
-                if (!selected(path) && !(substr(path,1,1)=="\"" && selected(substr(path,2,length(path)-2)))) next
+                candidate=substr(path,1,1)=="\"" ? substr(path,2,length(path)-2) : path
+                files[slot,candidate]=1
+                parent=candidate
+                while (sub(/\/[^\/]*$/, "", parent)) descendant[slot,parent]=candidate
+                if (!selected(candidate)) next
                 if (substr(path,1,1)=="\"" || ("/" path "/") ~ /\/\/|\/(\.|\.\.|\.[gG][iI][tT])\/|[. ]\/|[:\\[:cntrl:]]/) {
                     print "Cannot return this estate path: " path
                     bad=1
@@ -144,15 +179,21 @@ public sealed partial class EstateService
                 }
                 paths[path]=1
                 entry[slot,path]=substr($0,1,tab-1)
-                if (slot=="before") {
-                    parent=path
-                    while (sub(/\/[^\/]*$/, "", parent)) beforeParents[parent]=1
-                }
+
             }
             END {
                 if (bad) exit 2
-                for (p in ignored) if (collision(p)) { print p; exit 3 }
                 for (p in paths) {
+                    if (entry["before",p]!="") {
+                        for (i=1; i<=4; i++) {
+                            other=conflict(current[i],p)
+                            if (other!="") refuseCollision(p,other)
+                        }
+                        if (p in ignored) { print p; exit 3 }
+                    } else if (entry["head",p]!="" || entry["staged",p]!="" || entry["working",p]!="") {
+                        other=conflict("before",p)
+                        if (other!="") refuseCollision(p,other)
+                    }
                     if (retry!="" && (!known(p,entry["staged",p] "") || !known(p,entry["working",p] ""))) { print p; exit 3 }
                     if (entry["head",p]!="" || entry["before",p]!="") print p >> (dir "/commit")
                     if (entry["working",p]!="") print p >> (dir "/stage")
@@ -172,6 +213,7 @@ public sealed partial class EstateService
                printf '%s restore --source="$returnBranch" --staged --worktree -- "$returnPath"\n' "$returnGit" >&2
                printf '%s\n' 'If the saved branch has no such path, remove the copied-aside file from the working tree and index before retrying.' >&2
                exit 1 ;;
+            4) cat "$scratch/refused" >&2; exit 1 ;;
             *) exit 1 ;;
         esac
         {{ShellReturnPathGuard}}
@@ -192,7 +234,7 @@ public sealed partial class EstateService
         printf 'Saved Git branch: %s\n' "$savedBranch"
         """;
 
-    private const string PrepareWindowsGitReturn = $$"""
+    private static string PrepareWindowsGitReturn => $$"""
         G check-ref-format $savedRef
         $head = G rev-parse --verify HEAD
         G merge-base --is-ancestor $before $head
@@ -241,9 +283,15 @@ public sealed partial class EstateService
             }
         }
         $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        foreach ($name in 'records', 'estate', 'docs/registers') { [void]$names.Add($name) }
         $estatePrefix = G rev-parse --show-prefix
         foreach ($tree in @($before, $head, $original, $savedTree, $savedIndex, $stagedTree, $workingTree) | Where-Object { $_ }) {
+            # grep's exit 1 means that this tree contains no generated register members.
+            $generated = G grep -l -I -E {{RegisterHeaderArguments(true)}} $tree -- docs/registers
+            foreach ($line in @($generated)) {
+                if (!$line) { continue }
+                $name = $line.Substring($line.IndexOf(':') + 1)
+                if ($name -cmatch {{ReturnQuote(RegisterNamePattern(), true)}}) { [void]$names.Add($name) }
+            }
             foreach ($path in @(G ls-tree -r --name-only $tree -- records/document-revision)) {
                 CheckPath $path
                 $json = (G show "${tree}:${estatePrefix}$path") -join "`n"
@@ -254,12 +302,7 @@ public sealed partial class EstateService
             }
         }
         function Selected($path) {
-            do {
-                if ($names.Contains($path)) { return $true }
-                $slash = $path.LastIndexOf('/')
-                if ($slash -lt 0) { return $false }
-                $path = $path.Substring(0, $slash)
-            } while ($true)
+            return $names.Contains($path) -or $path -cmatch '^(records|estate)(/|$)'
         }
         function Entries($tree) {
             $map = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
@@ -267,11 +310,10 @@ public sealed partial class EstateService
                 foreach ($line in @(G ls-tree -r $tree)) {
                     $tab = $line.IndexOf("`t")
                     $path = $line.Substring($tab + 1)
-                    if ((Selected $path) -or ($path.StartsWith('"') -and (Selected $path.Trim('"')))) {
-                        CheckPath $path
-                        if ($tree -ceq $before -and $line.StartsWith('120000 ')) { PathError $path }
-                        $map.Add($path, $line.Substring(0, $tab))
-                    }
+                    $map.Add($path.Trim('"'), $line.Substring(0, $tab))
+                    if (!(Selected ($path.Trim('"')))) { continue }
+                    CheckPath $path
+                    if ($tree -ceq $before -and $line.StartsWith('120000 ')) { PathError $path }
                 }
             }
             return ,$map
@@ -285,7 +327,9 @@ public sealed partial class EstateService
         $workEntries = Entries $workingTree
         $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($map in $beforeEntries, $headEntries, $originalEntries, $savedEntries, $savedIndexEntries, $stageEntries, $workEntries) {
-            $paths.UnionWith($map.Keys)
+            foreach ($path in $map.Keys) {
+                if (Selected $path) { [void]$paths.Add($path) }
+            }
         }
         function Unsaved($path) {
             Write-Error -ErrorAction Continue "An unsaved version would be replaced: $path"
@@ -294,11 +338,34 @@ public sealed partial class EstateService
             Write-Error -ErrorAction Continue ($returnGit + ' restore "--source=$returnBranch" --staged --worktree -- $returnPath')
             throw 'If the saved branch has no such path, remove the copied-aside file from the working tree and index before retrying.'
         }
-        foreach ($path in @(G ls-files --others --ignored --exclude-standard)) {
-            if (!(Selected $path) -and !($path.StartsWith('"') -and (Selected $path.Trim('"')))) { continue }
-            CheckPath $path
-            foreach ($old in $beforeEntries.Keys) {
-                if ($old -ceq $path -or $old.StartsWith("$path/", [StringComparison]::Ordinal) -or $path.StartsWith("$old/", [StringComparison]::Ordinal)) { Unsaved $path }
+        function Parents($entries) {
+            $map = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+            foreach ($path in $entries.Keys) {
+                $part = $path
+                while (($slash = $part.LastIndexOf('/')) -ge 0) {
+                    $part = $part.Substring(0, $slash)
+                    $map[$part] = $path
+                }
+            }
+            return ,$map
+        }
+        function CheckCollision($path, $files, $parents) {
+            $blocking = $parents[$path]
+            $part = $path
+            while (!$blocking -and ($slash = $part.LastIndexOf('/')) -ge 0) {
+                $part = $part.Substring(0, $slash)
+                if ($files.ContainsKey($part)) { $blocking = $part }
+            }
+            if ($blocking) { throw "File and directory paths conflict: $path and $blocking. Move the blocking version aside before retrying." }
+        }
+        $ignored = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+        foreach ($path in @(G ls-files --others --ignored --exclude-standard)) { $ignored[$path.Trim('"')] = '' }
+        $beforeParents = Parents $beforeEntries
+        foreach ($map in $headEntries, $stageEntries, $workEntries, $ignored) {
+            $parents = Parents $map
+            foreach ($path in $paths) {
+                if ($beforeEntries.ContainsKey($path)) { CheckCollision $path $map $parents }
+                elseif ($map.ContainsKey($path) -and $map -ne $ignored) { CheckCollision $path $beforeEntries $beforeParents }
             }
         }
         {{WindowsReturnPathGuard}}
@@ -306,6 +373,7 @@ public sealed partial class EstateService
         $stagePaths = [Collections.Generic.List[string]]::new()
         $restorePaths = [Collections.Generic.List[string]]::new()
         foreach ($path in $paths) {
+            if ($beforeEntries.ContainsKey($path) -and $ignored.ContainsKey($path)) { Unsaved $path }
             GuardReturnPath $path
             if ($savedTree) {
                 $known = @($beforeEntries[$path], $headEntries[$path], $originalEntries[$path], $savedEntries[$path])
@@ -496,10 +564,14 @@ public sealed partial class EstateService
     private const string ShellReturnPathGuard = """
         GuardReturnPath() {
             part="$1"
+            if test -d "$estateRoot/$part" && ! test -L "$estateRoot/$part"; then
+                printf 'File and directory paths conflict: %s and the directory at %s. Move the directory aside before retrying.\n' "$1" "$part" >&2
+                return 1
+            fi
             while :; do
                 full="$estateRoot/$part"
                 if test -L "$full" || { test "$part" != "$1" && test -e "$full" && ! test -d "$full"; }; then
-                    printf 'The estate path is blocked by %s. Copy it aside before retrying.\n' "$part" >&2
+                    printf 'The estate path %s is blocked by %s. Move the blocking version aside before retrying.\n' "$1" "$part" >&2
                     return 1
                 fi
                 case "$part" in */*) part="${part%/*}" ;; *) break ;; esac
@@ -513,7 +585,10 @@ public sealed partial class EstateService
             while ($part) {
                 $item = Get-Item -LiteralPath (Join-Path $estateRoot $part) -Force -ErrorAction SilentlyContinue
                 if ($item -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($part -cne $name -and !$item.PSIsContainer))) {
-                    throw "The estate path is blocked by $part. Copy it aside before retrying."
+                    throw "The estate path $name is blocked by $part. Move the blocking version aside before retrying."
+                }
+                if ($item -and $part -ceq $name -and $item.PSIsContainer) {
+                    throw "File and directory paths conflict: $name and the directory at $part. Move the directory aside before retrying."
                 }
                 $slash = $part.LastIndexOf('/')
                 if ($slash -lt 0) { break }
