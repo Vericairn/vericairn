@@ -194,11 +194,11 @@ public sealed partial class EstateService
     }
 
     /// <summary>The policy sections of a judged model, read once in an open command.</summary>
-    private PolicySections SharedPolicySections(EstateModel model, Action<string, TimeSpan>? observe = null)
+    private PolicySections SharedPolicySections(EstateModel model, Action<string, TimeSpan>? observe = null, EstateModel? judged = null)
     {
         CommandDerivation? derivation = DerivationOf(model);
-        if (derivation is null) return ReadPolicySections(model, observe);
-        return derivation.Sections ??= ReadPolicySections(model, observe);
+        if (derivation is null) return ReadPolicySections(model, observe, judged);
+        return derivation.Sections ??= ReadPolicySections(model, observe, judged);
     }
 
     /// <summary>The progress projection over a judged model's repository checks, derived once in an open command.</summary>

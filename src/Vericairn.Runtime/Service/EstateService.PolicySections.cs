@@ -18,7 +18,7 @@ public sealed partial class EstateService
         PolicyResponse Policies, WritingExceptionsResponse Exceptions, IReadOnlyList<OperatorDutyDto> Operator,
         IReadOnlyList<CheckedChangeRelaxationRow> CheckedChangeRelaxations);
 
-    private PolicySections ReadPolicySections(EstateModel model, Action<string, TimeSpan>? observe = null)
+    private PolicySections ReadPolicySections(EstateModel model, Action<string, TimeSpan>? observe = null, EstateModel? judged = null)
     {
         PolicyKindRegistry registry = PolicySources.Registry();
         PolicyBasis basis = MeasureStatus("policy-snapshot", () => PolicySnapshot(model, registry), observe);
@@ -28,7 +28,7 @@ public sealed partial class EstateService
         {
             PolicyResponse view = PolicyView(model, basis, policies);
             return new PolicySections(policies, writing, view, WritingView(model, basis, writing), OperatorDuties(model, view),
-                ReadCheckedChangeRelaxations(model, PolicyClock.GetUtcNow()));
+                ReadCheckedChangeRelaxations(model, PolicyClock.GetUtcNow(), judged));
         }, observe);
     }
 
