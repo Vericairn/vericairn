@@ -75,15 +75,12 @@ internal static class SoftwareRepositoryPublication
         EstateService.HistoryDestination? before = PublicationDestination(runtime, model, previous);
         if (RepositoryPublication.SameLocation(previous, proposed))
             return before is not null && runtime.MatchingPublicationHistoryReceipt(model, previous, before) is not null ? null : Unscanned();
-        if (PublicationDestination(runtime, model, proposed) is not { } destination) return Unscanned();
-
         bool wasPublic = EstateModel.BodyString(previous, "kind") == "repository"
             && EstateModel.BodyString(previous, "visibility") == "public";
-        if (before is not null && before.ProviderId == destination.ProviderId
-            && SameRepositoryLocation(runtime.Providers, destination.ProviderId, proposed, previous))
+        if (before is not null && SameRepositoryLocation(runtime.Providers, before.ProviderId, proposed, previous))
             return wasPublic || runtime.MatchingPublicationHistoryReceipt(model, previous, before) is not null ? null : Unscanned();
 
-        if (!wasPublic) return Unscanned();
+        if (!wasPublic || PublicationDestination(runtime, model, proposed) is not { } destination) return Unscanned();
 
         // A proposed revision is not available to scan. Use the receipt of a registered resource at the new destination.
         return runtime.MatchingRepointHistoryReceipt(model, RepointScanSources(runtime, model, proposed, destination), destination.Remote) is not null

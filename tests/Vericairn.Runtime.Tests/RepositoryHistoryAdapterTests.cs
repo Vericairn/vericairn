@@ -103,6 +103,40 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         Assert.False(Directory.Exists(snapshot));
     }
 
+    [Theory]
+    [InlineData("duplicate ref")]
+    [InlineData("duplicate peeled ref")]
+    [InlineData("peeled ref without its tag")]
+    [InlineData("unsupported ref name")]
+    public void AnInvalidAdvertisementNamesTheObjectWithoutRepeatingTheRef(string cause)
+    {
+        string id = new('a', 40);
+        const string Marker = "unpublished-ref";
+        string tag = id + "\trefs/tags/" + Marker + "\n";
+        string peeled = id + "\trefs/tags/" + Marker + "^{}\n";
+        string advertisement = cause switch
+        {
+            "duplicate ref" => tag + tag,
+            "duplicate peeled ref" => tag + peeled + peeled,
+            "peeled ref without its tag" => peeled,
+            _ => id + "\t" + Marker + "\n",
+        };
+        var adapter = new GitPushAdapter(info =>
+        {
+            if (info.ArgumentList.Contains("config")) return new(ProcessOutcome.Exited, true, 1, "", "");
+            Assert.Contains("ls-remote", info.ArgumentList);
+            Assert.Contains(Remote, info.ArgumentList);
+            return new(ProcessOutcome.Exited, true, 0, advertisement, "");
+        });
+
+        ProviderRefusedException refusal = Assert.Throws<ProviderRefusedException>(() => adapter.ObserveHistory(Remote));
+
+        Assert.Contains(id, refusal.Message, StringComparison.Ordinal);
+        Assert.Contains(cause, refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("Check the corresponding ref on the remote and run the history scan again", refusal.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(Marker, refusal.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheSnapshotKeepsCaseDistinctRefsEvenOnACaseInsensitiveDisk()
     {

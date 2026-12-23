@@ -103,23 +103,31 @@ public sealed partial class GitPushAdapter
     private static SortedDictionary<string, string> AdvertisedRefs(ProcessResult result)
     {
         var refs = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        var peeled = new HashSet<string>(StringComparer.Ordinal);
+        var peeled = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach ((string name, string id) in ReadRefRows(HistoryRead(result)))
         {
             if (name == "HEAD" || name.StartsWith("refs/", StringComparison.Ordinal) && !name.EndsWith("^{}", StringComparison.Ordinal))
             {
-                if (!refs.TryAdd(name, id)) throw new ProviderRefusedException(HistoryError);
+                if (!refs.TryAdd(name, id)) throw RefAdvertisementProblem(id, "a duplicate ref");
             }
-            else if (!name.StartsWith("refs/", StringComparison.Ordinal) || !name.EndsWith("^{}", StringComparison.Ordinal) || !peeled.Add(name[..^3]))
+            else if (name.StartsWith("refs/", StringComparison.Ordinal) && name.EndsWith("^{}", StringComparison.Ordinal))
             {
-                throw new ProviderRefusedException(HistoryError);
+                if (!peeled.TryAdd(name[..^3], id)) throw RefAdvertisementProblem(id, "a duplicate peeled ref");
+            }
+            else
+            {
+                throw RefAdvertisementProblem(id, "an unsupported ref name");
             }
         }
 
         // A peeled tag line is derived from its tag object, whose own id is included in the digest and verified when fetched.
-        if (peeled.Any(name => !refs.ContainsKey(name))) throw new ProviderRefusedException(HistoryError);
+        foreach ((string name, string id) in peeled)
+            if (!refs.ContainsKey(name)) throw RefAdvertisementProblem(id, "a peeled ref without its tag");
         return refs;
     }
+
+    private static ProviderRefusedException RefAdvertisementProblem(string id, string cause) =>
+        new($"Git's advertisement contains {cause} for object {id}. Check the corresponding ref on the remote and run the history scan again.");
 
     private static IEnumerable<(string Name, string Id)> ReadRefRows(string output)
     {

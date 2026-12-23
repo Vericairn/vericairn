@@ -559,7 +559,7 @@ public sealed class ChangesFlowTests
         Assert.False(result.Ok);
         Assert.Equal("pending", result.CheckStatus);
         Assert.Empty(f.Service.Session.Load().OfType("ask"));
-        f.Provider.Memory.SetTarget(destination, new("main", Merged, Checks(Merged)));
+        f.Provider.Memory.SetTarget("Example/widget", new("main", Merged, Checks(Merged)));
         Assert.True(f.Service.ChangesObserve(new(result.Operation!.Id, f.Estate.OperatorId)).Ok);
         Assert.Equal(1, f.Provider.Memory.Effects);
     }
@@ -1417,7 +1417,7 @@ public sealed class ChangesFlowTests
             RepositoryClones.Register(Estate.Estate.Id, repository.Id, clone ?? Estate.Root);
             Service = OpenService();
             Provider.Memory.Checks = Checks(Head);
-            Provider.Memory.SetTarget("Example/widget", new("main", Merged, Checks(Merged)));
+            Provider.Memory.SetTarget(destination, new("main", Merged, Checks(Merged)));
         }
 
         private RecordEnvelope RegisterPublicRepository(string body, string destination)
