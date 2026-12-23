@@ -3,10 +3,13 @@
 
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Providers;
 using static Vericairn.Runtime.Tests.ChangesFlowTests;
 
 namespace Vericairn.Runtime.Tests;
@@ -25,19 +28,7 @@ public sealed class TargetAuditRetentionTests
         Assert.True(first.Ok, first.Message);
         long referenceSize = ReceiptSize(reference, first);
         int padding = checked((int)(EstateLayout.MaxFileBytes - referenceSize + difference));
-        // A required check adds its ASCII value, quotes, comma, newline and six spaces to the copied array.
-        // The final check varies the value by one byte without changing the envelope or signature shape.
-        var required = Required.ToList();
-        while (padding > 210)
-        {
-            string prefix = required.Count.ToString("D5", CultureInfo.InvariantCulture);
-            int length = Math.Min(200, padding - 30);
-            required.Add(prefix.PadRight(length, 'x'));
-            padding -= length + 10;
-        }
-        required.Add(required.Count.ToString("D5", CultureInfo.InvariantCulture).PadRight(padding - 10, 'x'));
-
-        using var boundary = DirectAuditFixture(required, commits);
+        using var boundary = DirectAuditFixture(RequiredWithPadding(padding), commits);
         ChangeResponse result = Audit(boundary);
         RecordEnvelope receipt = Receipt(boundary, result);
 
@@ -51,6 +42,66 @@ public sealed class TargetAuditRetentionTests
         else Assert.True(ReceiptSize(boundary, result) <= EstateLayout.MaxFileBytes);
         Assert.Equal(receipt.Reference, boundary.Service.Session.Load().ById[Assert.IsType<RecordWritten>(result.Ask).Id].Subject);
         Assert.Equal(0, boundary.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void KeepingAParentCanMakeRoomForAnotherSideCommit()
+    {
+        const int retained = 4000;
+        string checkedParent = Commit(1);
+        using var reference = CheckedSideFixture(Required, retained);
+        ChangeResponse full = Audit(reference);
+        Assert.True(full.Ok, full.Message);
+        string path = Path.Combine(reference.Estate.Root, Assert.IsType<RecordWritten>(full.Observation).Path);
+        JsonObject candidate = JsonNode.Parse(File.ReadAllBytes(path))!.AsObject();
+        JsonNode body = candidate["body"]!;
+        JsonNode target = body["target"]!;
+        const string gap = "Evidence omitted: 1 side commits.";
+        body["status"] = "uncertain";
+        body["observed"]!["summary"] = body["observed"]!["summary"]!.GetValue<string>() + " Coverage is incomplete.";
+        body["evidence"]!.AsArray().Add(new JsonObject { ["summary"] = gap });
+        target["complete"] = "false";
+        target["historyComplete"] = "false";
+        target["retentionGap"] = gap;
+        target["omittedHistory"] = "0";
+        target["omittedAdditions"] = "1";
+        int padding = checked((int)(EstateLayout.MaxFileBytes
+            - CanonicalJson.SerializePrettyUtf8(JsonSerializer.SerializeToElement(candidate)).LongLength));
+
+        using var boundary = CheckedSideFixture(RequiredWithPadding(padding), retained + 1);
+        ChangeResponse result = Audit(boundary);
+        RecordEnvelope receipt = Receipt(boundary, result);
+
+        Assert.False(result.Ok);
+        Assert.Equal(EstateLayout.MaxFileBytes, ReceiptSize(boundary, result));
+        Assert.Equal("1", Fact(receipt, "omittedAdditions"));
+        Assert.Equal("3", Fact(receipt, "matched"));
+        Assert.Null(Fact(receipt, "notEstablished"));
+        Assert.Contains(checkedParent, Fact(receipt, "addition-0"), StringComparison.Ordinal);
+        Assert.Equal(0, boundary.Service.Validate().Errors);
+
+        Fixture CheckedSideFixture(string[] required, int count)
+        {
+            var provider = new TargetAuditTests.AuditProvider();
+            var fixture = new Fixture(required: required, provider: provider);
+            fixture.Estate.AdmitFileSigner();
+            fixture.SeedPull();
+            provider.Memory.Set("Example/widget", new("1", "work/change", "main", Head, "open", null, ChecksFor(Head)));
+            provider.Memory.SetTarget("Example/widget", new("main", Merged, ChecksFor(Merged)));
+            Assert.True(fixture.Service.ChangesMerge(fixture.Merge).Ok);
+            provider.TargetHistory = (_, _) => new TargetHistoryObservation(Merged, [new(Merged, false, Basis)])
+            {
+                AdditionalCommits =
+                [
+                    new(Head, Merged, [checkedParent]),
+                    new(checkedParent, Merged, []),
+                    .. Enumerable.Range(2, count - 2).Select(index => new TargetHistoryAddition(Commit(index), Merged, [])),
+                ],
+            };
+            return fixture;
+
+            ChangeCheck[] ChecksFor(string head) => required.Select(name => new ChangeCheck(name, head, "completed", "success")).ToArray();
+        }
     }
 
     [Fact]
@@ -89,6 +140,21 @@ public sealed class TargetAuditRetentionTests
         Assert.Contains(uncheckedLanding, question, StringComparison.Ordinal);
         Assert.Contains("not established", question, StringComparison.Ordinal);
         Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    private static string[] RequiredWithPadding(int padding)
+    {
+        // Each added ASCII value has quotes, a comma, a newline, and six spaces in the copied array.
+        var required = Required.ToList();
+        while (padding > 210)
+        {
+            string prefix = required.Count.ToString("D5", CultureInfo.InvariantCulture);
+            int length = Math.Min(200, padding - 30);
+            required.Add(prefix.PadRight(length, 'x'));
+            padding -= length + 10;
+        }
+        required.Add(required.Count.ToString("D5", CultureInfo.InvariantCulture).PadRight(padding - 10, 'x'));
+        return required.ToArray();
     }
 
     private static Fixture DirectAuditFixture(IReadOnlyList<string> required, string[] commits)

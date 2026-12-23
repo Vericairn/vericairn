@@ -167,9 +167,20 @@ internal static class SoftwareTargetAudit
     private static bool HasParentCycle(List<(string Commit, string? Parent, bool Workflow, bool Prior)> rows,
         List<SoftwareTargetHistory.Addition> additions)
     {
+        var landingLinks = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var parents = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
-        foreach (var row in rows) parents.Add(row.Commit, row.Parent is null ? [] : [row.Parent]);
-        foreach (var addition in additions) parents.Add(addition.Commit, addition.Parents);
+        foreach (var row in rows)
+        {
+            List<string> links = row.Parent is null ? [] : [row.Parent];
+            landingLinks.Add(row.Commit, links);
+            parents.Add(row.Commit, links);
+        }
+        foreach (var addition in additions)
+        {
+            // A commit introduced by a landing is reachable from that landing.
+            landingLinks[addition.Landing].Add(addition.Commit);
+            parents.Add(addition.Commit, addition.Parents);
+        }
         var incoming = parents.Keys.ToDictionary(commit => commit, _ => 0, StringComparer.Ordinal);
         foreach (IReadOnlyList<string> links in parents.Values)
             foreach (string parent in links)

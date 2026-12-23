@@ -193,43 +193,48 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         // the retention explanation and the new credit counts. Each additional link adds at
         // least one 40-character ID and a separator to its parent pieces. A shorter count
         // token can save only the separator and digits of one 32-bit count.
-        if (Fit(parentCount - 1, (count, lower) => Build(rows.Count, additions.Count, count, lower)) is { } parentFit)
-            return parentFit.Read;
-        if (Fit(additions.Count - 1, (count, lower) => Build(rows.Count, (int)count, 0, lower)) is { } additionFit)
-            return WithParentLinks(rows.Count, (int)additionFit.Count, additionFit.Read);
-        if (Fit(rows.Count - 1, (count, lower) => Build((int)count, 0, 0, lower)) is { } landingFit)
+        if (FitParents(rows.Count, additions.Count, parentCount - 1) is { } parentFit) return parentFit;
+        if (FitAdditions(rows.Count, additions.Count - 1) is { } additionFit) return additionFit;
+        if (Fit(rows.Count - 1, count => Build((int)count, 0, 0, lower: true),
+            count => Build((int)count, 0, 0)) is { } landingFit)
         {
             int retainedRows = (int)landingFit.Count;
             var retainedLandings = rows.Skip(rows.Count - retainedRows).Select(row => row.Commit).ToHashSet(StringComparer.Ordinal);
             eligible = additions.Where(addition => retainedLandings.Contains(addition.Landing)).ToArray();
-            if (Fit(eligible.Count, (count, lower) => Build(retainedRows, (int)count, 0, lower)) is { } sideFit)
-                return WithParentLinks(retainedRows, (int)sideFit.Count, sideFit.Read);
-            return landingFit.Read;
+            return FitAdditions(retainedRows, eligible.Count) ?? landingFit.Read;
         }
         return Build(0, 0, 0);
 
-        ChangeAuditRead WithParentLinks(int retainedRows, int retainedAdditions, ChangeAuditRead withoutParents)
+        ChangeAuditRead? FitAdditions(int retainedRows, int last)
         {
-            long links = eligible.Take(retainedAdditions).Sum(addition => (long)addition.Parents.Count);
-            return links == 0 ? withoutParents
-                : Fit(links, (count, lower) => Build(retainedRows, retainedAdditions, count, lower))?.Read ?? withoutParents;
+            // Restoring a parent link can restore checked credit and make the receipt smaller.
+            // Try the parent prefixes for each side count before dropping another commit.
+            return Fit(last, count => Build(retainedRows, (int)count, 0, lower: true), count =>
+            {
+                long links = eligible.Take((int)count).Sum(addition => (long)addition.Parents.Count);
+                return FitParents(retainedRows, (int)count, links);
+            })?.Read;
         }
 
-        (long Count, ChangeAuditRead Read)? Fit(long last, Func<long, bool, ChangeAuditRead> candidate)
+        ChangeAuditRead? FitParents(int retainedRows, int retainedAdditions, long last) =>
+            Fit(last, count => Build(retainedRows, retainedAdditions, count, lower: true),
+                count => Build(retainedRows, retainedAdditions, count))?.Read;
+
+        (long Count, ChangeAuditRead Read)? Fit(long last, Func<long, ChangeAuditRead> lowerBound,
+            Func<long, ChangeAuditRead?> candidate)
         {
-            if (last < 0 || measureReceipt(candidate(0, true)) > availableBytes) return null;
+            if (last < 0 || measureReceipt(lowerBound(0)) > availableBytes) return null;
             long low = 0;
             long high = last;
             while (low < high)
             {
                 long middle = low + (high - low + 1) / 2;
-                if (measureReceipt(candidate(middle, true)) <= availableBytes) low = middle;
+                if (measureReceipt(lowerBound(middle)) <= availableBytes) low = middle;
                 else high = middle - 1;
             }
             for (long count = low; count >= 0; count--)
             {
-                ChangeAuditRead result = candidate(count, false);
-                if (measureReceipt(result) <= availableBytes) return (count, result);
+                if (candidate(count) is { } result && measureReceipt(result) <= availableBytes) return (count, result);
             }
             return null;
         }

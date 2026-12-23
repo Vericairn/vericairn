@@ -160,6 +160,7 @@ public sealed class GitHubTargetHistoryTests
     [InlineData("missing-parents")]
     [InlineData("invalid-parent")]
     [InlineData("repeated-commit")]
+    [InlineData("landing-cycle")]
     public void AnAuditKeepsTheVerifiedLandingWhenASideObservationCannotBeValidated(string fault)
     {
         string merge = ChangesFlowTests.Merged;
@@ -171,6 +172,7 @@ public sealed class GitHubTargetHistoryTests
                 {
                     "missing-parents" => [new(Head, merge, null!)],
                     "invalid-parent" => [new(Head, merge, ["invalid"])],
+                    "landing-cycle" => [new(Head, merge, [merge])],
                     _ => [new(Head, merge, [Baseline]), new(Head, merge, [Side])],
                 },
             },
