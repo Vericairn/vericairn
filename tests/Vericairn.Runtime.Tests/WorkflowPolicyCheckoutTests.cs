@@ -203,7 +203,7 @@ public sealed class WorkflowPolicyCheckoutTests
             "a literal block after spaces" => "    steps:\n      - run: |\n" + new string(' ', 10) + "\n          echo safe\n" + step,
             "an empty key in a job" => "    : ignored\n    steps:\n" + step,
             "an empty job name" => "  :\n    steps:\n" + step,
-            // 16.3.0 refused an empty top-level key only after a nested block mapping, such as these jobs.
+            // 16.3.0 refused an empty top-level key after a nested block mapping or sequence, and read it after other values.
             "an empty top-level key" => "    steps:\n" + step + ": ignored\n",
             _ => throw new ArgumentOutOfRangeException(nameof(shape), shape, "Unknown shape."),
         };

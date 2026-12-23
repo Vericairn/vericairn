@@ -19,8 +19,8 @@
 > 18.1.2. The pin moved from 16.3.0 because of advisory GHSA-r5w3-c3gf-w53h.
 > The new version reads two shapes that 16.3.0 refused as invalid YAML (a
 > literal block whose first line holds only spaces, up to the content's
-> indentation, and an empty key in a nested mapping or after one), and the check
-> judges a file with either shape like any other file.
+> indentation, and an empty key in or after a nested block), and the check judges
+> a file with either shape like any other file.
 >
 > A head with workflows needs `.github/workflows/actions.allow` or the path
 > selected by the repository's `settings.workflows.allowList`.
