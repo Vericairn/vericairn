@@ -982,8 +982,12 @@ refreshes the audit at the end of the wait.
 The audit detects discrepancies after landing. A rewrite or a push from an
 older copy can leave the starting commit off the target's first-parent line.
 The audit reports the continuity gap and names the newly reachable commits it
-can place. In 0.9.7 the gap keeps coverage open. Closing that gap is planned
-for 0.9.8.
+can place. Its findings about the queue job's workflow cover those commits
+only. A rewrite can also put a commit that the earlier history already held
+on the first-parent line, with a workflow change that an earlier merge had
+left out. The audit does not name that change, so after a rewrite, read the
+workflow file at the target's tip. In 0.9.7 the gap keeps coverage open.
+Closing that gap is planned for 0.9.8.
 
 ### Required merge queues (0.9.3)
 
