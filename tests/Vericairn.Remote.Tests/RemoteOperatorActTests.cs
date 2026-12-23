@@ -42,6 +42,34 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task ARepositoryPublicationNamesItsSeparateCloseCommandWithoutAnActChoice()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope publication = estate.AddRepositoryPublicationRequest();
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = RemoteViewModel.AttentionArea;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                view.GetControl<RemoteExpander>("ReadyDisclosure").IsExpanded = true;
+                await model.ReadActCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+                Assert.Empty(model.ActChoices);
+                Assert.False(model.SignActCommand.CanExecute(null));
+                var guidance = view.GetControl<SelectableTextBlock>("RepositoryPublicationGuidanceText");
+                Assert.True(guidance.IsEffectivelyVisible);
+                Assert.Contains($"operator done {publication.Id}", guidance.Text, StringComparison.Ordinal);
+                Assert.Equal(0, connections.SignedWrites);
+                return true;
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
     public async Task ReadyItemErrorsClearTheReviewedAct()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);

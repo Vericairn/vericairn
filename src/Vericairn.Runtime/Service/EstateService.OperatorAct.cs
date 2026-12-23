@@ -242,7 +242,11 @@ public sealed partial class EstateService
                 if (requestDevice.Value is { Closed: false } device && Standing(current, device.Device)?.Principal != request.By)
                     return new("denied", "An operator command can act only for the requesting device's own principal.", []);
                 if (ActingRefusal.BeforeClosingRequests(current, "signing the operator act") is Problem invalid) return invalid;
-                Dictionary<string, OperatorActItem> ready = ReadyItems(current, request.By).ToDictionary(i => i.Id, StringComparer.Ordinal);
+                var held = new List<OperatorHeldItem>();
+                Dictionary<string, OperatorActItem> ready = ReadyItems(current, request.By, held).ToDictionary(i => i.Id, StringComparer.Ordinal);
+                if (held.FirstOrDefault(item => item.Kind == OperatorHeldItem.RepositoryPublication
+                    && (request.All ? choices : acting).Any(choice => choice.Item == item.Id)) is { } publication)
+                    return new("refused", publication.Clears, []);
                 if (request.All && !ready.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(choices.Select(c => c.Item))) return ActConflict();
                 foreach (OperatorActChoice choice in request.All ? choices : acting)
                 {
@@ -372,6 +376,17 @@ public sealed partial class EstateService
             {
                 string? kind = EstateModel.BodyString(request, "kind");
                 if (kind is not ("action" or "publication")) continue;
+                if (RepositoryPublication.IsRequest(request))
+                {
+                    held?.Add(new("request:" + request.Id, OperatorHeldItem.RepositoryPublication, null,
+                        EstateModel.BodyString(request, "action") ?? "Publish a repository", "operator-request",
+                        new(request.Id, request.ComputedHash), "separate-command",
+                        "Closing a repository publication requires the runtime to confirm its visibility on the host.",
+                        $"After the repository is recorded public and its host reports it public, close the request with this command.\n"
+                        + $"vericairn operator done {request.Id} --by {by} --expected {request.ComputedHash}", [])
+                    { NextStepKind = "guidance" });
+                    continue;
+                }
                 string? destination = kind == "publication" ? EstateModel.BodyString(request, "destination") : null;
                 if (kind == "publication" && destination is null) continue;
                 string records = destination is null

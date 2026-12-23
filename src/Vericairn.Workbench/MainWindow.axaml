@@ -915,6 +915,8 @@
                         </DataTemplate>
                       </ItemsControl.ItemTemplate>
                     </ItemsControl>
+                    <SelectableTextBlock AutomationProperties.Name="Repository publication guidance" AutomationProperties.LiveSetting="Polite" Focusable="True" TextWrapping="Wrap"
+                                         Text="{Binding RepositoryPublicationGuidance}" IsVisible="{Binding RepositoryPublicationGuidance, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                     <ItemsControl ItemsSource="{Binding Rows}" AutomationProperties.Name="Ready operator items and your choices">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="local:OperatorActRow">

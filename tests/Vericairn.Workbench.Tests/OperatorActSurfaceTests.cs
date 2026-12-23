@@ -48,6 +48,35 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task ARepositoryPublicationNamesItsSeparateCloseCommandWithoutAnActChoice()
+    {
+        using var estate = new TestEstate(3);
+        RecordEnvelope publication = estate.AddRepositoryPublicationRequest();
+        using var runtime = new ServiceConnection(estate.Root);
+        var shell = new ShellViewModel(_ => new PushReviewConnection(runtime, runtime.Api!), new FakeRuntimeManager(),
+            new Preferences(Seed.Temp("wb-publication-prefs"))) { ActingOverride = estate.OperatorId };
+        MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell); w.Show(); return w; });
+        try
+        {
+            CancellationToken token = TestContext.Current.CancellationToken;
+            await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, cancellationToken: token));
+            OperatorActDocument act = Assert.IsType<OperatorActDocument>(await fixture.UiAsync(() => shell.OpenOperatorActAsync(token)));
+            Assert.Empty(act.Rows);
+            Assert.False(act.CanSign);
+            await fixture.Ui(() =>
+            {
+                window.UpdateLayout();
+                SelectableTextBlock guidance = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<SelectableTextBlock>(),
+                    control => AutomationProperties.GetName(control) == "Repository publication guidance");
+                Assert.True(guidance.IsEffectivelyVisible);
+                Assert.Contains($"operator done {publication.Id}", guidance.Text, StringComparison.Ordinal);
+            });
+            Assert.Empty(estate.Load().OfType("operator-request-close"));
+        }
+        finally { await fixture.Ui(window.Close); }
+    }
+
+    [Fact]
     public void AHoldWithAPendingRequestIdentifiesTheOperationWithoutAnOpenButton()
     {
         string operation = Ulid.NewUlid().Value;

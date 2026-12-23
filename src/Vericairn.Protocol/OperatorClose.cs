@@ -65,6 +65,9 @@ public sealed record OperatorHeldItem(string Id, string Kind, string? Key, strin
     /// <summary>The item is a stopped effect.</summary>
     public const string EffectStop = "effect-stop";
 
+    /// <summary>A repository publication closed separately through operator done.</summary>
+    public const string RepositoryPublication = "repository-publication";
+
     /// <summary>Guidance for surfaces that display a held effect without commands.</summary>
     public const string CommandLineGuidance = "Use the command line on the runtime's desktop for held-change commands.";
 

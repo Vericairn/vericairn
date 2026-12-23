@@ -71,6 +71,7 @@ public sealed partial class RemoteViewModel
     private string actMessage = string.Empty;
     private string readActMessage = string.Empty;
     private string unfinishedActionStatus = string.Empty;
+    private string repositoryPublicationGuidance = string.Empty;
     private string actStake = "low";
     private bool actReviewed;
     private bool actCurrent;
@@ -88,6 +89,9 @@ public sealed partial class RemoteViewModel
 
     /// <summary>The observed result of reading the ready items.</summary>
     public string ReadActMessage { get => readActMessage; private set => Set(ref readActMessage, value); }
+
+    /// <summary>Separate close commands for repository publications in this listing.</summary>
+    public string RepositoryPublicationGuidance { get => repositoryPublicationGuidance; private set => Set(ref repositoryPublicationGuidance, value); }
 
     /// <summary>The unfinished operator action as last reported by the selected runtime, when present.</summary>
     public string UnfinishedActionStatus { get => unfinishedActionStatus; private set => Set(ref unfinishedActionStatus, value); }
@@ -200,6 +204,8 @@ public sealed partial class RemoteViewModel
             ?? new RemoteActChoice(item))];
         foreach (RemoteActChoice choice in choices) choice.PropertyChanged += ChoiceChanged;
         actChoices = choices;
+        RepositoryPublicationGuidance = listing is null ? string.Empty : string.Join("\n\n", listing.Held
+            .Where(item => item.Kind == OperatorHeldItem.RepositoryPublication).Select(item => item.Clears));
         actCurrent = listing is { Ok: true };
         ClearActReviewed();
         actReviewReset = choices.Length == 0 ? "" : reviewReset;

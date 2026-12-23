@@ -40,6 +40,7 @@ public sealed class OperatorActApiTests
         // From 0.9.7 (FIX-202) a held step travels with the listing, apart from the ready items.
         f.Add("HELD", reviewOutcome: "findings");
         OperatorAnswerTests.Ask(f, "Ship it?", "Ship it now.");
+        RecordEnvelope publication = f.Estate.AddRepositoryPublicationRequest();
         await using ServiceProvider services = new ServiceCollection().AddLogging().AddRouting().BuildServiceProvider();
         var routes = new MemoryRoutes(services);
         ApiRoutes.Map(routes, f.Api, () => Assert.Fail("An act cannot shut down the runtime."));
@@ -48,7 +49,17 @@ public sealed class OperatorActApiTests
             ? await client.OperatorActItemsAsync(f.Estate.OperatorId, TestContext.Current.CancellationToken) : client.OperatorActItems(f.Estate.OperatorId);
         Assert.True(listed.Ok, listed.Problem?.Message);
         Assert.Equal(JsonSerializer.Serialize(f.Api.OperatorActItems(f.Estate.OperatorId), ProtocolJson.Options), JsonSerializer.Serialize(listed, ProtocolJson.Options));
-        Assert.Equal(("close:HELD", "review"), (Assert.Single(listed.Held).Id, listed.Held[0].Hold));
+        Assert.Equal(("close:HELD", "review"), (listed.Held[0].Id, listed.Held[0].Hold));
+        OperatorHeldItem heldPublication = Assert.Single(listed.Held, item => item.Kind == OperatorHeldItem.RepositoryPublication);
+        Assert.Equal(new OperatorClosePin(publication.Id, publication.ComputedHash), heldPublication.Subject);
+        Assert.Contains($"vericairn operator done {publication.Id} --by {f.Estate.OperatorId} --expected {publication.ComputedHash}",
+            heldPublication.Clears, StringComparison.Ordinal);
+        Assert.DoesNotContain(listed.Items, item => item.Subject.Id == publication.Id);
+        var misplaced = new OperatorActChoice("request:" + publication.Id, "sign", heldPublication.Subject, []);
+        OperatorActResponse refused = await client.OperatorActAsync(new(f.Estate.OperatorId, [listed.Items[0].Choose(), misplaced]),
+            TestContext.Current.CancellationToken);
+        Assert.Empty(refused.Written);
+        Assert.Contains(heldPublication.Clears, refused.Problem?.Message, StringComparison.Ordinal);
         OperatorCloseCandidatesResponse closing = asynchronous ? await client.OperatorCloseCandidatesAsync(TestContext.Current.CancellationToken) : client.OperatorCloseCandidates();
         Assert.Equal(JsonSerializer.Serialize(f.Api.OperatorCloseCandidates(), ProtocolJson.Options), JsonSerializer.Serialize(closing, ProtocolJson.Options));
         Assert.Equal("HELD", Assert.Single(closing.Held).Key);
