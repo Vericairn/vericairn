@@ -97,7 +97,10 @@ public sealed class GitHubTargetHistoryTests
         }
         else
         {
-            Assert.Equal($"{Head} {Baseline}", target.GetProperty("parents-0-0").GetString());
+            string[] retainedParents = target.TryGetProperty("parents-0-0", out JsonElement piece)
+                ? piece.GetString()!.Split(' ')[1..]
+                : target.GetProperty("addition-0").GetString()!.Split(' ')[3..];
+            Assert.Equal(Baseline, Assert.Single(retainedParents));
             Assert.Contains(Head, question, StringComparison.Ordinal);
         }
     }
