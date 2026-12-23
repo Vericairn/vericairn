@@ -213,6 +213,165 @@ public partial class ReleaseJourneyTests
     }
 
     [Theory]
+    [InlineData("timed-out", false)]
+    [InlineData("timed-out", true)]
+    [InlineData("unavailable", false)]
+    [InlineData("unavailable", true)]
+    [InlineData("cancelled", false)]
+    [InlineData("cancelled", true)]
+    public async Task AnObservationWhoseReadingFailsLeavesNoCommandFromAnOlderFormatThreeRuntime(string failure, bool throughShell)
+    {
+        (string root, string op, string builder, string product, FakeReleaseProvider provider) =
+            PrepareDestinationRows(publishAlpha: false, singleDestination: true);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
+            new Preferences(DestinationTemp("prefs-failed-reading"))) { ActingOverride = builder };
+        await fixture.UiAsync(async () =>
+        {
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            await shell.OpenEstateAsync(root, cancellationToken);
+            var api = (OlderReleaseApi)shell.Api!;
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
+            page.Selected = Assert.Single(page.Destinations);
+            Assert.Null(await ObserveAsync());
+            string command = page.Publish;
+            Assert.Contains(AlphaDestination, command, StringComparison.Ordinal);
+            Assert.Equal(command, page.LastResponse?.Publish);
+            RetireEdition((EstateService)api.Target, op, product, "2.0.0");
+
+            api.Observation = null;
+            var shownAtReadings = new List<string>();
+            api.FailReading = () =>
+            {
+                shownAtReadings.Add(page.Publish);
+                if (failure == "timed-out") return new ClientTimeoutException(false);
+                if (failure == "unavailable") return new HttpRequestException(HttpRequestError.ConnectionError, "fixture connection refused");
+                request.Cancel();
+                return new OperationCanceledException(request.Token);
+            };
+            ClientFailure? stopped = await ObserveAsync();
+            api.FailReading = null;
+
+            Assert.True(page.Publish.Length == 0, $"The observation ended '{stopped?.Code}'. Workbench retained: {page.Publish}");
+            Assert.Null(page.LastResponse);
+            Assert.DoesNotContain(command, page.Status, StringComparison.Ordinal);
+            Assert.Equal(failure, stopped?.Code);
+            Assert.Null(api.Observation);
+            Assert.NotEmpty(shownAtReadings);
+            Assert.All(shownAtReadings, Assert.Empty);
+
+            async Task<ClientFailure?> ObserveAsync()
+            {
+                if (throughShell)
+                {
+                    await shell.ObserveReleaseAsync(page, request.Token);
+                    return shell.LastFailure;
+                }
+
+                Exception? exception = await Record.ExceptionAsync(() => page.ObserveAsync(shell.Api!, builder, request.Token));
+                return exception is null ? null : ClientFailure.FromException(exception);
+            }
+        });
+    }
+
+    [Fact]
+    public async Task AnObservationThroughTheShellWithoutARuntimeLeavesNoEarlierCommand()
+    {
+        (string root, _, string builder, _, FakeReleaseProvider provider) = PrepareDestinationRows(publishAlpha: false, singleDestination: true);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        OlderReleaseConnection? connection = null;
+        using var shell = new ShellViewModel(r => connection = new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
+            new Preferences(DestinationTemp("prefs-no-runtime"))) { ActingOverride = builder };
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(root, cancellationToken);
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
+            page.Selected = Assert.Single(page.Destinations);
+            await shell.ObserveReleaseAsync(page, cancellationToken);
+            Assert.Contains(AlphaDestination, page.Publish, StringComparison.Ordinal);
+
+            Assert.IsType<OlderReleaseConnection>(connection).Api = null;
+            await shell.ObserveReleaseAsync(page, cancellationToken);
+            Assert.True(page.Publish.Length == 0, $"The runtime was gone. Workbench retained: {page.Publish}");
+            Assert.Null(page.LastResponse);
+            Assert.Equal("unavailable", shell.LastFailure?.Code);
+            Assert.Equal("The runtime is unavailable.", page.Status);
+        });
+    }
+
+    [Fact]
+    public async Task AnObservationWhoseReadingFailsLeavesNoCommandInTheStatusOfAnEarlierAnswer()
+    {
+        (string root, _, string builder, string product, FakeReleaseProvider provider) =
+            PrepareDestinationRows(publishAlpha: false, singleDestination: true, recordCandidate: false);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
+            new Preferences(DestinationTemp("prefs-status-command")));
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(root, cancellationToken);
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
+
+            // A page that was read before the release was submitted lists no destination, and the answer's own text then names the command.
+            page.Selected = null;
+            page.Destinations.Clear();
+            page.Product = page.Products.Single(row => row.Id == product);
+            page.Version = DestinationVersion;
+            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            string command = page.Publish;
+            Assert.Contains(AlphaDestination, command, StringComparison.Ordinal);
+            await shell.RefreshAsync(cancellationToken);
+            Assert.NotNull(page.Selected);
+            Assert.Contains(command, page.Status, StringComparison.Ordinal);
+
+            var api = (OlderReleaseApi)shell.Api!;
+            api.FailReading = () => new ClientTimeoutException(false);
+            await Assert.ThrowsAsync<ClientTimeoutException>(() => page.ObserveAsync(shell.Api!, builder, cancellationToken));
+            api.FailReading = null;
+            Assert.DoesNotContain(command, page.Status, StringComparison.Ordinal);
+            Assert.Empty(page.Publish);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFreshCommandStaysAfterItsObservationAndTheRefreshThatFollows(bool askAgainMeanwhile)
+    {
+        (string root, _, string builder, _, FakeReleaseProvider provider) =
+            PrepareDestinationRows(publishAlpha: false, singleDestination: true, recordCandidate: false);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
+            new Preferences(DestinationTemp("prefs-fresh-command"))) { ActingOverride = builder };
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(root, cancellationToken);
+            var api = (OlderReleaseApi)shell.Api!;
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
+            page.Selected = Assert.Single(page.Destinations);
+            Assert.Null(page.Selected.ReleaseId);
+
+            // The first observation still runs its refresh when its command appears, so a second request does not start.
+            int askedAgain = 0;
+            page.PropertyChanged += (_, change) =>
+            {
+                if (!askAgainMeanwhile || change.PropertyName != nameof(ReleaseWorkspace.Publish) || page.Publish.Length == 0 || askedAgain++ > 0) return;
+                Assert.True(shell.IsBusy);
+                _ = shell.ObserveReleaseAsync(page, cancellationToken);
+            };
+            await shell.ObserveReleaseAsync(page, cancellationToken);
+
+            Assert.Null(shell.LastFailure);
+            Assert.Equal(askAgainMeanwhile, askedAgain > 0);
+            Assert.Single(api.Calls, call => call.Name == "ReleaseObserve");
+            RecordWritten candidate = Assert.IsType<RecordWritten>(page.LastResponse?.Candidate);
+            Assert.Equal(candidate.Id, page.Selected?.ReleaseId);
+            Assert.Contains(AlphaDestination, page.Publish, StringComparison.Ordinal);
+            Assert.Equal(page.LastResponse?.Publish, page.Publish);
+        });
+    }
+
+    [Theory]
     [InlineData("statuses")]
     [InlineData("carrier")]
     public async Task AnOlderFormatThreeRuntimeHoldsWhenItsEditionRecordsCannotBeRead(string unreadable)
@@ -517,7 +676,7 @@ public partial class ReleaseJourneyTests
             ((OlderReleaseApi)Api).Target = service.Api!;
         }
 
-        public IEstateApi Api { get; }
+        public IEstateApi? Api { get; set; }
         public string Root => service.Root;
         public string Mode => service.Mode;
         public string Where => service.Where;
@@ -532,8 +691,12 @@ public partial class ReleaseJourneyTests
         /// <summary>A record type this Runtime fails to read, by its list or by one record.</summary>
         public string? Unreadable { get; set; }
 
+        /// <summary>How this Runtime stops answering, asked at each call; null while it answers.</summary>
+        public Func<Exception>? FailReading { get; set; }
+
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
+            if (FailReading is { } fail) throw fail();
             if (targetMethod?.Name == nameof(IEstateApi.RecordsAsync) && args is ["operation", CancellationToken cancellationToken])
                 return OperationsWithoutProjection(cancellationToken);
             if (targetMethod?.Name == nameof(IEstateApi.ReleaseObserveAsync) && args is [ReleaseObserveRequest request, _])

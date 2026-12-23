@@ -1227,6 +1227,7 @@ public sealed class ReleaseWorkspace : Document
     /// <summary>Observes the selected destination (or the form's product and version): the run, the draft, the publication; or cancels with the reason given.</summary>
     public async Task ObserveAsync(IEstateApi api, string? by, CancellationToken cancellationToken = default)
     {
+        ClearPublication();
         ArgumentNullException.ThrowIfNull(api);
         if (string.IsNullOrWhiteSpace(by))
         {
@@ -1251,7 +1252,6 @@ public sealed class ReleaseWorkspace : Document
         if ((Selected?.EarlierRuntimeBinding ?? Destinations.Any(row => row.EarlierRuntimeBinding))
             && await MayBeRetiredAsync(api, Selected is null ? Product!.Id : Selected.Product, targetVersion, cancellationToken).ConfigureAwait(true))
         {
-            SetPublication(string.Empty, null, null);
             Status = MissingDestinationEvidenceStatus;
             return;
         }
@@ -1332,6 +1332,17 @@ public sealed class ReleaseWorkspace : Document
         {
             Status = "The runtime did not answer: " + exception.Message;
         }
+    }
+
+    /// <summary>
+    /// Removes the publication command an earlier answer named, with that answer and the status text, which can repeat it. An
+    /// observation does this before anything else, so that one which stops early leaves no command on the page.
+    /// </summary>
+    internal void ClearPublication()
+    {
+        SetPublication(string.Empty, null, null);
+        LastResponse = null;
+        Status = string.Empty;
     }
 
     private void SetPublication(string command, PublicationTarget? target, string? candidate)
