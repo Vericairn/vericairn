@@ -1022,9 +1022,11 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     /// <summary>Polls progress claims, worker observations and attention without replacing the user's open editing documents.</summary>
     private async Task RefreshProgressCoreAsync(CancellationToken cancellationToken = default)
     {
+        string unread = string.Empty;
         if (connection?.Api is IEstateApi api)
         {
-            ProgressResponse? progress = await TryAsync(() => api.ProgressAsync(cancellationToken)).ConfigureAwait(true);
+            ProgressResponse? progress = await TryAsync(() => api.ProgressAsync(cancellationToken),
+                exception => unread = "Progress refresh stopped. The runtime's progress reply could not be read: " + exception.Message).ConfigureAwait(true);
             await RefreshCommunicationAsync(cancellationToken: cancellationToken).ConfigureAwait(true);
             FillProgress(progress, onDemand: false);
             await RefreshWorkObservationsAsync(api, cancellationToken).ConfigureAwait(true);
@@ -1036,11 +1038,10 @@ public sealed partial class ShellViewModel : Observable, IDisposable
                 Attention.Add(new AttentionItem("unknown-check", "Progress unavailable", "The runtime did not answer the progress read.", "unknown",
                     Freshness, "Reconnect and refresh before relying on the cached view."));
             }
-            else
-            {
-                ProgressPollFailure = string.Empty;
-            }
         }
+
+        // The notice beside a kept refusal states this poll's own outcome, never an earlier poll's.
+        ProgressPollFailure = StatusIsRefusal ? unread : string.Empty;
     }
 
     /// <summary>Open the hand-over and resume page, preparing its first package only; reopening never replaces its retained basis.</summary>
@@ -1485,7 +1486,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         return string.Join("\n", lines);
     }
 
-    private async Task<T?> TryAsync<T>(Func<Task<T>> read) where T : class
+    private async Task<T?> TryAsync<T>(Func<Task<T>> read, Action<Exception>? failed = null) where T : class
     {
         try
         {
@@ -1494,6 +1495,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         catch (Exception exception) when ((exception is IOException or InvalidOperationException or HttpRequestException or JsonException) && ClientFailure.FromException(exception) is null)
         {
             Log("read failed: " + exception.Message);
+            failed?.Invoke(exception);
             return null;
         }
     }

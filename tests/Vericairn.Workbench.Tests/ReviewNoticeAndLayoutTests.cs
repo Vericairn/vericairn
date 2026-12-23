@@ -172,6 +172,79 @@ public sealed class ReviewNoticeAndLayoutTests(HeadlessFixture fixture)
     [InlineData(1200, 800, true)]
     [InlineData(720, 480, false)]
     [InlineData(720, 480, true)]
+    public async Task AnUnreadableProgressReplyShowsItsOwnReasonInPlaceOfAnEarlierPolls(int width, int height, bool dark)
+    {
+        await WithWindowAsync(width, height, dark, async (window, connection, _, result, contributor) =>
+        {
+            ShellViewModel shell = window.Shell;
+            shell.ToggleBottom();
+            Assert.False(window.FindControl<Border>("BottomPanel")!.IsEffectivelyVisible);
+            Func<Task<ProgressResponse>>? answer = null;
+            connection.Intercept = (method, _, call) => method == nameof(IEstateApi.ProgressAsync) && answer is not null ? answer() : call();
+            const string refused = "The runtime could not read the latest progress report. Refresh when it is available.";
+            const string unreadable = "The progress report ends in the middle of a value.";
+            const string unreadableAgain = "The progress report names no estate.";
+
+            // Without a refusal on screen, an unreadable reply adds no notice of its own.
+            answer = () => Task.FromException<ProgressResponse>(new JsonException(unreadable));
+            await shell.RefreshProgressAsync();
+            Assert.Equal("idle", shell.RequestState);
+            Assert.Empty(Showing("Progress refresh stopped."));
+            answer = null;
+
+            ReviewWorkspace page = Assert.IsType<ReviewWorkspace>(await shell.OpenReviewAsync(result, Token));
+            const string words = "Read through the final chapter.";
+            Keys.Focus(window, "Review summary");
+            Keys.Type(window, words, "Review summary");
+            shell.SelectedActing = Assert.Single(shell.ActingCandidates, device => device.Principal == contributor);
+            await shell.PendingOperation;
+            Keys.Focus(window, "Review summary");
+            window.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+            await shell.PendingOperation;
+            string refusal = page.Status;
+            AssertFocusedNotice(window, refusal);
+            TextBlock refusalControl = Assert.IsType<SelectableTextBlock>(window.FocusManager?.GetFocusedElement());
+
+            await PollAsync(() => Task.FromException<ProgressResponse>(new JsonException(unreadable)), "idle", unreadable);
+            await PollAsync(() => Task.FromException<ProgressResponse>(new ClientRefusedException(refused)), "refused", refused);
+            await PollAsync(() => Task.FromException<ProgressResponse>(new JsonException(unreadable)), "idle", unreadable);
+            await PollAsync(() => Task.FromException<ProgressResponse>(new JsonException(unreadableAgain)), "idle", unreadableAgain);
+            await PollAsync(null, "idle", null);
+
+            Assert.Same(page, shell.SelectedDocument);
+            Assert.Equal(words, page.ReviewSummary);
+            Assert.Empty(connection.Service.Records("review"));
+
+            async Task PollAsync(Func<Task<ProgressResponse>>? reply, string state, string? reason)
+            {
+                answer = reply;
+                await shell.RefreshProgressAsync();
+                Assert.Equal(state, shell.RequestState);
+                AssertFocusedNotice(window, refusal);
+                Assert.Same(refusalControl, window.FocusManager?.GetFocusedElement());
+                TextBlock[] notices = Showing("Progress refresh stopped.");
+                if (reason is null)
+                {
+                    Assert.Empty(notices);
+                    return;
+                }
+
+                TextBlock notice = Assert.Single(notices);
+                Assert.EndsWith(reason, notice.Text, StringComparison.Ordinal);
+                AssertTextFits(window, refusalControl);
+                AssertTextFits(window, notice);
+            }
+
+            TextBlock[] Showing(string text) =>
+                [.. window.GetVisualDescendants().OfType<TextBlock>().Where(block => block.IsEffectivelyVisible && block.Text?.Contains(text, StringComparison.Ordinal) == true)];
+        }, withContributorDevice: true);
+    }
+
+    [Theory]
+    [InlineData(1200, 800, false)]
+    [InlineData(1200, 800, true)]
+    [InlineData(720, 480, false)]
+    [InlineData(720, 480, true)]
     public async Task ReviewControlsAndReviewTextFitThePageViewport(int width, int height, bool dark)
     {
         await WithWindowAsync(width, height, dark, async (window, connection, assignment, result, _) =>
