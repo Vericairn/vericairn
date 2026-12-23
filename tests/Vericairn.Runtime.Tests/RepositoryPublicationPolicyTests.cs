@@ -87,6 +87,98 @@ public sealed class RepositoryPublicationPolicyTests
         Assert.Single(fixture.Estate.Load().Current("resource"));
     }
 
+    [Theory]
+    [InlineData("missing", false)]
+    [InlineData("old destination", false)]
+    [InlineData("stale", false)]
+    [InlineData("new destination", true)]
+    public void ARepointedPublicResourceRequiresAScanOfTheNewDestinationsCurrentRefs(string evidence, bool accepted)
+    {
+        using var fixture = new ChangesFlowTests.Fixture();
+        fixture.Estate.AdmitFileSigner();
+        List<string[]> visibilityReads = [];
+        RegisterGitHubHost(fixture.Service.Providers, "Example/old-source", "PUBLIC", visibilityReads);
+        WriteOutcome original = Register(fixture, "github", "Example/old-source", "public");
+        Assert.True(original.Ok, original.Problem?.Message);
+        WriteOutcome newDestination = Register(fixture, "github", "example/NEW-source", "private");
+        Assert.True(newDestination.Ok, newDestination.Problem?.Message);
+        if (evidence != "missing")
+        {
+            string scannedResource = (evidence == "old destination" ? original.Written : newDestination.Written)!.Id;
+            RepositoryClones.Register(fixture.Estate.Estate.Id, scannedResource, fixture.Estate.Root);
+            fixture.Adapter.HistorySnapshot = PassingScan([]);
+            fixture.Adapter.ObservedHistory = evidence == "stale" ? ContentHash.Sha256("new advertised refs"u8) : Refs;
+            ChangeResponse scan = fixture.Service.ChangesScan(new(null, fixture.Estate.OperatorId, scannedResource));
+            Assert.True(scan.Ok, scan.Message);
+        }
+
+        WriteOutcome repoint = Repoint(fixture, original.Written!.Id, "github", "Example/new-source");
+
+        Assert.Equal(accepted, repoint.Ok);
+        Assert.Single(visibilityReads);
+        if (evidence is "new destination" or "stale")
+            Assert.Equal("https://github.com/Example/new-source.git", Assert.Single(fixture.Adapter.HistoryObservations));
+        else
+            Assert.Empty(fixture.Adapter.HistoryObservations);
+        RecordEnvelope initial = fixture.Estate.Load().ById[original.Written!.Id];
+        RecordEnvelope current = fixture.Estate.Load().Latest(initial);
+        if (accepted)
+        {
+            Assert.Equal(repoint.Written!.Id, current.Id);
+            Assert.Equal("public", EstateModel.BodyString(current, "visibility"));
+            Assert.Equal("Example/new-source", current.Body.GetProperty("location").GetProperty("github").GetString());
+        }
+        else
+        {
+            Assert.Equal("change.public-unscanned", repoint.Problem?.Code);
+            Assert.Equal(initial.Reference, current.Reference);
+        }
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void APublicResourceCanChangeTheSpellingOfItsLocationWithoutAHistoryScan()
+    {
+        using var fixture = new ChangesFlowTests.Fixture();
+        List<string[]> reads = [];
+        RegisterGitHubHost(fixture.Service.Providers, "Example/alias-source", "PUBLIC", reads);
+        WriteOutcome original = Register(fixture, "github", "Example/alias-source", "public");
+        Assert.True(original.Ok, original.Problem?.Message);
+
+        WriteOutcome revision = Repoint(fixture, original.Written!.Id, "url", "https://github.com/example/ALIAS-source.git");
+
+        Assert.True(revision.Ok, revision.Problem?.Message);
+        Assert.Single(reads);
+        Assert.Empty(fixture.Adapter.HistoryObservations);
+        Assert.Empty(fixture.Estate.Load().Current("operation"));
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void ASharedLocationFieldCannotMakeDifferentResolvedGitHubDestinationsEquivalent()
+    {
+        using var fixture = new ChangesFlowTests.Fixture();
+        RegisterGitHubHost(fixture.Service.Providers, "Example/old-source", "PUBLIC");
+        JsonObject body = new()
+        {
+            ["kind"] = "repository",
+            ["name"] = "Shared source",
+            ["role"] = "Source",
+            ["visibility"] = "public",
+            ["location"] = new JsonObject { ["github"] = "Example/old-source", ["url"] = "https://github.com/Example/old-source.git" },
+        };
+        WriteOutcome original = fixture.Service.NewRecord(new("resource", fixture.Estate.OperatorId, JsonSerializer.SerializeToElement(body)));
+        Assert.True(original.Ok, original.Problem?.Message);
+        body["location"]!["github"] = "Example/new-source";
+
+        WriteOutcome revision = fixture.Service.NewRecord(new("resource", fixture.Estate.OperatorId,
+            JsonSerializer.SerializeToElement(body), Supersedes: original.Written!.Id));
+
+        Assert.False(revision.Ok);
+        Assert.Equal("change.public-unscanned", revision.Problem?.Code);
+        Assert.Empty(fixture.Adapter.HistoryObservations);
+    }
+
     [Fact]
     public void PublicationUsesTheLocationDeclaredByTheProvider()
     {
@@ -217,6 +309,15 @@ public sealed class RepositoryPublicationPolicyTests
             location = new Dictionary<string, string> { [locationField] = destination },
             visibility,
         })));
+
+    private static WriteOutcome Repoint(ChangesFlowTests.Fixture fixture, string predecessor, string locationField, string destination)
+    {
+        RecordEnvelope previous = fixture.Estate.Load().ById[predecessor];
+        JsonObject body = JsonNode.Parse(previous.Body.GetRawText())!.AsObject();
+        body["location"] = new JsonObject { [locationField] = destination };
+        return fixture.Service.NewRecord(new("resource", fixture.Estate.OperatorId,
+            JsonSerializer.SerializeToElement(body), Supersedes: predecessor));
+    }
 
     private static WriteOutcome Publish(EstateService service, string author, RecordEnvelope repository)
     {

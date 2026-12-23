@@ -22,8 +22,9 @@ internal sealed class GitHubGuardDestination : IGuardDestinationProvider
     }
 
     public bool LocationsMatch(JsonElement first, JsonElement second) =>
-        Resolve(first) is { } left && Resolve(second) is { } right && MatchGuardAddress(left.Address, right.Address) is not null
-        || SoftwareGuardDestinations.SameRecordedSource(first, second);
+        Resolve(first) is { } left && Resolve(second) is { } right
+            ? MatchGuardAddress(left.Address, right.Address) is not null
+            : SoftwareGuardDestinations.SameRecordedSource(first, second);
 
     public bool MatchesSource(JsonElement location, string identity, string? address)
     {

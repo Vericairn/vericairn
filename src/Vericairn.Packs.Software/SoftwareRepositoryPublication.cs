@@ -45,15 +45,9 @@ internal static class SoftwareRepositoryPublication
                 || intended.Name != EstateModel.BodyString(record, "destination")))
             return new("operator-request.repository-publication", "Request publication of the current repository resource at its declared host destination.", []);
 
-        if (RepositoryPublication.PreviousToPublic(proposed, record) is { } previous)
-        {
-            if (!current.ById.ContainsKey(previous.Id) || !current.IsCurrent(previous) || !RepositoryPublication.SameLocation(previous, record)
-                || PublicationDestination(runtime, current, previous) is not { } destination)
-                return Unscanned();
-
-            if (runtime.MatchingPublicationHistoryReceipt(current, previous, destination) is null)
-                return Unscanned();
-        }
+        if (RepositoryPublication.PreviousToPublic(proposed, record) is { } previous
+            && JudgePublicRevision(runtime, current, previous, record) is { } denied)
+            return denied;
 
         if (EstateModel.BodyString(record, "outcome") == "done" && RepositoryPublication.RequestForClose(current, record) is { } request)
         {
@@ -72,10 +66,50 @@ internal static class SoftwareRepositoryPublication
         }
 
         return null;
-
-        static Problem Unscanned() => new("change.public-unscanned",
-            "The repository needs a passing signed history scan of its current advertised refs. Run changes scan --history for this repository before recording public visibility.", []);
     }
+
+    private static Problem? JudgePublicRevision(EstateService runtime, EstateModel model, RecordEnvelope previous, RecordEnvelope proposed)
+    {
+        if (!model.ById.ContainsKey(previous.Id) || !model.IsCurrent(previous)) return Unscanned();
+        EstateService.HistoryDestination? before = PublicationDestination(runtime, model, previous);
+        if (RepositoryPublication.SameLocation(previous, proposed))
+            return before is not null && runtime.MatchingPublicationHistoryReceipt(model, previous, before) is not null ? null : Unscanned();
+        if (PublicationDestination(runtime, model, proposed) is not { } destination) return Unscanned();
+
+        bool wasPublic = EstateModel.BodyString(previous, "kind") == "repository"
+            && EstateModel.BodyString(previous, "visibility") == "public";
+        if (before is not null && before.ProviderId == destination.ProviderId
+            && SameRepositoryLocation(runtime.Providers, destination.ProviderId, proposed, previous))
+            return wasPublic || runtime.MatchingPublicationHistoryReceipt(model, previous, before) is not null ? null : Unscanned();
+
+        if (!wasPublic) return Unscanned();
+
+        // A proposed revision is not available to scan. Use the receipt of a registered resource at the new destination.
+        return runtime.MatchingRepointHistoryReceipt(model, RepointScanSources(runtime, model, proposed, destination), destination.Remote) is not null
+            ? null : Unscanned("Run changes scan --history with the resource ID registered for the new destination before moving this public repository.");
+
+        static Problem Unscanned(string remedy =
+            "Run changes scan --history for this repository before recording public visibility.") => new("change.public-unscanned",
+            "The repository needs a passing signed history scan of its current advertised refs. " + remedy, []);
+    }
+
+    private static IEnumerable<(RecordEnvelope Repository, EstateService.HistoryDestination Destination)> RepointScanSources(
+        EstateService runtime, EstateModel model, RecordEnvelope proposed, EstateService.HistoryDestination destination)
+    {
+        foreach (RecordEnvelope resource in model.Current("resource"))
+        {
+            if (EstateModel.BodyString(resource, "kind") == "repository"
+                && SameRepositoryLocation(runtime.Providers, destination.ProviderId, proposed, resource)
+                && PublicationDestination(runtime, model, resource) is { } source
+                && source.ProviderId == destination.ProviderId)
+                yield return (resource, source);
+        }
+    }
+
+    private static bool SameRepositoryLocation(ProviderRegistry providers, string provider, RecordEnvelope first, RecordEnvelope second) =>
+        providers.GuardDestination(provider) is { } locations
+            ? locations.LocationsMatch(RepositoryLocation(first), RepositoryLocation(second))
+            : RepositoryPublication.SameLocation(first, second);
 
     private static EstateService.HistoryDestination? PublicationDestination(EstateService runtime, EstateModel model,
         RecordEnvelope repository)

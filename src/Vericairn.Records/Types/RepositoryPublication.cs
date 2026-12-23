@@ -53,7 +53,8 @@ public static class RepositoryPublication
         record.Type == "resource" && EstateModel.BodyString(record, "kind") == "repository"
         && EstateModel.BodyString(record, "visibility") == "public"
         && record.Supersedes is { } supersedes && model.ById.GetValueOrDefault(supersedes) is { } previous
-        && (EstateModel.BodyString(previous, "visibility") != "public" || EstateModel.BodyString(previous, "kind") != "repository")
+        && (EstateModel.BodyString(previous, "visibility") != "public" || EstateModel.BodyString(previous, "kind") != "repository"
+            || !SameLocation(previous, record))
             ? previous : null;
 
     internal static RecordEnvelope? RequestForClose(EstateModel model, RecordEnvelope record) =>

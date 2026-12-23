@@ -23,6 +23,14 @@ public sealed partial class EstateService
         return ObserveMatchingHistoryReceipt(passing, () => destination.Remote);
     }
 
+    internal RecordEnvelope? MatchingRepointHistoryReceipt(EstateModel model,
+        IEnumerable<(RecordEnvelope Repository, HistoryDestination Destination)> sources, string remote)
+    {
+        HistoryReceipt[] passing = [.. sources.SelectMany(source => PassingHistoryReceipts(model,
+            ChangeCloneResources(model, source.Repository), source.Destination.ProviderId, source.Destination.Name))];
+        return ObserveMatchingHistoryReceipt(passing, () => remote);
+    }
+
     private static Problem? PublicationWriteCustody(EstateModel proposed, RecordEnvelope record, bool hasHostJudgment)
     {
         if (RepositoryPublication.RequestForClose(proposed, record) is not null && !SignatureChecks.IsAuthentic(proposed, record))
