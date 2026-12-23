@@ -489,12 +489,70 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
 
         Assert.Contains("outcome is unknown", page.Status, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("outcome is unknown", page.PreparedState, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("the check found no changes to the preparation", page.PreparedState, StringComparison.OrdinalIgnoreCase);
         Assert.False(page.CanSubmit);
         await AssertNoticeAsync(view.Window, page);
         await fixture.Ui(() => AssertReachable(view.Window,
             ControlIn<TextBlock>(view.Window, page, control => control.Text == page.PreparedState)));
         await fixture.UiAsync(() => SendFromWindow(view.Window, run.Shell, page, acceptance));
         Assert.Equal(1, writes);
+    }
+
+    [Theory]
+    [InlineData(false, false, 1200, 800)]
+    [InlineData(false, false, 720, 480)]
+    [InlineData(true, false, 1200, 800)]
+    [InlineData(true, false, 720, 480)]
+    [InlineData(false, true, 1200, 800)]
+    [InlineData(false, true, 720, 480)]
+    [InlineData(true, true, 1200, 800)]
+    [InlineData(true, true, 720, 480)]
+    public async Task AFailedCheckExplainsWhatItFoundWhileTheSendStaysUnknown(bool acceptance, bool withdrawn, int width, int height)
+    {
+        using var run = await StartAsync();
+        await using var view = await ShowAsync(run, width, height);
+        ReviewWorkspace page = await OpenAsync(run);
+        string field = acceptance ? "Acceptance statement" : "Review summary";
+        string words = acceptance ? AcceptanceText : ReviewText;
+        string recordType = acceptance ? "acceptance" : "review";
+        await fixture.Ui(() => run.Shell.ToggleBottom());
+        bool checking = false;
+        run.Connection.Intercept = (method, arguments, call) => Step(run, method, arguments) switch
+        {
+            Reply => LoseReplyAsync((Task<WriteOutcome>)call()!),
+            Subject when checking && withdrawn => Task.FromResult<RecordResponse?>(null),
+            "review" when checking && !withdrawn => Task.FromException<IReadOnlyList<RecordResponse>>(new IOException("The review list is unavailable.")),
+            _ => call(),
+        };
+
+        await fixture.UiAsync(async () =>
+        {
+            MainWindow window = view.Window;
+            TypeIn(window, field, words);
+            await SendFromWindow(window, run.Shell, page, acceptance);
+            Assert.Single(run.Connection.Service.Records(recordType));
+            Assert.Contains("outcome is unknown", page.Status, StringComparison.OrdinalIgnoreCase);
+
+            checking = true;
+            Button check = ControlIn<Button>(window, page, button => Equals(button.Content, "Check the subject"));
+            Assert.True(check.Focus(NavigationMethod.Tab));
+            AssertReachable(window, check);
+            window.KeyPress(Key.Space, RawInputModifiers.None, PhysicalKey.Space, null);
+            window.KeyRelease(Key.Space, RawInputModifiers.None, PhysicalKey.Space, null);
+            await run.Shell.PendingOperation;
+
+            string expected = withdrawn ? "withdrawn" : "reviews could not be read";
+            Assert.Contains(expected, page.PreparedState, StringComparison.OrdinalIgnoreCase);
+            AssertReachable(window, ControlIn<TextBlock>(window, page, text => text.Text == page.PreparedState));
+            Assert.Contains("outcome is unknown", page.Status, StringComparison.OrdinalIgnoreCase);
+            Assert.False(page.CanSubmit);
+            Assert.False(ControlIn<Button>(window, page, button => Equals(button.Content, "Send the " + recordType)).IsEnabled);
+            Assert.Equal(words, acceptance ? page.AcceptanceStatement : page.ReviewSummary);
+
+            checking = false;
+            await SendFromWindow(window, run.Shell, page, acceptance);
+            Assert.Single(run.Connection.Service.Records(recordType));
+        });
     }
 
     [Fact]

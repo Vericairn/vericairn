@@ -44,6 +44,7 @@ public abstract class Document(string title, string kind) : Observable
     internal bool IsBoundDraft => this is AssignmentComposer or ReviewWorkspace;
     internal IEstateConnection? OpenedConnection { get; set; }
     internal object? OpenedRuntime { get; set; }
+    internal string? OpenedDraftTarget { get; set; }
     internal string? OpenedPrincipal { get; set; }
     internal string? OpenedPrincipalName { get; set; }
 
@@ -808,6 +809,8 @@ public sealed class ReviewRow(string id, string by, string independence, string 
 /// </summary>
 public sealed class ReviewWorkspace : Document
 {
+    private const string UncertainPreparation = "The previous send's outcome is unknown. Check the original runtime before starting a fresh submission.";
+    private const string ReviewRoleUnavailable = "The acting principal's role details are unavailable. Refresh and reopen the subject before sending a review.";
     private static readonly string[] FactTypes = ["acceptance", "amendment", "work-status", "verification", "retirement", "attempt", "result"];
     private Dictionary<string, string> seenReviews;
     private bool sending;
@@ -815,7 +818,7 @@ public sealed class ReviewWorkspace : Document
     private string reviewOutcome = "pass", reviewSummary = string.Empty, reviewFindings = string.Empty, acceptanceStatement = string.Empty, status = "Nothing sent.", preparedState = string.Empty;
 
     /// <summary>A workspace over a record (a result or a work order), pinned to its hash and to the facts about it now.</summary>
-    public ReviewWorkspace(RecordResponse subject, string facts, string heading, string summaryText, IReadOnlyList<ReviewRow> reviews, string actingPrincipal, string actingRole) : base(heading, "review")
+    public ReviewWorkspace(RecordResponse subject, string facts, string heading, string summaryText, IReadOnlyList<ReviewRow> reviews, string actingPrincipal, string? actingRole) : base(heading, "review")
     {
         SubjectId = subject.Id;
         prepared = new PreparedAction("review-and-acceptance", subject.Type, subject.Id, subject.Hash, facts);
@@ -824,8 +827,13 @@ public sealed class ReviewWorkspace : Document
         Reviews = new ObservableCollection<ReviewRow>(reviews);
         seenReviews = reviews.ToDictionary(review => review.Id, review => review.Hash, StringComparer.Ordinal);
         string author = subject.Envelope.TryGetProperty("by", out JsonElement by) ? by.GetString() ?? string.Empty : string.Empty;
-        Independence = author == actingPrincipal ? "self" : actingRole == "operator" ? "operator" : "independent-agent";
         SelfAcceptance = author == actingPrincipal;
+        Independence = SelfAcceptance ? "self" : actingRole switch
+        {
+            null => null,
+            "operator" => "operator",
+            _ => "independent-agent",
+        };
         ActingPrincipal = actingPrincipal;
     }
 
@@ -836,9 +844,18 @@ public sealed class ReviewWorkspace : Document
     public string SubjectId { get; }
 
     /// <summary>What the client will declare to the runtime; the runtime verifies both against the records.</summary>
-    public string Declaration => ActingPrincipal.Length == 0
-        ? "No acting principal: this machine holds no admitted device, so nothing can be sent from here."
-        : $"Acting as {ActingPrincipal}. The review will state independence '{Independence}' and the acceptance self = {(SelfAcceptance ? "true" : "false")}, both derived from who authored the subject; the runtime checks them.";
+    public string Declaration
+    {
+        get
+        {
+            if (ActingPrincipal.Length == 0)
+                return "No acting principal: this machine holds no admitted device, so nothing can be sent from here.";
+            string self = SelfAcceptance ? "true" : "false";
+            return Independence is null
+                ? $"Acting as {ActingPrincipal}. {ReviewRoleUnavailable} The acceptance will state self = {self}."
+                : $"Acting as {ActingPrincipal}. The review will state independence '{Independence}' and the acceptance self = {self}, both derived from who authored the subject; the runtime checks them.";
+        }
+    }
 
     /// <summary>The pinned subject and facts; re-pinned after a write of this workspace's own, which the person has just seen.</summary>
     public PreparedAction Prepared { get => prepared; private set => Set(ref prepared, value); }
@@ -852,8 +869,8 @@ public sealed class ReviewWorkspace : Document
     /// <summary>Reviews of the subject on record.</summary>
     public ObservableCollection<ReviewRow> Reviews { get; }
 
-    /// <summary>The independence the client will declare, derived from who acts and who authored; the runtime verifies it.</summary>
-    public string Independence { get; }
+    /// <summary>The review independence the runtime will verify, or null when the role needed to determine it is unavailable.</summary>
+    public string? Independence { get; }
 
     /// <summary>Whether the acceptance would be a self-acceptance, derived the same way.</summary>
     public bool SelfAcceptance { get; }
@@ -879,11 +896,14 @@ public sealed class ReviewWorkspace : Document
     /// <summary>The prepared action's state, including any unresolved send.</summary>
     public string PreparedState
     {
-        get => UncertainEffect is null ? preparedState : "The previous send's outcome is unknown. Check the original runtime before starting a fresh submission.";
+        get => preparedState;
         private set => Set(ref preparedState, value);
     }
 
-    internal override void OnUncertainEffectChanged() => Raise(nameof(PreparedState));
+    internal override void OnUncertainEffectChanged()
+    {
+        if (UncertainEffect is not null) PreparedState = UncertainPreparation;
+    }
 
     /// <summary>Last written record id.</summary>
     public string? WrittenId { get; private set; }
@@ -960,12 +980,21 @@ public sealed class ReviewWorkspace : Document
         return await RecheckAsync(api, Prepared, seenReviews, cancellationToken).ConfigureAwait(true);
     }
 
-    internal Task<bool> CheckSubmissionAsync(Submission submission, CancellationToken token) =>
-        RecheckAsync(submission.Api, submission.Pin, submission.SeenReviews, token);
+    internal Task<bool> CheckSubmissionAsync(Submission submission, CancellationToken token)
+    {
+        if (submission.Record.Type == "review" && submission.Record.By.Length != 0 && Independence is null)
+        {
+            ShowNotice(ReviewRoleUnavailable + " Your draft is kept and nothing was sent.");
+            return Task.FromResult(false);
+        }
+
+        return RecheckAsync(submission.Api, submission.Pin, submission.SeenReviews, token);
+    }
 
     private async Task<bool> RecheckAsync(IEstateApi api, PreparedAction pin, IReadOnlyDictionary<string, string> seen, CancellationToken token)
     {
         NeedsAttention = false;
+        string kept = UncertainEffect is null ? "Your draft is kept and nothing was sent" : "Your draft is kept";
         RecordResponse? current;
         string facts;
         try
@@ -975,9 +1004,7 @@ public sealed class ReviewWorkspace : Document
         }
         catch (Exception exception) when (IsReadFailure(exception))
         {
-            PreparedState = "The subject or its facts could not be checked. Check the subject again. Your draft is kept and nothing was sent.";
-            ShowNotice(PreparedState);
-            return false;
+            return ShowCheckResult($"The subject or its facts could not be checked. Check the subject again. {kept}.");
         }
 
         IReadOnlyList<ReviewRow> latest;
@@ -987,9 +1014,7 @@ public sealed class ReviewWorkspace : Document
         }
         catch (Exception exception) when (IsReadFailure(exception))
         {
-            PreparedState = "The reviews could not be read. Check the subject again. Your draft is kept and nothing was sent.";
-            ShowNotice(PreparedState);
-            return false;
+            return ShowCheckResult($"The reviews could not be read. Check the subject again. {kept}.");
         }
 
         PreparedState state = PreparedAction.Check(pin, current, IncludeFacts(facts, latest.Select(row => row.Id)));
@@ -1000,16 +1025,27 @@ public sealed class ReviewWorkspace : Document
             if (state == Presentation.PreparedState.Reusable) state = Presentation.PreparedState.NeedsReview;
         }
 
-        string label = state == Presentation.PreparedState.NeedsReview && reviewsChanged
-            ? "needs review: the reviews on record changed. Your draft is kept and nothing was sent"
-            : PreparedAction.Label(state);
+        string label = state switch
+        {
+            Presentation.PreparedState.NeedsReview when reviewsChanged => $"needs review: the reviews on record changed. {kept}",
+            Presentation.PreparedState.NeedsReview when UncertainEffect is not null => $"needs review: new records about the subject appeared since this was prepared. {kept}",
+            _ => PreparedAction.Label(state),
+        };
         if (state == Presentation.PreparedState.NeedsReview)
             label += ". Review what changed and reopen the subject before sending.";
         if (state == Presentation.PreparedState.Withdrawn)
             label += ". Open the current subject to start a new draft.";
-        PreparedState = label;
-        if (state != Presentation.PreparedState.Reusable) ShowNotice(PreparedState);
-        return state == Presentation.PreparedState.Reusable && CanSubmit;
+        return ShowCheckResult(label, reusable: state == Presentation.PreparedState.Reusable);
+    }
+
+    private bool ShowCheckResult(string message, bool reusable = false)
+    {
+        PreparedState = reusable && UncertainEffect is not null
+            ? "The check found no changes to the preparation. " + UncertainPreparation
+            : message;
+        if (UncertainEffect is not null) ShowNotice(UncertainNotice);
+        else if (!reusable) ShowNotice(message);
+        return reusable && CanSubmit;
     }
 
     /// <summary>Sends the review as it stood when requested.</summary>

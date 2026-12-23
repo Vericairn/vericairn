@@ -107,6 +107,47 @@ public sealed class ReviewNoticeAndLayoutTests(HeadlessFixture fixture)
     [InlineData(1200, 800, true)]
     [InlineData(720, 480, false)]
     [InlineData(720, 480, true)]
+    public async Task ProgressPollingKeepsTheFocusedReviewTargetRefusal(int width, int height, bool dark)
+    {
+        await WithWindowAsync(width, height, dark, async (window, connection, _, result, contributor) =>
+        {
+            ShellViewModel shell = window.Shell;
+            ReviewWorkspace page = Assert.IsType<ReviewWorkspace>(await shell.OpenReviewAsync(result, Token));
+            const string words = "Read through the final chapter.";
+            Keys.Focus(window, "Review summary");
+            Keys.Type(window, words, "Review summary");
+            shell.SelectedActing = Assert.Single(shell.ActingCandidates, device => device.Principal == contributor);
+            await shell.PendingOperation;
+
+            Keys.Focus(window, "Review summary");
+            window.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+            await shell.PendingOperation;
+            string refusal = page.Status;
+            Assert.Contains("This tab was opened over", refusal, StringComparison.Ordinal);
+            Assert.Contains("Manuscript contributor", refusal, StringComparison.Ordinal);
+            AssertFocusedNotice(window, refusal);
+
+            int polls = 0;
+            connection.Intercept = (method, _, call) =>
+            {
+                if (method == nameof(IEstateApi.ProgressAsync)) polls++;
+                return call();
+            };
+            await shell.RefreshProgressAsync();
+
+            Assert.True(polls > 0);
+            AssertFocusedNotice(window, refusal);
+            Assert.Same(page, shell.SelectedDocument);
+            Assert.Equal(words, page.ReviewSummary);
+            Assert.Empty(connection.Service.Records("review"));
+        }, withContributorDevice: true);
+    }
+
+    [Theory]
+    [InlineData(1200, 800, false)]
+    [InlineData(1200, 800, true)]
+    [InlineData(720, 480, false)]
+    [InlineData(720, 480, true)]
     public async Task ReviewControlsAndReviewTextFitThePageViewport(int width, int height, bool dark)
     {
         await WithWindowAsync(width, height, dark, async (window, connection, assignment, result, _) =>

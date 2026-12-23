@@ -48,7 +48,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     private string actingPrincipal = "read-only: no admitted device on this machine";
     private DeviceRow? selectedActing;
     private bool choosingActing;
-    private string actingRole = string.Empty;
+    private string? actingRole;
     private string? describedPrincipal;
     private string? describedPrincipalName;
     private string freshness = "no view yet";
@@ -421,7 +421,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         selectedActing = null;
         Raise(nameof(SelectedActing));
         ActingPrincipal = "checking this machine's paired device";
-        actingRole = string.Empty;
+        actingRole = null;
         Freshness = "no view yet";
         LastPersonObservation = "Last observed by a person: unknown.";
         StopsAsOf = string.Empty;
@@ -457,6 +457,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         UpdateNotice = string.Empty;
         InvalidateCompanions();
         connection = connect(root);
+        actingRole = null;
         // From 0.9.7 (FIX-205) the picker stays open over the estate until the open completes, so an open canceled with Escape or stopped by
         // a failure leaves one state: this connection held as the estate's, with the picker below its tabs and the layout of both.
         choosingEstate = true;
@@ -655,7 +656,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     {
         string? id = ActingPrincipalId;
         string? device = ActingDeviceName(id);
-        actingRole = string.Empty;
+        actingRole = null;
         ActingPrincipal = id is null
             ? "read-only: no admitted device on this machine"
             : $"{ActingName(id)} ({(device is null ? "named with --as" : "device " + device)}, details unavailable)";
@@ -676,38 +677,62 @@ public sealed partial class ShellViewModel : Observable, IDisposable
 
         string? deviceName = ActingDeviceName(id);
         string name = ActingName(id);
-        string role = string.Empty;
-        RecordResponse? principal;
+        string? role = null;
+        RecordResponse? principal = null;
+        ExceptionDispatchInfo? principalFailure = null;
         try
         {
             // A principal is identified by its first record; its name and roles are those of its current revision.
             principal = await CurrentPrincipalAsync(api, id, cancellationToken: cancellationToken).ConfigureAwait(true);
-            if (principal is null || !principal.Envelope.TryGetProperty("body", out JsonElement body)) return principal;
-            name = body.TryGetProperty("name", out JsonElement n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? name : name;
-            if (body.TryGetProperty("roles", out JsonElement roles) && roles.ValueKind == JsonValueKind.Array)
+            if (principal is not null && principal.Envelope.TryGetProperty("body", out JsonElement body))
             {
-                role = roles.EnumerateArray().Any(r => r.GetString() == "operator") ? "operator" : roles.EnumerateArray().Select(r => r.GetString()).FirstOrDefault() ?? string.Empty;
+                name = body.TryGetProperty("name", out JsonElement n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? name : name;
+                if (body.TryGetProperty("roles", out JsonElement roles) && roles.ValueKind == JsonValueKind.Array)
+                {
+                    role = roles.EnumerateArray().Any(r => r.GetString() == "operator") ? "operator" : roles.EnumerateArray().Select(r => r.GetString()).FirstOrDefault() ?? string.Empty;
+                }
             }
         }
         catch (Exception exception) when ((exception is IOException or InvalidOperationException or HttpRequestException or JsonException) && ClientFailure.FromException(exception) is null)
         {
             Log("principal lookup failed: " + exception.Message);
-            return null;
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested && ClientFailure.FromException(exception) is not null)
+        {
+            // Keep the command's failure reporting after publishing any independently readable policy.
+            principalFailure = ExceptionDispatchInfo.Capture(exception);
         }
 
-        string line = deviceName is not null
-            ? $"{name} (device {deviceName})"
-            : (await SignaturesRequiredAsync(api, cancellationToken).ConfigureAwait(true))
-                ? $"{name}: writes will be refused (named with --as; no admitted device of this principal is held here)"
-                : $"{name}: writes will be unsigned (named with --as; no device of this principal is held here)";
-        // A new choice can replace this one while either read is waiting.
-        if (!ReferenceEquals(target, connection) || !ReferenceEquals(api, Api)
-            || !ReferenceEquals(device, selectedActing) || id != ActingPrincipalId) return null;
-        describedPrincipal = id;
-        describedPrincipalName = name;
+        if (!StillCurrent()) return null;
+        if (principal is not null)
+        {
+            describedPrincipal = id;
+            describedPrincipalName = name;
+        }
         actingRole = role;
-        ActingPrincipal = line;
+
+        string roleDetail = role is null ? ", role details unavailable" : string.Empty;
+        if (deviceName is not null)
+        {
+            string deviceDetail = role is null ? ", details unavailable" : string.Empty;
+            ActingPrincipal = $"{name} (device {deviceName}{deviceDetail})";
+        }
+        else
+        {
+            ActingPrincipal = $"{name} (named with --as, signing policy details unavailable{roleDetail})";
+            bool required = await SignaturesRequiredAsync(api, cancellationToken).ConfigureAwait(true);
+            if (!StillCurrent()) return null;
+            ActingPrincipal = required
+                ? $"{name}: writes will be refused (named with --as; no admitted device of this principal is held here{roleDetail})"
+                : $"{name}: writes will be unsigned (named with --as; no device of this principal is held here{roleDetail})";
+        }
+
+        principalFailure?.Throw();
         return principal;
+
+        // A new choice can replace this one while either read is waiting.
+        bool StillCurrent() => ReferenceEquals(target, connection) && ReferenceEquals(api, Api)
+            && ReferenceEquals(device, selectedActing) && id == ActingPrincipalId;
     }
 
     /// <summary>
@@ -1326,7 +1351,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         if (connection is not { Api: { } api } target) return null;
         string? actor = ActingPrincipalId;
         string actorName = ActingName(actor);
-        string role = actingRole;
+        string? role = actingRole;
 
         try
         {
@@ -1595,6 +1620,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     {
         document.OpenedConnection = target;
         document.OpenedRuntime = RuntimeIdentity(target, api);
+        document.OpenedDraftTarget = DraftTarget(target);
         document.OpenedPrincipal = actor;
         document.OpenedPrincipalName = actorName;
     }
@@ -1611,15 +1637,30 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         (target.Id, target.Estate, target.Identity);
 
     private static (string? Target, string Kind, string Identity) DraftIdentity(Document page) =>
-        (page.IsBoundDraft ? DraftTarget(page.OpenedConnection) : null, page.Kind, page.PageIdentity);
+        (page.OpenedDraftTarget, page.Kind, page.PageIdentity);
 
-    // Use the same checkout path that daemon discovery uses.
-    private static string? DraftTarget(IEstateConnection? target) => target switch
+    private static string? DraftTarget(IEstateConnection? target)
     {
-        PairedEstateConnection paired => paired.Connection.Id,
-        null => null,
-        _ => Path.GetFullPath(target.Root),
-    };
+        if (target is PairedEstateConnection paired) return paired.Connection.Id;
+        if (target is null) return null;
+
+        string fullPath = Path.GetFullPath(target.Root);
+        string trimmed = Path.TrimEndingDirectorySeparator(fullPath);
+        if (fullPath == trimmed) return fullPath;
+
+        // Local-only checkouts use the same publication with or without a trailing separator.
+        // Repository-synced checkouts can have a distinct live store for each spelling.
+        try
+        {
+            if (DaemonDiscovery.EndpointFilePath(fullPath) == DaemonDiscovery.EndpointFilePath(trimmed)) return trimmed;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            // Keep the original key when daemon discovery cannot confirm that the publication is shared.
+        }
+
+        return fullPath;
+    }
 
     private string ActingName(string? principal) => principal is null ? "no acting principal"
         : ActingCandidates.FirstOrDefault(device => device.Principal == principal)?.PrincipalName

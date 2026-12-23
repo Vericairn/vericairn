@@ -252,6 +252,7 @@ public sealed partial class ReviewTabTests(HeadlessFixture fixture)
                 Assert.True(acting.IsEffectivelyVisible);
 
                 connection.Intercept = null;
+                await RefreshFromKeyboardAsync(window, shell);
                 ReviewWorkspace reopened = Assert.IsType<ReviewWorkspace>(await shell.OpenReviewAsync(estate.Result, Token));
                 Assert.Equal(estate.Reviewer, reopened.ActingPrincipal);
                 Assert.Contains("Reviewer One", acting.Text, StringComparison.Ordinal);
@@ -573,11 +574,11 @@ public sealed partial class ReviewTabTests(HeadlessFixture fixture)
 
     private sealed record Estate(string Root, string Operator, string Contributor, string Reviewer, string Result);
 
-    private static Estate SeedEstate(bool addDevices = false)
+    private static Estate SeedEstate(bool addDevices = false, string profile = "repository-synced")
     {
         string root = Seed.Temp("wb-review-tab");
         string scratch = Seed.Temp("wb-review-tab-seed");
-        string op = Seed.Init(root);
+        string op = Seed.Init(root, profile: profile);
         string contributor = Seed.Admit(root, op, scratch, "Contributor One", "agent", "contributor");
         string reviewer = Seed.Admit(root, op, scratch, "Reviewer One", "agent", "reviewer");
         if (addDevices)

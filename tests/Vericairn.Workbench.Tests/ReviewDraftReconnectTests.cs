@@ -6,6 +6,7 @@ using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Styling;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Updates;
 using Vericairn.Sdk;
@@ -15,17 +16,22 @@ namespace Vericairn.Workbench.Tests;
 public sealed partial class ReviewTabTests
 {
     [Theory]
-    [InlineData(1200, 800, false, false)]
-    [InlineData(1200, 800, true, true)]
-    [InlineData(720, 480, false, true)]
-    [InlineData(720, 480, true, false)]
+    [InlineData(1200, 800, false, false, false)]
+    [InlineData(1200, 800, true, true, false)]
+    [InlineData(720, 480, false, true, false)]
+    [InlineData(720, 480, true, false, false)]
+    [InlineData(1200, 800, false, false, true)]
+    [InlineData(1200, 800, true, true, true)]
+    [InlineData(720, 480, false, true, true)]
+    [InlineData(720, 480, true, false, true)]
     public async Task AnotherSpellingOfTheSameCheckoutKeepsTheDraftAndRetryHold(
-        int width, int height, bool dark, bool closeDraft)
+        int width, int height, bool dark, bool closeDraft, bool trailingSeparator)
     {
-        Estate estate = SeedEstate();
-        string alias = Path.Combine(Path.GetDirectoryName(estate.Root)!, ".", Path.GetFileName(estate.Root));
+        Estate estate = SeedEstate(profile: trailingSeparator ? "local-only" : "repository-synced");
+        string alias = trailingSeparator ? estate.Root + Path.DirectorySeparatorChar
+            : Path.Combine(Path.GetDirectoryName(estate.Root)!, ".", Path.GetFileName(estate.Root));
         Assert.NotEqual(estate.Root, alias);
-        Assert.Equal(Path.GetFullPath(estate.Root), Path.GetFullPath(alias));
+        Assert.Equal(EstateLocations.EndpointFilePath(estate.Root), EstateLocations.EndpointFilePath(alias));
         ReviewTestConnection? active = null;
         int writes = 0;
         using var shell = NewShell(root =>
@@ -60,18 +66,19 @@ public sealed partial class ReviewTabTests
             await fixture.UiAsync(() => shell.OpenEstateAsync(alias, Token));
             ReviewWorkspace reopened = Assert.IsType<ReviewWorkspace>(await fixture.UiAsync(() => shell.OpenReviewAsync(estate.Result, Token)));
 
-            Assert.Equal((closeDraft ? string.Empty : ReviewDraft, false), (reopened.ReviewSummary, reopened.CanSubmit));
-            Assert.Contains("outcome is unknown", reopened.Status, StringComparison.OrdinalIgnoreCase);
-            Assert.Same(reopened, Assert.Single(shell.Documents.OfType<ReviewWorkspace>()));
+            (string summary, bool canSubmit, string notice) = (reopened.ReviewSummary, reopened.CanSubmit, reopened.Status);
             await fixture.UiAsync(async () =>
             {
                 Keys.Focus(window, "Review summary");
-                if (closeDraft) Keys.Type(window, ReviewDraft, "Review summary");
+                if (string.IsNullOrEmpty(summary)) Keys.Type(window, ReviewDraft, "Review summary");
                 PressReviewSend(window);
                 await shell.PendingOperation;
             });
-            Assert.Equal(1, writes);
             Assert.Single(active!.Service.Records("review"));
+            Assert.Equal(1, writes);
+            Assert.Equal((closeDraft ? string.Empty : ReviewDraft, false), (summary, canSubmit));
+            Assert.Contains("outcome is unknown", notice, StringComparison.OrdinalIgnoreCase);
+            Assert.Same(reopened, Assert.Single(shell.Documents.OfType<ReviewWorkspace>()));
         }
         finally { await fixture.Ui(window.Close); }
     }

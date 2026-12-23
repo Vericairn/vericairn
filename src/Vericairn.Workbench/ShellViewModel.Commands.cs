@@ -57,13 +57,15 @@ public sealed partial class ShellViewModel
         RunCommandAsync(label, action, null, cancellationToken);
 
     /// <summary>A command whose own handler also sees a failure the command caught, after the status names it.</summary>
-    private Task<bool> RunCommandAsync(string label, Func<CancellationToken, Task> action, Action<ClientFailure>? stopped, CancellationToken cancellationToken) =>
-        RunCommandAsync<bool>(label, async token => { await action(token).ConfigureAwait(true); return true; }, stopped, cancellationToken);
+    private Task<bool> RunCommandAsync(string label, Func<CancellationToken, Task> action, Action<ClientFailure>? stopped,
+        CancellationToken cancellationToken, bool publishStatus = true) =>
+        RunCommandAsync<bool>(label, async token => { await action(token).ConfigureAwait(true); return true; }, stopped, cancellationToken, publishStatus);
 
     private Task<T?> RunCommandAsync<T>(string label, Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken = default) =>
         RunCommandAsync<T>(label, action, null, cancellationToken);
 
-    private Task<T?> RunCommandAsync<T>(string label, Func<CancellationToken, Task<T>> action, Action<ClientFailure>? stopped, CancellationToken cancellationToken)
+    private Task<T?> RunCommandAsync<T>(string label, Func<CancellationToken, Task<T>> action, Action<ClientFailure>? stopped,
+        CancellationToken cancellationToken, bool publishStatus = true)
     {
         if (IsBusy) return Task.FromResult<T?>(default);
         var source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -71,7 +73,7 @@ public sealed partial class ShellViewModel
         IsBusy = true;
         RequestState = "busy";
         LastFailure = null;
-        Status = label + "…";
+        if (publishStatus) Status = label + "…";
         Task<T?> pending = ExecuteAsync();
         PendingOperation = pending;
         return pending;
@@ -94,7 +96,7 @@ public sealed partial class ShellViewModel
                     Raise(nameof(RuntimeLabel));
                 }
                 RequestState = failure.Code;
-                Status = failure.Message;
+                if (publishStatus) Status = failure.Message;
                 stopped?.Invoke(failure);
                 Freshness = "cached";
                 foreach (HandoffDocument page in Documents.OfType<HandoffDocument>()) page.Unavailable();
@@ -205,8 +207,9 @@ public sealed partial class ShellViewModel
     /// <summary>Refresh Progress through a cancellable application command.</summary>
     public Task RefreshProgressAsync() => RefreshProgressAsync(CancellationToken.None);
 
-    /// <summary>Refresh Progress with caller cancellation.</summary>
-    public Task RefreshProgressAsync(CancellationToken cancellationToken) => RunCommandAsync("Refresh Progress", token => RefreshProgressCoreAsync(token), cancellationToken);
+    /// <summary>Refresh Progress with caller cancellation while an existing refusal retains its notice and focus.</summary>
+    public Task RefreshProgressAsync(CancellationToken cancellationToken) =>
+        RunCommandAsync("Refresh Progress", RefreshProgressCoreAsync, stopped: null, cancellationToken, publishStatus: !StatusIsRefusal);
 
     /// <summary>Open Handoff through a cancellable application command.</summary>
     public Task<HandoffDocument?> OpenHandoffAsync() => OpenHandoffAsync(CancellationToken.None);
@@ -509,13 +512,7 @@ public sealed partial class ShellViewModel
             }
 
             await page.CheckPreparedAsync(api!, token).ConfigureAwait(true);
-            if (page.UncertainEffect is null) Status = page.PreparedState;
-            else
-            {
-                // The page and the shell's reconciliation notice already describe this outcome.
-                Status = string.Empty;
-                page.ShowNotice(page.UncertainNotice);
-            }
+            Status = page.UncertainEffect is null ? page.PreparedState : string.Empty;
         }, cancellationToken);
 
     /// <summary>Checks a release form without submitting or requiring signing presence.</summary>
