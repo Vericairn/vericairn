@@ -34,7 +34,7 @@ public sealed class RepositoryPublicationPolicyTests
         WriteOutcome registration = Register(fixture, "github", "Example/shared", "public");
 
         Assert.Equal(accepted, registration.Ok);
-        Assert.Equal(new[] { "repo", "view", "github.com/Example/shared", "--json", "nameWithOwner,visibility" }, Assert.Single(reads));
+        Assert.Equal(["repo", "view", "github.com/Example/shared", "--json", "nameWithOwner,visibility"], Assert.Single(reads));
         if (accepted)
         {
             RecordEnvelope registered = fixture.Estate.Load().ById[registration.Written!.Id];

@@ -628,7 +628,7 @@ public sealed class GuardJudgmentTests
         using var f = new Fixture();
         using var signing = new Signing(f.Estate);
         Declare(f.Estate, signing, "commit-messages", Rule("messages", CommitMessages.Kind, new() { ["trailer"] = Trailer }));
-        string decision = Approve(f, signing);
+        string decision = Approve(f, signing.Signer);
         const string replacement = "Reviewed-by: Repository Reviewer";
         JsonObject entry = f.Entry("code");
         entry["settings"] = new JsonObject
