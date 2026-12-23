@@ -215,7 +215,7 @@ def run_with_watchdog(arguments):
     marker = f"ci-dump-{uuid.uuid4()}"
     # RUNNER_TEMP is cleaned by the runner. The watchdog does no directory cleanup at the deadline.
     activity = tempfile.mkdtemp(prefix="vericairn-test-activity-", dir=os.environ["RUNNER_TEMP"])
-    environment = watchdog.environment(watchdog.SYSTEM_ENV + watchdog.TEST_ENV, marker)
+    environment = watchdog.share_environment(marker)
     environment["VERICAIRN_CI_TEST_ACTIVITY"] = activity
     environment["xUnit__synchronousReporting"] = "1"
     setup = ["pwsh.exe", "-NoProfile", "-NonInteractive", "-File", str(SCRIPT.with_name("run-windows-share.ps1"))]

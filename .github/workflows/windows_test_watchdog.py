@@ -24,12 +24,10 @@ SYSTEM_ENV = (
     "ALLUSERSPROFILE", "HOMEDRIVE", "HOMEPATH", "HOME", "RUNNER_TRACKING_ID",
     "ProgramW6432", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "NUMBER_OF_PROCESSORS", "PSModulePath",
 )
-TEST_ENV = (
-    "CI", "GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY", "GITHUB_WORKSPACE", "RUNNER_TEMP", "RUNNER_OS",
-    "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_CLI_HOME", "DOTNET_MULTILEVEL_LOOKUP",
-    "INCLUDE", "LIB", "LIBPATH", "VCToolsInstallDir", "VSINSTALLDIR", "WindowsSdkDir",
-    "VERICAIRN_TEST_NATIVE_C_COMPILER",
-)
+CREDENTIAL_NAME_PARTS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
+# These settings can embed authentication even when their names do not identify a credential.
+# Keep Git's count and indexed keys and values together when excluding inherited runtime config.
+AUTH_CONFIG_ENV = {"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "VSS_NUGET_EXTERNAL_FEED_ENDPOINTS"}
 
 
 def time_limit(override):
@@ -51,6 +49,20 @@ def environment(names, marker):
     allowed = {name: os.environ[name] for name in names if name in os.environ}
     allowed["VERICAIRN_CI_DUMP_MARKER"] = marker
     return allowed
+
+
+def share_environment(marker):
+    # Use the hosted runner's settings for toolchain setup and tests. Diagnostics use SYSTEM_ENV.
+    inherited = {}
+    for name, value in os.environ.items():
+        upper = name.upper()
+        if (upper in AUTH_CONFIG_ENV
+                or upper.startswith("GIT_CONFIG_VALUE_")
+                or any(part in upper for part in CREDENTIAL_NAME_PARTS)):
+            continue
+        inherited[name] = value
+    inherited["VERICAIRN_CI_DUMP_MARKER"] = marker
+    return inherited
 
 
 def diagnostics_environment(marker):

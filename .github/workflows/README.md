@@ -343,11 +343,13 @@ host, an aborted run, or a cancellation without the timeout diagnostic is inelig
 for a retry. The whole CLI examples journey keeps its own retry.
 
 When the Windows watchdog expires, the step's log and summary list the test cases
-still running, along with their elapsed times. The watchdog captures filtered
-thread stacks and thread, module, and system metadata for each live test host it
-identifies. It checks that memory ranges are confined to the stacks and that the
-dump omits the test processes' inert environment marker. Only validated `.dmp`
-files enter `artifacts/test-reports/windows-hangs/`. The existing report upload
+still running, along with their elapsed times. The watchdog attempts to capture
+filtered thread stacks and thread, module, and system metadata from each live
+test host it identifies. A dump may be kept with a different set of header flags
+from those requested if all reported flags are permitted, its streams are
+allowed, its memory ranges are confined to the stacks, and the test processes'
+inert environment marker is absent. Only validated `.dmp` files enter
+`artifacts/test-reports/windows-hangs/`. The existing report upload
 keeps them for 14 days after an uncanceled run, including after a failed test step.
 The watchdog terminates the outer Windows job object to stop the test host and
 its children. Timeout exits with status 124 even if diagnostics fail or run out

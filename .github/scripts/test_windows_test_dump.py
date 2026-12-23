@@ -43,6 +43,12 @@ class WindowsTestDumpTests(unittest.TestCase):
     def test_filtered_thread_stack_is_accepted(self):
         self.dump.validate_dump(dump_bytes(), MARKER)
 
+    def test_accepts_harmless_header_flags(self):
+        for flags in (FLAGS | 0x10, FLAGS | 0x4000, FLAGS | 0x20000,
+                      FLAGS & ~0x8, FLAGS & ~0x80, FLAGS & ~0x400, 0):
+            with self.subTest(flags=f"{flags:#010x}"):
+                self.dump.validate_dump(dump_bytes(flags=flags), MARKER)
+
     def test_rejects_extra_memory_outside_the_thread_stack(self):
         with self.assertRaisesRegex(ValueError, "outside thread stacks"):
             self.dump.validate_dump(dump_bytes(memory_address=0x9000), MARKER)
@@ -51,10 +57,24 @@ class WindowsTestDumpTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside thread stacks"):
             self.dump.validate_dump(dump_bytes(memory_offset=-4), MARKER)
 
-    def test_rejects_full_memory_and_environment_dump_flags(self):
-        for flag in (0x2, 0x100):
-            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, "flags"):
-                self.dump.validate_dump(dump_bytes(flags=FLAGS | flag), MARKER)
+    def test_refuses_each_data_adding_or_unknown_flag_and_reports_it(self):
+        harmless = FLAGS | 0x10 | 0x4000 | 0x20000
+        for bit in range(64):
+            refused = 1 << bit
+            if harmless & refused:
+                continue
+            flags = FLAGS | refused
+            with self.subTest(bit=bit), self.assertRaisesRegex(
+                    ValueError, rf"header {flags:#010x}, requested {FLAGS:#010x}, disallowed {refused:#010x}"):
+                self.dump.validate_dump(dump_bytes(flags=flags), MARKER)
+
+    def test_harmless_header_does_not_override_content_checks(self):
+        for reason, contents in (
+                ("unexpected or duplicate stream", {"extra_stream": 9}),
+                ("outside thread stacks", {"memory_address": 0x9000}),
+                ("environment marker", {"stack": MARKER.encode("utf-16-le")})):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                self.dump.validate_dump(dump_bytes(flags=0, **contents), MARKER)
 
     def test_rejects_full_memory_and_unexpected_streams(self):
         for stream in (9, 0xFFFF):

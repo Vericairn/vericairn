@@ -11,9 +11,18 @@ import sys
 import tempfile
 
 
-# DbgHelp's normal dump plus MiniDumpFilterMemory, MiniDumpFilterModulePaths, and MiniDumpWithoutOptionalData.
-# No process or thread environment blocks, writable image sections, heap, or indirectly referenced memory.
-DUMP_FLAGS = 0x00000008 | 0x00000080 | 0x00000400
+# Microsoft MINIDUMP_TYPE. MiniDumpNormal (0) supplies the baseline stacks and metadata.
+DUMP_FLAGS = (
+    0x00000008    # MiniDumpFilterMemory removes stack data unnecessary for unwinding.
+    | 0x00000080  # MiniDumpFilterModulePaths removes private details from module paths.
+    | 0x00000400  # MiniDumpWithoutOptionalData omits nonessential memory regions.
+)
+ALLOWED_HEADER_FLAGS = (
+    DUMP_FLAGS
+    | 0x00000010  # MiniDumpScanMemory marks references to modules already in the module list.
+    | 0x00004000  # MiniDumpWithoutAuxiliaryState disables auxiliary memory gathering.
+    | 0x00020000  # MiniDumpIgnoreInaccessibleMemory changes read-error handling without adding data.
+)
 THREAD_LIST = 3
 MEMORY_LIST = 5
 METADATA_STREAMS = {
@@ -53,8 +62,13 @@ def validate_dump(data, marker):
     signature, version, entries, directory, _, _, flags = HEADER.unpack_from(data)
     if signature != b"MDMP" or version & 0xFFFF != 0xA793:
         raise ValueError("Minidump header is invalid.")
-    if flags != DUMP_FLAGS:
-        raise ValueError("Minidump flags do not describe a filtered stack dump.")
+    # DbgHelp need not echo the requested filters. Validate the contents even when no bits are set.
+    disallowed = flags & ~ALLOWED_HEADER_FLAGS
+    if disallowed:
+        raise ValueError(
+            f"Minidump flags are not allowed (header {flags:#010x}, requested {DUMP_FLAGS:#010x}, "
+            f"disallowed {disallowed:#010x})."
+        )
     streams = {}
     for kind, size, offset in DIRECTORY_ENTRY.iter_unpack(region(directory, entries * DIRECTORY_ENTRY.size)):
         if kind == 0 and size == 0:  # DbgHelp may pad its directory with unused entries.

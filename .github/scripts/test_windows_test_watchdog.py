@@ -38,15 +38,36 @@ class WatchdogTests(unittest.TestCase):
     def test_diagnostics_preserve_unicode_names_in_redirected_output(self):
         environment = self.watchdog["diagnostics_environment"]("inert")
         # Exercise redirected output even when Python would otherwise select ASCII.
-        environment.update(LC_ALL="C", PYTHONUTF8="0")
+        environment.update(LC_ALL="C", PYTHONCOERCECLOCALE="0", PYTHONUTF8="0")
         command = (
             "import runpy, sys; "
             "report = runpy.run_path(sys.argv[1])['report']; "
-            "report({123: [('Case(東京)', 63)]}, None)"
+            r"report({123: [('Case(\u6771\u4eac)', 63)]}, None)"
         )
+        self.assertTrue(command.isascii(), "Python -c source must survive an ASCII locale")
         result = subprocess.run([sys.executable, "-c", command, str(WATCHDOG)],
-                                env=environment, capture_output=True, check=True)
+                                env=environment, capture_output=True, check=False)
+        self.assertEqual(0, result.returncode, result.stderr.decode("utf-8", errors="replace"))
         self.assertIn("Case(東京) (running for 1m 03s, PID 123)", result.stdout.decode("utf-8"))
+
+    def test_the_share_keeps_os_and_unlisted_settings_and_excludes_credentials(self):
+        marker = "inert-dump-marker"
+        runner = dict.fromkeys((
+            "ACTIONS_RUNTIME_TOKEN", "Example_Token", "EXAMPLE_API_KEY", "EXAMPLE_SECRET", "EXAMPLE_PASSWORD",
+            "EXAMPLE_CREDENTIAL", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0",
+            "GIT_CONFIG_PARAMETERS", "VSS_NUGET_EXTERNAL_FEED_ENDPOINTS",
+        ), "inert")
+        runner.update(OS="Windows_NT", FUTURE_RUNNER_SETTING="inert", AVALONIA_TELEMETRY_OPTOUT="inert",
+                      GIT_TERMINAL_PROMPT="inert", DOTNET_ROLL_FORWARD="inert")
+        with patch.dict(os.environ, runner, clear=True):
+            child = self.watchdog["share_environment"](marker)
+            diagnostics = self.watchdog["diagnostics_environment"](marker)
+        self.assertEqual({
+            "OS", "FUTURE_RUNNER_SETTING", "AVALONIA_TELEMETRY_OPTOUT", "GIT_TERMINAL_PROMPT",
+            "DOTNET_ROLL_FORWARD", "VERICAIRN_CI_DUMP_MARKER",
+        }, child.keys())
+        self.assertEqual(marker, child["VERICAIRN_CI_DUMP_MARKER"])
+        self.assertEqual({"VERICAIRN_CI_DUMP_MARKER", "PYTHONIOENCODING"}, diagnostics.keys())
 
     def test_a_timed_out_diagnostics_worker_still_fails_the_share(self):
         child = Mock()
