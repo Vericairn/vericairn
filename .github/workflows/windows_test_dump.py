@@ -16,11 +16,11 @@ DUMP_FLAGS = (
     0x00000008    # MiniDumpFilterMemory removes stack data unnecessary for unwinding.
     | 0x00000080  # MiniDumpFilterModulePaths removes private details from module paths.
     | 0x00000400  # MiniDumpWithoutOptionalData omits nonessential memory regions.
+    | 0x00004000  # MiniDumpWithoutAuxiliaryState keeps the .NET runtime's helper from adding memory outside the stacks.
 )
 ALLOWED_HEADER_FLAGS = (
     DUMP_FLAGS
     | 0x00000010  # MiniDumpScanMemory marks references to modules already in the module list.
-    | 0x00004000  # MiniDumpWithoutAuxiliaryState disables auxiliary memory gathering.
     | 0x00020000  # MiniDumpIgnoreInaccessibleMemory changes read-error handling without adding data.
     | 0x00200000  # MiniDumpWithAvxXStateContext keeps extended registers in each thread's context; DbgHelp sets it itself.
 )
@@ -29,6 +29,7 @@ MEMORY_LIST = 5
 METADATA_STREAMS = {
     4,   # ModuleListStream
     7,   # SystemInfoStream
+    13,  # FunctionTableStream (address ranges and unwind codes of compiled code, needed to walk its stacks)
     15,  # MiscInfoStream (process ID, times, and machine information)
     21,  # SystemMemoryInfoStream (system-wide counters)
     22,  # ProcessVmCountersStream (process memory counters)

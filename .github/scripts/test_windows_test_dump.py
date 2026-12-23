@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "workflows" / "windows_test_dump.py"
-FLAGS = 0x00000488  # Filter stack memory and module paths, omit optional data.
+FLAGS = 0x00004488  # Filter stack memory and module paths, omit optional data and the runtime helper's memory.
 MARKER = "inert-check-marker"
 JOB = r"Local\Vericairn-CI-inert-job-name"
 
@@ -43,9 +43,16 @@ class WindowsTestDumpTests(unittest.TestCase):
     def test_filtered_thread_stack_is_accepted(self):
         self.dump.validate_dump(dump_bytes(), MARKER)
 
+    def test_the_function_table_of_compiled_code_is_accepted(self):
+        self.dump.validate_dump(dump_bytes(extra_stream=13), MARKER)
+
+    def test_requests_no_memory_from_the_runtime_helper(self):
+        self.assertEqual(FLAGS, self.dump.DUMP_FLAGS)
+        self.assertTrue(self.dump.DUMP_FLAGS & 0x4000)
+
     def test_accepts_harmless_header_flags(self):
-        for flags in (FLAGS | 0x10, FLAGS | 0x4000, FLAGS | 0x20000, FLAGS | 0x200000,
-                      FLAGS & ~0x8, FLAGS & ~0x80, FLAGS & ~0x400, 0):
+        for flags in (FLAGS | 0x10, FLAGS | 0x20000, FLAGS | 0x200000,
+                      FLAGS & ~0x8, FLAGS & ~0x80, FLAGS & ~0x400, FLAGS & ~0x4000, 0):
             with self.subTest(flags=f"{flags:#010x}"):
                 self.dump.validate_dump(dump_bytes(flags=flags), MARKER)
 
@@ -58,7 +65,7 @@ class WindowsTestDumpTests(unittest.TestCase):
             self.dump.validate_dump(dump_bytes(memory_offset=-4), MARKER)
 
     def test_refuses_each_data_adding_or_unknown_flag_and_reports_it(self):
-        harmless = FLAGS | 0x10 | 0x4000 | 0x20000 | 0x200000
+        harmless = FLAGS | 0x10 | 0x20000 | 0x200000
         for bit in range(64):
             refused = 1 << bit
             if harmless & refused:
