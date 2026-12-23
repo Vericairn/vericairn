@@ -86,28 +86,23 @@ public static class WorkView
     }
 
     /// <summary>
-    /// The acceptance state of a result: accepted, accepted (earlier revision), or awaiting review. From 0.9.4 (FIX-141) a work order's
-    /// current result is also accepted when an acceptance of the work order's current revision was recorded after it
-    /// (<see cref="EstateStatus.RevisionAcceptance"/>).
+    /// The acceptance state of a result: accepted when an exact acceptance of it stands, accepted (earlier revision) when only an
+    /// acceptance of a predecessor stands, or awaiting review. From 0.9.4 (FIX-141) a work order's current result is also accepted
+    /// through a qualifying legacy acceptance of the work order (<see cref="EstateStatus.RevisionAcceptance"/>).
     /// </summary>
     public static string ResultState(EstateModel model, RecordEnvelope result)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(result);
-        IReadOnlyList<string> chain = model.Chain(result);
-        RecordEnvelope? acceptance = chain.SelectMany(id => model.About(id, "acceptance")).Where(model.IsCurrent)
-            .OrderBy(a => a.At, StringComparer.Ordinal).ThenBy(a => a.Id, StringComparer.Ordinal).LastOrDefault();
-        if (acceptance is not null && acceptance.Subject?.Id == result.Id && acceptance.Subject.Hash == result.ComputedHash)
+        RecordReference subject = result.Reference;
+        if (model.About(result.Id, "acceptance").Any(a => a.Subject == subject && model.IsCurrent(a))
+            || EstateStatus.RevisionAcceptance(model, result) is not null)
         {
             return "accepted";
         }
 
-        if (EstateStatus.RevisionAcceptance(model, result) is not null)
-        {
-            return "accepted";
-        }
-
-        return acceptance is null ? "awaiting review" : "accepted (earlier revision)";
+        return model.Chain(result).Where(id => id != result.Id).SelectMany(id => model.About(id, "acceptance")).Any(model.IsCurrent)
+            ? "accepted (earlier revision)" : "awaiting review";
     }
 
     /// <summary>From 0.9.4 (ID-11): the state of an assignment that no longer holds its step: its attempts are no work in progress and its result awaits no review.</summary>

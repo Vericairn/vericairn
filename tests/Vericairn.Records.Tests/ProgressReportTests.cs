@@ -206,6 +206,85 @@ public class ProgressReportTests
             """{"statement":"Accepted.","basis":[],"self":false}""", result.Reference);
     }
 
+    [Theory]
+    [InlineData(PublicationChange.LaterSecondEdit)]
+    [InlineData(PublicationChange.SameSecondEdit)]
+    [InlineData(PublicationChange.EditAfterPublication)]
+    [InlineData(PublicationChange.ReplaceAfterPublication)]
+    public void PublishedAcceptanceRowsUseTheWorkThatWasAccepted(PublicationChange change)
+    {
+        using var estate = new TestEstate(recordFormat: 3);
+        RecordEnvelope product = Product(estate);
+        (RecordEnvelope order, RecordEnvelope result, RecordEnvelope acceptance, RecordEnvelope publication, _) =
+            PublishWorkWithLaterChange(estate, product, change);
+        EstateModel model = estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+
+        using JsonDocument report = JsonDocument.Parse(ProgressReport.RenderJson(model, null));
+        JsonElement release = Assert.Single(report.RootElement.GetProperty("releases").GetProperty("published").EnumerateArray());
+        Assert.Equal(publication.Id, release.GetProperty("id").GetString());
+        JsonElement accepted = Assert.Single(release.GetProperty("accepted").EnumerateArray());
+        Assert.Equal(order.Id, accepted.GetProperty("workOrder").GetString());
+        Assert.Equal("Accepted wording", accepted.GetProperty("title").GetString());
+        Assert.Equal(result.Id, accepted.GetProperty("result").GetString());
+        Assert.Equal(acceptance.Id, accepted.GetProperty("acceptance").GetString());
+        Assert.Contains($"      accepted: W-20 Accepted wording [result {result.Id}, acceptance {acceptance.Id}]\n",
+            ProgressReport.Render(model, null), StringComparison.Ordinal);
+    }
+
+    public enum PublicationChange
+    {
+        LaterSecondEdit,
+        SameSecondEdit,
+        EditAfterPublication,
+        ReplaceAfterPublication,
+    }
+
+    public static (RecordEnvelope Order, RecordEnvelope Result, RecordEnvelope Acceptance, RecordEnvelope Publication, RecordEnvelope Change)
+        PublishWorkWithLaterChange(TestEstate estate, RecordEnvelope product, PublicationChange change)
+    {
+        const string version = "0.2.0";
+        const string acceptanceBody = """{"statement":"Accepted this work.","basis":[],"self":false}""";
+        RecordEnvelope plan = FirstPartyTemplateTests.Work(estate, "REL-020", plan: new JsonObject { ["product"] = product.Id, ["version"] = version });
+        RecordEnvelope first = FirstPartyTemplateTests.Work(estate, "W-20",
+            new JsonObject { ["kind"] = "release", ["carrier"] = plan.Id, ["product"] = product.Id, ["version"] = version });
+        RecordEnvelope result = Worked(estate, first);
+        RecordEnvelope other = Worked(estate, "W-21").Result;
+        RecordEnvelope order = Revise(first, "Accepted wording");
+        RecordEnvelope acceptance = estate.Add("acceptance", estate.OperatorId, acceptanceBody, result.Reference,
+            id: "01M00000000000000000000001");
+        RecordEnvelope? later = null;
+        if (change is PublicationChange.LaterSecondEdit or PublicationChange.SameSecondEdit)
+        {
+            estate.SetClock(acceptance.AtTime.AddSeconds(change == PublicationChange.SameSecondEdit ? -1 : 0));
+            later = Revise(order, "Later wording", id: "01M00000000000000000000002");
+            Assert.True(GoalRules.Before(acceptance, later));
+        }
+
+        RecordEnvelope publication = Publish(estate, product, version, Commit('b'), id: "01M00000000000000000000003");
+        if (later is null)
+        {
+            estate.SetClock(publication.AtTime.AddSeconds(-1));
+            later = change == PublicationChange.EditAfterPublication
+                ? Revise(order, "Later wording", id: "01M00000000000000000000004", moveToBacklog: true)
+                : estate.Add("acceptance", estate.OperatorId, """{"statement":"Accepted different work.","basis":[],"self":false}""",
+                    other.Reference, supersedes: acceptance.Id, id: "01M00000000000000000000004");
+            Assert.Equal(publication.At, later.At);
+            Assert.True(GoalRules.Before(publication, later));
+        }
+
+        return (order, result, acceptance, publication, later);
+
+        RecordEnvelope Revise(RecordEnvelope previous, string title, string? id = null, bool moveToBacklog = false)
+        {
+            JsonObject body = JsonNode.Parse(previous.Body.GetRawText())!.AsObject();
+            body["title"] = title;
+            if (moveToBacklog)
+                body["placement"] = new JsonObject { ["kind"] = "backlog", ["key"] = "later" };
+            return estate.Add("work-order", estate.OperatorId, body.ToJsonString(), supersedes: previous.Id, id: id);
+        }
+    }
+
     [Fact]
     public void WhatComesNextIsEachReleaseWorkOrderNotYetAcceptedWithTheWorkOrdersAmongItsInputs()
     {
@@ -542,13 +621,13 @@ public class ProgressReportTests
         $$"""{"version":"{{version}}","repository":"{{Repository}}","commit":"{{commit}}","status":"{{status}}","artifacts":[{"name":"example-{{version}}-linux-x64.zip","hash":"sha256:{{new string('1', 64)}}","bytes":10,"platform":"linux-x64"}],"recordFormat":{"reads":[1,2],"writes":2},"evidence":[],"qualified":[],"signing":"unsigned developer build","limitations":[]}""";
 
     /// <summary>A candidate, the operator's acceptance of its exact hash, and its publication.</summary>
-    internal static RecordEnvelope Publish(TestEstate estate, RecordEnvelope product, string version, string commit)
+    internal static RecordEnvelope Publish(TestEstate estate, RecordEnvelope product, string version, string commit, string? id = null)
     {
         var subject = new RecordReference("product", product.Id, null);
         RecordEnvelope candidate = estate.Add("release", estate.OperatorId, ReleaseBody(version, commit, "candidate"), subject);
         estate.Add("acceptance", estate.OperatorId, """{"statement":"Accepted from the recorded evidence.","basis":[],"self":true}""", candidate.Reference);
         string published = ReleaseBody(version, commit, "candidate").Replace("\"status\":\"candidate\"", $"\"status\":\"published\",\"publishedAt\":\"{RecordParser.FormatTimestamp(estate.Clock)}\",\"url\":\"https://example.invalid/releases/{version}\"", StringComparison.Ordinal);
-        return estate.Add("release", estate.OperatorId, published, subject, supersedes: candidate.Id);
+        return estate.Add("release", estate.OperatorId, published, subject, supersedes: candidate.Id, id: id);
     }
 
     internal static string OrderBody(string key, string kind, string inputs, string? after = null, string? blockedBy = null) =>

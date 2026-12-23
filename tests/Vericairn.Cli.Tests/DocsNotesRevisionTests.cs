@@ -139,6 +139,32 @@ public class DocsNotesRevisionTests
     }
 
     [Theory]
+    [InlineData(ProgressReportTests.PublicationChange.LaterSecondEdit)]
+    [InlineData(ProgressReportTests.PublicationChange.SameSecondEdit)]
+    [InlineData(ProgressReportTests.PublicationChange.EditAfterPublication)]
+    [InlineData(ProgressReportTests.PublicationChange.ReplaceAfterPublication)]
+    public void PublishedAcceptanceRowsUseTheWorkThatWasAccepted(ProgressReportTests.PublicationChange change)
+    {
+        using var notes = new NotesFixture(recordFormat: 3);
+        (RecordEnvelope order, RecordEnvelope result, RecordEnvelope acceptance, RecordEnvelope publication, RecordEnvelope later) =
+            ProgressReportTests.PublishWorkWithLaterChange(notes.Estate, notes.Product, change);
+
+        string rendered = notes.Render(publication.At, checkRecordCount: false);
+        string acceptanceRow = Assert.Single(Items(rendered, "Milestone and release acceptances"),
+            row => row.Contains($"acceptance {acceptance.Id}", StringComparison.Ordinal));
+        Assert.StartsWith($"- {result.Id}: \"Accepted this work.\"", acceptanceRow, StringComparison.Ordinal);
+        string accepted = rendered.Split("## Work accepted\n", StringSplitOptions.None)[1].Split("\n## ", StringSplitOptions.None)[0];
+        Assert.Contains("### W-20: Accepted wording\n", accepted, StringComparison.Ordinal);
+        Assert.Contains($"Result {result.Id}", accepted, StringComparison.Ordinal);
+        Assert.Contains($"Acceptance {acceptance.Id} pins this result.", accepted, StringComparison.Ordinal);
+        Assert.Contains($"(work order {order.Id}).", accepted, StringComparison.Ordinal);
+        Assert.DoesNotContain(later.Id, accepted, StringComparison.Ordinal);
+        Assert.DoesNotContain("Accepted different work.", rendered, StringComparison.Ordinal);
+        if (change == ProgressReportTests.PublicationChange.EditAfterPublication)
+            Assert.Contains($"(work order {order.Id})", Assert.Single(Items(rendered, "Work placed in the release")), StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void TheNextReleaseOmitsPriorWorkAcceptedAfterThePreviousNotes(bool published)
@@ -322,7 +348,7 @@ public class DocsNotesRevisionTests
             return Estate.Add("release", Estate.OperatorId, published, Product.Reference, supersedes: candidate.Id);
         }
 
-        public string Render(string end, string? after = null)
+        public string Render(string end, string? after = null, bool checkRecordCount = true)
         {
             EstateModel model = Estate.Load();
             Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
@@ -337,7 +363,8 @@ public class DocsNotesRevisionTests
                 at: DateTimeOffset.Parse(end, CultureInfo.InvariantCulture).AddSeconds(1));
             Assert.True(code == 0, error.ToString());
             using JsonDocument written = JsonDocument.Parse(response.ToString());
-            Assert.Equal(ReleaseContents.Window(model, start, end).Count, written.RootElement.GetProperty("records").GetInt32());
+            if (checkRecordCount)
+                Assert.Equal(ReleaseContents.Window(model, start, end).Count, written.RootElement.GetProperty("records").GetInt32());
             using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "manifest.json")));
             Assert.Equal(start, manifest.RootElement.GetProperty("notes").GetProperty("from").GetString());
             Assert.Equal(end, manifest.RootElement.GetProperty("notes").GetProperty("to").GetString());

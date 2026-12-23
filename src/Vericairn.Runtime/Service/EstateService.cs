@@ -3492,9 +3492,15 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         recorded ??= model;
         string at = statedAt ?? revision.At;
         IReadOnlyList<string> chain = model.Chain(predecessor);
+        bool revisesMilestone = EstateModel.BodyString(predecessor, "kind") == "milestone"
+            && EstateModel.BodyString(revision, "kind") == "milestone";
+        // A result's acceptance does not settle a milestone. An ordinary order on either side of a kind change can inherit it.
+        IEnumerable<string> subjects = revisesMilestone
+            ? chain
+            : chain.Concat(EstateStatus.Results(recorded, chain).Select(result => result.Id));
         // Replacement changes the standing judgment. Its recorded position still bounds new content revisions.
-        RecordEnvelope? acceptance = chain.Concat(EstateStatus.Results(recorded, chain).Select(result => result.Id))
-            .SelectMany(id => recorded.About(id, "acceptance")).Where(record => GoalRules.Before(at, revision.Id, record))
+        RecordEnvelope? acceptance = subjects.SelectMany(id => recorded.About(id, "acceptance"))
+            .Where(record => GoalRules.Before(at, revision.Id, record))
             .OrderByDescending(record => record.At, StringComparer.Ordinal).ThenByDescending(record => record.Id, StringComparer.Ordinal).FirstOrDefault();
         if (acceptance is null) return null;
 

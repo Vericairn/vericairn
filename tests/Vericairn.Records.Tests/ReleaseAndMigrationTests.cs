@@ -81,6 +81,47 @@ public class ReleaseAndMigrationTests
     }
 
     [Fact]
+    public void LaterReconciliationKeepsAnEarlierPublicationValid()
+    {
+        using var estate = new TestEstate(3);
+        Grant(estate);
+        RecordEnvelope product = estate.Add("product", estate.OperatorId, Product);
+        var subject = new RecordReference("product", product.Id, null);
+        RecordEnvelope candidate = estate.Add("release", estate.BuilderId, Candidate, subject);
+        RecordEnvelope other = estate.Add("release", estate.BuilderId, Candidate.Replace("\"version\":\"0.1.0\"", "\"version\":\"0.2.0\"", StringComparison.Ordinal), subject);
+        const string Accept = """{"statement":"Accepted from the recorded evidence.","basis":[],"self":false}""";
+        RecordEnvelope initial = estate.Add("acceptance", estate.OperatorId, Accept, other.Reference);
+        RecordEnvelope accepted = estate.Add("acceptance", estate.OperatorId, Accept, candidate.Reference, supersedes: initial.Id);
+        DateTimeOffset beforeKept = estate.Clock;
+        var publicationSecond = new DateTimeOffset(2026, 10, 13, 20, 0, 0, TimeSpan.Zero);
+        estate.SetClock(publicationSecond.AddSeconds(-1));
+        string published = Candidate.Replace("\"status\":\"candidate\"", "\"status\":\"published\",\"publishedAt\":\"2026-10-13T20:00:00Z\",\"url\":\"https://example.invalid/releases/0.1.0\"", StringComparison.Ordinal);
+        RecordEnvelope publication = estate.Add("release", estate.BuilderId, published, subject, supersedes: candidate.Id, id: "01M00000000000000000000003");
+        EstateModel model = estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+
+        // A separate line wrote the sibling earlier. Reconciliation withdraws the acceptance used to publish.
+        estate.SetClock(beforeKept);
+        RecordEnvelope kept = estate.Add("acceptance", estate.OperatorId, Accept, other.Reference, supersedes: initial.Id);
+        estate.SetClock(publicationSecond.AddSeconds(-1));
+        RecordEnvelope reconciliation = estate.Add("reconciliation", estate.OperatorId,
+            $$"""{"kept":"{{kept.Id}}","withdrawn":["{{accepted.Id}}"],"note":"Keep the other acceptance going forward."}""",
+            new RecordReference("acceptance", initial.Id, null), id: "01M00000000000000000000004");
+        estate.SetClock(publicationSecond.AddSeconds(-1));
+        RecordEnvelope after = estate.Add("acceptance", estate.OperatorId, Accept, other.Reference, id: "01M00000000000000000000005");
+        Assert.Equal(publication.At, reconciliation.At);
+        Assert.Equal(reconciliation.At, after.At);
+
+        model = estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+        Assert.True(model.IsCurrentAt(accepted, publication));
+        Assert.True(model.IsCurrentAt(accepted, reconciliation));
+        Assert.False(model.IsCurrentAt(accepted, after));
+        Assert.False(model.IsCurrent(accepted));
+        Assert.Equal(kept.Id, model.Latest(accepted).Id);
+    }
+
+    [Fact]
     public void ARecordAboutAReleaseWithdrawnSinceIsInformationNamingTheWithdrawal()
     {
         using var estate = new TestEstate();
@@ -122,7 +163,8 @@ public class ReleaseAndMigrationTests
 
     private static void Grant(TestEstate estate)
     {
-        RecordEnvelope decision = estate.Add("decision", estate.BuilderId, $$"""{"title":"Delegate","statement":"Engineer.","summary":"Delegation.","synthesis":"Standing delegation.","effects":["builder engineers"],"affects":[],"decidedBy":"{{estate.OperatorId}}","decidedAt":"2026-10-13T12:00:00Z"}""");
+        string formatFields = estate.RecordFormat >= 2 ? ""","stake":"low","notAuthorized":[]""" : "";
+        RecordEnvelope decision = estate.Add("decision", estate.BuilderId, $$"""{"title":"Delegate","statement":"Engineer.","summary":"Delegation.","synthesis":"Standing delegation.","effects":["builder engineers"],"affects":[],"decidedBy":"{{estate.OperatorId}}","decidedAt":"2026-10-13T12:00:00Z"{{formatFields}} }""");
         estate.Add("authority", estate.OperatorId, $$"""{"grantee":"{{estate.BuilderId}}","scope":["local-engineering"],"reserved":["publication"],"conditions":["label self-review"],"basis":"{{decision.Id}}"}""");
     }
 }

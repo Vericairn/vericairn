@@ -81,11 +81,12 @@ internal static partial class Docs
                 ? new JsonObject { ["format"] = ManifestFormat, ["version"] = toVersion }
                 : JsonNode.Parse(File.ReadAllText(manifestPath)) as JsonObject ?? throw new InvalidOperationException($"{manifestPath} is not a JSON object; the window of the notes is recorded in it.");
             string upper = to?.At ?? RecordParser.FormatTimestamp(reading.AddSeconds(-1));
-            IReadOnlyList<RecordEnvelope> window = ReleaseContents.Window(model, beginning.At, upper);
+            RecordEnvelope? previous = since is null && beginning.At == from.At ? from : null;
+            IReadOnlyList<RecordEnvelope> window = ReleaseContents.Window(model, beginning.At, upper, previous, to);
             var carried = new HashSet<RecordReference> { from.Reference };
             string? product = to?.Subject?.Id ?? from.Subject?.Id;
             ReleaseContents.Work work = ReleaseContents.WorkFor(model, window, product, toVersion, upper,
-                to?.Format ?? model.Manifest?.RecordFormat ?? from.Format);
+                to?.Format ?? model.Manifest?.RecordFormat ?? from.Format, to);
             string notes = ReleaseNotes(model, fromVersion, beginning, to, toVersion, window, upper, line, product, work, carried);
             // Notes are rendered from records into a frozen, public set: a blocked term in any rendered record stops them.
             if (BlockedTerms.Introduced(BlockedTerms.In(model, DateTimeOffset.UtcNow), "", notes) is string blocked)
@@ -585,16 +586,15 @@ internal static partial class Docs
                 ? "Current results of this period with neither an acceptance of their exact revision nor of their work order's current revision: claims to inspect, not part of what the release is known to contain."
                 : "Current results for placed work with no acceptance of the exact result or current work-order revision.");
             lines.Add(string.Empty);
-            foreach (RecordEnvelope result in openResults)
+            foreach ((RecordEnvelope result, RecordEnvelope? order) in openResults)
             {
-                RecordEnvelope? order = ReleaseContents.OrderOf(model, result);
                 Carry(result);
                 Carry(order);
                 Result(lines, result, order);
             }
         }
 
-        IReadOnlyList<RecordEnvelope> current = ReleaseContents.CurrentRevisions(model, window, upper);
+        IReadOnlyList<RecordEnvelope> current = ReleaseContents.CurrentRevisions(model, window, upper, to);
         Section(lines, "Decisions", Carrying(current.Where(r => r.Type == "decision")).Select(r => $"**{Str(r.Body, "title")}** ({When(r.At)}, decision {r.Id}): {Str(r.Body, "summary")}{RevisionNote(model, r)}"));
         Section(lines, placed is null ? "Work orders opened or revised" : "Work placed in the release",
             Carrying(placedOrders ?? current.Where(r => r.Type == "work-order"))

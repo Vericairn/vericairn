@@ -149,8 +149,8 @@ public static partial class ProgressReport
         var releases = ReleaseContents.PublishedReleases(model).Select(p =>
         {
             ReleaseContents.Work work = ReleaseContents.WorkFor(model, p.Window, p.Release.Subject?.Id,
-                EstateModel.BodyString(p.Release, "version")!, p.Release.At, p.Release.Format);
-            return new ReleaseLine(p, work.Accepted, work.NotAccepted.Select(r => (r, ReleaseContents.OrderOf(model, r))).ToList());
+                EstateModel.BodyString(p.Release, "version")!, p.Release.At, p.Release.Format, p.Release);
+            return new ReleaseLine(p, work.Accepted, work.NotAccepted);
         }).ToList();
 
         // What comes next: each release work order not yet accepted, and the work orders placed in it, or for a carrier in which none is

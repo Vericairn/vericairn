@@ -123,6 +123,31 @@ public sealed class RevisionAcceptanceLimitTests
         Assert.Equal("accepted", Status(model, order));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStandingExactAcceptanceWinsRegardlessOfWhenAnotherRevisionWasAccepted(bool earlierRevisionAcceptedLast)
+    {
+        using var estate = new TestEstate(3);
+        RecordEnvelope order = estate.Add("work-order", estate.OperatorId, Order("WORK-1"));
+        RecordEnvelope original = Result(estate, order, estate.BuilderId);
+        var correctedBody = PolicyFixture.Body(original);
+        correctedBody["summary"] = "Corrected the work after inspection.";
+        RecordEnvelope corrected = estate.Add("result", estate.BuilderId, correctedBody.ToJsonString(), original.Subject, supersedes: original.Id);
+
+        RecordEnvelope other = earlierRevisionAcceptedLast ? corrected : original;
+        RecordEnvelope last = earlierRevisionAcceptedLast ? original : corrected;
+        RecordEnvelope firstAcceptance = estate.Add("acceptance", estate.OperatorId, Acceptance(self: false), other.Reference);
+        RecordEnvelope lastAcceptance = estate.Add("acceptance", estate.OperatorId, Acceptance(self: false), last.Reference);
+
+        EstateModel model = estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        Assert.True(model.IsCurrent(model.ById[firstAcceptance.Id]));
+        Assert.True(model.IsCurrent(model.ById[lastAcceptance.Id]));
+        Assert.Equal("accepted", Status(model, order));
+        Assert.Equal("accepted", WorkView.ResultState(model, corrected));
+    }
+
     private static string Status(EstateModel model, RecordEnvelope order) => EstateStatus.WorkItems(model).Single(w => w.Id == model.Latest(order).Id).Status;
 
     private static string Order(string key) =>

@@ -248,7 +248,7 @@ public static class EstateLoader
         }
 
         var supersession = new FindingList();
-        Dictionary<string, string> supersededBy = Successors(records, byId, supersession, about: About);
+        EstateModel.SupersessionIndex supersessionIndex = Successors(records, byId, supersession, about: About);
         // A judgment reserves room in the signature tables for every signature it may verify, by every key its device records name,
         // before it verifies any, so the bound follows the estate (design/performance.md § 3.1); so does an identities load given a
         // context, whose caller may judge its trust itself. From 0.9.4 (FIX-159) the records left unread are judged too, in each reading
@@ -256,7 +256,7 @@ public static class EstateLoader
         using Signing.SignatureTables.Judgment? signatures = judge || context is not null
             ? (context?.Tables ?? Signing.SignatureTables.Process).Begin(read.Sum(r => r.Record.Signatures.Count), DistinctKeys(read.Select(r => r.Record).ToList()), context)
             : null;
-        var model = new EstateModel(root, records, byId, supersededBy, findings)
+        var model = new EstateModel(root, records, byId, supersessionIndex, findings)
         {
             ObjectReader = objects ?? FileObjects(root),
             AndroidAttestation = context?.AndroidAttestation,
@@ -300,7 +300,7 @@ public static class EstateLoader
         FindingList countingSupersession = supersession;
         if (excluded.Count == 0)
         {
-            model.ApplyCounting(trust, excluded, supersededBy);
+            model.ApplyCounting(trust, excluded, supersessionIndex);
         }
         else
         {
@@ -308,9 +308,8 @@ public static class EstateLoader
             // unseats a record nor makes a reconcile task. A grant or principal revision on top of one that does not count follows the
             // nearest record below it that counts, so its line reads one current record.
             countingSupersession = new FindingList();
-            Dictionary<string, string> countingSupersededBy = Successors(records.Where(r => !excluded.Contains(r.Id)).ToList(), byId, countingSupersession,
-                r => trust.AttachedTo(r)?.Id, about: About);
-            model.ApplyCounting(trust, excluded, countingSupersededBy);
+            model.ApplyCounting(trust, excluded, Successors(records.Where(r => !excluded.Contains(r.Id)).ToList(), byId, countingSupersession,
+                r => trust.AttachedTo(r)?.Id, about: About));
         }
 
         HashSet<string> refusedMigrations = CheckedChangeUpgrade.WithheldInventoryMigrations(model);
@@ -710,7 +709,7 @@ public static class EstateLoader
     /// reconciliation settles them, and an authored document's revisions form one line ordered by time and id. A record follows the one it
     /// supersedes, or the one <paramref name="attachedTo"/> names for it.
     /// </summary>
-    private static Dictionary<string, string> Successors(IReadOnlyList<RecordEnvelope> records, Dictionary<string, RecordEnvelope> byId, FindingList findings,
+    private static EstateModel.SupersessionIndex Successors(IReadOnlyList<RecordEnvelope> records, Dictionary<string, RecordEnvelope> byId, FindingList findings,
         Func<RecordEnvelope, string?>? attachedTo = null, HashSet<string>? ignoredReconciliations = null,
         HashSet<string>? withdrawnProducts = null, Action<Finding, RecordEnvelope[]>? about = null)
     {
@@ -749,7 +748,7 @@ public static class EstateLoader
         }
 
         // Divergent successors (two clones revising the same record) are a reconcile task, settled by a reconciliation record.
-        var withdrawnBy = new Dictionary<string, string>(StringComparer.Ordinal);
+        var withdrawnBy = new Dictionary<string, (string Kept, RecordEnvelope Reconciliation)>(StringComparer.Ordinal);
         foreach (RecordEnvelope reconciliation in records.Where(r => r.Type == "reconciliation" && r.Subject is not null
             && ignoredReconciliations?.Contains(r.Id) != true))
         {
@@ -765,7 +764,7 @@ public static class EstateLoader
                 {
                     if (byId.ContainsKey(id) && id != kept)
                     {
-                        withdrawnBy.TryAdd(id, kept);
+                        withdrawnBy.TryAdd(id, (kept, reconciliation));
                     }
                 }
             }
@@ -786,9 +785,11 @@ public static class EstateLoader
             supersededBy[previousId] = (remaining.Count > 0 ? remaining[0] : list.OrderBy(s => s.Id, StringComparer.Ordinal).First()).Id;
         }
 
-        foreach ((string withdrawn, string kept) in withdrawnBy)
+        var reconciliationEdges = new Dictionary<string, RecordEnvelope>(StringComparer.Ordinal);
+        foreach (var (withdrawn, withdrawal) in withdrawnBy)
         {
-            supersededBy.TryAdd(withdrawn, kept);
+            if (supersededBy.TryAdd(withdrawn, withdrawal.Kept))
+                reconciliationEdges.Add(withdrawn, withdrawal.Reconciliation);
         }
 
         // Conversion repairs do not run as ordinary reconciliations, and ordinary reconciliations name only direct
@@ -809,11 +810,19 @@ public static class EstateLoader
             RecordEnvelope[] ordered = group.OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).ToArray();
             foreach (RecordEnvelope revision in ordered)
                 if (supersededBy.TryGetValue(revision.Id, out string? next) && RevisionLines.IsAuthored(byId[next])
-                    && EstateModel.BodyString(byId[next], "path") == group.Key) supersededBy.Remove(revision.Id);
-            for (int i = 0; i + 1 < ordered.Length; i++) supersededBy[ordered[i].Id] = ordered[i + 1].Id;
+                    && EstateModel.BodyString(byId[next], "path") == group.Key)
+                {
+                    supersededBy.Remove(revision.Id);
+                    reconciliationEdges.Remove(revision.Id);
+                }
+            for (int i = 0; i + 1 < ordered.Length; i++)
+            {
+                supersededBy[ordered[i].Id] = ordered[i + 1].Id;
+                reconciliationEdges.Remove(ordered[i].Id);
+            }
         }
 
-        return supersededBy;
+        return new(supersededBy, reconciliationEdges);
     }
 
     private static IRecordType? FindType(RecordEnvelope record, FindingList findings)

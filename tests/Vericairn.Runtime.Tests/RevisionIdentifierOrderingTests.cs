@@ -62,6 +62,51 @@ public sealed class RevisionIdentifierOrderingTests
         }
     }
 
+    [Theory]
+    [InlineData("milestone", "milestone", false, true)]
+    [InlineData("milestone", "milestone", true, false)]
+    [InlineData("ordinary", "milestone", false, false)]
+    [InlineData("milestone", "ordinary", false, false)]
+    public void OnlyAnAcceptanceOfTheMilestoneItselfSetsItsRevisionCutoff(
+        string previousKind, string revisedKind, bool acceptsOrder, bool allowed)
+    {
+        using var f = new OperatorCloseFixture();
+        OperatorCloseFixture.StepRecords work = f.Add("MILESTONE", kind: previousKind);
+        f.Estate.SetClock(f.Estate.Load().Records.Max(record => record.AtTime).AddSeconds(3));
+        RecordEnvelope subject = acceptsOrder ? work.Order : work.Result;
+        RecordEnvelope accepted = f.Estate.Add("acceptance", f.Estate.OperatorId,
+            JsonSerializer.Serialize(new { statement = "Accept the inspected evidence.", basis = Array.Empty<string>(), self = subject.By == f.Estate.OperatorId }),
+            subject.Reference,
+            signer: new StoreSigner(new FileKeyStore(f.Api.Session.Home), f.Device!));
+        JsonObject body = PolicyFixture.Body(work.Order);
+        body["kind"] = revisedKind;
+        body["scope"] = new JsonArray("fixture work", "additional work");
+        EstateModel before = f.Estate.Load();
+        Assert.False(before.Findings.HasErrors, string.Join("\n", before.Findings));
+        Assert.Equal(acceptsOrder || previousKind == "ordinary" ? "accepted" : "planned", EstateStatus.StatusOf(before, work.Order));
+
+        DateTimeOffset statedAt = accepted.AtTime.AddSeconds(-1);
+        WriteOutcome revised = f.Api.NewRecord(new("work-order", f.Estate.OperatorId, PolicyFixture.Element(body),
+            Supersedes: work.Order.Id, At: RecordParser.FormatTimestamp(statedAt)));
+
+        EstateModel after = f.Estate.Load();
+        Assert.False(after.Findings.HasErrors, string.Join("\n", after.Findings));
+        if (!allowed)
+        {
+            Assert.False(revised.Ok);
+            Problem refusal = Assert.IsType<Problem>(revised.Problem);
+            Assert.Equal("work-order.revision-before-acceptance", Assert.Single(refusal.Findings).Code);
+            Assert.Equal(before.Records.Select(record => record.Id), after.Records.Select(record => record.Id));
+        }
+        else
+        {
+            Assert.True(revised.Ok, JsonSerializer.Serialize(revised.Problem));
+            RecordEnvelope written = after.ById[revised.Written!.Id];
+            Assert.Equal(statedAt, written.AtTime);
+            Assert.Equal("planned", EstateStatus.StatusOf(after, written));
+        }
+    }
+
     [Fact]
     public void APublicationInTheSameSecondAsAnOrderedPinClosesTheGate()
     {

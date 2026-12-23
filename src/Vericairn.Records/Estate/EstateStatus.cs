@@ -163,7 +163,7 @@ public static class EstateStatus
     }
 
     /// <summary>The work-order revision that immediately preceded a record in the declared order.</summary>
-    private static RecordEnvelope? StandingAt(EstateModel model, IReadOnlyList<string> chain, RecordEnvelope record) =>
+    internal static RecordEnvelope? StandingAt(EstateModel model, IReadOnlyList<string> chain, RecordEnvelope record) =>
         Newest(chain.Select(id => model.ById[id]).Where(r => GoalRules.Before(r, record)));
 
     private static RecordEnvelope? Newest(IEnumerable<RecordEnvelope> records) =>

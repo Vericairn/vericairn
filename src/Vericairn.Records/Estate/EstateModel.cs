@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Vericairn.Records.Model;
@@ -35,6 +36,11 @@ public sealed class EstateModel
 
     /// <summary>Creates a model.</summary>
     public EstateModel(string root, IReadOnlyList<RecordEnvelope> records, IReadOnlyDictionary<string, RecordEnvelope> byId, IReadOnlyDictionary<string, string> supersededBy, FindingList findings)
+        : this(root, records, byId, new SupersessionIndex(supersededBy), findings)
+    {
+    }
+
+    internal EstateModel(string root, IReadOnlyList<RecordEnvelope> records, IReadOnlyDictionary<string, RecordEnvelope> byId, SupersessionIndex supersession, FindingList findings)
     {
         Root = root;
         Records = records;
@@ -42,7 +48,7 @@ public sealed class EstateModel
         // history for every empty section. Lookup preserves each type's original path order and all historical revisions.
         (recordsByType, recordsBySubject, decisionsByAnswer, workOrdersByInput) = Index(records);
         ById = byId;
-        SupersededBy = supersededBy;
+        Supersession = supersession;
         Findings = findings;
         CountingRecords = records;
     }
@@ -109,7 +115,19 @@ public sealed class EstateModel
     public IReadOnlyDictionary<string, RecordEnvelope> ById { get; }
 
     /// <summary>Superseded record id to the id of its counting successor; a record that does not count supersedes nothing.</summary>
-    public IReadOnlyDictionary<string, string> SupersededBy { get; private set; }
+    public IReadOnlyDictionary<string, string> SupersededBy => Supersession.Successors;
+
+    // A reconciliation edge points at the kept record for navigation, but uses the reconciliation for its start in history.
+    internal readonly record struct SupersessionIndex(IReadOnlyDictionary<string, string> Successors,
+        IReadOnlyDictionary<string, RecordEnvelope> Reconciliations)
+    {
+        internal SupersessionIndex(IReadOnlyDictionary<string, string> successors)
+            : this(successors, ImmutableDictionary<string, RecordEnvelope>.Empty)
+        {
+        }
+    }
+
+    internal SupersessionIndex Supersession { get; private set; }
 
     /// <summary>Reads an object of the estate by content hash, or null when it is not held: what checkpoint inventories are read through.</summary>
     internal Func<string, byte[]?>? ObjectReader { get; set; }
@@ -206,7 +224,10 @@ public sealed class EstateModel
     /// Keeps a judgment made from every record and, when some records do not count, rebuilds the type and subject lookups and the
     /// supersession map from those that do. The loader calls it before any rule reads the model.
     /// </summary>
-    internal void ApplyCounting(EstateTrust trust, IReadOnlySet<string> excluded, IReadOnlyDictionary<string, string> countingSupersededBy)
+    internal void ApplyCounting(EstateTrust trust, IReadOnlySet<string> excluded, IReadOnlyDictionary<string, string> countingSupersededBy) =>
+        ApplyCounting(trust, excluded, new SupersessionIndex(countingSupersededBy));
+
+    internal void ApplyCounting(EstateTrust trust, IReadOnlySet<string> excluded, SupersessionIndex countingSupersession)
     {
         applied = trust;
         authority = null;
@@ -218,7 +239,7 @@ public sealed class EstateModel
         overlapCheckBegan = null;
         recordOverlaps = null;
         workOrdersByCarrier = null;
-        SupersededBy = countingSupersededBy;
+        Supersession = countingSupersession;
         if (excluded.Count == 0) return;
         notCounting = excluded;
         CountingRecords = Records.Where(r => !excluded.Contains(r.Id)).ToList();
@@ -268,7 +289,8 @@ public sealed class EstateModel
     /// <summary>Whether the record stands immediately before another record in time and ID order, or now when no cutoff is supplied.</summary>
     internal bool IsCurrentAt(RecordEnvelope record, RecordEnvelope? before) => Counts(record)
         && (before is null ? IsCurrent(record) : GoalRules.Before(record, before)
-            && (!SupersededBy.TryGetValue(record.Id, out string? next) || !GoalRules.Before(ById[next], before)));
+            && (!SupersededBy.TryGetValue(record.Id, out string? next)
+                || !GoalRules.Before(Supersession.Reconciliations.GetValueOrDefault(record.Id) ?? ById[next], before)));
 
     /// <summary>All records of a type.</summary>
     public IEnumerable<RecordEnvelope> OfType(string type)
