@@ -90,8 +90,11 @@ internal static class SoftwareTargetAudit
         }
         else
         {
+            // Legacy providers can report an empty, unavailable observation without a read status.
+            // A failed read or an inconsistent endpoint still needs an exact question.
+            historyAttention = history is null or { CommitHistoryRead: false } or { Complete: true }
+                || head is not null || history.Commits.Count != 0 || history.AdditionalCommits.Count != 0;
             head = null;
-            historyAttention = true;
         }
         if (rewrite) gaps.Add("The first-parent path no longer reaches the recorded baseline. The target may have been rewritten.");
         if (linkGap is not null) gaps.Add(linkGap);
