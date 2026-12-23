@@ -956,11 +956,20 @@ range, counts, and findings. It names every unmatched commit in the observed
 history, including a direct push or outside queue landing. It also records
 landed changes to the queue job, recorded-versus-host visibility differences,
 and relevant host-rule drift. Findings result in one ask pinned to the exact
-audit. If the ask's question reaches its length limit, it states how many
+audit. A repeat that finds the same gap for the same target, starting commit,
+and endpoint returns the existing receipt and ask, even after the ask is
+answered or closed. A changed gap or a new finding raises its own ask. A
+gap that clears and later returns raises a new ask.
+
+If the ask's question reaches its length limit, it states how many
 commit names it leaves out. The operator's ask view shows the full list from
 the pinned observation. If the audit receipt was stored and the ask write was
 interrupted, run `changes observe --operation <audit-id> --by <principal-id>`
 to finish that audit's ask from the retained observation.
+
+While `operator record` or `operator unfinished --finish` waits for a
+target run, each look carries the existing audit and ask. The command
+refreshes the audit at the end of the wait.
 
 The audit detects discrepancies after landing. If a rewrite removes an observed
 basis from the target's first-parent history, the audit reports the continuity

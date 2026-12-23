@@ -24,6 +24,8 @@ internal abstract partial class ChangeAuditProfile
     internal abstract ILookup<string, string?> CoveredLandings(EstateModel model, ChangeAuditScope scope);
     internal abstract bool AllowsBaseline(EstateModel model, string by, string baseline);
     internal abstract ChangeAuditRead Unavailable(ChangeAuditRange range, RecordEnvelope resource);
+    internal abstract bool MatchesTarget(EstateModel model, ChangeAuditScope scope, RecordEnvelope receipt);
+    internal abstract bool SameOutcome(RecordEnvelope receipt, ChangeAuditRead read);
     internal abstract string Question(RecordEnvelope receipt);
     internal abstract string Recommendation { get; }
 

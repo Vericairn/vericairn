@@ -696,7 +696,13 @@ public sealed class TargetAuditTests
         ChangeResponse first = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
         Assert.NotNull(first.Audit);
         Assert.Equal(firstComplete ? "true" : "false", Value(AuditTarget(fixture, first.Audit), "complete"));
-        Assert.Null(first.AuditAsk);
+        if (firstComplete) Assert.Null(first.AuditAsk);
+        else
+        {
+            RecordWritten ask = Assert.IsType<RecordWritten>(first.AuditAsk);
+            Assert.Contains("history could not be read", EstateModel.BodyString(fixture.Service.Session.Load().ById[ask.Id], "question"),
+                StringComparison.Ordinal);
+        }
 
         if (onDemandBetweenMerges)
         {
@@ -733,7 +739,7 @@ public sealed class TargetAuditTests
         ChangeResponse observedAgain = fixture.Service.ChangesObserve(new(later.Operation!.Id, fixture.Estate.OperatorId));
         Assert.Equal(later.Audit.Id, observedAgain.Audit?.Id);
         Assert.Equal(later.AuditAsk.Id, observedAgain.AuditAsk?.Id);
-        Assert.Single(fixture.Service.Session.Load().Current("ask"));
+        Assert.Equal(firstComplete ? 1 : 2, fixture.Service.Session.Load().Current("ask").Count());
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
@@ -747,7 +753,7 @@ public sealed class TargetAuditTests
         {
             Assert.Equal(Head, baseline);
             Assert.Equal(Merged, through);
-            return History(baseline, [DirectPush, Merged]) with { Complete = ++reads > 1 };
+            return History(baseline, [DirectPush, Merged]) with { Complete = ++reads is 2 or 3 };
         };
         ChangeResponse first = fixture.Service.ChangesMerge(fixture.Merge);
         Assert.True(first.Ok, first.Message);
@@ -776,8 +782,13 @@ public sealed class TargetAuditTests
         ChangeResponse observedAgain = fixture.Service.ChangesObserve(observe);
         Assert.Equal(complete, observedAgain.Audit);
         Assert.Equal(recovered.AuditAsk, observedAgain.AuditAsk);
-        Assert.Equal(2, reads);
-        Assert.Equal(2, fixture.Service.Session.Load().Current("ask").Count());
+        Assert.Equal(3, reads);
+        ChangeResponse reopened = fixture.Service.ChangesObserve(observe);
+        Assert.Equal("false", Value(AuditTarget(fixture, Assert.IsType<RecordWritten>(reopened.Audit)), "complete"));
+        Assert.NotEqual(firstAsk, reopened.AuditAsk);
+        Assert.NotNull(reopened.AuditAsk);
+        Assert.Equal(4, reads);
+        Assert.Equal(3, fixture.Service.Session.Load().Current("ask").Count());
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 

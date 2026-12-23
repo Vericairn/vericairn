@@ -430,12 +430,18 @@ public sealed partial class EstateService
             }
             stage = "target-checks";
             var targetWatch = Stopwatch.StartNew();
+            bool polledTarget = false;
             while (!change.Ok && change.Status == "observed-success" && change.CheckStatus == "pending")
             {
-                if (!Pause(targetWatch)) return Stopped(change);
+                if (!Pause(targetWatch))
+                {
+                    if (polledTarget) change = AuditAfterTargetWait(request.By, change);
+                    return Stopped(change);
+                }
                 Guard();
                 ExpectPresence(request.By, ObservationPresence("pull request " + pullRequest, "target-run"), "the target branch's run at the merge commit is still running, so it is observed again");
-                change = ChangesObserve(new(change.Operation!.Id, request.By));
+                change = ObserveChangeOperation(new(change.Operation!.Id, request.By), targetWaitPoll: true);
+                polledTarget = true;
             }
             if (!change.Ok || change.CheckStatus != "passed") return Stopped(change);
             lock (gate)
@@ -761,16 +767,20 @@ public sealed partial class EstateService
             ? RecoverMergeAudit(by, merge, new(EstateModel.BodyString(merge, "identity")!, "observed-success", "The pinned merge and its target checks are recorded as successful.", true,
                 new(merge.ExpectedPath, merge.Id, merge.ComputedHash), new(progress.Target!.ExpectedPath, progress.Target.Id, progress.Target.ComputedHash),
                 PullRequest: progress.PullRequest, Head: checkpoint.Head, MergeCommit: progress.MergeCommit, CheckStatus: "passed"))
-            : ChangesObserve(new(merge.Id, by));
+            : ObserveChangeOperation(new(merge.Id, by), targetWaitPoll: waitSeconds > 0);
         var watch = Stopwatch.StartNew();
         while (!change.Ok && change.Status == "observed-success" && change.CheckStatus == "pending" && change.Operation is not null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             TimeSpan left = TimeSpan.FromSeconds(waitSeconds) - watch.Elapsed;
-            if (left <= TimeSpan.Zero) break;
+            if (left <= TimeSpan.Zero)
+            {
+                if (waitSeconds > 0) change = RecoverMergeAudit(by, merge, change, refresh: true);
+                break;
+            }
             if (cancellationToken.WaitHandle.WaitOne(left < TimeSpan.FromSeconds(2) ? left : TimeSpan.FromSeconds(2))) cancellationToken.ThrowIfCancellationRequested();
             ExpectPresence(by, ObservationPresence(pull, "target-run"), "the target branch's run at the merge commit is still running, so it is observed again");
-            change = ChangesObserve(new(change.Operation.Id, by));
+            change = ObserveChangeOperation(new(change.Operation.Id, by), targetWaitPoll: true);
         }
         if (!change.Ok || change.CheckStatus != "passed")
         {
@@ -791,6 +801,18 @@ public sealed partial class EstateService
         OperatorRecordResponse Answer(bool ok, string status, string message, string next, ChangeResponse? latest = null) =>
             new(identity, status, message, ok, next, progress.Record is null ? null : new(progress.Record.ExpectedPath, progress.Record.Id, progress.Record.ComputedHash),
                 checkpoint.Branch, checkpoint.Head, latest);
+    }
+
+    private ChangeResponse AuditAfterTargetWait(string by, ChangeResponse change)
+    {
+        RecordWritten operation = change.Operation!;
+        RecordEnvelope merge;
+        lock (gate)
+        {
+            if (!session.Load().ById.TryGetValue(operation.Id, out merge!) || merge.ComputedHash != operation.Hash)
+                return AuditPending(change, operation.Id);
+        }
+        return RecoverMergeAudit(by, merge, change, refresh: true);
     }
 
     private static string FinishAuditStep(string by, RecordWritten? merge) =>

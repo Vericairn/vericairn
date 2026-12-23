@@ -1040,7 +1040,8 @@ public sealed partial class EstateService
     /// <summary>Observes an original change or acts on its stopped intent under its recorded pins.</summary>
     public ChangeResponse ChangesObserve(ChangesObserveRequest request) => ObserveChangeOperation(request);
 
-    private ChangeResponse ObserveChangeOperation(ChangesObserveRequest request, Action<IReadOnlyList<ChangeCheck>>? judgeOpeningChecks = null)
+    private ChangeResponse ObserveChangeOperation(ChangesObserveRequest request, Action<IReadOnlyList<ChangeCheck>>? judgeOpeningChecks = null,
+        bool targetWaitPoll = false)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.Resume) return ResumeStoppedChange(request);
@@ -1129,7 +1130,7 @@ public sealed partial class EstateService
             }
             string action = claim.Action;
             if (action == "change-merge" && claim.Status == "observed-success" && claim.Body["target"]!["mergeCommit"] is JsonNode merged)
-                return ObserveChangeTarget(claim, merged.GetValue<string>());
+                return ObserveChangeTarget(claim, merged.GetValue<string>(), targetWaitPoll);
             if (action == "change-merge" && QueuedMerge(claim.Body)) return ObserveQueuedMerge(claim);
             bool confirmed;
             Func<bool>? confirmRemoteHead = null;
@@ -1840,7 +1841,7 @@ public sealed partial class EstateService
         finally { observation.InFlight?.Dispose(); }
     }
 
-    private ChangeResponse ObserveChangeTarget(ChangeClaim claim, string commit)
+    private ChangeResponse ObserveChangeTarget(ChangeClaim claim, string commit, bool targetWaitPoll = false)
     {
         // A queued merge's commit is the one its group's run tested: that run and the branch's push runs of the commit both count; a
         // commit the queue landed inside a group is judged by the runs of the group's head that landed it (CODE-71).
@@ -1852,7 +1853,8 @@ public sealed partial class EstateService
         catch (Exception exception) when (AuditWriteInterrupted(exception) || exception is ProviderRefusedException)
         {
             return WithMergeAudit(claim, ChangeAnswer(claim, false,
-                "The merge is recorded; its target checks could not be observed. Observe this operation again.") with { CheckStatus = "uncertain" });
+                "The merge is recorded; its target checks could not be observed. Observe this operation again.") with { CheckStatus = "uncertain" },
+                refresh: targetWaitPoll);
         }
 
         CheckedChangeTargetObservation ReadTarget(ChangeClaim observation)
@@ -1879,10 +1881,14 @@ public sealed partial class EstateService
         bool failed = exact && target.Checks.Any(c => c.Head == gate && c.Status == "completed"
             && c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required" or "stale" or "startup_failure");
         bool unknown = !exact || target.Checks.Any(c => c.Head != gate || c.Status == "unknown" || c.Conclusion == "unknown");
-        ChangeResponse response = WithMergeAudit(claim, ChangeAnswer(claim, passed, passed ? "The pinned merge and its target checks are recorded as successful."
+        ChangeResponse response = ChangeAnswer(claim, passed, passed ? "The pinned merge and its target checks are recorded as successful."
             : failed ? "The merge is recorded; its target run failed and an operator ask was recorded."
             : "The merge is recorded; its target checks are incomplete or pending. Observe this operation again.")
-            with { Observation = recorded, CheckStatus = passed ? "passed" : failed ? "failed" : unknown ? "uncertain" : "pending" });
+            with { Observation = recorded, CheckStatus = passed ? "passed" : failed ? "failed" : unknown ? "uncertain" : "pending" };
+        // A waiting command keeps the recorded audit visible until the checks settle or its wait expires.
+        response = targetWaitPoll && response.CheckStatus == "pending"
+            ? WithRecordedMergeAudit(claim, response)
+            : WithMergeAudit(claim, response, refresh: targetWaitPoll);
         RecordWritten? ask = null;
         if (failed)
         {

@@ -25,6 +25,8 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
     private const string CurrentVersion = "4";
 
     private static readonly string[] MergePins = ["product", "productHash", "repository", "repositoryHash", "destination", "target", "head"];
+    private static readonly string[] OutcomeFacts = ["complete", "attention", "gap", "retentionGap",
+        "omittedHistory", "omittedAdditions", "unmatched"];
     internal override string Kind => PresenceSessionProtocol.TargetHistoryObservation;
     internal override string Recommendation => "Review the pinned target-history observation and reconcile the target branch and host settings.";
 
@@ -35,6 +37,13 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         && Fact(record, "destination") == scope.Destination && Fact(record, "repository") is { } repository
         && model.ById.TryGetValue(repository, out RecordEnvelope? recorded) && model.ById.TryGetValue(scope.Repository, out RecordEnvelope? current)
         && model.Chain(recorded)[0] == model.Chain(current)[0];
+
+    internal override bool MatchesTarget(EstateModel model, ChangeAuditScope scope, RecordEnvelope receipt) =>
+        Within(model, scope, receipt);
+
+    internal override bool SameOutcome(RecordEnvelope receipt, ChangeAuditRead read) =>
+        OutcomeFacts.All(name => Fact(receipt, name) == read.Facts.GetValueOrDefault(name))
+        && Findings(receipt).ToHashSet(StringComparer.Ordinal).SetEquals(read.Findings);
 
     private static IEnumerable<RecordEnvelope> Merges(EstateModel model, ChangeAuditScope scope, RecordEnvelope? before) =>
         model.OfType("operation").Where(record => EstateModel.BodyString(record, "action") == "change-merge"
