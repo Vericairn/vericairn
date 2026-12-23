@@ -27,10 +27,13 @@ from docs_classes import documentation_classes
 from shares import COUNT, checked_shares, discover, load_plan, platform_settings, test_assemblies
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-CASE = re.compile(r"^(passed|failed \(canceled\)|failed|skipped) (.+) \(\d+(?:ms|s|m|h|d)(?: \d+(?:ms|s|m|h|d))*\)$")
-METHOD = re.compile(r"^(Vericairn\.[\w.]+)(?:\(.*\))?$")
-FROM = re.compile(r"^\s*from .*[\\/](Vericairn\.\w+\.Tests)\.dll ")
-TIMEOUT = re.compile(r"\s+(?:Xunit\.MicrosoftTestingPlatform\.XunitException: )?Test execution timed out after \d+ milliseconds\s*")
+ROW = re.compile(r"^(passed|failed \(canceled\)|failed|skipped) (.+)$")
+TIMED = re.compile(r"(.+) \(\d+(?:ms|s|m|h|d)(?: \d+(?:ms|s|m|h|d))*\)(?:\n  .*)?", re.DOTALL)
+SOURCE = re.compile(r"^  from .*[\\/]([^\\/]+)\.dll \([^()]*\)$")
+CLEANUP = re.compile(r"^  (?:Xunit\.MicrosoftTestingPlatform\.XunitException: )?\[Test (\w+ )?Cleanup Failure\b")
+METHOD = re.compile(r"^(Vericairn\.[\w.]+)(?:\(.*\))?$", re.DOTALL)
+TIMEOUT = re.compile(r"\s+(?:Xunit\.MicrosoftTestingPlatform\.XunitException: )?(?:Test execution timed out after \d+ milliseconds"
+                     r"|System\.AggregateException : .*\(Test execution timed out after \d+ milliseconds\).*)\s*")
 RESULT = re.compile(r"^\s*\S.*[\\/]([^\\/]+)\.dll \([^)]*\) (.+)$")
 ERRORS = re.compile(r"^failed with (\d+) error\(s\)(?: |$)")
 TOTALS = re.compile(r"^\s*(total|succeeded|failed|skipped|error): (\d+)$")
@@ -43,20 +46,69 @@ WHOLE_JOURNEY = "Vericairn.Cli.Tests.ExamplesJourneyTests.TierOneRunsEveryRegist
 def run(command):
     """Echo the usual progress and keep the detailed test results for the retry checks."""
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
-    lines = []
-    passing = False
+    lines, start, held, passing = [], None, "", False
     for line in process.stdout:
         clean = ANSI.sub("", line.rstrip("\r\n"))
         lines.append(clean)
         # Keep passing result blocks out of the log while counting every row with a shared display name.
-        if passing and clean.startswith("  "):
-            continue
-        passing = clean.startswith("passed ") and CASE.fullmatch(clean) is not None
-        if passing:
-            continue
-        sys.stdout.write(line)
-        sys.stdout.flush()
+        if start is None:
+            if passing and clean.startswith("  "):
+                continue
+            row = ROW.match(clean)
+            passing = row is not None and row[1] == "passed"
+            if row:
+                start = len(lines) - 1
+        elif SOURCE.match(clean):
+            passing = passing and TIMED.fullmatch("\n".join(lines[start:-1])) is not None
+            start = None
+        elif ROW.match(clean):
+            # Another result may have started, so nothing held back can stay hidden.
+            passing = False
+        held += line
+        if not passing:
+            sys.stdout.write(held)
+            sys.stdout.flush()
+        if not passing or start is None:
+            held = ""
+    sys.stdout.write(held)
     return process.wait(), lines
+
+
+def result_rows(body):
+    """Read each result's outcome, the names it can have, its assembly and its source line's index.
+
+    A row runs from its outcome to the source line that the SDK prints for every result, so a name or a skip reason can
+    have several lines. The test platform gives a skipped test no duration and a passed, failed or timed-out test one. So
+    a duration ends any name but a skipped test's, whose own text can look like one. Nothing marks where a skipped test's
+    name ends and its indented reason starts, so each reading counts as its name.
+
+    xUnit reports an error in cleanup as one more failure, with no duration. A timed-out test that throws when its token is
+    canceled can add one under its own name. One from a fixture's cleanup is no test's own and leaves the output unreadable.
+    """
+    rows, start = [], None
+    for index, line in enumerate(body):
+        if start is None:
+            start = index if ROW.match(line) else None
+            continue
+        source = SOURCE.match(line)
+        if source is None:
+            continue
+        outcome, name = ROW.match(body[start]).groups()
+        text = "\n".join([name, *body[start + 1:index]])
+        timed = TIMED.fullmatch(text)
+        cleanup = CLEANUP.match(body[index + 1]) if outcome == "failed" and index + 1 < len(body) else None
+        if outcome == "skipped":
+            parts = text.split("\n  ")
+            names = {"\n  ".join(parts[:count]) for count in range(1, len(parts) + 1)}
+        elif cleanup and not cleanup[1]:
+            outcome, names = "failed (cleanup)", {text}
+        elif timed and not cleanup:
+            names = {timed[1]}
+        else:
+            return None
+        rows.append((outcome, names, source[1], index))
+        start = None
+    return rows if start is None else None
 
 
 def detailed_results(lines):
@@ -68,25 +120,17 @@ def detailed_results(lines):
     if lines[start].strip().startswith("Test run summary: Aborted"):
         return None
     body, summary = lines[:start], lines[start + 1:]
-    rows = [(index, *match.groups()) for index, line in enumerate(body) if (match := CASE.fullmatch(line))]
+    rows = result_rows(body)
+    if rows is None:
+        return None
     counts_reported = [(match[1], int(match[2])) for line in summary if (match := TOTALS.fullmatch(line))]
     totals = dict(counts_reported)
-    counts = Counter(outcome for _, outcome, _ in rows)
+    counts = Counter(outcome for outcome, _, _, _ in rows)
     if (len(totals) != len(counts_reported) or totals.get("error", 0) or totals.get("total") != len(rows)
-            or totals.get("failed") != counts["failed"] + counts["failed (canceled)"]
+            or totals.get("failed") != len(rows) - counts["passed"] - counts["skipped"]
             or totals.get("succeeded") != counts["passed"] or totals.get("skipped") != counts["skipped"]):
         return None
     return body, summary, rows
-
-
-def source_of(body, index):
-    for source_index in range(index + 1, min(index + 3, len(body))):
-        line = body[source_index]
-        if not line.startswith(" "):
-            break
-        if source := FROM.match(line):
-            return source_index, source[1]
-    return None, None
 
 
 def failures(code, lines):
@@ -97,20 +141,28 @@ def failures(code, lines):
     if detailed is None:
         return None
     body, summary, rows = detailed
-    found, reported = [], Counter()
-    for index, outcome, display in rows:
+    found, reported, timeouts, cleanups = [], Counter(), Counter(), Counter()
+    for outcome, names, assembly, source_index in rows:
         if not outcome.startswith("failed"):
             continue
-        source_index, assembly = source_of(body, index)
-        method = METHOD.fullmatch(display)
-        if assembly is None or method is None:
-            return None
-        # The SDK uses the same label for canceled and timed-out tests. The test's exception follows its source.
-        timed_out = outcome == "failed (canceled)"
-        if timed_out and (source_index + 1 == len(body) or not TIMEOUT.fullmatch(body[source_index + 1])):
-            return None
+        [display] = names
         reported[assembly] += 1
+        if outcome == "failed (cleanup)":
+            cleanups[assembly, display] += 1
+            continue
+        method = METHOD.fullmatch(display)
+        if method is None or not ASSEMBLY.match(assembly):
+            return None
+        # The SDK uses the same label for canceled and timed-out tests. The test's exception follows its source. When a
+        # timed-out test's own cancellation arrives first, xUnit joins the two and the SDK prints an ordinary failure.
+        timed_out = source_index + 1 < len(body) and TIMEOUT.fullmatch(body[source_index + 1]) is not None
+        if outcome == "failed (canceled)" and not timed_out:
+            return None
+        timeouts[assembly, display] += timed_out
         found.append((assembly, method[1], display, timed_out))
+    if cleanups - timeouts:
+        # A test's own cleanup error belongs to its timeout. Beside anything else, it is a failure no named test explains.
+        return None
     errors = Counter()
     assembly_results = [match for line in summary if (match := RESULT.match(line))]
     if not assembly_results:
@@ -128,12 +180,9 @@ def failures(code, lines):
         return None
     failed_names = {display for _, _, display, _ in found}
     instances = Counter()
-    for index, _, display in rows:
-        if display in failed_names:
-            _, assembly = source_of(body, index)
-            if assembly is None:
-                return None
-            instances[assembly, display] += 1
+    for outcome, names, assembly, _ in rows:
+        if outcome != "failed (cleanup)":
+            instances.update((assembly, display) for display in names & failed_names)
     return found, instances
 
 
@@ -184,11 +233,12 @@ def run_and_retry(command):
         detailed = detailed_results(output) if again in (0, TESTS_FAILED) else None
         outcomes = None
         if detailed is not None:
-            body, _, rows = detailed
-            if all(source_of(body, index)[1] == assembly for index, _, _ in rows):
+            _, _, rows = detailed
+            if all(source == assembly for _, _, source, _ in rows):
                 outcomes = defaultdict(list)
-                for _, outcome, display in rows:
-                    outcomes[display].append(outcome)
+                for outcome, names, _, _ in rows:
+                    for display in names:
+                        outcomes[display].append(outcome.partition(" ")[0])
         retry_rows = []
         for display, timed_out in cases.items():
             problem = retry_problem(outcomes, display, instances[assembly, display])
@@ -196,6 +246,7 @@ def run_and_retry(command):
         results.extend(retry_rows)
         if again and all(problem is None for _, _, problem in retry_rows):
             retry_errors.append(f"{test}: retry process exited with code {again}")
+    results = [(display.replace("\n", "\\n"), timed_out, problem) for display, timed_out, problem in results]
     for test, timed_out, problem in results:
         if problem is None:
             first_result = "timed out once" if timed_out else "failed once"
