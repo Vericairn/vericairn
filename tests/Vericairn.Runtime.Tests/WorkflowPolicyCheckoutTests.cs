@@ -147,7 +147,8 @@ public sealed class WorkflowPolicyCheckoutTests
     }
 
     // GHSA-r5w3-c3gf-w53h: hashing YAML nodes recursively can exhaust the stack on a deeply nested or aliased key. The policy
-    // reads parser events with bounded nesting and plain-text keys, so either shape gets the ordinary YAML refusal.
+    // reads parser events with bounded nesting and plain-text keys, so each shape gets the ordinary YAML refusal. The last key is
+    // the advisory's own: a sequence that contains its own alias.
     [Fact]
     public void ADeeplyNestedOrAliasedKeyGetsTheOrdinaryYamlRefusal()
     {
@@ -162,13 +163,63 @@ public sealed class WorkflowPolicyCheckoutTests
             history.Commit("Valid workflow", Blob(AllowList, ""), Blob(WorkflowFile, ValidWorkflow));
             history.Commit("Key nested 100,000 levels", Blob(WorkflowFile, Workflow("", nested)));
             history.Commit("Key aliased 360,000 levels", Blob(WorkflowFile, Workflow(anchors, "*a6000")));
+            history.Commit("Key that contains its own alias", Blob(WorkflowFile, Workflow("", "&a [*a]")));
         });
         Assert.Null(repo.Tree(0));
         Assert.Multiple(
             () => Assert.Equal(refusal, repo.Push(0, 1)),
             () => Assert.Equal(refusal, repo.Tree(1)),
             () => Assert.Equal(refusal, repo.Push(1, 2)),
-            () => Assert.Equal(refusal, repo.Tree(2)));
+            () => Assert.Equal(refusal, repo.Tree(2)),
+            () => Assert.Equal(refusal, repo.Push(2, 3)),
+            () => Assert.Equal(refusal, repo.Tree(3)));
+    }
+
+    // YamlDotNet 16.3.0 refused these files as invalid YAML. The policy takes 18.1.2's reading, so each gets the ordinary judgment:
+    // a literal block whose first line holds only spaces, up to its content's indentation, and an empty key.
+    [Theory]
+    [InlineData("a literal block after spaces", "allowed content", null)]
+    [InlineData("a literal block after spaces", "an unpinned action", "full commit SHA")]
+    [InlineData("a literal block after spaces", "a forbidden trigger", "forbidden trigger")]
+    [InlineData("a literal block after spaces", "write-all permissions", "write-all")]
+    [InlineData("an empty key in a job", "allowed content", null)]
+    [InlineData("an empty key in a job", "an unpinned action", "full commit SHA")]
+    [InlineData("an empty key in a job", "a forbidden trigger", "forbidden trigger")]
+    [InlineData("an empty key in a job", "write-all permissions", "write-all")]
+    [InlineData("an empty job name", "allowed content", null)]
+    [InlineData("an empty job name", "an unpinned action", "full commit SHA")]
+    [InlineData("an empty top-level key", "allowed content", null)]
+    [InlineData("an empty top-level key", "an unpinned action", "full commit SHA")]
+    [InlineData("an empty top-level key", "a forbidden trigger", "forbidden trigger")]
+    [InlineData("an empty top-level key", "write-all permissions", "write-all")]
+    public void AShapeTheEarlierYamlReaderRefusedGetsTheOrdinaryJudgment(string shape, string content, string? diagnostic)
+    {
+        string pinned = "example/action@" + new string('a', 40);
+        string step = "      - uses: " + (content == "an unpinned action" ? "example/action@main" : pinned) + "\n";
+        string trigger = content == "a forbidden trigger" ? "workflow_run" : "push";
+        string permissions = content == "write-all permissions" ? "write-all" : "read-all";
+        string rest = shape switch
+        {
+            "a literal block after spaces" => "    steps:\n      - run: |\n" + new string(' ', 10) + "\n          echo safe\n" + step,
+            "an empty key in a job" => "    : ignored\n    steps:\n" + step,
+            "an empty job name" => "  :\n    steps:\n" + step,
+            // 16.3.0 refused an empty top-level key only after a nested block mapping, such as these jobs.
+            "an empty top-level key" => "    steps:\n" + step + ": ignored\n",
+            _ => throw new ArgumentOutOfRangeException(nameof(shape), shape, "Unknown shape."),
+        };
+        using var repo = new Repository(history =>
+        {
+            history.Commit("Valid workflow", Blob(AllowList, pinned + "\n"), Blob(WorkflowFile, ValidWorkflow));
+            history.Commit("Workflow with the shape", Blob(WorkflowFile,
+                $"jobs:\n  build:\n    runs-on: ubuntu-latest\n{rest}on: {trigger}\npermissions: {permissions}\n"));
+        });
+        Assert.Null(repo.Tree(0));
+        string? verdict = repo.Tree(1);
+        if (diagnostic is null)
+            Assert.Null(verdict);
+        else
+            Assert.Contains(diagnostic, verdict, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(verdict, repo.Push(0, 1));
     }
 
     [Fact]
