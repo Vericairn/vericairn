@@ -1177,7 +1177,9 @@ public sealed class ReviewWorkspace : Document
 /// <summary>Two records side by side with their difference; the raw sides are the alternative inspection path.</summary>
 public sealed class ComparisonDocument(string title, string leftTitle, string leftText, string rightTitle, string rightText) : Document(title, "comparison")
 {
-    internal override string PageIdentity => $"{LeftTitle}:{RightTitle}";
+    internal (string? Left, string Right)? ComparedRecords { get; init; }
+
+    internal override string PageIdentity => ComparedRecords is { } records ? $"{records.Left}:{records.Right}" : base.PageIdentity;
 
     /// <summary>Left heading.</summary>
     public string LeftTitle { get; } = leftTitle;

@@ -1353,7 +1353,10 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             leftId ??= right.Envelope.TryGetProperty("supersedes", out JsonElement s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
             RecordResponse? left = leftId is null ? null : (await connection.Api.RecordAsync(leftId, cancellationToken: cancellationToken).ConfigureAwait(true));
             string leftText = left is null ? "(no earlier revision)" : JsonSerializer.Serialize(left.Envelope, Pretty);
-            Open(new ComparisonDocument($"Compare {right.Type} {right.Id[..12]}", left?.Id ?? "none", leftText, right.Id, JsonSerializer.Serialize(right.Envelope, Pretty)));
+            Open(new ComparisonDocument($"Compare {right.Type} {right.Id[..12]}", left?.Id ?? "none", leftText, right.Id, JsonSerializer.Serialize(right.Envelope, Pretty))
+            {
+                ComparedRecords = (leftId, right.Id),
+            });
         }
         catch (Exception exception) when ((exception is IOException or InvalidOperationException or HttpRequestException or JsonException) && ClientFailure.FromException(exception) is null)
         {
