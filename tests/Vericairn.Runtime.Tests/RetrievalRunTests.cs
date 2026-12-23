@@ -363,8 +363,7 @@ public class RetrievalRunTests
         string root = RunEstate.Git(run.Estate.Root, "rev-parse", "HEAD");
         if (estate is "public" or "private" or "unobserved")
         {
-            RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("resource", run.Estate.OperatorId,
-                RunEstate.Json($$"""{"kind":"repository","name":"estate","role":"The estate's records.","location":{"rootCommit":"{{root}}"},"visibility":"{{(estate == "private" ? "private" : "public")}}"}"""))));
+            run.RegisterRepository("estate", "The estate's records.", root, estate == "private" ? "private" : "public");
         }
 
         return fixture;

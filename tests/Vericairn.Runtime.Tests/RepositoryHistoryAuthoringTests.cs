@@ -17,11 +17,10 @@ public sealed class RepositoryHistoryAuthoringTests
         using var fixture = new ChangesFlowTests.Fixture();
         fixture.Estate.AdmitFileSigner();
         RecordEnvelope repository = Assert.Single(fixture.Estate.Load().Current("resource"));
-        JsonObject entry = fixture.Entry("source");
         JsonObject second = JsonNode.Parse(fixture.Estate.Load().ById[fixture.Product].Body.GetRawText())!.AsObject();
         second["name"] = "Other product";
         second["slug"] = "other-product";
-        second["changes"] = new JsonObject { ["repositories"] = new JsonArray(entry) };
+        // Both declarations use the legacy single form accepted on this source-pinned estate.
         fixture.Estate.Add("product", fixture.Estate.OperatorId, second.ToJsonString());
         string refs = Vericairn.Records.Hashing.ContentHash.Sha256("advertised refs"u8);
         fixture.Adapter.HistorySnapshot = new(refs, new("fixture-scanner", "1.2.3", refs, "passed", 0), []);
