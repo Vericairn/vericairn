@@ -245,10 +245,18 @@ See [Operator actions](operator-actions.md) for prerequisites and recovery.
 ## Make a repository public (0.9.7)
 
 Every repository resource needs a passing whole-history scan before a revision
-can record it as public. A runtime without a pack that judges repository
-publication refuses the revision with `change.public-unscanned`. The Software
-Domain Pack resolves the destination from the checked-change declaration and
-the repository location fields supported by its provider.
+records it as public or moves it to a different destination while keeping it
+public. Changing only the spelling of a location needs no scan when the provider
+recognizes the same destination. A runtime without a pack that judges repository
+publication refuses the revision with `change.public-unscanned`.
+
+For a new public registration, the runtime asks the host for its current
+visibility. The host must report public, and every current resource at the same
+destination must already record public visibility. If another resource records
+that destination as nonpublic, the refusal names it. Scan and revise that
+resource. If the runtime cannot read the host, register the repository as private
+until it can. An accepted public registration is still subject to the
+[first-push scan](#first-push-to-an-already-public-repository-097).
 
 Record an operator request of kind `publication` with the current repository
 resource as its exact `resource:<id>:<hash>` subject. Set `destination` to the
@@ -259,42 +267,56 @@ describes the other required request fields.
 1. On the runtime's machine, scan the selected repository and review the result.
    The scan uses the registered clone and reads every advertised ref, including
    branches, tags, pull-request refs for branches that were deleted, and other
-   refs the host advertises. It scans the reachable Git history with the checked
-   push scanner's rules and checks commit messages for blocked terms and active
-   disclosure hold keys. The signed `change-scan` operation records the tool,
-   version, verdict, finding count when available, and a digest of the advertised
-   refs. A passing scan of a nonpublic repository also pins the exact effective
-   resource revision. The scan carries only aggregate findings. If the refs
-   move during the scan, run it again.
+   refs the host advertises. The checked push scanner's rules apply to reachable
+   Git history, including each commit message, author and committer name and
+   address, and advertised branch and tag names. The scan checks the message bytes
+   even when the text is not UTF-8. It also checks commit messages for blocked
+   terms and active disclosure hold keys. The signed `change-scan` operation
+   records the tool, version, verdict, finding count when available, and a digest
+   of the advertised refs. A passing scan of a nonpublic repository also pins the
+   exact resource revision. If the refs move during the scan, run it again.
 
    ```sh
    vericairn changes scan --history --product <product-id> --repository code --by <principal-id>
    ```
 
-   Omit `--repository` when the product declares one repository. Review objects
-   beyond the advertised refs, pull-request, issue and discussion text, release
-   assets, Actions logs and artifacts, and the wiki on the host. Also review
-   the repositories that submodules point to, the contents of compressed
-   archives, and files kept in large-file storage. The scan result lists these
-   gaps. The scan does not fetch submodule repositories or large-file
+   Omit `--repository` when the product declares one repository. To scan using
+   the repository resource record ID, omit `--product`. This also works for
+   a repository with no product declaration.
+
+   ```sh
+   vericairn changes scan --history --repository <resource-id> --by <principal-id>
+   ```
+
+   The scan uses the provider and destination from a matching declaration.
+   Several declarations of the same destination through the same provider count
+   as one. Otherwise the scan uses the one installed provider that identifies
+   the destination from the resource location. The scan fetches the advertised
+   history when the registered clone is shallow. If the host's repository is
+   shallow, make its history complete before trying again.
+
+   Review objects beyond the advertised refs, pull-request, issue and discussion
+   text, release assets, Actions logs and artifacts, and the wiki on the host.
+   Also review the repositories that submodules point to, the contents of
+   compressed archives, and files kept in large-file storage. The scan result
+   lists these gaps. The scan does not fetch submodule repositories or large-file
    payloads, and it does not unpack archives.
 
 2. Once the scan passes and the host review is complete, write a resource
-   revision with `visibility` set to `public` and the same repository location.
-   The runtime returns `change.public-unscanned` unless a passing signed scan
-   matches a fresh read of the advertised refs. If a ref changed since the scan,
-   scan again before retrying the resource write. For an initial registration,
-   record the repository's existing visibility. An already-public repository can
-   register before scanning. Its [first push](#first-push-to-an-already-public-repository-097)
-   requires a passing receipt.
+   revision with `visibility` set to `public`. The runtime returns
+   `change.public-unscanned` unless a passing signed scan matches a fresh read
+   of the advertised refs. If a ref changed since the scan, scan again before
+   retrying the resource write. To point a public resource at a different
+   destination, scan that destination first using a resource and registered
+   clone for it. After the revision, the guard may require a current scan
+   receipt for the revised resource.
 
 3. Change the host's visibility to public, then close the operator request with
    `operator done <request-id> --by <operator-id> --expected <request-hash>`.
-   Completion requires both the public resource revision and a live provider
-   observation confirming public visibility at the requested destination.
-
-The runtime checks the resource revision and observes the host's visibility
-before closing the request. The operator changes visibility on the host.
+   The addressed operator closes the request without a link. Completion pins
+   the public resource revision and requires a live provider observation that
+   confirms public visibility at the requested destination. `operator act`
+   lists the request separately with the `operator done` command.
 
 ## Push and open
 
@@ -380,23 +402,21 @@ to the public disclosure hold while the host transition is pending.
 
 ### First push to an already-public repository (0.9.7)
 
-A declared repository already public at registration or when the runtime
-upgraded to this rule needs a passing signed `change-scan` receipt that matches
-every ref the host currently advertises. The guard and checked dispatch refuse
-with `change.public-unscanned` if the receipt is missing or stale. The finding
-names the required receipt and the command to produce it.
+The first guarded or checked push to a repository already public at registration
+or upgrade needs a passing signed `change-scan` receipt that matches every ref
+the host currently advertises. The check also applies to an undeclared repository
+and uses the record and host visibility. A missing or stale receipt returns
+`change.public-unscanned` with the scan command for that repository.
 
-```sh
-vericairn changes scan --history --product <product-id> --repository <key> --by <principal-id>
-```
-
-The receipt is required until checked dispatch records a successful push
-made after registration or that upgrade. The checked push records the observed
-remote head and settles as `observed-success`. A plain guarded push can
-proceed with a current receipt. If the advertised refs then change before
-that first checked success, run the scan again. After the recorded success,
-each push still needs its outgoing-range scan. The [target audit](#audit-a-declared-target-097)
-reports outside changes to the declared target.
+A plain guarded push can proceed with a current receipt. When checked dispatch
+records a successful push after registration or upgrade, it observes the remote
+head and settles as `observed-success`. Subsequent pushes still scan their
+outgoing range. In 0.9.7, only `operator record` makes a checked push, for the
+record it commits in the estate's own repository. For any other repository
+subject to the first-push check, run a new scan before each guarded push until
+that repository can record a checked push. The
+[target audit](#audit-a-declared-target-097) reports outside changes to the
+declared target.
 
 A repository that first becomes public through the [publication write check](#make-a-repository-public-097)
 can proceed with the outgoing-range scan even if refs move after publication.
@@ -888,10 +908,12 @@ and disclosure checks still apply. The guard prints the setting, reason and
 decision for relaxations it applies. Missing inputs, failed reads and timeouts
 stop the push. The guard writes no operation record.
 
-For a declared repository, the guard reads visibility from the provider for
-the bound destination and checks the
-[first-push receipt](#first-push-to-an-already-public-repository-097)
-when required. The guard writes no operation record.
+The guard checks visibility for the bound destination, including repositories
+with no product declaration. If the provider's visibility read is unavailable,
+the guard reports that it applied the public disclosure hold. A repository
+recorded private can still push when it passes the guard's checks. The guard
+checks the [first-push receipt](#first-push-to-an-already-public-repository-097)
+when it knows the repository is public from the record or the host.
 
 From 0.9.7 (CODE-177), `changes push` records a held push and
 sends no commits, so it no longer makes an exact, recorded checked push. In 0.9.7
@@ -1050,11 +1072,13 @@ An incomplete receipt advances no coverage.
 The signed `change-observe` operation of kind `target-history` records the
 range, counts, and findings. It names every unmatched commit in the observed
 history, including a direct push or outside queue landing. It also records
-landed changes to the queue job, recorded-versus-host visibility differences,
-and relevant host-rule drift. Findings result in one ask pinned to the exact
-audit. If the ask's question reaches its length limit, it states how many
-commit names it leaves out. The operator's ask view shows the full list from
-the pinned observation. If the audit receipt was stored and the ask write was
+landed changes to the queue job, the resource revision used to compare
+recorded and host visibility, and relevant host-rule drift. Visibility raises
+a finding when the host reports public and the resource records another
+visibility. Other visibility differences stay in the observation as evidence.
+Findings result in one ask pinned to the exact audit. If the ask's question
+reaches its length limit, it states how many commit names it leaves out. The
+operator's ask view shows the full list from the pinned observation. If the audit receipt was stored and the ask write was
 interrupted, run `changes observe --operation <audit-id> --by <principal-id>`
 to finish that audit's ask from the retained observation.
 
