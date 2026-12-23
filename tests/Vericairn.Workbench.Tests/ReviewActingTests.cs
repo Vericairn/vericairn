@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json.Nodes;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.VisualTree;
 using Vericairn.Protocol;
+using Vericairn.Runtime.Service;
 
 namespace Vericairn.Workbench.Tests;
 
@@ -91,6 +93,102 @@ public sealed partial class ReviewTabTests
                 SelectableTextBlock acting = window.FindControl<SelectableTextBlock>("ActingText")!;
                 Assert.True(acting.IsEffectivelyVisible);
                 Assert.Contains("writes will be unsigned", acting.Text, StringComparison.Ordinal);
+            });
+        }
+        finally { await fixture.Ui(window.Close); }
+    }
+
+    [Theory]
+    [InlineData(1200, 800, false, false, false, false)]
+    [InlineData(1200, 800, true, false, true, false)]
+    [InlineData(720, 480, false, false, false, true)]
+    [InlineData(720, 480, true, false, true, true)]
+    [InlineData(720, 480, true, true, false, false)]
+    [InlineData(720, 480, false, true, true, false)]
+    [InlineData(1200, 800, true, true, false, true)]
+    [InlineData(1200, 800, false, true, true, true)]
+    public async Task ActingLineReportsOnlyThePolicyAndRoleItCouldRead(
+        int width, int height, bool dark, bool signaturesRequired, bool failPrincipal, bool failPolicy)
+    {
+        Estate estate = SeedEstate();
+        if (signaturesRequired)
+        {
+            AddDevice(estate.Root, estate.Operator, estate.Operator, "Operator device");
+            using var service = EstateService.Open(estate.Root);
+            RecordResponse charter = Assert.Single(service.Records("estate"));
+            JsonNode body = JsonNode.Parse(charter.Envelope.GetProperty("body").GetRawText())!;
+            body["policies"]!["signatures"] = "required";
+            WriteOutcome revision = service.NewRecord(new("estate", estate.Operator,
+                Seed.Json(body.ToJsonString()), Supersedes: charter.Id));
+            Assert.True(revision.Ok, revision.Problem?.Message);
+        }
+
+        var connection = new ReviewTestConnection(estate.Root);
+        using var shell = NewShell(_ => connection, estate.Reviewer);
+        MainWindow window = await ShowTargetWindowAsync(shell, width, height, dark);
+        try
+        {
+            await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, Token));
+            await fixture.UiAsync(async () =>
+            {
+                const string refused = "writes will be refused";
+                const string unsigned = "writes will be unsigned";
+                const string policyUnavailable = "signing policy details unavailable";
+                string disposition = signaturesRequired ? refused : unsigned;
+                Assert.Equal(estate.Reviewer, shell.ActingPrincipalId);
+                Assert.Null(shell.SelectedActing);
+                Assert.Contains(disposition, shell.ActingPrincipal, StringComparison.Ordinal);
+
+                int principalReads = 0;
+                int policyReads = 0;
+                connection.Intercept = (name, arguments, call) =>
+                {
+                    if (name == nameof(IEstateApi.RecordsAsync))
+                    {
+                        if (Equals(arguments[0], "principal"))
+                        {
+                            principalReads++;
+                            if (failPrincipal) throw new IOException("The acting principal list could not be read.");
+                        }
+                        if (Equals(arguments[0], "estate"))
+                        {
+                            policyReads++;
+                            if (failPolicy) throw new IOException("The estate policy could not be read.");
+                        }
+                    }
+                    return call();
+                };
+
+                await RefreshFromKeyboardAsync(window, shell);
+                connection.Intercept = null;
+                Assert.Equal(1, principalReads);
+                Assert.Equal(1, policyReads);
+                SelectableTextBlock acting = window.FindControl<SelectableTextBlock>("ActingText")!;
+                Assert.True(acting.IsEffectivelyVisible);
+                if (failPolicy)
+                {
+                    Assert.Contains(policyUnavailable, acting.Text, StringComparison.Ordinal);
+                    Assert.DoesNotContain(refused, acting.Text, StringComparison.Ordinal);
+                    Assert.DoesNotContain(unsigned, acting.Text, StringComparison.Ordinal);
+                }
+                else
+                {
+                    Assert.Contains(disposition, acting.Text, StringComparison.Ordinal);
+                    Assert.DoesNotContain(policyUnavailable, acting.Text, StringComparison.Ordinal);
+                }
+
+                ReviewWorkspace review = Assert.IsType<ReviewWorkspace>(await shell.OpenReviewAsync(estate.Result, Token));
+                if (failPrincipal)
+                {
+                    Assert.Contains("role details unavailable", acting.Text, StringComparison.Ordinal);
+                    Assert.Null(review.Independence);
+                }
+                else
+                {
+                    Assert.Contains("Reviewer One", acting.Text, StringComparison.Ordinal);
+                    Assert.DoesNotContain("role details unavailable", acting.Text, StringComparison.Ordinal);
+                    Assert.Equal("independent-agent", review.Independence);
+                }
             });
         }
         finally { await fixture.Ui(window.Close); }

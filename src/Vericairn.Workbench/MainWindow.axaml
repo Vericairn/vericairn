@@ -107,6 +107,8 @@
       <SelectableTextBlock Name="StatusRefusalNotice" Text="{Binding Status}" IsVisible="{Binding StatusIsRefusal}" Focusable="True"
                            AutomationProperties.AutomationId="ReviewOpenNotice" AutomationProperties.Name="{Binding Status}"
                            AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" />
+      <TextBlock Text="{Binding ProgressPollFailure}" IsVisible="{Binding ProgressPollFailure, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                 AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" />
       <SelectableTextBlock Text="{Binding UncertaintyNotice}" IsVisible="{Binding HasUncertainOutcomes}" TextWrapping="Wrap" AutomationProperties.Name="Effects needing reconciliation" />
     </StackPanel>
 

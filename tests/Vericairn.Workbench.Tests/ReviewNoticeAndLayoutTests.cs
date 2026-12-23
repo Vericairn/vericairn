@@ -107,11 +107,13 @@ public sealed class ReviewNoticeAndLayoutTests(HeadlessFixture fixture)
     [InlineData(1200, 800, true)]
     [InlineData(720, 480, false)]
     [InlineData(720, 480, true)]
-    public async Task ProgressPollingKeepsTheFocusedReviewTargetRefusal(int width, int height, bool dark)
+    public async Task AFailedProgressPollExplainsWhyBesideTheFocusedReviewTargetRefusal(int width, int height, bool dark)
     {
         await WithWindowAsync(width, height, dark, async (window, connection, _, result, contributor) =>
         {
             ShellViewModel shell = window.Shell;
+            shell.ToggleBottom();
+            Assert.False(window.FindControl<Border>("BottomPanel")!.IsEffectivelyVisible);
             ReviewWorkspace page = Assert.IsType<ReviewWorkspace>(await shell.OpenReviewAsync(result, Token));
             const string words = "Read through the final chapter.";
             Keys.Focus(window, "Review summary");
@@ -126,17 +128,39 @@ public sealed class ReviewNoticeAndLayoutTests(HeadlessFixture fixture)
             Assert.Contains("This tab was opened over", refusal, StringComparison.Ordinal);
             Assert.Contains("Manuscript contributor", refusal, StringComparison.Ordinal);
             AssertFocusedNotice(window, refusal);
+            TextBlock refusalControl = Assert.IsType<SelectableTextBlock>(window.FocusManager?.GetFocusedElement());
 
+            const string explanation = "The runtime could not read the latest progress report. Refresh when it is available.";
             int polls = 0;
             connection.Intercept = (method, _, call) =>
             {
-                if (method == nameof(IEstateApi.ProgressAsync)) polls++;
+                if (method == nameof(IEstateApi.ProgressAsync) && ++polls == 1)
+                    return Task.FromException<ProgressResponse>(new ClientRefusedException(explanation));
                 return call();
             };
             await shell.RefreshProgressAsync();
 
-            Assert.True(polls > 0);
+            Assert.Equal(1, polls);
+            Assert.Equal("refused", shell.RequestState);
             AssertFocusedNotice(window, refusal);
+            Assert.Same(refusalControl, window.FocusManager?.GetFocusedElement());
+            TextBlock failure = Assert.Single(window.GetVisualDescendants().OfType<TextBlock>(),
+                text => text.IsEffectivelyVisible && text.Text?.Contains(explanation, StringComparison.Ordinal) == true);
+            AssertTextFits(window, refusalControl);
+            AssertTextFits(window, failure);
+            Rect refusalBounds = new Rect(refusalControl.Bounds.Size).TransformToAABB(refusalControl.TransformToVisual(window)!.Value);
+            Rect failureBounds = new Rect(failure.Bounds.Size).TransformToAABB(failure.TransformToVisual(window)!.Value);
+            Assert.True(refusalBounds.Bottom <= failureBounds.Top || failureBounds.Bottom <= refusalBounds.Top,
+                $"The refusal at {refusalBounds} overlaps the progress explanation at {failureBounds}.");
+
+            await shell.RefreshProgressAsync();
+
+            Assert.Equal(2, polls);
+            Assert.Equal("idle", shell.RequestState);
+            AssertFocusedNotice(window, refusal);
+            Assert.Same(refusalControl, window.FocusManager?.GetFocusedElement());
+            Assert.DoesNotContain(window.GetVisualDescendants().OfType<TextBlock>(),
+                text => text.IsEffectivelyVisible && text.Text?.Contains(explanation, StringComparison.Ordinal) == true);
             Assert.Same(page, shell.SelectedDocument);
             Assert.Equal(words, page.ReviewSummary);
             Assert.Empty(connection.Service.Records("review"));
@@ -302,5 +326,12 @@ public sealed class ReviewNoticeAndLayoutTests(HeadlessFixture fixture)
             Rect bounds = new Rect(control.Bounds.Size).TransformToAABB(control.TransformToVisual(viewport)!.Value);
             Assert.True(new Rect(viewport.Bounds.Size).Inflate(0.5).Contains(bounds), $"Control is clipped at {bounds} in a {viewport.Bounds.Size} viewport.");
         }
+    }
+
+    private static void AssertTextFits(MainWindow window, TextBlock text)
+    {
+        AssertInViewport(window, text);
+        Assert.True(text.TextLayout.Width + text.Padding.Left + text.Padding.Right <= text.Bounds.Width + 0.5);
+        Assert.True(text.TextLayout.Height + text.Padding.Top + text.Padding.Bottom <= text.Bounds.Height + 0.5);
     }
 }

@@ -44,7 +44,7 @@ public abstract class Document(string title, string kind) : Observable
     internal bool IsBoundDraft => this is AssignmentComposer or ReviewWorkspace;
     internal IEstateConnection? OpenedConnection { get; set; }
     internal object? OpenedRuntime { get; set; }
-    internal string? OpenedDraftTarget { get; set; }
+    internal object? OpenedDraftTarget { get; set; }
     internal string? OpenedPrincipal { get; set; }
     internal string? OpenedPrincipalName { get; set; }
 

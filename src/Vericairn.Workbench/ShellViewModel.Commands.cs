@@ -17,7 +17,7 @@ public sealed partial class ShellViewModel
     private string requestState = "idle";
     private ClientFailure? lastFailure;
     private readonly List<string> uncertainOutcomes = [];
-    private readonly Dictionary<(string? Target, string Kind, string Identity), ClientFailure> uncertainDrafts = [];
+    private readonly Dictionary<(object? Target, string Kind, string Identity), ClientFailure> uncertainDrafts = [];
 
     /// <summary>Whether an application command is waiting for the runtime. Editing and cancellation remain available.</summary>
     public bool IsBusy { get => isBusy; private set { if (Set(ref isBusy, value)) { RefreshCommand.NotifyCanExecuteChanged(); CancelCommand.NotifyCanExecuteChanged(); } } }
@@ -27,6 +27,11 @@ public sealed partial class ShellViewModel
 
     /// <summary>The last interrupted observation, retaining its cause and whether an effect is uncertain.</summary>
     public ClientFailure? LastFailure { get => lastFailure; private set => Set(ref lastFailure, value); }
+
+    private string progressPollFailure = string.Empty;
+
+    /// <summary>The most recent failed progress poll's explanation beside the retained refusal.</summary>
+    public string ProgressPollFailure { get => progressPollFailure; private set => Set(ref progressPollFailure, value); }
 
     /// <summary>Persistent uncertainty from this session. A successful read never silently clears an unknown effect.</summary>
     public string UncertaintyNotice => string.Join("\n", uncertainOutcomes);
@@ -209,7 +214,10 @@ public sealed partial class ShellViewModel
 
     /// <summary>Refresh Progress with caller cancellation while an existing refusal retains its notice and focus.</summary>
     public Task RefreshProgressAsync(CancellationToken cancellationToken) =>
-        RunCommandAsync("Refresh Progress", RefreshProgressCoreAsync, stopped: null, cancellationToken, publishStatus: !StatusIsRefusal);
+        RunCommandAsync("Refresh Progress", RefreshProgressCoreAsync, failure =>
+        {
+            if (StatusIsRefusal) ProgressPollFailure = "Progress refresh stopped. " + failure.Message;
+        }, cancellationToken, publishStatus: !StatusIsRefusal);
 
     /// <summary>Open Handoff through a cancellable application command.</summary>
     public Task<HandoffDocument?> OpenHandoffAsync() => OpenHandoffAsync(CancellationToken.None);

@@ -39,6 +39,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     private PublishedRelease? availableRelease;
     private JsonElement updatePin;
     private IEstateConnection? connection;
+    private LocalDraftTarget? localDraftTarget;
     private EstateView estate = EstateView.From(default(JsonElement), string.Empty);
     private Document? selectedDocument;
     private Region selectedRegion;
@@ -255,7 +256,11 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         get => status;
         internal set
         {
-            if (status != value) StatusIsRefusal = false;
+            if (status != value)
+            {
+                StatusIsRefusal = false;
+                ProgressPollFailure = string.Empty;
+            }
             Set(ref status, value);
         }
     }
@@ -457,6 +462,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         UpdateNotice = string.Empty;
         InvalidateCompanions();
         connection = connect(root);
+        localDraftTarget = connection is DaemonConnection ? null : CaptureLocalDraftTarget(connection.Root);
         actingRole = null;
         // From 0.9.7 (FIX-205) the picker stays open over the estate until the open completes, so an open canceled with Escape or stopped by
         // a failure leaves one state: this connection held as the estate's, with the picker below its tabs and the layout of both.
@@ -720,11 +726,14 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         else
         {
             ActingPrincipal = $"{name} (named with --as, signing policy details unavailable{roleDetail})";
-            bool required = await SignaturesRequiredAsync(api, cancellationToken).ConfigureAwait(true);
+            bool? required = await SignaturesRequiredAsync(api, cancellationToken).ConfigureAwait(true);
             if (!StillCurrent()) return null;
-            ActingPrincipal = required
-                ? $"{name}: writes will be refused (named with --as; no admitted device of this principal is held here{roleDetail})"
-                : $"{name}: writes will be unsigned (named with --as; no device of this principal is held here{roleDetail})";
+            if (required is bool signaturesRequired)
+            {
+                ActingPrincipal = signaturesRequired
+                    ? $"{name}: writes will be refused (named with --as; no admitted device of this principal is held here{roleDetail})"
+                    : $"{name}: writes will be unsigned (named with --as; no device of this principal is held here{roleDetail})";
+            }
         }
 
         principalFailure?.Throw();
@@ -743,8 +752,8 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         ? " Workbench writes nothing until a principal acts; the chooser beside this line lists the admitted devices held on this machine."
         : " Workbench's writes are authored as this principal; the chooser beside this line lists the admitted devices held on this machine.");
 
-    /// <summary>Whether the estate's current policy requires every record to be signed, read as the runtime reads it.</summary>
-    private async Task<bool> SignaturesRequiredAsync(IEstateApi api, CancellationToken cancellationToken)
+    /// <summary>Whether the estate's current policy requires signatures, or null when the read fails.</summary>
+    private async Task<bool?> SignaturesRequiredAsync(IEstateApi api, CancellationToken cancellationToken)
     {
         try
         {
@@ -760,7 +769,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         catch (Exception exception) when ((exception is IOException or InvalidOperationException or HttpRequestException or JsonException) && ClientFailure.FromException(exception) is null)
         {
             Log("estate policy lookup failed: " + exception.Message);
-            return true;
+            return null;
         }
     }
 
@@ -1026,6 +1035,10 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             {
                 Attention.Add(new AttentionItem("unknown-check", "Progress unavailable", "The runtime did not answer the progress read.", "unknown",
                     Freshness, "Reconnect and refresh before relying on the cached view."));
+            }
+            else
+            {
+                ProgressPollFailure = string.Empty;
             }
         }
     }
@@ -1601,9 +1614,9 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             BindDraft(document, connection, Api, ActingPrincipalId, ActingName(ActingPrincipalId));
         }
 
-        Document? existing = Documents.FirstOrDefault(page => DraftIdentity(page) == DraftIdentity(document));
+        Document? existing = Documents.FirstOrDefault(page => DraftIdentity(page).Equals(DraftIdentity(document)));
         if (existing is not null && !ReferenceEquals(document, existing)) document.TakeDraft(existing);
-        if (document.IsBoundDraft && uncertainDrafts.TryGetValue(DraftIdentity(document), out ClientFailure? unresolved))
+        if (document.IsBoundDraft && UncertainDraft(DraftIdentity(document)) is { } unresolved)
         {
             document.UncertainEffect = unresolved;
             if (document is ReviewWorkspace review) review.ShowNotice(review.UncertainNotice);
@@ -1616,11 +1629,17 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         SelectedDocument = document;
     }
 
-    private static void BindDraft(Document document, IEstateConnection? target, IEstateApi? api, string? actor, string actorName)
+    private void BindDraft(Document document, IEstateConnection? target, IEstateApi? api, string? actor, string actorName)
     {
         document.OpenedConnection = target;
         document.OpenedRuntime = RuntimeIdentity(target, api);
-        document.OpenedDraftTarget = DraftTarget(target);
+        document.OpenedDraftTarget = target switch
+        {
+            PairedEstateConnection paired => paired.Connection.Id,
+            DaemonConnection local => local.DraftTarget,
+            null => null,
+            _ => localDraftTarget,
+        };
         document.OpenedPrincipal = actor;
         document.OpenedPrincipalName = actorName;
     }
@@ -1636,30 +1655,32 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     private static (string Id, string Estate, string Identity) PairedRuntimeIdentity(RuntimeConnection target) =>
         (target.Id, target.Estate, target.Identity);
 
-    private static (string? Target, string Kind, string Identity) DraftIdentity(Document page) =>
+    private static (object? Target, string Kind, string Identity) DraftIdentity(Document page) =>
         (page.OpenedDraftTarget, page.Kind, page.PageIdentity);
 
-    private static string? DraftTarget(IEstateConnection? target)
+    private ClientFailure? UncertainDraft((object? Target, string Kind, string Identity) key)
     {
-        if (target is PairedEstateConnection paired) return paired.Connection.Id;
-        if (target is null) return null;
+        if (uncertainDrafts.TryGetValue(key, out ClientFailure? unresolved)) return unresolved;
+        if (key.Target is not LocalDraftTarget local) return null;
 
-        string fullPath = Path.GetFullPath(target.Root);
-        string trimmed = Path.TrimEndingDirectorySeparator(fullPath);
-        if (fullPath == trimmed) return fullPath;
-
-        // Local-only checkouts use the same publication with or without a trailing separator.
-        // Repository-synced checkouts can have a distinct live store for each spelling.
-        try
+        // Until checkout and store are confirmed, show a hold that could belong to this page.
+        // Keep the original hold under its own key so a later confirmed opening still finds it.
+        foreach (var (previous, failure) in uncertainDrafts)
         {
-            if (DaemonDiscovery.EndpointFilePath(fullPath) == DaemonDiscovery.EndpointFilePath(trimmed)) return trimmed;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            // Keep the original key when daemon discovery cannot confirm that the publication is shared.
+            if (previous.Kind == key.Kind && previous.Identity == key.Identity
+                && previous.Target is LocalDraftTarget prior && local.MayBeSame(prior))
+                return failure;
         }
 
-        return fullPath;
+        return null;
+    }
+
+    private static LocalDraftTarget CaptureLocalDraftTarget(string root)
+    {
+        string? publication;
+        try { publication = DaemonConnection.PublicationPath(root); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { publication = null; }
+        return LocalDraftTarget.Capture(root, publication);
     }
 
     private string ActingName(string? principal) => principal is null ? "no acting principal"

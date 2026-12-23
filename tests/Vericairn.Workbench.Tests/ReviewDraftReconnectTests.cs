@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Avalonia;
 using Avalonia.Headless;
 using Avalonia.Input;
@@ -81,6 +82,267 @@ public sealed partial class ReviewTabTests
             Assert.Same(reopened, Assert.Single(shell.Documents.OfType<ReviewWorkspace>()));
         }
         finally { await fixture.Ui(window.Close); }
+    }
+
+    [Theory]
+    [InlineData(1200, 800, false)]
+    [InlineData(1200, 800, true)]
+    [InlineData(720, 480, false)]
+    [InlineData(720, 480, true)]
+    public async Task AManifestReadFailureKeepsTheReviewDraftAndRetryHold(int width, int height, bool failAtSend)
+    {
+        Estate estate = SeedEstate(profile: "local-only");
+        string root = estate.Root + Path.DirectorySeparatorChar;
+        string manifest = Path.Combine(estate.Root, "estate", "manifest.json");
+        string moved = manifest + ".held";
+        using var connection = new ReviewTestConnection(root);
+        using var shell = NewShell(_ => connection, estate.Operator);
+        connection.Intercept = (method, _, call) => method == nameof(IEstateApi.NewRecordAsync)
+            ? StoreThenLoseReplyAsync((Task<WriteOutcome>)call()!)
+            : call();
+        await fixture.UiAsync(() => shell.OpenEstateAsync(root, Token));
+        MainWindow window = await ShowReconnectWindowAsync(shell, width, height, dark: failAtSend);
+        try
+        {
+            await SendReviewWithLostReplyAsync(shell, window, estate.Result, connection);
+            bool hideAtReopen = true;
+            connection.Intercept = (method, arguments, call) =>
+            {
+                if (hideAtReopen && method == nameof(IEstateApi.RecordsAsync) && Equals(arguments[0], "review"))
+                {
+                    hideAtReopen = false;
+                    return HideAfterReadAsync((Task<IReadOnlyList<RecordResponse>>)call()!);
+                }
+
+                // If the hold is lost, let the unintended retry reach storage for the count below.
+                if (method == nameof(IEstateApi.RecordAsync) && File.Exists(moved)) File.Move(moved, manifest);
+                return call();
+            };
+
+            ReviewWorkspace reopened = Assert.IsType<ReviewWorkspace>(
+                await fixture.UiAsync(() => shell.OpenReviewAsync(estate.Result, Token)));
+            Assert.False(File.Exists(manifest));
+            Assert.Throws<InvalidOperationException>(() => EstateLocations.EndpointFilePath(root));
+            if (!failAtSend) File.Move(moved, manifest);
+            await RetryHeldReviewAsync(shell, window, reopened, connection);
+        }
+        finally
+        {
+            if (File.Exists(moved)) File.Move(moved, manifest);
+            await fixture.Ui(window.Close);
+        }
+
+        async Task<IReadOnlyList<RecordResponse>> HideAfterReadAsync(Task<IReadOnlyList<RecordResponse>> read)
+        {
+            IReadOnlyList<RecordResponse> records = await read;
+            File.Move(manifest, moved);
+            return records;
+        }
+    }
+
+    [Theory]
+    [InlineData(1200, 800, false, false, false, false)]
+    [InlineData(1200, 800, true, true, false, false)]
+    [InlineData(720, 480, false, false, true, false)]
+    [InlineData(720, 480, true, true, true, false)]
+    [InlineData(720, 480, true, true, true, true)]
+    public async Task ALinkedLocalCheckoutKeepsItsReviewDraftAndRetryHold(
+        int width, int height, bool dark, bool linkParent, bool trailingSeparator, bool failAtReopen)
+    {
+        Estate estate = SeedEstate(profile: "local-only");
+        string link = Path.Combine(Seed.Temp("wb-review-link"), "alias");
+        string parent = Path.GetDirectoryName(estate.Root)!;
+        CreateCheckoutLink(link, linkParent ? parent : estate.Root);
+        string alias = linkParent ? Path.Combine(link, Path.GetFileName(estate.Root)) : link;
+        if (trailingSeparator) alias += Path.DirectorySeparatorChar;
+
+        string publication = EstateLocations.EndpointFilePath(estate.Root);
+        Assert.Equal(publication, EstateLocations.EndpointFilePath(alias));
+        string manifest = Path.Combine(estate.Root, "estate", "manifest.json");
+        string moved = manifest + ".held";
+        var endpoint = new DaemonEndpoint("pipe", "review-fixture", 1, "2026-12-23T00:00:00Z", estate.Root, ApiVersion.Current);
+        Directory.CreateDirectory(Path.GetDirectoryName(publication)!);
+        File.WriteAllText(publication, JsonSerializer.Serialize(endpoint, ProtocolJson.Options));
+        Assert.Equal(endpoint, DaemonConnection.ReadPublication(alias));
+
+        ReviewTestConnection? active = null;
+        using var shell = NewShell(root =>
+        {
+            active = new ReviewTestConnection(root);
+            active.Intercept = (method, _, call) => method == nameof(IEstateApi.NewRecordAsync)
+                ? StoreThenLoseReplyAsync((Task<WriteOutcome>)call()!)
+                : call();
+            return active;
+        }, estate.Operator);
+
+        await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, Token));
+        MainWindow window = await ShowReconnectWindowAsync(shell, width, height, dark);
+        try
+        {
+            await SendReviewWithLostReplyAsync(shell, window, estate.Result, active!);
+            await fixture.UiAsync(() => shell.OpenEstateAsync(alias, Token));
+            if (failAtReopen)
+            {
+                active!.Intercept = (method, arguments, call) =>
+                {
+                    if (method == nameof(IEstateApi.RecordsAsync) && Equals(arguments[0], "review") && !File.Exists(moved))
+                        return HideAfterReadAsync((Task<IReadOnlyList<RecordResponse>>)call()!);
+                    return call();
+                };
+            }
+            ReviewWorkspace reopened = Assert.IsType<ReviewWorkspace>(
+                await fixture.UiAsync(() => shell.OpenReviewAsync(estate.Result, Token)));
+            if (failAtReopen)
+            {
+                Assert.Throws<InvalidOperationException>(() => EstateLocations.EndpointFilePath(alias));
+                File.Move(moved, manifest);
+                active!.Intercept = null;
+            }
+            await RetryHeldReviewAsync(shell, window, reopened, active!);
+            Assert.Same(reopened, Assert.Single(shell.Documents.OfType<ReviewWorkspace>()));
+        }
+        finally
+        {
+            if (File.Exists(moved)) File.Move(moved, manifest);
+            await fixture.Ui(window.Close);
+        }
+
+        async Task<IReadOnlyList<RecordResponse>> HideAfterReadAsync(Task<IReadOnlyList<RecordResponse>> read)
+        {
+            IReadOnlyList<RecordResponse> records = await read;
+            File.Move(manifest, moved);
+            return records;
+        }
+    }
+
+    [Fact]
+    public async Task ANewConnectionWithoutCheckoutEvidenceKeepsAPossibleRetryHold()
+    {
+        Estate estate = SeedEstate(profile: "local-only");
+        string alias = Path.Combine(Seed.Temp("wb-review-unconfirmed"), "alias");
+        CreateCheckoutLink(alias, estate.Root);
+        string manifest = Path.Combine(estate.Root, "estate", "manifest.json");
+        string moved = manifest + ".held";
+        ReviewTestConnection? active = null;
+        bool obscureNewConnection = true;
+        using var shell = NewShell(root =>
+        {
+            active = new ReviewTestConnection(root);
+            if (root == alias && obscureNewConnection) File.Move(manifest, moved);
+            active.Intercept = (method, _, call) =>
+            {
+                if (File.Exists(moved)) File.Move(moved, manifest);
+                return method == nameof(IEstateApi.NewRecordAsync)
+                    ? StoreThenLoseReplyAsync((Task<WriteOutcome>)call()!)
+                    : call();
+            };
+            return active;
+        }, estate.Operator);
+
+        await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, Token));
+        MainWindow window = await ShowReconnectWindowAsync(shell, 1200, 800, dark: false);
+        try
+        {
+            await SendReviewWithLostReplyAsync(shell, window, estate.Result, active!);
+            await fixture.UiAsync(() => shell.OpenEstateAsync(alias, Token));
+            Assert.True(File.Exists(manifest));
+            ReviewWorkspace unconfirmed = Assert.IsType<ReviewWorkspace>(
+                await fixture.UiAsync(() => shell.OpenReviewAsync(estate.Result, Token)));
+            await RetryHeldReviewAsync(shell, window, unconfirmed, active!, expectedDraft: "");
+
+            obscureNewConnection = false;
+            await fixture.UiAsync(() => shell.OpenEstateAsync(alias, Token));
+            ReviewWorkspace confirmed = Assert.IsType<ReviewWorkspace>(
+                await fixture.UiAsync(() => shell.OpenReviewAsync(estate.Result, Token)));
+            await RetryHeldReviewAsync(shell, window, confirmed, active!);
+        }
+        finally
+        {
+            if (File.Exists(moved)) File.Move(moved, manifest);
+            await fixture.Ui(window.Close);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheSameResultKeepsSeparateDraftsForDifferentCheckoutsOrLiveStores(bool separateCheckout)
+    {
+        Estate estate = SeedEstate(profile: separateCheckout ? "local-only" : "repository-synced");
+        string other = separateCheckout ? Seed.Temp("wb-review-local-copy") : estate.Root + Path.DirectorySeparatorChar;
+        if (separateCheckout) CopyEstate(estate.Root, other);
+        Assert.Equal(separateCheckout, EstateLocations.EndpointFilePath(estate.Root) == EstateLocations.EndpointFilePath(other));
+
+        ReviewTestConnection? active = null;
+        using var shell = NewShell(root =>
+        {
+            active = new ReviewTestConnection(root);
+            active.Intercept = (method, _, call) => method == nameof(IEstateApi.NewRecordAsync)
+                ? StoreThenLoseReplyAsync((Task<WriteOutcome>)call()!)
+                : call();
+            return active;
+        }, estate.Operator);
+
+        await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, Token));
+        MainWindow window = await ShowReconnectWindowAsync(shell, 1200, 800, dark: false);
+        try
+        {
+            await SendReviewWithLostReplyAsync(shell, window, estate.Result, active!);
+            await fixture.UiAsync(() => shell.OpenEstateAsync(other, Token));
+            ReviewWorkspace separate = Assert.IsType<ReviewWorkspace>(
+                await fixture.UiAsync(() => shell.OpenReviewAsync(estate.Result, Token)));
+            Assert.Empty(separate.ReviewSummary);
+            Assert.True(separate.CanSubmit);
+            Assert.Equal(2, shell.Documents.OfType<ReviewWorkspace>().Count());
+
+            await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, Token));
+            ReviewWorkspace original = Assert.IsType<ReviewWorkspace>(
+                await fixture.UiAsync(() => shell.OpenReviewAsync(estate.Result, Token)));
+            await RetryHeldReviewAsync(shell, window, original, active!);
+        }
+        finally { await fixture.Ui(window.Close); }
+    }
+
+    private async Task SendReviewWithLostReplyAsync(ShellViewModel shell, MainWindow window, string result,
+        ReviewTestConnection connection)
+    {
+        ReviewWorkspace original = Assert.IsType<ReviewWorkspace>(
+            await fixture.UiAsync(() => shell.OpenReviewAsync(result, Token)));
+        await fixture.UiAsync(async () =>
+        {
+            Keys.Focus(window, "Review summary");
+            Keys.Type(window, ReviewDraft, "Review summary");
+            PressReviewSend(window);
+            await shell.PendingOperation;
+        });
+        Assert.False(original.CanSubmit);
+        Assert.Single(connection.Service.Records("review"));
+    }
+
+    private async Task RetryHeldReviewAsync(ShellViewModel shell, MainWindow window, ReviewWorkspace reopened,
+        ReviewTestConnection connection, string expectedDraft = ReviewDraft)
+    {
+        (string draft, bool canSubmit, string status) = (reopened.ReviewSummary, reopened.CanSubmit, reopened.Status);
+        await fixture.UiAsync(async () =>
+        {
+            Keys.Focus(window, "Review summary");
+            if (draft.Length == 0) Keys.Type(window, ReviewDraft, "Review summary");
+            PressReviewSend(window);
+            await shell.PendingOperation;
+        });
+        Assert.Single(connection.Service.Records("review"));
+        Assert.Equal((expectedDraft, false), (draft, canSubmit));
+        Assert.Contains("outcome is unknown", status, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void CreateCheckoutLink(string link, string target)
+    {
+        try { Directory.CreateSymbolicLink(link, target); }
+        catch (Exception error) when (OperatingSystem.IsWindows()
+            && (error is UnauthorizedAccessException || (error.HResult & 0xffff) == 1314))
+        {
+            Assert.Skip("Creating a symbolic link requires Windows Developer Mode or symbolic link privileges.");
+        }
     }
 
     [Theory]

@@ -92,7 +92,7 @@ public class ClientCommandTests(HeadlessFixture fixture)
     }
 
     [Fact]
-    public async Task TheActingLineReportsRefusalWhenTheSignaturePolicyReadFails()
+    public async Task TheActingLineReportsUnavailablePolicyDetailsWhenTheReadFails()
     {
         string root = Seed.Temp("command-acting-policy");
         string principal = Seed.Init(root);
@@ -104,7 +104,7 @@ public class ClientCommandTests(HeadlessFixture fixture)
         };
         await fixture.UiAsync(() => shell.OpenEstateAsync(root, TestContext.Current.CancellationToken));
 
-        Assert.EndsWith(": writes will be refused (named with --as; no admitted device of this principal is held here)", shell.ActingPrincipal, StringComparison.Ordinal);
+        Assert.Equal("Operator (named with --as, signing policy details unavailable)", shell.ActingPrincipal);
         Assert.Contains(shell.Activity, line => line.Contains("estate policy lookup failed: fixture policy unavailable", StringComparison.Ordinal));
     }
 
