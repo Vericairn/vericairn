@@ -364,6 +364,20 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
         Assert.Contains($"Review {review.Id} at {review.Hash} by {review.By}: pass, independent-agent, of {review.SubjectHash}", choice.Label, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("acceptance", null, false, "wait")]
+    [InlineData("operator-request-close", "Book catalog", false, "wait")]
+    [InlineData("operator-request-close", null, true, "wait")]
+    [InlineData("operator-request-close", null, false, "sign")]
+    public void AnAcceptanceAPublicationRequestAndAReleaseApprovalEachStartWaiting(string recordType, string? destination,
+        bool releaseApproval, string starts)
+    {
+        var item = new OperatorActItem("item:1", "request", "op", "An item", "its record", recordType, "operator-request",
+            new("01M7ZZZZZZZZZZZZZZZZZZZZZ4", "sha256:" + new string('a', 64)), [], false, true) { PublicationDestination = destination };
+
+        Assert.Equal(starts, new RemoteActChoice(item, waitForReview: releaseApproval).Choice);
+    }
+
     private static RecordEnvelope Ask(TestEstate estate, string question, string recommendation) => estate.Add("ask", estate.BuilderId,
         JsonSerializer.Serialize(new { to = estate.OperatorId, question, recommendation, consequence = "The work waits.", state = "open" }));
 
