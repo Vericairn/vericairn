@@ -68,7 +68,7 @@ internal sealed class ReleaseGateSource(string commit, Func<string, byte[]?>? fi
         }
 
         public string PushRemote(string destination) => throw new NotSupportedException();
-        public ChangeReceipt Open(string destination, string branch, string head, string title, string body) => throw new NotSupportedException();
+        public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body) => throw new NotSupportedException();
         public PullRequestObservation? Observe(string destination, string numberOrBranch) => throw new NotSupportedException();
         public ChangeReceipt Merge(string destination, string number, string head) => throw new NotSupportedException();
         public TargetObservation ObserveTarget(string destination, string branch, string commit) => throw new NotSupportedException();
