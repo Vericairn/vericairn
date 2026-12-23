@@ -3905,11 +3905,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// proposed model and its content are judged under the caller's instance gate, which stays held until commit; this is not a
     /// transaction with other service instances or processes, nor a snapshot of externally edited files.
     /// </summary>
-    private Problem? JudgeProposedLocked(IReadOnlyList<AuthoredRecord> records, bool permitCheckedChangeForks = false, bool permitCheckedChangeInventory = false) =>
-        JudgeProposedLocked(records, out _, permitCheckedChangeForks, permitCheckedChangeInventory);
+    private Problem? JudgeProposedLocked(IReadOnlyList<AuthoredRecord> records, bool permitCheckedChangeForks = false,
+        bool permitCheckedChangeInventory = false, bool runWriteJudgments = true) =>
+        JudgeProposedLocked(records, out _, permitCheckedChangeForks, permitCheckedChangeInventory, runWriteJudgments);
 
     private Problem? JudgeProposedLocked(IReadOnlyList<AuthoredRecord> records, out FindingList findings, bool permitCheckedChangeForks = false,
-        bool permitCheckedChangeInventory = false)
+        bool permitCheckedChangeInventory = false, bool runWriteJudgments = true)
     {
         var relevant = new FindingList();
         findings = relevant;
@@ -4040,7 +4041,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                     Validate("checking runtime write judgments", record.RelativePath, () =>
                     {
                         writeRefusal = PublicationWriteCustody(proposed, record.Envelope, hasPublicationJudgment);
-                        if (writeRefusal is not null) return;
+                        if (writeRefusal is not null || !runWriteJudgments) return;
                         foreach (RecordWriteJudgment judgment in judgments)
                         {
                             if (judgment.Applies(record.Envelope)

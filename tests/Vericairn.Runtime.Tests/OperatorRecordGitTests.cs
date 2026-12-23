@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Providers.GitHub;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
@@ -395,6 +396,49 @@ public sealed class OperatorRecordGitTests : IDisposable
         Assert.Equal(device, Assert.Single(service.Session.Load().ById[first.Record.Id].Signatures).Device);
         Assert.All(Git("status", "--porcelain=v1", "--untracked-files=all").Split('\n'), line => Assert.StartsWith("?? records/operation/", line, StringComparison.Ordinal));
         Assert.Equal(0, service.Validate().Errors);
+    }
+
+    [Fact]
+    public void OperatorRecordReadsTheRepositoryHostOnlyAtStorage()
+    {
+        using var estate = new TestEstate(3);
+        RecordEnvelope repository = estate.Add("resource", estate.OperatorId,
+            """{"kind":"repository","name":"Estate","role":"Estate","location":{"github":"Example/estate"},"visibility":"private"}""");
+        estate.Add("product", estate.OperatorId, $$"""
+            {"name":"Estate","slug":"estate","summary":"Test estate.","editions":[{"name":"Community","slug":"community","summary":"Free."}],
+             "surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
+             "changes":{"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":["tests"]}}
+            """);
+        estate.AdmitFileSigner();
+        foreach (string file in Directory.EnumerateFiles(estate.Root, "*", SearchOption.AllDirectories))
+            Write(Path.GetRelativePath(estate.Root, file), File.ReadAllText(file));
+        RepositoryClones.Register(estate.Estate.Id, repository.Id, root);
+        Git("add", ".");
+        Git("commit", "-m", "Prepare the test estate");
+
+        using EstateService service = EstateService.Open(root);
+        var remote = new RecordedRemote(() => Git("rev-parse", "refs/heads/main")) { ScanPasses = true };
+        service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
+        service.Providers.Register(remote.Memory);
+        SoftwareRepositoryPublication.Register(service.Providers);
+        SoftwareGuardDestinations.Register(service.Providers);
+        int reads = 0;
+        service.Providers.Register(new GitHubPullRequestProvider(info =>
+        {
+            Assert.Contains("github.com/Example/cover", info.ArgumentList);
+            reads++;
+            return new(ProcessOutcome.Exited, true, 0, """{"nameWithOwner":"Example/cover","visibility":"PUBLIC"}""", "");
+        }));
+        using JsonDocument body = JsonDocument.Parse("""
+            {"kind":"repository","name":"Cover","role":"Source","location":{"github":"Example/cover"},"visibility":"public"}
+            """);
+
+        OperatorRecordResponse result = service.OperatorRecord(new("resource", estate.OperatorId, body.RootElement, WaitSeconds: 0),
+            TestContext.Current.CancellationToken);
+
+        Assert.True(result.Ok, result.Message + " " + result.NextStep);
+        Assert.NotNull(result.Record);
+        Assert.Equal(1, reads);
     }
 
     // Judge the generated commit at preparation and again when resuming a retained commit.
