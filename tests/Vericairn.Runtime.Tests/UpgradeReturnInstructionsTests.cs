@@ -24,7 +24,7 @@ using Vericairn.Runtime.Upgrade;
 namespace Vericairn.Runtime.Tests;
 
 [Collection("upgrade")]
-public sealed class UpgradeReturnInstructionsTests
+public sealed partial class UpgradeReturnInstructionsTests
 {
     private const string Resource = """{"kind":"service","name":"NAME","role":"A return test service.","location":{"url":"https://example.invalid/site"},"visibility":"public"}""";
 

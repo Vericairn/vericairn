@@ -9,6 +9,7 @@ public sealed partial class EstateService
 {
     private static string SelectReturnPoint(string root, bool windows) => windows
         ? $$"""
+            $ErrorActionPreference = 'Stop'
             $estateRoot = {{root}}
             $point = (Get-Item -LiteralPath (Read-Host 'Restore point directory') -ErrorAction Stop).FullName
             $saved = Join-Path $point 'after-upgrade'
@@ -18,6 +19,7 @@ public sealed partial class EstateService
             $moved = Join-Path $saved 'moves-complete'
             """
         : $$"""
+            set -e
             estateRoot={{root}}
             printf '%s\n' 'Restore point directory:'
             IFS= read -r point && test -n "$point" || exit 1
@@ -39,26 +41,22 @@ public sealed partial class EstateService
         return windows
             ? $$"""
                 $stop = Join-Path $estateRoot 'bootstrap.ps1'
-                if (Test-Path -LiteralPath $stop -PathType Leaf) {
-                    if ({{retained}}) {
-                        Write-Output 'Continuing with the runtime stopped and the manifest in after-upgrade.'
-                    } else {
-                        Push-Location -LiteralPath $estateRoot -ErrorAction Stop
-                        try { & $stop runtime stop; if ($LASTEXITCODE -ne 0) { throw 'Could not stop the runtime' } }
-                        finally { Pop-Location }
-                    }
+                if ({{retained}}) {
+                    Write-Output 'Continuing with the runtime stopped and the manifest in after-upgrade.'
+                } elseif (Test-Path -LiteralPath $stop -PathType Leaf) {
+                    Push-Location -LiteralPath $estateRoot -ErrorAction Stop
+                    try { & $stop runtime stop; if ($LASTEXITCODE -ne 0) { throw 'Could not stop the runtime' } }
+                    finally { Pop-Location }
                 } else {
                     & vericairn --estate $estateRoot runtime stop
                     if ($LASTEXITCODE -ne 0) { throw 'Could not stop the runtime' }
                 }
                 """
             : $$"""
-                if test -f "$estateRoot/bootstrap"; then
-                    if {{retained}}; then
-                        printf '%s\n' 'Continuing with the runtime stopped and the manifest in after-upgrade.'
-                    else
-                        (cd "$estateRoot" && ./bootstrap runtime stop) || exit
-                    fi
+                if {{retained}}; then
+                    printf '%s\n' 'Continuing with the runtime stopped and the manifest in after-upgrade.'
+                elif test -f "$estateRoot/bootstrap"; then
+                    (cd "$estateRoot" && ./bootstrap runtime stop) || exit
                 else
                     vericairn --estate "$estateRoot" runtime stop || exit
                 fi
@@ -221,56 +219,110 @@ public sealed partial class EstateService
             fi
             """;
 
+    // Exports contain the SQLite main file with its companions folded in, so publishing the
+    // live store needs only one rename. An unexpected companion conflicts with that whole copy.
     private static string CopyReturnFiles(bool windows, bool localOnly) => windows
         ? $$"""
-            if (!(Test-Path -LiteralPath (Join-Path $saved 'copies-complete') -PathType Leaf)) {
-                foreach ($name in $stateNames) {
-                    if ($name -eq 'events.db' -or $name -like 'events.db-*') { continue }
-                    Check-ReturnPath $clone $name
-                    Copy-Item -LiteralPath (Join-Path $state $name) -Destination (Join-Path $clone $name) -ErrorAction Stop
-                }
-                {{(localOnly ? """
-                foreach ($name in $copyNames) {
-                    $present = Join-Path $estateRoot $name
-                    [IO.Directory]::CreateDirectory((Split-Path $present -Parent)) | Out-Null
-                    if ($name -ceq 'estate/manifest.json') {
-                        $temp = Join-Path (Split-Path $present -Parent) ([IO.Path]::GetRandomFileName())
-                        try {
-                            [IO.File]::Copy((Join-Path $estateBefore $name), $temp)
-                            if ([IO.File]::Exists($present)) { [IO.File]::Replace($temp, $present, [NullString]::Value) } else { [IO.File]::Move($temp, $present) }
-                        } finally {
-                            if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
-                        }
-                    } else {
-                        Copy-Item -LiteralPath (Join-Path $estateBefore $name) -Destination $present -ErrorAction Stop
+            function Copy-ReturnGroup($put, $kind, $source, $destination, $names) {
+                $number = 0
+                foreach ($name in $names) {
+                    $number++
+                    if ($kind -eq 'state' -and ($name -eq 'events.db' -or $name -like 'events.db-*')) { continue }
+                    $markName = "copy-marks/$kind/$name"
+                    $markDir = Join-Path $saved $markName
+                    $done = Join-Path $markDir 'done'
+                    Check-ReturnPath $saved "$markName/done"
+                    if (Test-Path -LiteralPath $done -PathType Leaf) { continue }
+                    Check-ReturnPath $destination $name
+                    $present = Join-Path $destination $name
+                    $from = Join-Path $source $name
+                    $folder = Split-Path -LiteralPath $present
+                    $temp = Join-Path $folder ('.return-' + [IO.Path]::GetFileName($point) + "-$kind-$number")
+                    $tempItem = Get-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+                    if ($tempItem -and ($tempItem.PSIsContainer -or ($tempItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or !(Test-Path -LiteralPath $markDir -PathType Container))) {
+                        throw "Temporary return path already exists: $temp. Move it aside and run the steps again."
                     }
+                    $advice = 'Move that version aside and run the steps again.'
+                    if ($kind -eq 'state' -and $name -ceq 'live.db') {
+                        $advice = 'Move live.db and its companion files aside together, then run the steps again.'
+                        foreach ($suffix in @('-wal', '-shm', '-journal')) {
+                            Check-ReturnPath $destination ($name + $suffix)
+                            if (Test-Path -LiteralPath ($present + $suffix)) { throw "Return found $present$suffix. $advice" }
+                        }
+                    }
+                    $presentExists = Test-Path -LiteralPath $present
+                    if ($presentExists) {
+                        if (!(Test-Path -LiteralPath $present -PathType Leaf)) { throw "Return found a directory at $present. $advice" }
+                        & (Join-Path ([Environment]::SystemDirectory) 'fc.exe') /b $from $present | Out-Null
+                        if ($LASTEXITCODE -ne 0) { throw "Return cannot match $present to its saved copy. $advice" }
+                    }
+                    if (!$put) { continue }
+                    [IO.Directory]::CreateDirectory($markDir) | Out-Null
+                    if (Test-Path -LiteralPath $temp -PathType Leaf) { [IO.File]::Delete($temp) }
+                    if (!$presentExists) {
+                        [IO.Directory]::CreateDirectory($folder) | Out-Null
+                        [IO.File]::Copy($from, $temp)
+                        [IO.File]::Move($temp, $present)
+                    }
+                    [IO.File]::WriteAllText($done, '')
                 }
-                """ : "")}}
+            }
+            if (!(Test-Path -LiteralPath (Join-Path $saved 'copies-complete') -PathType Leaf)) {
+                foreach ($put in @($false, $true)) {
+                    Copy-ReturnGroup $put state $state $clone $stateNames
+                    {{(localOnly ? "Copy-ReturnGroup $put estate $estateBefore $estateRoot $copyNames" : "")}}
+                }
                 [IO.File]::WriteAllText((Join-Path $saved 'copies-complete'), '')
             }
             """
         : $$"""
+            copy_return_group() {
+                if test -z "$5"; then return 0; fi
+                printf '%s\n' "$5" | (
+                    number=0
+                    while IFS= read -r name; do
+                        number=$((number + 1))
+                        case "$2/$name" in state/events.db|state/events.db-*) continue ;; esac
+                        mark="copy-marks/$2/$name"
+                        markDir="$saved/$mark"
+                        safe_return_path "$saved" "$mark/done" || exit
+                        if test -f "$markDir/done"; then continue; fi
+                        safe_return_path "$4" "$name" || exit
+                        present="$4/$name"
+                        from="$3/$name"
+                        temp="${present%/*}/.return-${point##*/}-$2-$number"
+                        if test -L "$temp" || { test -e "$temp" && { ! test -f "$temp" || ! test -d "$markDir"; }; }; then
+                            printf 'Temporary return path already exists: %s. Move it aside and run the steps again.\n' "$temp" >&2; exit 1
+                        fi
+                        advice='Move that version aside and run the steps again.'
+                        if test "$2/$name" = state/live.db; then
+                            advice='Move live.db and its companion files aside together, then run the steps again.'
+                            for suffix in -wal -shm -journal; do
+                                safe_return_path "$4" "$name$suffix" || exit
+                                if test -e "$present$suffix"; then printf 'Return found %s. %s\n' "$present$suffix" "$advice" >&2; exit 1; fi
+                            done
+                        fi
+                        needsCopy=yes
+                        if test -e "$present"; then
+                            if ! test -f "$present" || ! cmp -s "$from" "$present"; then
+                                printf 'Return cannot match %s to its saved copy. %s\n' "$present" "$advice" >&2; exit 1
+                            fi
+                            needsCopy=no
+                        fi
+                        if test "$1" = check; then continue; fi
+                        mkdir -p "$markDir" && rm -f "$temp" || exit
+                        if test "$needsCopy" = yes; then
+                            mkdir -p "${present%/*}" && cp -p "$from" "$temp" && mv -n "$temp" "$present" && ! test -e "$temp" || exit 1
+                        fi
+                        (set -C; : > "$markDir/done") || exit
+                    done
+                )
+            }
             if ! test -f "$saved/copies-complete"; then
-                if test -n "$stateNames"; then
-                    printf '%s\n' "$stateNames" | while IFS= read -r name; do
-                        case "$name" in events.db|events.db-*) continue ;; esac
-                        safe_return_path "$clone" "$name" && cp -p "$state/$name" "$clone/$name" || exit
-                    done || exit
-                fi
-                {{(localOnly ? """
-                printf '%s\n' "$copyNames" | while IFS= read -r name; do
-                    present="$estateRoot/$name"
-                    mkdir -p "${present%/*}" || exit
-                    if test "$name" = estate/manifest.json; then
-                        temp=$(mktemp "${present%/*}/.return-manifest.XXXXXX") || exit
-                        trap 'rm -f "$temp"' EXIT
-                        cp -p "$estateBefore/$name" "$temp" && mv "$temp" "$present" || exit
-                        trap - EXIT
-                    else
-                        cp -p "$estateBefore/$name" "$present" || exit
-                    fi
-                done || exit
-                """ : "")}}
+                for pass in check put; do
+                    copy_return_group "$pass" state "$state" "$clone" "$stateNames" || exit
+                    {{(localOnly ? "copy_return_group \"$pass\" estate \"$estateBefore\" \"$estateRoot\" \"$copyNames\" || exit" : "")}}
+                done
                 (set -C; : > "$saved/copies-complete") || exit
             fi
             """;
