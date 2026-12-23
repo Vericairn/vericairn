@@ -135,6 +135,8 @@ public sealed class WorkflowPolicyCheckoutTests
     [InlineData("on: *missing\npermissions: {}\n")]
     [InlineData("on: &loop [*loop]\npermissions: {}\n")]
     [InlineData("on: push\npermissions: {}\n---\non: workflow_run\npermissions: {}\n")]
+    // YamlDotNet 16.3.0 dropped the first empty key's value and so missed the second key. 18.1.2 reads both.
+    [InlineData("on: push\npermissions: {}\njobs:\n  build:\n    : first\n    : second\n")]
     public void MalformedOrAmbiguousYamlRefusesThePush(string workflow)
     {
         using var repo = new Repository(history =>

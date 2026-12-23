@@ -20,7 +20,9 @@
 > The new version reads two shapes that 16.3.0 refused as invalid YAML (a
 > literal block whose first line holds only spaces, up to the content's
 > indentation, and an empty key in or after a nested block), and the check judges
-> a file with either shape like any other file.
+> a file with either shape like any other file. The check refuses a file that
+> repeats an empty key in a nested mapping as it refuses any duplicate key,
+> including a repeat that 16.3.0 could miss.
 >
 > A head with workflows needs `.github/workflows/actions.allow` or the path
 > selected by the repository's `settings.workflows.allowList`.
