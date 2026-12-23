@@ -44,43 +44,33 @@ later placements moved MCP-09, FIX-211 and FIX-200 to 0.9.8.
 
 ## 0.9.7 — planned
 
-0.9.7 puts four things first, in this order: ways out of the stops 0.9.5 added for work that read outside text, an
-estate that stays fast as its records grow, checked changes for every repository a product uses, and fixes to
-stepping a goal. One review of an operator action covers its push, the pull request's opening and its merge, while
-a changed head or action still needs a new review, and a result that read outside text can be accepted on the
-operator's own rendered reviews. A stuck operator action can be canceled or abandoned with a recorded reason,
-keeping on record everything it already did. A push held for review shows its exact outgoing commits, payload and
-destination and stays held with its reason and the next step to take, and Remote and every other surface offer
-only the commands the runtime would accept. A release held the same way is submitted and observed once the
-operator approves that exact release, rendered in full, with verified presence. A release's notes list the work
-placed in it, not the work accepted in its time window.
+0.9.7 puts three things first, in this order: ways out of the stops 0.9.5 added for work that read outside text,
+checks on the changes of every repository a product uses, and fixes to stepping a goal. One review of an
+operator action covers its push, the pull request's opening and its merge, while a changed head or action still
+needs a new review, and a result that read outside text can be accepted on the operator's own rendered reviews.
+A stuck operator action can be canceled or abandoned with a recorded reason, keeping on record everything it
+already did. A push made on its own is held: it shows its exact outgoing commits, payload and destination, and
+it can be canceled but not yet approved. A release held the same way is submitted and observed once the operator
+approves that exact release, rendered in full, with verified presence. A release's notes list the work placed in
+it, not the work accepted in its time window.
 
-An estate stays fast as its records grow. A write judges the current and the proposed estate once each and walks no
-repository, a long-lived runtime keeps its judgment until something it read changes, and goal and status reads on an
-estate with many records answer within their limits while a build runs. Checkpoint inventories and release evidence
-stay bounded as history grows, writes that touch different records publish side by side, and everything that grows
-with an estate declares its size limits, with a warning in the estate check before an object nears its cap. Every
-file a record pins is stored and verified before the record is signed, and a second copy can be checked in
-isolation.
+A product can declare every repository it uses, each with its own settings, and any setting looser than its
+default is recorded with its reason and named wherever it lets a change through. A guard gives a plain push from
+a guarded clone the same checks a checked push makes, or stops it. A repository cannot become public without a
+passing scan of its whole history, a push that changes a CI workflow is checked against the workflow policy
+before it can trigger CI, and an audit asks the operator about any commit that reached a target branch without a
+checked merge. The checked-changes guides cover each of these.
 
-Checked changes cover every repository a product uses, pushed from a worktree of its registered clone where needed,
-and a guard gives a plain push from a guarded clone the same checks a checked push makes, or stops it. Each
-repository can carry its own settings, and any setting looser than its default is recorded with its reason and
-named wherever it lets a change through. A repository cannot become public without a passing scan of its whole
-history, a push that changes a CI workflow is checked against the workflow policy before it can trigger CI, a
-checked merge reads the merge queue's run of the commit that lands, and an audit asks the operator about any commit
-that reached a target branch without a checked merge. The checked-changes guides cover each of these.
-
-Stepping a goal says what it waits on: `goal next` lists the placed work a step still needs, a person it says is
-asked has a recorded ask, `goal step` either acts or says why not, a release commit counts as done only once CI has
-passed on that exact commit, and a step whose input changed can be reassigned while a review of its earlier result
-is assigned. The operator's lists say what is ready and what is held and why, with the exact command that works,
-many publication requests close in one act under one presence check, and a refused act prints every finding. A
-flow's review step can go to any reviewer the roster names, agents included, and a standing agent's proposal shows
-each grant or operator request it needs. A release's candidate and publication evidence are bound to the
-destination chosen, a release can be written to a local folder with no network, progress feeds dashboards with
-filtered sections, tables, metrics and a file or webhook target, and Workbench on macOS keeps the record box in
-view, closes tabs, and shows which flow revision ran and what settled each step.
+Stepping a goal says what it waits on: `goal next` lists the placed work a step still needs, a release commit
+counts as done only once CI has passed on that exact commit, and a step whose input changed can be reassigned
+while a review of its earlier result is assigned. Goal and status reads on an estate with many records answer
+within their limits while a build runs. The operator's lists say what is ready and what is held and why, with
+the exact command that works, up to 16 publication requests close in one act under one presence check, and a
+refused act prints every finding. A flow's review step can go to any reviewer the roster names, agents included,
+and a standing agent's proposal shows each grant or operator request it needs. A release's candidate and
+publication evidence are bound to the destination chosen, progress feeds dashboards with filtered sections,
+tables, metrics and a file or webhook target, and Workbench on macOS keeps the record box in view, closes tabs,
+and shows which flow revision ran and what settled each step.
 
 0.9.7 also settles designs that later releases build on: every flow and run as a navigable graph that can be
 stepped through and debugged, typed hand-off data with viewers and editors a domain pack defines, one definition of
@@ -113,6 +103,16 @@ approval can cover an eligible batch of record changes from push to merge. The p
 what they refused and what to do next, and its guide states exactly what its check of Git's push event covers.
 Dependency changes in a result are judged before acceptance, an author can check a record against the current
 estate before anyone is asked to sign it, and the public MCP endpoint is hardened from 0.9.5's reviews.
+
+Work that was planned for 0.9.7 moved here on December 14 and 18, 2026. An estate stays fast as its records
+grow: a write judges the current and the proposed estate once each and walks no repository, a long-lived runtime
+keeps its judgment until something it read changes, checkpoint inventories and release evidence stay bounded as
+history grows, writes that touch different records publish side by side, and everything that grows with an
+estate declares its size limits, with a warning in the estate check before an object nears its cap. Every file a
+record pins is stored and verified before the record is signed, and a second copy can be checked in isolation. A
+checked merge reads the merge queue's run of the commit that lands. Where `goal next` says a person is asked, a
+recorded ask exists, and `goal step` either acts or says why not. A release can be written to a local folder
+with no network.
 
 Two parts of 0.9.5's plan move here: from Workbench or the phone, a saved prompt can be sent to a running agent in
 one step, steering it without widening what it may do, and Remote is qualified on real phones. Remote and Workbench
