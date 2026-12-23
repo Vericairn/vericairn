@@ -27,6 +27,9 @@ public sealed record TargetHistoryObservation(string? Head, IReadOnlyList<Target
 {
     /// <summary>Newly reachable commits outside the first-parent path.</summary>
     public IReadOnlyList<TargetHistoryAddition> AdditionalCommits { get; init; } = [];
+
+    /// <summary>Whether all commit links were read, independently of queue workflow observations.</summary>
+    public bool? CommitHistoryRead { get; init; }
 }
 
 /// <summary>The Software Domain Pack's read-only provider capability for auditing a declared target.</summary>
@@ -68,47 +71,115 @@ internal static class SoftwareTargetAudit
         var gaps = new List<string>();
         bool linked = false;
         bool rewrite = false;
-        if (history is not null && SoftwareTargetHistory.Commit(head) && (range.Through is null || head == range.Through)
-            && ValidLinks(history, range.Baseline))
+        bool historyAttention;
+        string? linkGap = null;
+        if (history is not null && SoftwareTargetHistory.Commit(head) && (range.Through is null || head == range.Through))
         {
-            rows.AddRange(history.Commits.Select(row => (row.Commit, row.FirstParent, row.QueueWorkflowChanged, row.PreviouslyReachable)));
-            additions.AddRange(history.AdditionalCommits.Select(row => new SoftwareTargetHistory.Addition(row.Commit, row.Landing, row.Parents)));
-            linked = history.Complete && !history.BaselineMissing
-                && (history.Commits.Count == 0 ? head == range.Baseline : history.Commits[0].FirstParent == range.Baseline);
+            linkGap = ReadLandings(history, range.Baseline, rows);
+            if (ReadAdditions(history, range.Baseline, rows, additions) is { } sideGap)
+            {
+                additions.Clear();
+                linkGap = linkGap is null ? sideGap : $"{linkGap} {sideGap}";
+            }
             rewrite = history.BaselineMissing;
+            bool rooted = rows.Count == 0 ? head == range.Baseline : rows[0].Parent == range.Baseline;
+            linked = history.Complete && history.CommitHistoryRead != false && !rewrite && rooted && linkGap is null;
+            historyAttention = linkGap is not null || !rooted && !rewrite
+                || history.CommitHistoryRead == false
+                || !history.Complete && history.CommitHistoryRead is null && !string.IsNullOrEmpty(history.Reason);
         }
         else
         {
             head = null;
+            historyAttention = true;
         }
         if (rewrite) gaps.Add("The first-parent path no longer reaches the recorded baseline. The target may have been rewritten.");
-        if (!linked && history?.Reason is { Length: > 0 and <= 220 } reason) gaps.Add(reason);
+        if (linkGap is not null) gaps.Add(linkGap);
+        else if (!linked && history?.Reason is { Length: > 0 and <= 220 } reason) gaps.Add(reason);
         else if (!linked && !rewrite) gaps.Add("The provider could not establish the target's first-parent interval.");
         if (visibility is null) gaps.Add("The host's visibility could not be read.");
         if (input.RequiresStatus && rules is not { Complete: true }) gaps.Add("The required host rules could not be read.");
         return SoftwareTargetHistory.Receipt(range, head, rows, additions, input.Covered, visibility,
             EstateModel.BodyString(input.Configuration.Repository, "visibility"), rulesDrift, rewrite,
-            gaps.Count == 0 ? null : string.Join(' ', gaps), linked, input.AvailableReceiptBytes);
+            gaps.Count == 0 ? null : string.Join(' ', gaps), linked, input.AvailableReceiptBytes, historyAttention, input.MeasureReceipt);
     }
 
-    private static bool ValidLinks(TargetHistoryObservation observation, string baseline)
+    private static string? ReadLandings(TargetHistoryObservation observation, string baseline,
+        List<(string Commit, string? Parent, bool Workflow, bool Prior)> rows)
     {
+        // An invalid older link cannot invalidate the contiguous suffix pinned to the endpoint.
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        string? previous = null;
-        foreach (TargetHistoryCommit row in observation.Commits)
+        string? expected = observation.Head;
+        string? gap = null;
+        for (int index = observation.Commits.Count - 1; index >= 0; index--)
         {
-            if (!SoftwareTargetHistory.Commit(row.Commit) || row.Commit == baseline || !seen.Add(row.Commit)
-                || row.FirstParent is not null && !SoftwareTargetHistory.Commit(row.FirstParent)
-                || previous is not null && row.FirstParent != previous) return false;
-            previous = row.Commit;
+            TargetHistoryCommit row = observation.Commits[index];
+            if (!SoftwareTargetHistory.Commit(row.Commit) || row.Commit == baseline || row.Commit != expected
+                || row.PreviouslyReachable && !observation.BaselineMissing)
+            {
+                gap = "The provider could not establish every first-parent landing.";
+                break;
+            }
+            seen.Add(row.Commit);
+            if (row.FirstParent is not null && (!SoftwareTargetHistory.Commit(row.FirstParent) || seen.Contains(row.FirstParent)))
+            {
+                rows.Add((row.Commit, null, false, row.PreviouslyReachable));
+                gap = "The provider reported an invalid first-parent link or a cycle.";
+                break;
+            }
+            rows.Add((row.Commit, row.FirstParent, row.QueueWorkflowChanged, row.PreviouslyReachable));
+            expected = row.FirstParent;
         }
-        if (previous is not null && previous != observation.Head) return false;
-        var landings = new HashSet<string>(seen, StringComparer.Ordinal);
-        return (observation.BaselineMissing || observation.Commits.All(row => !row.PreviouslyReachable))
-            && observation.AdditionalCommits.All(row => SoftwareTargetHistory.Commit(row.Commit) && row.Commit != baseline
-                && seen.Add(row.Commit) && landings.Contains(row.Landing)
-                && row.Parents.All(parent => parent != row.Commit && SoftwareTargetHistory.Commit(parent))
-                && row.Parents.Distinct(StringComparer.Ordinal).Count() == row.Parents.Count);
+        rows.Reverse();
+        return gap;
+    }
+
+    private static string? ReadAdditions(TargetHistoryObservation observation, string baseline,
+        List<(string Commit, string? Parent, bool Workflow, bool Prior)> rows, List<SoftwareTargetHistory.Addition> additions)
+    {
+        if (observation.AdditionalCommits.Count == 0) return null;
+        var landings = rows.Select(row => row.Commit).ToHashSet(StringComparer.Ordinal);
+        var seen = new HashSet<string>(landings, StringComparer.Ordinal);
+        foreach (TargetHistoryAddition row in observation.AdditionalCommits)
+        {
+            if (!SoftwareTargetHistory.Commit(row.Commit) || row.Commit == baseline
+                || !seen.Add(row.Commit) || !landings.Contains(row.Landing))
+                return "The provider could not establish every side commit in the newly reachable range.";
+            if (row.Parents is null)
+                return "The provider could not read every side commit's parent links.";
+
+            var unique = new HashSet<string>(StringComparer.Ordinal);
+            var parents = new List<string>(row.Parents.Count);
+            foreach (string parent in row.Parents)
+            {
+                if (!SoftwareTargetHistory.Commit(parent) || parent == row.Commit)
+                    return "The provider reported an invalid side commit parent link.";
+                if (unique.Add(parent)) parents.Add(parent);
+            }
+            additions.Add(new(row.Commit, row.Landing, parents));
+        }
+        return HasParentCycle(rows, additions) ? "The provider reported a cycle in the side commit parent links." : null;
+    }
+
+    private static bool HasParentCycle(List<(string Commit, string? Parent, bool Workflow, bool Prior)> rows,
+        List<SoftwareTargetHistory.Addition> additions)
+    {
+        var parents = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        foreach (var row in rows) parents.Add(row.Commit, row.Parent is null ? [] : [row.Parent]);
+        foreach (var addition in additions) parents.Add(addition.Commit, addition.Parents);
+        var incoming = parents.Keys.ToDictionary(commit => commit, _ => 0, StringComparer.Ordinal);
+        foreach (IReadOnlyList<string> links in parents.Values)
+            foreach (string parent in links)
+                if (incoming.TryGetValue(parent, out int count)) incoming[parent] = count + 1;
+        var pending = new Queue<string>(incoming.Where(pair => pair.Value == 0).Select(pair => pair.Key));
+        int visited = 0;
+        while (pending.TryDequeue(out string? commit))
+        {
+            visited++;
+            foreach (string parent in parents[commit])
+                if (incoming.ContainsKey(parent) && --incoming[parent] == 0) pending.Enqueue(parent);
+        }
+        return visited != parents.Count;
     }
 
     private static T? TryRead<T>(Func<T?> read) where T : class

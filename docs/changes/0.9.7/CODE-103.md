@@ -33,11 +33,13 @@
 > Use `changes observe` with the audit observation's ID to recover its ask after
 > interruption. Finishing an operator action checks its audit and ask even
 > after a passing target run. See [Checked repository changes](changes.md#audit-a-declared-target-097).
-> Git has no fixed parent count. A target audit keeps up to 11,264 ordered parent IDs for one side merge,
-> in facts with up to 11 parents each, within the receipt's remaining space. Records allow 500 characters
-> per target value and have no separate fact count limit. The signed receipt must fit in 1 MiB. If the
-> evidence exceeds either retention limit, the audit records incomplete coverage, keeps the evidence that fits,
-> and raises an ask stating how much history or parent evidence the receipt could not retain.
+> Git has no fixed parent count. The audit retains ordered parent IDs in facts with up to 11
+> parents each and counts a repeated parent once. Target values still allow 500 characters and
+> have no separate fact count limit. The signed receipt must fit in 1 MiB, including the copied
+> declaration and findings. If evidence exceeds that limit, the audit reports exactly how many
+> landings, side commits, or parent links it left out and keeps coverage open. It distinguishes
+> commits with no recorded checked merge from commits whose checked merge credit could not be
+> established. If the provider cannot read part of the commit history, the ask explains the gap.
 
 ### In "Presence prompts, announced and counted (0.9.3)", in the signature table
 
@@ -85,4 +87,4 @@
 > links, newly reachable commits, and repository visibility. Existing providers remain compatible
 > and report incomplete audit coverage when they lack that capability.
 > Operator ask responses can include the optional `subjectEvidence` list.
-> The SDK has 182 synchronous operations, each with a cancellable counterpart.
+> The SDK interface `IEstateApi` exposes 182 synchronous operations, each with a cancellable counterpart.

@@ -66,4 +66,5 @@ internal sealed record CheckedChangeObservation(string Kind, string Label, strin
 
 // A provider's pack reads and judges its own target evidence. The service retains the resulting record.
 internal sealed record CheckedAuditInput(EstateService.ChangeConfiguration Configuration, ChangeAuditScope Scope,
-    ChangeAuditRange Range, ILookup<string, string?> Covered, bool RequiresStatus, long AvailableReceiptBytes);
+    ChangeAuditRange Range, ILookup<string, string?> Covered, bool RequiresStatus, long AvailableReceiptBytes,
+    Func<ChangeAuditRead, long>? MeasureReceipt = null);

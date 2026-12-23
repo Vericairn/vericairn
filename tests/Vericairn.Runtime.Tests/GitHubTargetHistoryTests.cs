@@ -3,7 +3,10 @@
 
 using System.Text.Json;
 using Vericairn.Packs.Software;
+using Vericairn.Protocol;
 using Vericairn.Providers.GitHub;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Tests;
@@ -52,6 +55,165 @@ public sealed class GitHubTargetHistoryTests
         Assert.Contains(CompareRoute(Older, Head), requests);
         Assert.Contains(CommitRoute(Side), requests);
         Assert.Single(requests, route => route == TreeRoute(OldRoot));
+    }
+
+    [Theory]
+    [InlineData("side", 2)]
+    [InlineData("outer", 2)]
+    [InlineData("side", 3)]
+    public void AnAuditKeepsLandingsWithRepeatedParentsAndNamesEveryUncheckedCommit(string repeatedOn, int count)
+    {
+        string merge = ChangesFlowTests.Merged;
+        bool repeatsOnOuter = repeatedOn == "outer";
+        List<string> requests = [];
+        GitHubPullRequestProvider host = AuditHistoryHost(requests, route => route switch
+        {
+            _ when route == CommitRoute(merge) && repeatsOnOuter => GitCommit(merge, OldRoot,
+                [.. Enumerable.Repeat(Baseline, count)]),
+            _ when route == CommitRoute(Head) => GitCommit(Head, OldRoot, [.. Enumerable.Repeat(Baseline, count)]),
+            _ when route == CompareRoute(Baseline, merge) && repeatsOnOuter => Unavailable,
+            _ => null,
+        });
+        var provider = new TargetAuditTests.AuditProvider
+        {
+            TargetHistory = (baseline, through) => host.ObserveTargetHistory(Repository, "main", baseline, through),
+        };
+        using var fixture = new ChangesFlowTests.Fixture(provider: provider);
+
+        ChangeResponse result = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Baseline });
+
+        Assert.True(result.Ok, result.Message);
+        RecordEnvelope receipt = AuditReceipt(fixture, result);
+        JsonElement target = receipt.Body.GetProperty("target");
+        Assert.Equal("true", target.GetProperty("complete").GetString());
+        Assert.Equal(merge, target.GetProperty("observedHead").GetString());
+        Assert.StartsWith($"{merge} {Baseline} unmatched ", target.GetProperty("history-0").GetString(), StringComparison.Ordinal);
+        Assert.Equal(repeatsOnOuter ? "1" : "2", target.GetProperty("unmatched").GetString());
+        string question = ExactQuestion(fixture, result, receipt);
+        Assert.Contains(merge, question, StringComparison.Ordinal);
+        if (repeatsOnOuter)
+        {
+            Assert.DoesNotContain(CompareRoute(Baseline, merge), requests);
+        }
+        else
+        {
+            Assert.Equal($"{Head} {Baseline}", target.GetProperty("parents-0-0").GetString());
+            Assert.Contains(Head, question, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("unreadable-side", "newly reachable range")]
+    [InlineData("missing-parent-list", "newly reachable range")]
+    [InlineData("malformed-parent-list", "newly reachable range")]
+    [InlineData("self-parent", "parent")]
+    [InlineData("side-cycle", "cycle")]
+    [InlineData("repeated-range-commit", "newly reachable range")]
+    [InlineData("unreadable-first-parent", "first-parent history")]
+    [InlineData("first-parent-cycle", "cycle")]
+    public void AnAuditAsksAboutUnreadableHistoryEvenWhenItsVerifiedLandingWasChecked(string fault, string gapDetail)
+    {
+        string merge = ChangesFlowTests.Merged;
+        GitHubPullRequestProvider host = AuditHistoryHost([], route => (fault, route) switch
+        {
+            ("unreadable-side", _) when route == CommitRoute(Head) => Unavailable,
+            ("missing-parent-list", _) when route == CommitRoute(Head) => Reply(new { sha = Head, tree = new { sha = OldRoot } }),
+            ("malformed-parent-list", _) when route == CommitRoute(Head) => Reply(new { sha = Head, tree = new { sha = OldRoot }, parents = "invalid" }),
+            ("self-parent", _) when route == CommitRoute(Head) => GitCommit(Head, OldRoot, Head),
+            ("side-cycle", _) when route == CommitRoute(Head) => GitCommit(Head, OldRoot, Side),
+            ("side-cycle", _) when route == CommitRoute(Side) => GitCommit(Side, OldRoot, Head),
+            ("side-cycle", _) when route == CompareRoute(Baseline, merge) => Compare(3, Head, Side, merge),
+            ("repeated-range-commit", _) when route == CompareRoute(Baseline, merge) => Compare(2, Head, Head, merge),
+            ("unreadable-first-parent" or "first-parent-cycle", _) when route == CommitRoute(merge) => GitCommit(merge, OldRoot, Head),
+            ("unreadable-first-parent", _) when route == CommitRoute(Head) => Unavailable,
+            ("first-parent-cycle", _) when route == CommitRoute(Head) => GitCommit(Head, OldRoot, merge),
+            _ => null,
+        });
+        var provider = new TargetAuditTests.AuditProvider();
+        using var fixture = new ChangesFlowTests.Fixture(provider: provider);
+        fixture.SeedPull();
+        ChangeResponse merged = fixture.Service.ChangesMerge(fixture.Merge);
+        Assert.True(merged.Ok, merged.Message);
+        Assert.Null(merged.AuditAsk);
+        provider.TargetHistory = (baseline, through) => host.ObserveTargetHistory(Repository, "main", baseline, through);
+
+        ChangeResponse result = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Baseline });
+
+        Assert.Equal("uncertain", result.Status);
+        RecordEnvelope receipt = AuditReceipt(fixture, result);
+        JsonElement target = receipt.Body.GetProperty("target");
+        Assert.Equal("false", target.GetProperty("complete").GetString());
+        Assert.Equal("false", target.GetProperty("historyComplete").GetString());
+        Assert.Equal(merge, target.GetProperty("observedHead").GetString());
+        Assert.Contains(target.EnumerateObject(), property => property.Name.StartsWith("history-", StringComparison.Ordinal)
+            && property.Value.GetString()!.StartsWith(merge + " ", StringComparison.Ordinal));
+        Assert.Equal("1", target.GetProperty("matched").GetString());
+        string gap = target.GetProperty("gap").GetString()!;
+        Assert.Contains(gapDetail, gap, StringComparison.Ordinal);
+        Assert.Contains(gap, ExactQuestion(fixture, result, receipt), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("missing-parents")]
+    [InlineData("invalid-parent")]
+    [InlineData("repeated-commit")]
+    public void AnAuditKeepsTheVerifiedLandingWhenASideObservationCannotBeValidated(string fault)
+    {
+        string merge = ChangesFlowTests.Merged;
+        var provider = new TargetAuditTests.AuditProvider
+        {
+            TargetHistory = (_, _) => new(merge, [new(merge, false, Baseline)])
+            {
+                AdditionalCommits = fault switch
+                {
+                    "missing-parents" => [new(Head, merge, null!)],
+                    "invalid-parent" => [new(Head, merge, ["invalid"])],
+                    _ => [new(Head, merge, [Baseline]), new(Head, merge, [Side])],
+                },
+            },
+        };
+        using var fixture = new ChangesFlowTests.Fixture(provider: provider);
+
+        ChangeResponse result = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Baseline });
+
+        Assert.Equal("uncertain", result.Status);
+        RecordEnvelope receipt = AuditReceipt(fixture, result);
+        JsonElement target = receipt.Body.GetProperty("target");
+        Assert.StartsWith(merge + " ", target.GetProperty("history-0").GetString(), StringComparison.Ordinal);
+        string question = ExactQuestion(fixture, result, receipt);
+        Assert.Contains(merge, question, StringComparison.Ordinal);
+        Assert.Contains("side commit", question, StringComparison.Ordinal);
+    }
+
+    private static GitHubPullRequestProvider AuditHistoryHost(List<string> requests, Func<string, ProcessResult?> response)
+    {
+        string merge = ChangesFlowTests.Merged;
+        return HistoryHost(requests, route => response(route) ?? (route switch
+        {
+            BranchRoute => Reply(new { name = "main", commit = new { sha = merge } }),
+            _ when route == CommitRoute(merge) => GitCommit(merge, OldRoot, Baseline, Head),
+            _ when route == CommitRoute(Baseline) => GitCommit(Baseline, OldRoot),
+            _ when route == CommitRoute(Head) => GitCommit(Head, OldRoot, Baseline),
+            _ when route == CompareRoute(Baseline, merge) => Compare(2, Head, merge),
+            _ => null,
+        }));
+    }
+
+    private static RecordEnvelope AuditReceipt(ChangesFlowTests.Fixture fixture, ChangeResponse result)
+    {
+        RecordWritten observation = Assert.IsType<RecordWritten>(result.Observation);
+        RecordEnvelope receipt = fixture.Service.Session.Load().ById[observation.Id];
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+        return receipt;
+    }
+
+    private static string ExactQuestion(ChangesFlowTests.Fixture fixture, ChangeResponse result, RecordEnvelope receipt)
+    {
+        RecordWritten writtenAsk = Assert.IsType<RecordWritten>(result.Ask);
+        RecordEnvelope ask = Assert.Single(fixture.Service.Session.Load().Current("ask"));
+        Assert.Equal(writtenAsk.Id, ask.Id);
+        Assert.Equal(receipt.Reference, ask.Subject);
+        return EstateModel.BodyString(ask, "question")!;
     }
 
     [Fact]

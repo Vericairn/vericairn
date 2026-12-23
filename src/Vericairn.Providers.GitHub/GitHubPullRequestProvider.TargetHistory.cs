@@ -76,10 +76,9 @@ public sealed partial class GitHubPullRequestProvider
             else if (cursor != baseline)
             {
                 reason = "The host reported a cycle in the target's first-parent history.";
-                newestFirst.Clear();
             }
 
-            if (head is not null && (cursor == baseline && newestFirst.Any(commit => commit.Parents.Length > 1)
+            if (head is not null && (cursor == baseline && newestFirst.Any(commit => commit.HasSideParents)
                 || baselineMissing && newestFirst.Count != 0))
             {
                 try
@@ -107,14 +106,20 @@ public sealed partial class GitHubPullRequestProvider
                 : "The target's pinned first-parent history could not be read completely.";
         }
 
+        bool readCommitHistory = reason is null;
         List<TargetHistoryCommit> commits = CompareTargetWorkflows(destination, newestFirst, reachable, cancellationToken, out bool workflowsComplete);
         if (!workflowsComplete) reason ??= "The queue workflow could not be read at every pinned target commit.";
-        return new(head, commits, Complete: reason is null, Reason: reason, BaselineMissing: baselineMissing) { AdditionalCommits = additions };
+        return new(head, commits, Complete: reason is null, Reason: reason, BaselineMissing: baselineMissing)
+        {
+            AdditionalCommits = additions,
+            CommitHistoryRead = readCommitHistory,
+        };
     }
 
     private sealed record PinnedHistoryCommit(string Sha, string Tree, string[] Parents)
     {
         public string? FirstParent => Parents.FirstOrDefault();
+        public bool HasSideParents => Parents.Skip(1).Any(parent => parent != Parents[0]);
     }
 
     private PinnedHistoryCommit ReadHistoryCommit(string destination, string sha, CancellationToken cancellationToken)

@@ -4,11 +4,13 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Authoring;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
+using Vericairn.Records.Signing;
 using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Workers;
@@ -102,26 +104,69 @@ public sealed partial class EstateService
         ChangeConfiguration configuration = audit.Configuration;
         ChangeAuditScope scope = AuditScope(configuration);
         ILookup<string, string?> covered;
-        lock (gate) covered = AuditProfile.CoveredLandings(session.Load(), scope);
+        RecordEnvelope dispatch;
+        lock (gate)
+        {
+            EstateModel model = session.Load();
+            covered = AuditProfile.CoveredLandings(model, scope);
+            dispatch = model.ById[audit.Written.Id];
+        }
         using CancellationTokenSource cooperating = ClientOperationActivity.Cooperating(CancellationToken.None);
         ClientOperationActivity.Report("auditing the declared target");
-        // Measure the pinned declaration and existing fields with their indentation in a record.
-        // The pack budgets its evidence and reserves room for the signed envelope and settlement fields.
-        long bodyBytes = CanonicalJson.SerializePrettyUtf8(JsonSerializer.SerializeToElement(new { body = audit.Body })).LongLength;
-        long available = EstateLayout.MaxFileBytes - bodyBytes;
+        // Author the same envelope shape without invoking a signer. Record IDs, pins, timestamps
+        // and the hash have fixed widths. An operation settlement has at most one signature,
+        // including when a device becomes available after an optional unsigned dispatch.
+        RecordDraft sizing = new(dispatch.Type, dispatch.By, dispatch.Body, dispatch.Subject,
+            dispatch.Id, dispatch.AtTime, Format: dispatch.Format);
+        JsonObject envelope = JsonNode.Parse(RecordAuthor.Create(sizing).Bytes)!.AsObject();
+        envelope["signatures"] = new JsonArray(new JsonObject
+        {
+            ["algorithm"] = RecordSigning.Algorithm,
+            ["device"] = dispatch.Id,
+            ["signature"] = new string('A', (RecordSigning.SignatureBytes * 8 + 5) / 6),
+        });
+
+        string? at = null;
         ChangeAuditRead result = configuration.Provider.ReadCheckedAudit(
-            new(configuration, scope, range, covered, PushObservation(audit) is not null, available), cooperating.Token)
+            new(configuration, scope, range, covered, PushObservation(audit) is not null, EstateLayout.MaxFileBytes, Measure), cooperating.Token)
             ?? AuditProfile.Unavailable(range, configuration.Repository);
         lock (gate)
         {
-            JsonObject target = audit.Body["target"]!.AsObject();
-            foreach ((string key, string value) in result.Facts) target[key] = value;
-            foreach (string finding in result.Findings) AddChangeEvidence(audit.Body, finding);
-            string summary = $"Declared target {scope.Destination} ({scope.Target}). " + result.Summary;
-            FinishChange(audit, result.Facts["complete"] == "true" ? "observed-success" : "uncertain", summary);
+            audit.Body = SettledBody(result);
+            SaveChange(audit, AuditStatus(result));
             return session.Load().ById[audit.Written.Id];
         }
+
+        long Measure(ChangeAuditRead candidate)
+        {
+            envelope["body"] = SettledBody(candidate);
+            return CanonicalJson.SerializePrettyUtf8(EstateServiceValues.Element(envelope)).LongLength;
+        }
+
+        JsonObject SettledBody(ChangeAuditRead candidate)
+        {
+            at ??= Now();
+            JsonObject body = audit.Body.DeepClone().AsObject();
+            JsonObject target = body["target"]!.AsObject();
+            foreach ((string key, string value) in candidate.Facts) target[key] = value;
+            JsonArray evidence = body["evidence"]!.AsArray();
+            var shown = evidence.Where(item => item?["location"] is null)
+                .Select(item => item?["summary"]?.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
+            foreach (string finding in candidate.Findings)
+                if (shown.Add(finding)) evidence.Add(new JsonObject { ["summary"] = finding });
+            body["status"] = AuditStatus(candidate);
+            body["dispatchedAt"] ??= at;
+            body["observed"] = new JsonObject
+            {
+                ["at"] = at,
+                ["summary"] = $"Declared target {scope.Destination} ({scope.Target}). " + candidate.Summary,
+            };
+            return body;
+        }
     }
+
+    private static string AuditStatus(ChangeAuditRead read) =>
+        read.Facts["complete"] == "true" ? "observed-success" : "uncertain";
 
     private ChangeResponse? ObserveRecordedAudit(ChangesObserveRequest request)
     {
