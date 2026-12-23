@@ -16,6 +16,7 @@ each assembly's xUnit XML report, whose test times shard-durations.py turns into
 """
 
 import argparse
+from collections import Counter, defaultdict
 import os
 import re
 import subprocess
@@ -26,12 +27,13 @@ from docs_classes import documentation_classes
 from shares import COUNT, checked_shares, discover, load_plan, platform_settings, test_assemblies
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-FAILED = re.compile(r"^\s*failed (?P<canceled>\(canceled\) )?(?P<test>Vericairn\.[\w.]+?)(?:\(.*\))? \(\d")
+CASE = re.compile(r"^(passed|failed \(canceled\)|failed|skipped) (.+) \(\d+(?:ms|s|m|h|d)(?: \d+(?:ms|s|m|h|d))*\)$")
+METHOD = re.compile(r"^(Vericairn\.[\w.]+)(?:\(.*\))?$")
 FROM = re.compile(r"^\s*from .*[\\/](Vericairn\.\w+\.Tests)\.dll ")
 TIMEOUT = re.compile(r"\s+(?:Xunit\.MicrosoftTestingPlatform\.XunitException: )?Test execution timed out after \d+ milliseconds\s*")
 RESULT = re.compile(r"^\s*\S.*[\\/]([^\\/]+)\.dll \([^)]*\) (.+)$")
 ERRORS = re.compile(r"^failed with (\d+) error\(s\)(?: |$)")
-TOTAL_FAILED = re.compile(r"^\s*failed: (\d+)$")
+TOTALS = re.compile(r"^\s*(total|succeeded|failed|skipped|error): (\d+)$")
 ASSEMBLY = re.compile(r"^Vericairn\.\w+\.Tests$")
 TESTS_FAILED = 2  # The test platform's exit code when the tests ran and some failed.
 LIMIT = 5
@@ -39,101 +41,182 @@ WHOLE_JOURNEY = "Vericairn.Cli.Tests.ExamplesJourneyTests.TierOneRunsEveryRegist
 
 
 def run(command):
-    """Run a command, echo its output as it arrives, and return its exit code with its lines, colour codes removed."""
+    """Echo the usual progress and keep the detailed test results for the retry checks."""
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     lines = []
+    passing = False
     for line in process.stdout:
+        clean = ANSI.sub("", line.rstrip("\r\n"))
+        lines.append(clean)
+        # Keep passing result blocks out of the log while counting every row with a shared display name.
+        if passing and clean.startswith("  "):
+            continue
+        passing = clean.startswith("passed ") and CASE.fullmatch(clean) is not None
+        if passing:
+            continue
         sys.stdout.write(line)
         sys.stdout.flush()
-        lines.append(ANSI.sub("", line.rstrip("\r\n")))
     return process.wait(), lines
 
 
-def failures(code, lines):
-    """Each (assembly, test) and whether it timed out, or None unless the run's summary accounts for every failure.
-
-    The run must have ended because tests failed, every assembly must have passed or failed with counted errors,
-    and the failed total must equal the named failures' count. Count assembly results from the summary only.
-    """
-    if code != TESTS_FAILED:
-        return None
+def detailed_results(lines):
+    """Read the platform's result blocks and require the summary to account for them."""
     starts = [index for index, line in enumerate(lines) if line.strip().startswith("Test run summary:")]
     if not starts:
         return None
-    body, summary = lines[:starts[-1]], lines[starts[-1] + 1:]
-    found, reported = {}, {}
-    for index, line in enumerate(body):
-        match = FAILED.match(line)
-        if not match:
+    start = starts[-1]
+    if lines[start].strip().startswith("Test run summary: Aborted"):
+        return None
+    body, summary = lines[:start], lines[start + 1:]
+    rows = [(index, *match.groups()) for index, line in enumerate(body) if (match := CASE.fullmatch(line))]
+    counts_reported = [(match[1], int(match[2])) for line in summary if (match := TOTALS.fullmatch(line))]
+    totals = dict(counts_reported)
+    counts = Counter(outcome for _, outcome, _ in rows)
+    if (len(totals) != len(counts_reported) or totals.get("error", 0) or totals.get("total") != len(rows)
+            or totals.get("failed") != counts["failed"] + counts["failed (canceled)"]
+            or totals.get("succeeded") != counts["passed"] or totals.get("skipped") != counts["skipped"]):
+        return None
+    return body, summary, rows
+
+
+def source_of(body, index):
+    for source_index in range(index + 1, min(index + 3, len(body))):
+        line = body[source_index]
+        if not line.startswith(" "):
+            break
+        if source := FROM.match(line):
+            return source_index, source[1]
+    return None, None
+
+
+def failures(code, lines):
+    """Return each failed row and the number of rows sharing its name, after checking the assembly summary."""
+    if code != TESTS_FAILED:
+        return None
+    detailed = detailed_results(lines)
+    if detailed is None:
+        return None
+    body, summary, rows = detailed
+    found, reported = [], Counter()
+    for index, outcome, display in rows:
+        if not outcome.startswith("failed"):
             continue
-        for source_index in range(index + 1, min(index + 3, len(body))):
-            source = FROM.match(body[source_index])
-            if source:
-                break
-        else:
+        source_index, assembly = source_of(body, index)
+        method = METHOD.fullmatch(display)
+        if assembly is None or method is None:
             return None
         # The SDK uses the same label for canceled and timed-out tests. The test's exception follows its source.
-        timed_out = match.group("canceled") is not None
+        timed_out = outcome == "failed (canceled)"
         if timed_out and (source_index + 1 == len(body) or not TIMEOUT.fullmatch(body[source_index + 1])):
             return None
-        assembly = source.group(1)
-        reported[assembly] = reported.get(assembly, 0) + 1
-        test = (assembly, match.group("test"))
-        found[test] = found.get(test, False) or timed_out
-    errors, total = {}, None
-    for line in summary:
-        result, failed_total = RESULT.match(line), TOTAL_FAILED.match(line)
-        if result:
-            counted = ERRORS.match(result.group(2))
-            if counted and ASSEMBLY.match(result.group(1)):
-                errors[result.group(1)] = errors.get(result.group(1), 0) + int(counted.group(1))
-            elif not result.group(2).startswith("passed"):
-                return None
-        elif failed_total:
-            total = int(failed_total.group(1))
-    if not found or reported != errors or total != sum(reported.values()):
+        reported[assembly] += 1
+        found.append((assembly, method[1], display, timed_out))
+    errors = Counter()
+    assembly_results = [match for line in summary if (match := RESULT.match(line))]
+    if not assembly_results:
+        # The SDK prints a one-assembly result as it finishes, without repeating it in the summary.
+        assembly_results = [match for line in body if (match := RESULT.match(line))]
+        if len(assembly_results) != 1:
+            return None
+    for result in assembly_results:
+        counted = ERRORS.match(result[2])
+        if counted and ASSEMBLY.match(result[1]):
+            errors[result[1]] += int(counted[1])
+        elif not result[2].startswith("passed"):
+            return None
+    if not found or reported != errors:
         return None
-    return sorted(found.items())
+    failed_names = {display for _, _, display, _ in found}
+    instances = Counter()
+    for index, _, display in rows:
+        if display in failed_names:
+            _, assembly = source_of(body, index)
+            if assembly is None:
+                return None
+            instances[assembly, display] += 1
+    return found, instances
+
+
+def retry_problem(outcomes, display, expected):
+    if outcomes is None:
+        return "retry result unreadable"
+    matches = outcomes.get(display, [])
+    if len(set(matches)) > 1:
+        return "conflicting outcomes in the retry output"
+    if len(matches) < expected:
+        return "missing from the retry output"
+    if matches[0] == "skipped":
+        return "skipped when retried"
+    if matches[0] != "passed":
+        return "failed again when retried"
+    return None
 
 
 def run_and_retry(command):
-    """Run one test command, then retry each failed test once; the exit code a test step reports."""
-    code, lines = run(command)
+    """Run the tests and retry each eligible method once, checking every failed case."""
+    # Detailed output preserves the full display names. xUnit XML adds escaping to names with quotes.
+    detail = ["--output", "Detailed"]
+    code, lines = run([*command[:2], *detail, *command[2:]])
     if code == 0:
         return 0
-    failed = failures(code, lines)
-    if failed is None:
+    accounted = failures(code, lines)
+    if accounted is None:
         print("Not retried: the output does not account for every failure by a named test.")
         return code
+    failed, instances = accounted
     if len(failed) > LIMIT:
         print(f"Not retried: {len(failed)} tests failed, more than an intermittent failure explains.")
         return code
-    results = []
-    for (assembly, test), timed_out in failed:
+    methods = defaultdict(dict)
+    for assembly, test, display, timed_out in sorted(failed):
+        cases = methods[assembly, test]
+        cases[display] = timed_out or cases.get(display, False)
+    results, retry_errors = [], []
+    for (assembly, test), cases in methods.items():
         if test == WHOLE_JOURNEY:
             # The test already did its one whole-journey retry using fresh state.
-            results.append((test, timed_out, False))
+            results.extend((display, timed_out, "failed again when retried") for display, timed_out in cases.items())
             continue
         print(f"::group::Retrying {test} once")
-        again, _ = run(["dotnet", "test", "--project", str(Path("tests") / assembly), "--no-build", "--configuration", "Release", "--", "--filter-method", test])
+        again, output = run(["dotnet", "test", "--project", str(Path("tests") / assembly), "--no-build",
+                             "--configuration", "Release", *detail, "--", "--filter-method", test])
         print("::endgroup::")
-        results.append((test, timed_out, again == 0))
-    for test, timed_out, passed in results:
-        if passed:
+        detailed = detailed_results(output) if again in (0, TESTS_FAILED) else None
+        outcomes = None
+        if detailed is not None:
+            body, _, rows = detailed
+            if all(source_of(body, index)[1] == assembly for index, _, _ in rows):
+                outcomes = defaultdict(list)
+                for _, outcome, display in rows:
+                    outcomes[display].append(outcome)
+        retry_rows = []
+        for display, timed_out in cases.items():
+            problem = retry_problem(outcomes, display, instances[assembly, display])
+            retry_rows.append((display, timed_out, problem))
+        results.extend(retry_rows)
+        if again and all(problem is None for _, _, problem in retry_rows):
+            retry_errors.append(f"{test}: retry process exited with code {again}")
+    for test, timed_out, problem in results:
+        if problem is None:
             first_result = "timed out once" if timed_out else "failed once"
             print(f"::warning title=Retried test::{test} {first_result} and passed when retried; it stays listed until its cause is fixed.")
         else:
             timeout_note = "timed out, then " if timed_out else ""
-            print(f"::error title=Failed twice::{test} {timeout_note}failed again when retried.")
+            title = "Failed twice" if problem == "failed again when retried" else "Retry did not clear failure"
+            print(f"::error title={title}::{test} {timeout_note}{problem}.")
+    for error in retry_errors:
+        print(f"::error::{error}.")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as out:
             out.write("### Tests retried once\n\n")
-            for test, timed_out, passed in results:
+            for test, timed_out, problem in results:
                 timeout_note = "timed out, then " if timed_out else ""
-                retry_result = "passed when retried; fix its cause" if passed else "failed again"
+                retry_result = problem or "passed when retried; fix its cause"
                 out.write(f"- `{test}`: {timeout_note}{retry_result}\n")
-    return 0 if all(passed for _, _, passed in results) else 1
+            for error in retry_errors:
+                out.write(f"- {error}\n")
+    return 1 if retry_errors or any(problem for _, _, problem in results) else 0
 
 
 def documentation_selection(root):

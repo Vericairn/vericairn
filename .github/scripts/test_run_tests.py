@@ -13,6 +13,8 @@ import unittest
 
 SCRIPT = Path(__file__).with_name("run-tests.py")
 TIMED_OUT_TEST = "Vericairn.Daemon.Tests.ChangesApiTests.RemoteApiWithholdsCheckoutDetailsFromResponsesAndReceipts"
+TIMED_OUT_CASE = TIMED_OUT_TEST + "(overListener: True)"
+THEORY = "Vericairn.Cli.Tests.SdkTests.Preserves"
 
 # Run 51123572937, build-test (windows-latest, 1). The platform repeats the assembly result in its summary.
 WINDOWS_TIMEOUT = textwrap.dedent(r"""
@@ -26,28 +28,35 @@ WINDOWS_TIMEOUT = textwrap.dedent(r"""
     """).strip("\n")
 
 # A stand-in dotnet: the first run prints the scenario's output and exit code; a retry (--filter-method) records its
-# filter and exits as the scenario says. Output imitates the test platform's lines, colour codes included: each failed
-# test, each assembly's result as it finishes, and a summary that repeats every assembly's result.
+# filter and prints its detailed results if requested. Output imitates the test platform's lines, color codes included:
+# each failed test, each assembly's result as it finishes, and a summary that repeats every assembly's result.
 FAKE = textwrap.dedent('''\
     #!/usr/bin/env python3
     import json, os, sys
     scenario, state = os.environ["FAKE_SCENARIO"], os.environ["FAKE_STATE"]
     args = sys.argv[1:]
-    def failed(name, assembly="Vericairn.Cli.Tests"):
-        print("\\x1b[31mfailed " + name + " (12ms)\\x1b[m")
+    def row(outcome, name, assembly="Vericairn.Cli.Tests", duration="(12ms)"):
+        print("\\x1b[31m" + outcome + " " + name + " " + duration + "\\x1b[m")
         print("  from /work/artifacts/bin/" + assembly + "/release/" + assembly + ".dll (net10.0|x64)")
+    def failed(name, assembly="Vericairn.Cli.Tests"):
+        row("failed", name, assembly)
     def result(outcome, assembly="Vericairn.Cli.Tests"):
         return "/work/artifacts/bin/" + assembly + "/release/" + assembly + ".dll (net10.0|x64) " + outcome
-    def finish(results, failures, code=2):
+    def finish(results, failures, code=2, successes=0):
         for line in results: print(line)
         print(""); print("Test run summary: Failed!")
-        for line in results: print("  " + line)
-        print(""); print("  total: 40"); print("  failed: " + str(failures)); print("  succeeded: " + str(40 - failures))
+        if scenario != "single-assembly":
+            for line in results: print("  " + line)
+        print(""); print("  total: " + str(failures + successes)); print("  failed: " + str(failures))
+        print("  succeeded: " + str(successes)); print("  skipped: 0")
         print("Test run completed with non-success exit code: " + str(code)); sys.exit(code)
     def timeout_run():
         failure, source, reason, stack, assembly, total, count = WINDOWS_TIMEOUT.splitlines()
         if scenario == "canceled-test":
             reason = "  Xunit.MicrosoftTestingPlatform.XunitException: The operation was canceled."
+        if "--output" in args:
+            for _ in range(2112):
+                print("passed Vericairn.Daemon.Tests.SampleTests.PreviousCase (0ms)")
         print(failure, source, reason, stack, assembly, sep="\\n")
         ordinary = result("failed with 1 error(s) (1m 2s)")
         if scenario == "timeout-mixed":
@@ -58,8 +67,61 @@ FAKE = textwrap.dedent('''\
         print("  " + assembly)
         if scenario == "timeout-mixed":
             print("  " + ordinary)
+            if "--output" in args:
+                total = "  total: 2114"
         print(total, count, sep="\\n")
+        print("  succeeded: 2112"); print("  skipped: 0")
         sys.exit(3 if scenario == "timeout-aborted" else 2)
+    def rows():
+        if scenario.startswith("cap-"):
+            _, timing, count, layout = scenario.split("-")
+            methods = [THEORY, THEORY + "Other"] if layout == "split" else [THEORY]
+            return [(methods[i % len(methods)], f'(value: {i})', timing) for i in range(int(count))]
+        _, timing, outcome = scenario.split("-")
+        matching = (THEORY, '(text: "a (12ms) & é")', timing)
+        return [matching, matching] if outcome.startswith("duplicates") else [matching]
+    def retry_run(test):
+        if scenario.startswith(("cap-", "rows-")):
+            results = [(method + suffix, "passed") for method, suffix, _ in rows() if method == test]
+            if scenario.startswith("rows-"):
+                outcome = scenario.split("-")[-1]
+                sibling = test + '(text: "sibling")'
+                if outcome == "absent":
+                    results = [(sibling, "passed")]
+                elif outcome == "skipped":
+                    results = [(results[0][0], "skipped"), (sibling, "passed")]
+                elif outcome == "duplicatesmixed":
+                    results[1] = (results[1][0], "skipped")
+                elif outcome == "duplicatesmissing":
+                    results.pop()
+                elif outcome == "unknown":
+                    results[0] = (results[0][0], "unknown")
+                elif outcome == "siblingfailed":
+                    results.append((sibling, "failed"))
+        elif test == __TIMED_OUT_TEST__:
+            results = [(__TIMED_OUT_CASE__, "failed (canceled)" if scenario == "timeout-persistent" else "passed")]
+        elif scenario == "theory":
+            results = [(test + suffix, "passed") for suffix in ('(kind: "json")', '(kind: "io")')]
+        else:
+            results = [(test, "failed" if scenario in ("persistent", "share-persistent") else "passed")]
+        failed_count = sum(outcome.startswith("failed") for _, outcome in results)
+        skipped_count = sum(outcome == "skipped" for _, outcome in results)
+        if "--output" in args:
+            assert args.index("--output") < args.index("--")
+            assert args[args.index("--output") + 1] == "Detailed"
+            assembly = os.path.basename(args[args.index("--project") + 1])
+            if scenario.endswith("-wrongsource"):
+                assembly = "Vericairn.Records.Tests"
+            for name, outcome in results:
+                row(outcome, name, assembly, "(incomplete" if scenario.endswith("-malformed") else "(0ms)")
+            if not scenario.endswith("-noreport"):
+                print("Test run summary: " + ("Failed!" if failed_count else "Passed!"))
+                print(f"  total: {len(results)}")
+                print(f"  failed: {failed_count}")
+                print(f"  succeeded: {len(results) - failed_count - skipped_count}")
+                print(f"  skipped: {skipped_count}")
+        return 2 if failed_count else 0
+    THEORY = __THEORY__
     WINDOWS_TIMEOUT = __WINDOWS_TIMEOUT__
     passed = result("passed (5s 1ms)", "Vericairn.Records.Tests")
     if "--list-tests" in args:
@@ -72,10 +134,11 @@ FAKE = textwrap.dedent('''\
             "namespace": "Vericairn.Cli.Tests", "typeName": name.rsplit(".", 1)[1]}} for name in names]}))
         sys.exit(0)
     if "--filter-method" in args:
+        test = args[args.index("--filter-method") + 1]
         with open(os.path.join(state, "retries"), "a") as out:
-            out.write(args[args.index("--filter-method") + 1] + " " + args[args.index("--project") + 1] + "\\n")
-        if scenario == "timeout-persistent": timeout_run()
-        sys.exit(2 if scenario in ("persistent", "share-persistent") else 0)
+            out.write(test + " " + args[args.index("--project") + 1] + "\\n")
+        if scenario == "timeout-persistent" and "--output" not in args: timeout_run()
+        sys.exit(retry_run(test))
     with open(os.path.join(state, "commands"), "a") as out:
         out.write(json.dumps(args) + "\\n")
     if scenario in ("share-flaky", "share-persistent"):
@@ -85,8 +148,10 @@ FAKE = textwrap.dedent('''\
         sys.exit(0)
     if scenario == "unicode":
         sys.stdout.buffer.write("skipped Vericairn.Records.Tests.TextTests.Keeps(text: \\"Cafe\\u0301\\") \\u2713\\n".encode("utf-8")); sys.exit(0)
-    if scenario in ("flaky", "persistent"):
-        failed("Vericairn.Cli.Tests.SoftwareJourneyTests.J04_Route"); finish([result("failed with 1 error(s) (1m 2s)"), passed], 1)
+    if scenario in ("flaky", "persistent", "single-assembly"):
+        failed("Vericairn.Cli.Tests.SoftwareJourneyTests.J04_Route")
+        failed_assembly = result("failed with 1 error(s) (1m 2s)")
+        finish([failed_assembly] if scenario == "single-assembly" else [failed_assembly, passed], 1)
     if scenario in ("timeout-flaky", "timeout-persistent", "timeout-mixed", "canceled-test", "timeout-aborted"):
         timeout_run()
     if scenario == "whole-journey-failed":
@@ -108,8 +173,19 @@ FAKE = textwrap.dedent('''\
         failed('Vericairn.Runtime.Tests.SdkTests.Preserves(kind: "json")', "Vericairn.Runtime.Tests")
         failed('Vericairn.Runtime.Tests.SdkTests.Preserves(kind: "io")', "Vericairn.Runtime.Tests")
         finish([result("failed with 2 error(s) (1m 2s)", "Vericairn.Runtime.Tests"), passed], 2)
+    if scenario.startswith(("cap-", "rows-")):
+        cases = rows()
+        for method, suffix, timing in cases:
+            failed(("(canceled) " if timing == "timeout" else "") + method + suffix)
+            if timing == "timeout":
+                print("  Xunit.MicrosoftTestingPlatform.XunitException: Test execution timed out after 120000 milliseconds")
+        passing_twin = scenario.endswith("-passingtwin")
+        if passing_twin and "--output" in args:
+            row("passed", cases[0][0] + cases[0][1])
+        finish([result(f"failed with {len(cases)} error(s) (1m 2s)")], len(cases), successes=int(passing_twin))
     print("error: the build output is missing"); sys.exit(1)
-    ''').replace("__WINDOWS_TIMEOUT__", repr(WINDOWS_TIMEOUT))
+''').replace("__WINDOWS_TIMEOUT__", repr(WINDOWS_TIMEOUT)).replace("__THEORY__", repr(THEORY)).replace(
+    "__TIMED_OUT_TEST__", repr(TIMED_OUT_TEST)).replace("__TIMED_OUT_CASE__", repr(TIMED_OUT_CASE))
 
 
 class RetryRunnerTests(unittest.TestCase):
@@ -159,8 +235,8 @@ class RetryRunnerTests(unittest.TestCase):
                 code, out, retries, summary = self.run_scenario("share-flaky", "--share", str(share))
                 self.assertEqual(0, code, out)
                 [command] = [json.loads(line) for line in (self.root / "commands").read_text().splitlines()]
-                self.assertEqual(["test", "--no-build", "--configuration", "Release", "--", "--filter-class"], command[:6])
-                classes = command[6:]
+                self.assertEqual(["test", "--output", "Detailed", "--no-build", "--configuration", "Release", "--", "--filter-class"], command[:8])
+                classes = command[8:]
                 self.assertTrue(classes)
                 selected.extend(classes)
                 self.assertEqual([classes[0] + ".Case " + os.path.join("tests", "Vericairn.Cli.Tests")], retries)
@@ -212,7 +288,7 @@ class RetryRunnerTests(unittest.TestCase):
                 self.assertIn(f"Running share {share} of 6.", out)
                 [command] = [json.loads(line) for line in (self.root / "commands").read_text().splitlines()]
                 (self.root / "commands").unlink()
-                selected.extend(command[6:])
+                selected.extend(command[8:])
         self.assertCountEqual(["Vericairn.Cli.Tests.Class" + str(i) for i in range(30)], selected)
 
     def test_a_share_beyond_the_platforms_count_or_an_unknown_platform_runs_nothing(self):
@@ -252,7 +328,7 @@ class RetryRunnerTests(unittest.TestCase):
         self.assertEqual(0, code, out)
         self.assertIn("Vericairn.Cli.Tests: 2 classes read the documentation", out)
         [command] = [json.loads(line) for line in (self.root / "commands").read_text().splitlines()]
-        self.assertEqual(["test", "--no-build", "--configuration", "Release", "--project", os.path.join("tests", "Vericairn.Cli.Tests"),
+        self.assertEqual(["test", "--output", "Detailed", "--no-build", "--configuration", "Release", "--project", os.path.join("tests", "Vericairn.Cli.Tests"),
                           "--", "--filter-class", "Vericairn.Cli.Tests.Class3", "Vericairn.Cli.Tests.Class7"], command)
         self.assertEqual([], retries)
 
@@ -294,16 +370,16 @@ class RetryRunnerTests(unittest.TestCase):
         code, out, retries, summary = self.run_scenario("timeout-flaky")
         self.assertEqual(0, code, out)
         self.assertEqual([TIMED_OUT_TEST + " " + os.path.join("tests", "Vericairn.Daemon.Tests")], retries)
-        self.assertIn(f"::warning title=Retried test::{TIMED_OUT_TEST} timed out", out)
-        self.assertIn(f"`{TIMED_OUT_TEST}`: timed out", summary)
+        self.assertIn(f"::warning title=Retried test::{TIMED_OUT_CASE} timed out", out)
+        self.assertIn(f"`{TIMED_OUT_CASE}`: timed out", summary)
         self.assertIn("passed when retried", summary)
 
     def test_a_test_that_times_out_again_fails_the_run_without_a_second_retry(self):
         code, out, retries, summary = self.run_scenario("timeout-persistent")
         self.assertEqual(1, code, out)
         self.assertEqual([TIMED_OUT_TEST + " " + os.path.join("tests", "Vericairn.Daemon.Tests")], retries)
-        self.assertIn(f"::error title=Failed twice::{TIMED_OUT_TEST} timed out", out)
-        self.assertIn(f"`{TIMED_OUT_TEST}`: timed out", summary)
+        self.assertIn(f"::error title=Failed twice::{TIMED_OUT_CASE} timed out", out)
+        self.assertIn(f"`{TIMED_OUT_CASE}`: timed out", summary)
         self.assertIn("failed again", summary)
 
     def test_a_timeout_and_an_ordinary_failure_each_get_their_own_retry(self):
@@ -313,7 +389,7 @@ class RetryRunnerTests(unittest.TestCase):
         self.assertEqual([ordinary + " " + os.path.join("tests", "Vericairn.Cli.Tests"),
                           TIMED_OUT_TEST + " " + os.path.join("tests", "Vericairn.Daemon.Tests")], retries)
         self.assertIn(f"`{ordinary}`: passed when retried", summary)
-        self.assertIn(f"`{TIMED_OUT_TEST}`: timed out", summary)
+        self.assertIn(f"`{TIMED_OUT_CASE}`: timed out", summary)
 
     def test_a_canceled_test_without_the_timeout_diagnostic_is_not_retried(self):
         code, out, retries, summary = self.run_scenario("canceled-test")
@@ -354,6 +430,69 @@ class RetryRunnerTests(unittest.TestCase):
         code, _, retries, _ = self.run_scenario("theory")
         self.assertEqual(0, code)
         self.assertEqual(["Vericairn.Runtime.Tests.SdkTests.Preserves " + os.path.join("tests", "Vericairn.Runtime.Tests")], retries)
+
+    def test_the_retry_cap_counts_rows_before_grouping_methods(self):
+        for timing in ("timeout", "ordinary"):
+            for count in (5, 6):
+                for layout in ("one", "split"):
+                    with self.subTest(timing=timing, count=count, layout=layout):
+                        code, out, retries, summary = self.run_scenario(f"cap-{timing}-{count}-{layout}")
+                        if count == 6:
+                            self.assertEqual((2, [], ""), (code, retries, summary))
+                            self.assertIn("6 tests failed", out)
+                        else:
+                            self.assertEqual(0, code, out)
+                            self.assertEqual(1 if layout == "one" else 2, len(retries))
+                            self.assertEqual(5, summary.count("passed when retried"))
+
+    def test_a_passing_sibling_cannot_clear_a_skipped_or_missing_case(self):
+        for timing in ("timeout", "ordinary"):
+            for outcome, message in (("skipped", "skipped"), ("absent", "missing from the retry output")):
+                with self.subTest(timing=timing, outcome=outcome):
+                    code, out, retries, summary = self.run_scenario(f"rows-{timing}-{outcome}")
+                    self.assertEqual(1, code, out)
+                    self.assertEqual(1, len(retries))
+                    self.assertIn(THEORY + '(text: "a (12ms) & é")', summary)
+                    self.assertIn(message, summary)
+                    if timing == "timeout":
+                        self.assertIn("timed out", summary)
+
+    def test_every_retry_row_with_the_same_display_name_must_pass(self):
+        for outcome, message in (("duplicatespass", "passed when retried"), ("duplicatesmixed", "conflicting outcomes"),
+                                 ("duplicatesmissing", "missing from the retry output")):
+            with self.subTest(outcome=outcome):
+                code, out, retries, summary = self.run_scenario(f"rows-ordinary-{outcome}")
+                self.assertEqual(0 if outcome == "duplicatespass" else 1, code, out)
+                self.assertEqual(1, len(retries))
+                self.assertIn(message, summary)
+
+    def test_an_originally_passing_twin_cannot_stand_in_for_an_absent_failed_row(self):
+        code, out, retries, summary = self.run_scenario("rows-ordinary-passingtwin")
+        self.assertEqual(1, code, out)
+        self.assertEqual(1, len(retries))
+        self.assertIn("missing from the retry output", summary)
+
+    def test_an_unreadable_retry_result_cannot_clear_a_failure(self):
+        for outcome in ("noreport", "malformed", "unknown", "wrongsource"):
+            with self.subTest(outcome=outcome):
+                code, out, retries, summary = self.run_scenario(f"rows-ordinary-{outcome}")
+                self.assertEqual(1, code, out)
+                self.assertEqual(1, len(retries))
+                self.assertIn("unreadable", summary)
+
+    def test_a_retry_with_a_new_sibling_failure_still_fails_the_run(self):
+        code, out, retries, summary = self.run_scenario("rows-ordinary-siblingfailed")
+        self.assertEqual(1, code, out)
+        self.assertEqual(1, len(retries))
+        self.assertIn(THEORY + '(text: "a (12ms) & é")', summary)
+        self.assertIn("passed when retried", summary)
+        self.assertIn("retry process exited with code 2", summary)
+
+    def test_the_single_assembly_result_can_precede_the_summary(self):
+        code, out, retries, summary = self.run_scenario("single-assembly")
+        self.assertEqual(0, code, out)
+        self.assertEqual(1, len(retries))
+        self.assertIn("passed when retried", summary)
 
     def test_output_the_console_code_page_cannot_encode_is_echoed_as_utf8(self):
         # A Windows runner's console code page, imitated on any platform.

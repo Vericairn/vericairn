@@ -4,6 +4,7 @@
 """Capture and validate a filtered Windows test-host minidump before it can be uploaded."""
 
 import argparse
+import ntpath
 import os
 from pathlib import Path
 import struct
@@ -16,7 +17,7 @@ DUMP_FLAGS = (
     0x00000008    # MiniDumpFilterMemory removes stack data unnecessary for unwinding.
     | 0x00000080  # MiniDumpFilterModulePaths removes private details from module paths.
     | 0x00000400  # MiniDumpWithoutOptionalData omits nonessential memory regions.
-    | 0x00004000  # MiniDumpWithoutAuxiliaryState asks the .NET runtime's helper for less memory; keep_stack_memory drops the rest.
+    | 0x00004000  # MiniDumpWithoutAuxiliaryState asks the .NET runtime's helper for less memory; the rebuild drops the rest.
 )
 ALLOWED_HEADER_FLAGS = (
     DUMP_FLAGS
@@ -24,133 +25,297 @@ ALLOWED_HEADER_FLAGS = (
     | 0x00020000  # MiniDumpIgnoreInaccessibleMemory changes read-error handling without adding data.
     | 0x00200000  # MiniDumpWithAvxXStateContext keeps extended registers in each thread's context; DbgHelp sets it itself.
 )
-THREAD_LIST = 3
-MEMORY_LIST = 5
-METADATA_STREAMS = {
-    4,   # ModuleListStream
-    7,   # SystemInfoStream
-    13,  # FunctionTableStream (address ranges and unwind codes of compiled code, needed to walk its stacks)
-    15,  # MiscInfoStream (process ID, times, and machine information)
-    21,  # SystemMemoryInfoStream (system-wide counters)
-    22,  # ProcessVmCountersStream (process memory counters)
-    24,  # ThreadNamesStream
-}
+# The SDK's minidumpapiset.h uses four-byte packing. RVAs are file offsets.
+THREAD_LIST, MODULE_LIST, MEMORY_LIST, SYSTEM_INFO, FUNCTION_TABLE, THREAD_NAMES = (3, 4, 5, 7, 13, 24)
+REQUIRED_STREAMS = {THREAD_LIST, MEMORY_LIST}
+METADATA_STREAMS = {MODULE_LIST, SYSTEM_INFO, FUNCTION_TABLE, THREAD_NAMES}
 HEADER = struct.Struct("<4s5IQ")
 DIRECTORY_ENTRY = struct.Struct("<III")
 THREAD = struct.Struct("<IIIIQQIIII")
 MEMORY_RANGE = struct.Struct("<QII")
+MODULE = struct.Struct("<Q21I2Q")
+SYSTEM = struct.Struct("<3H2B5I2H6I")
+FUNCTION_HEADER = struct.Struct("<6I")
+FUNCTION_DESCRIPTOR = struct.Struct("<3Q2I")
+THREAD_NAME = struct.Struct("<IQ")
+CODEVIEW_PDB70 = struct.Struct("<4s16sI")
+CODEVIEW_PDB20 = struct.Struct("<4sIII")
+DEBUG_MISC = struct.Struct("<IIB3x")
 COUNT = struct.Struct("<I")
 
 
 def region(data, offset, size):
-    if size and (offset < HEADER.size or offset + size > len(data)):
+    if offset < 0 or size > len(data) - offset:
         raise ValueError("Minidump data is out of bounds.")
-    return memoryview(data)[offset:offset + size]
+    return data[offset:offset + size]
 
 
 def records(stream, layout):
-    if len(stream) < COUNT.size:
-        raise ValueError("Minidump record table is truncated.")
-    count, = COUNT.unpack_from(stream)
+    count, = COUNT.unpack(region(stream, 0, COUNT.size))
     if len(stream) != COUNT.size + count * layout.size:
         raise ValueError("Minidump record table has an invalid size.")
     return layout.iter_unpack(stream[COUNT.size:])
 
 
-def header(data):
-    if len(data) < HEADER.size:
-        raise ValueError("Minidump header is truncated.")
-    signature, version, entries, directory, _, _, flags = HEADER.unpack_from(data)
-    if signature != b"MDMP" or version & 0xFFFF != 0xA793:
-        raise ValueError("Minidump header is invalid.")
-    return directory, entries * DIRECTORY_ENTRY.size, flags
+def table(layout, rows):
+    return COUNT.pack(len(rows)) + b"".join(layout.pack(*row) for row in rows)
 
 
-def belongs_to_a_stack(memory, stacks):
-    address, size, offset = memory
-    return any(start <= address and address + size <= start + length and offset == location + address - start
-               for start, length, location in stacks)
+def filename(name):
+    basename = ntpath.basename(name)
+    invalid = (b"", b".", b"..") if isinstance(name, bytes) else ("", ".", "..")
+    colon = b":" if isinstance(name, bytes) else ":"
+    if basename in invalid or colon in basename:
+        raise ValueError("Minidump symbol file has an invalid name.")
+    return basename
 
 
-def keep_stack_memory(data):
-    """Drop each captured memory range outside the thread stacks and clear its bytes.
+def utf16(contents):
+    try:
+        return contents.decode("utf-16-le")
+    except UnicodeDecodeError:
+        raise ValueError("Minidump UTF-16 string is invalid.") from None
 
-    The .NET runtime's dump helper adds thousands of small ranges that no dump type or callback turns off. Anything this
-    does not recognize is left as it is, for validate_dump to refuse.
-    """
-    directory, directory_size, _ = header(data)
-    entries = list(DIRECTORY_ENTRY.iter_unpack(region(data, directory, directory_size)))
-    threads = [entry for entry in entries if entry[0] == THREAD_LIST]
-    memories = [entry for entry in entries if entry[0] == MEMORY_LIST]
-    if len(threads) != 1 or len(memories) != 1:
-        return data
-    _, threads_size, threads_offset = threads[0]
-    _, memory_size, memory_offset = memories[0]
-    used = [(0, HEADER.size), (directory, directory_size)] + [(offset, size) for _, size, offset in entries]
-    stacks = []
-    for _, _, _, _, _, address, size, offset, context_size, context_offset in records(
-            region(data, threads_offset, threads_size), THREAD):
-        stacks.append((address, size, offset))
-        used += [(offset, size), (context_offset, context_size)]
-    kept, dropped = [], []
-    for memory in records(region(data, memory_offset, memory_size), MEMORY_RANGE):
-        region(data, memory[2], memory[1])
-        (kept if belongs_to_a_stack(memory, stacks) else dropped).append(memory)
-    if not dropped:
-        return data
 
-    result = bytearray(data)
-    for _, size, offset in dropped:
-        result[offset:offset + size] = bytes(size)
-    # A dropped range can share its bytes with something that stays.
-    for offset, size in used:
-        result[offset:offset + size] = data[offset:offset + size]
-    table = COUNT.pack(len(kept)) + b"".join(MEMORY_RANGE.pack(*memory) for memory in kept)
-    result[memory_offset:memory_offset + memory_size] = table.ljust(memory_size, b"\0")
-    entry = directory + entries.index(memories[0]) * DIRECTORY_ENTRY.size
-    result[entry:entry + DIRECTORY_ENTRY.size] = DIRECTORY_ENTRY.pack(MEMORY_LIST, len(table), memory_offset)
-    return bytes(result)
+def codeview(record):
+    layout = {b"RSDS": CODEVIEW_PDB70, b"NB10": CODEVIEW_PDB20}.get(record[:4])
+    if layout is None or len(record) <= layout.size:
+        raise ValueError("Minidump CodeView record has an invalid layout.")
+    fields = layout.unpack_from(record)
+    if layout == CODEVIEW_PDB20 and fields[1] != 0:
+        raise ValueError("Minidump CodeView record is not a standalone PDB reference.")
+    name, terminator, padding = record[layout.size:].partition(b"\0")
+    if not terminator or any(padding):
+        raise ValueError("Minidump CodeView filename has an invalid terminator or padding.")
+    return layout.pack(*fields) + filename(name) + b"\0"
+
+
+def debug_misc(record):
+    kind, length, wide = DEBUG_MISC.unpack(region(record, 0, DEBUG_MISC.size))
+    if kind != 1 or length != len(record) or length % 4 or wide not in (0, 1):
+        raise ValueError("Minidump miscellaneous debug record has an invalid layout.")
+    contents = record[DEBUG_MISC.size:]
+    if wide:
+        name, terminator, padding = utf16(contents).partition("\0")
+        terminated = (filename(name) + "\0").encode("utf-16-le")
+        padding_size = 2 * len(padding)
+        padding_is_zero = not padding.strip("\0")
+    else:
+        name, terminator, padding = contents.partition(b"\0")
+        terminated = filename(name) + b"\0"
+        padding_size = len(padding)
+        padding_is_zero = not any(padding)
+    if not terminator or padding_size >= 4 or not padding_is_zero:
+        raise ValueError("Minidump miscellaneous debug filename has invalid padding or terminator.")
+    terminated += bytes(-len(terminated) % 4)
+    return DEBUG_MISC.pack(kind, DEBUG_MISC.size + len(terminated), wide) + terminated
+
+
+def function_table(stream):
+    if len(stream) < FUNCTION_HEADER.size:
+        raise ValueError("Minidump function table header is truncated.")
+    header_size, descriptor_size, native_size, entry_size, count, pad = FUNCTION_HEADER.unpack_from(stream)
+    if (header_size != FUNCTION_HEADER.size or descriptor_size != FUNCTION_DESCRIPTOR.size or
+            pad >= 8 or header_size + pad > len(stream) or
+            count > (len(stream) - header_size - pad) // (descriptor_size + native_size) or
+            (count and (not native_size or not entry_size))):
+        raise ValueError("Minidump function table header has invalid sizes or count.")
+
+    # Lay out the tables at eight-byte boundaries in the new file. The native descriptor and entries
+    # are documented as system-specific byte records with sizes supplied by the stream header.
+    result = bytearray(FUNCTION_HEADER.pack(header_size, descriptor_size, native_size, entry_size, count, 0))
+    offset = header_size + pad
+    for _ in range(count):
+        minimum, maximum, base, entry_count, padding = FUNCTION_DESCRIPTOR.unpack(
+            region(stream, offset, descriptor_size))
+        offset += descriptor_size
+        length = native_size + entry_count * entry_size
+        if minimum > maximum or padding >= 8 or length + padding > len(stream) - offset:
+            raise ValueError("Minidump function table descriptor has invalid addresses, size or padding.")
+        aligned = -(len(result) + descriptor_size + length) % 8
+        result += FUNCTION_DESCRIPTOR.pack(minimum, maximum, base, entry_count, aligned)
+        result += region(stream, offset, length) + bytes(aligned)
+        offset += length + padding
+    # DbgHelp can leave a zero-filled reservation at the end of this source stream.
+    if any(stream[offset:]):
+        raise ValueError("Minidump function table has unexpected data after its descriptors.")
+    return result
+
+
+def check_regions(data, regions, *, coverage):
+    end = 0
+    for start, stop in sorted(regions):
+        if start < end:
+            raise ValueError("Minidump data regions overlap.")
+        if coverage and (start - end >= 8 or any(data[end:start])):
+            raise ValueError("Minidump has an unaccounted gap between data regions.")
+        end = stop
+    if coverage and end != len(data):
+        raise ValueError("Minidump has unaccounted data after its last region.")
+
+
+class DumpReader:
+    def __init__(self, data, *, rebuild):
+        self.data = data
+        self.rebuild = rebuild
+        self.regions = [(0, HEADER.size)]
+        self.entries = {}
+        self.streams = {}
+        signature, version, count, directory, checksum, timestamp, flags = HEADER.unpack(
+            region(data, 0, HEADER.size))
+        if signature != b"MDMP" or version & 0xFFFF != 0xA793 or (checksum and not rebuild):
+            raise ValueError("Minidump header is invalid.")
+        # DbgHelp need not echo the requested filters. Validate the contents even when no bits are set.
+        disallowed = flags & ~ALLOWED_HEADER_FLAGS
+        if disallowed:
+            raise ValueError(
+                f"Minidump flags are not allowed (header {flags:#010x}, requested {DUMP_FLAGS:#010x}, "
+                f"disallowed {disallowed:#010x})."
+            )
+
+        for kind, size, offset in DIRECTORY_ENTRY.iter_unpack(
+                self.read(directory, count * DIRECTORY_ENTRY.size)):
+            if rebuild and kind not in REQUIRED_STREAMS | METADATA_STREAMS:
+                print(f"Dropped minidump stream type {kind}, {size} bytes.", file=sys.stderr, flush=True)
+                continue
+            if kind in self.entries or kind not in REQUIRED_STREAMS | METADATA_STREAMS:
+                raise ValueError(f"Minidump contains an unexpected or duplicate stream (type {kind}, {size} bytes).")
+            self.entries[kind] = offset
+            self.streams[kind] = self.read(offset, size)
+        if not REQUIRED_STREAMS <= self.streams.keys():
+            raise ValueError("Minidump is missing a thread list or memory list stream.")
+        directory_end = HEADER.size + len(self.streams) * DIRECTORY_ENTRY.size
+        self.output = bytearray(directory_end) if rebuild else None
+        self.output_entries = []
+        self.header = HEADER.pack(signature, version, len(self.streams), HEADER.size, 0, timestamp, flags)
+
+    def read(self, offset, size, *, thread_memory=False):
+        if offset < HEADER.size:
+            raise ValueError("Minidump RVA is out of bounds.")
+        contents = region(self.data, offset, size)
+        if not self.rebuild or thread_memory:
+            self.regions.append((offset, offset + size))
+        return contents
+
+    def keep(self, offset, original, contents):
+        if not self.rebuild:
+            if original != contents:
+                raise ValueError("Minidump has unnormalized stream fields, paths or padding.")
+            return offset
+        self.output += bytes(-len(self.output) % 8)
+        rva = len(self.output)
+        if rva + len(contents) > 0xFFFFFFFF:
+            raise ValueError("Minidump output exceeds the 32-bit RVA limit.")
+        self.output += contents
+        return rva
+
+    def stream(self, kind, contents):
+        offset = self.keep(self.entries[kind], self.streams[kind], contents)
+        if self.rebuild:
+            self.output_entries.append(DIRECTORY_ENTRY.pack(kind, len(contents), offset))
+
+    def string(self, offset, *, symbol=False):
+        length, = COUNT.unpack(region(self.data, offset, COUNT.size))
+        if length % 2:
+            raise ValueError("Minidump string has an odd byte length.")
+        original = self.read(offset, COUNT.size + length + 2)
+        contents = utf16(original[COUNT.size:-2])
+        if original[-2:] != b"\0\0" or "\0" in contents:
+            raise ValueError("Minidump string has an invalid terminator.")
+        encoded = (filename(contents) if symbol else contents).encode("utf-16-le")
+        return self.keep(offset, original, COUNT.pack(len(encoded)) + encoded + b"\0\0")
+
+    def blob(self, size, offset, *, transform=None, thread_memory=False):
+        if not size:
+            if offset and not self.rebuild:
+                raise ValueError("Minidump empty record has a nonzero RVA.")
+            return 0, 0
+        original = self.read(offset, size, thread_memory=thread_memory)
+        contents = transform(original) if transform else original
+        return len(contents), self.keep(offset, original, contents)
+
+    def finish(self):
+        check_regions(self.data, self.regions, coverage=not self.rebuild)
+        if self.rebuild:
+            self.output[:HEADER.size] = self.header
+            self.output[HEADER.size:HEADER.size + len(self.output_entries) * DIRECTORY_ENTRY.size] = (
+                b"".join(self.output_entries))
+            return bytes(self.output)
+
+
+def read_threads(reader):
+    threads = []
+    stacks = {}
+    has_context = False
+    for row in records(reader.streams[THREAD_LIST], THREAD):
+        address, size, offset, context_size, context = row[5:]
+        if address + size > 1 << 64:
+            raise ValueError("Minidump stack is out of bounds in memory.")
+        stack = address, size, offset
+        if size and stack not in stacks:
+            stacks[stack] = (address, *reader.blob(size, offset, thread_memory=True))
+        location = stacks[stack][2] if size else reader.blob(size, offset)[1]
+        context_size, context = reader.blob(context_size, context, thread_memory=True)
+        has_context |= bool(size and context_size)
+        threads.append((*row[:7], location, context_size, context))
+    if not has_context:
+        raise ValueError("Minidump contains no thread stack with register context.")
+
+    # The source memory table may contain ranges beyond the stacks. Check its layout and references.
+    memory = list(records(reader.streams[MEMORY_LIST], MEMORY_RANGE))
+    for address, size, offset in memory:
+        if size and (offset < HEADER.size or size > len(reader.data) - offset or address + size > 1 << 64):
+            raise ValueError("Minidump memory range is out of bounds.")
+    if reader.rebuild:
+        memory = list(stacks.values())
+    elif len(memory) != len(stacks) or set(memory) != stacks.keys():
+        raise ValueError("Minidump memory list does not name exactly the stacks and may name memory outside thread stacks.")
+    reader.stream(THREAD_LIST, table(THREAD, threads))
+    reader.stream(MEMORY_LIST, table(MEMORY_RANGE, memory))
+
+
+def read_metadata(reader):
+    if MODULE_LIST in reader.streams:
+        modules = []
+        for row in records(reader.streams[MODULE_LIST], MODULE):
+            name = reader.string(row[4], symbol=True)
+            cv = reader.blob(*row[18:20], transform=codeview)
+            misc = reader.blob(*row[20:22], transform=debug_misc)
+            modules.append((*row[:4], name, *row[5:18], *cv, *misc, 0, 0))
+        reader.stream(MODULE_LIST, table(MODULE, modules))
+    if SYSTEM_INFO in reader.streams:
+        stream = reader.streams[SYSTEM_INFO]
+        if len(stream) != SYSTEM.size:
+            raise ValueError("Minidump system information has an invalid size.")
+        fields = list(SYSTEM.unpack(stream))
+        if fields[9]:
+            fields[9] = reader.string(fields[9])
+        fields[11] = 0  # Reserved2
+        if fields[0] != 0:  # OtherCpuInfo uses only the two 64-bit feature values in the CPU union.
+            fields[-2:] = (0, 0)
+        reader.stream(SYSTEM_INFO, SYSTEM.pack(*fields))
+    if FUNCTION_TABLE in reader.streams:
+        reader.stream(FUNCTION_TABLE, function_table(reader.streams[FUNCTION_TABLE]))
+    if THREAD_NAMES in reader.streams:
+        names = [(thread_id, reader.string(offset))
+                 for thread_id, offset in records(reader.streams[THREAD_NAMES], THREAD_NAME)]
+        reader.stream(THREAD_NAMES, table(THREAD_NAME, names))
+
+
+def build_stack_dump(data):
+    """Build a fresh minidump from the thread stacks, contexts and recognized metadata."""
+    source = DumpReader(bytes(data), rebuild=True)
+    read_metadata(source)
+    read_threads(source)
+    return source.finish()
 
 
 def validate_dump(data, marker):
-    """Require a filtered minidump whose only captured memory ranges belong to thread stacks."""
-    directory, directory_size, flags = header(data)
-    # DbgHelp need not echo the requested filters. Validate the contents even when no bits are set.
-    disallowed = flags & ~ALLOWED_HEADER_FLAGS
-    if disallowed:
-        raise ValueError(
-            f"Minidump flags are not allowed (header {flags:#010x}, requested {DUMP_FLAGS:#010x}, "
-            f"disallowed {disallowed:#010x})."
-        )
-    streams = {}
-    refused = []
-    for kind, size, offset in DIRECTORY_ENTRY.iter_unpack(region(data, directory, directory_size)):
-        if kind == 0 and size == 0:  # DbgHelp may pad its directory with unused entries.
-            continue
-        if kind in streams or kind not in {THREAD_LIST, MEMORY_LIST} | METADATA_STREAMS:
-            refused.append(f"type {kind}, {size} bytes")
-            continue
-        streams[kind] = region(data, offset, size)
-    if refused:
-        raise ValueError(f"Minidump contains an unexpected or duplicate stream ({'; '.join(refused)}).")
-    if not {THREAD_LIST, MEMORY_LIST} <= streams.keys():
-        raise ValueError("Minidump is missing a thread list or memory list stream.")
-
-    stacks = []
-    has_context = False
-    for _, _, _, _, _, address, size, offset, context_size, context_offset in records(streams[THREAD_LIST], THREAD):
-        region(data, context_offset, context_size)
-        if size:
-            region(data, offset, size)
-            stacks.append((address, size, offset))
-            has_context = has_context or context_size > 0
-    if not has_context:
-        raise ValueError("Minidump contains no thread stack with register context.")
-    for memory in records(streams[MEMORY_LIST], MEMORY_RANGE):
-        region(data, memory[2], memory[1])
-        if not belongs_to_a_stack(memory, stacks):
-            raise ValueError("Minidump contains memory outside thread stacks.")
-
+    """Read the finished minidump and account for every byte and captured memory range."""
+    reader = DumpReader(data, rebuild=False)
+    read_metadata(reader)
+    read_threads(reader)
+    reader.finish()
     if not marker or any(marker.encode(encoding) in data for encoding in ("utf-8", "utf-16-le")):
         raise ValueError("Minidump environment marker is missing from the check or present in the dump.")
 
@@ -228,7 +393,7 @@ def write_dump(pid, stream, job_name):
 
 
 def capture_dump(pid, destination, marker, job_name):
-    # Only the final .dmp is uploaded. A worker killed during capture can leave only an unpublishable .partial file.
+    # The watchdog promotes only a successfully completed .dmp from its staging folder.
     if not marker:
         raise ValueError("Minidump validation needs an environment marker.")
     if not job_name:
@@ -238,10 +403,9 @@ def capture_dump(pid, destination, marker, job_name):
         try:
             write_dump(pid, stream, job_name)
             stream.close()
-            data = keep_stack_memory(partial.read_bytes())
+            data = build_stack_dump(partial.read_bytes())
             validate_dump(data, marker)
-            partial.write_bytes(data)
-            partial.replace(destination)
+            destination.write_bytes(data)
         finally:
             stream.close()
             partial.unlink(missing_ok=True)

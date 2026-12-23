@@ -1305,12 +1305,15 @@ balanced by each test class's measured duration, with six on Windows, four on ma
 the event runs passed, and for every event but a pull request it requires the full gate whatever the run
 planned, with every share the shard plan gives each platform. A run that failed only because GitHub's runners
 did, killed or lost while still setting up, is re-run once by `retry.yml`. The builder's queue script queues
-the pull request of a group that failed only because of its runners again. Within a test step, CI retries up
-to five named failed tests once each when the run accounts for every failure. This includes tests that reach
-their own time limit. The Windows launcher invoked by `ci.yml` bounds its share to 40 minutes from launcher start,
-including hang diagnostics. A timeout fails the job and the gate. The log and job summary show the tests
-still running and their elapsed times. The existing test-reports artifact keeps validated, filtered thread
-stack dumps for 14 days. See [CI workflow details](../.github/workflows/README.md) for the test step and runner retry rules.
+the pull request of a group that failed only because of its runners again. Within a test step, CI retries
+when the run accounts for every failure and at most five test cases failed, counting each theory row.
+CI runs each affected method once more, including those that reached their own time limit. The retry's
+detailed output must show a pass for each failed case's full display name. The Windows launcher invoked
+by `ci.yml` bounds its share to 40 minutes from launcher start, including hang diagnostics. A timeout fails
+the job and the gate. The log and job summary show the tests still running and their elapsed times. The
+existing test-reports artifact keeps validated dumps rebuilt from thread stacks, register contexts and
+their debugger metadata for 14 days. See
+[CI workflow details](../.github/workflows/README.md) for the test step and runner retry rules.
 
 The self-contained publishes restore locked from committed runtime-specific lock files:
 `packages.distributable.lock.json` beside each `packages.lock.json` of the projects the command line and

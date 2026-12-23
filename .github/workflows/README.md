@@ -336,22 +336,26 @@ once. The runner places each test command in a Windows job object and returns
 its test result. CI share 5 first checks that containment closes an orphan's
 output promptly and preserves the test host's exit code.
 
-The step retries up to five failed tests once each in separate processes when every
-failure is accounted for by name. It recognizes xUnit's per-test execution timeout
-and names it in the log and job summary. A second failure fails the step. A crashed
-host, an aborted run, or a cancellation without the timeout diagnostic is ineligible
-for a retry. The whole CLI examples journey keeps its own retry.
+The step retries when every failure is accounted for by name and at most five test
+cases failed, counting each theory row. Each affected method runs once in its own
+process. A failed case clears only when the retry's detailed output shows every row
+with that full display name passed. Skipped, missing, conflicting or unreadable
+results still fail the step. The log and job summary name cases that hit xUnit's
+per-test execution timeout. A crashed host, an aborted run, or a cancellation
+without the timeout diagnostic is ineligible for a retry. The whole CLI examples
+journey keeps its own retry.
 
 When the Windows watchdog expires, the step's log and summary list the test cases
 still running, along with their elapsed times. The watchdog attempts to capture
-filtered thread stacks, the function tables of compiled code, and thread, module,
-and system metadata from each live test host it identifies. The .NET runtime's own
-dump helper adds small pieces of other memory. The script removes them and clears
-their bytes before it checks the dump, so a frame of code compiled during the run
-may appear by address only. The list of running tests names the test. A dump may be kept with a different set of header flags
-from those requested if all reported flags are permitted, its streams are
-allowed, its memory ranges are confined to the stacks, and the test processes'
-inert environment marker is absent. Only validated `.dmp` files enter
+filtered thread stacks, register contexts, the function tables of compiled code,
+and thread, module, and system metadata from each live test host it identifies.
+The script builds a new dump from those structures and retains only the file
+names for module and symbol paths. Its memory list contains only the stacks.
+A frame of code compiled during the run may appear by address only. The list
+of running tests names the test. The validator checks that each
+byte belongs to a recognized structure, payload, or short zero padding. It
+checks the header flags and rejects a dump that contains the test processes'
+inert environment marker. Only validated `.dmp` files enter
 `artifacts/test-reports/windows-hangs/`. The existing report upload
 keeps them for 14 days after an uncanceled run, including after a failed test step.
 The watchdog terminates the outer Windows job object to stop the test host and
