@@ -12,6 +12,7 @@ using Vericairn.Runtime.Objects;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Store;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -21,13 +22,22 @@ public class ReleasePublicationTimingTests
     private const string Repository = "Example/example";
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ACurrentHolderCanObserveAgainWhenTheEarlyPublishActLapses(bool originalAct)
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, "estate")]
+    [InlineData(false, "authorization")]
+    [InlineData(false, "holder")]
+    [InlineData(false, "release")]
+    [InlineData(false, "provider")]
+    public void ACurrentHolderCanObserveAgainWhenTheEarlyPublishActLapses(bool originalAct, string? changeDuringSigning)
     {
         using var run = new FlowFixture(PublicationFlow(), run: false, roster: false);
-        string op = run.Estate.OperatorId;
-        run.Estate.AdmitFileSigner(issuer: run.Policies.OperatorSigner);
+        RecordEnvelope? actingHolder = changeDuringSigning == "holder" ? run.Add("principal", new JsonObject
+        {
+            ["kind"] = "human", ["name"] = "Current publisher", ["roles"] = new JsonArray("operator"),
+        }) : null;
+        string op = actingHolder?.Id ?? run.Estate.OperatorId;
+        var signer = run.Estate.AdmitFileSigner(op, issuer: run.Policies.OperatorSigner);
         var operatorBody = new JsonObject { ["kind"] = "human", ["name"] = "Temporary operator", ["roles"] = new JsonArray("operator") };
         RecordEnvelope formerHolder = run.Add("principal", operatorBody);
         var formerSigner = run.Policies.AdmitSigner(formerHolder.Id);
@@ -88,7 +98,57 @@ public class ReleasePublicationTimingTests
         Assert.Equal("stopped", Step(before, goal, dueAt).State);
 
         api.PolicyClock = TimeProvider.System;
-        ReleaseResponse recovered = api.ReleaseObserve(observe);
+        bool authorized = true;
+        bool checkedAuthorizationUnderLock = false;
+        using var request = changeDuringSigning == "authorization"
+            ? api.ForDeviceRequest(signer.DeviceId, EstateModel.BodyString(before.ById[signer.DeviceId], "publicKey")!, null, null, () =>
+            {
+                if (!authorized && api.Session.WriteLock!.Held) checkedAuthorizationUnderLock = true;
+                return authorized;
+            })
+            : null;
+        (ReleaseResponse recovered, Inventory beforeStore) = ObserveDuringSigning(api, run.Estate, observe, () =>
+        {
+            switch (changeDuringSigning)
+            {
+                case "estate":
+                    run.Add("decision", run.Policies.DecisionBody());
+                    break;
+                case "authorization":
+                    authorized = false;
+                    break;
+                case "holder":
+                    run.Add("principal", new JsonObject
+                    {
+                        ["kind"] = "human", ["name"] = "Current publisher", ["roles"] = new JsonArray("contributor"),
+                    }, supersedes: actingHolder!.Id);
+                    Assert.False(FlowPosition.HoldsReservedAct(run.Estate.Load(), op));
+                    break;
+                case "release":
+                    JsonObject withdrawn = PolicyFixture.Body(release);
+                    withdrawn["status"] = "withdrawn";
+                    run.Add("release", withdrawn, subject: product.Reference, supersedes: release.Id);
+                    Assert.False(run.Estate.Load().IsCurrent(release));
+                    break;
+                case "provider":
+                    provider.Now = () => run.Estate.Clock.AddMinutes(1);
+                    provider.Publish(Repository, "v" + Version);
+                    break;
+            }
+        });
+        if (changeDuringSigning is not null)
+        {
+            string reason = changeDuringSigning switch
+            {
+                "authorization" => "access token is no longer valid",
+                "provider" => "publication",
+                _ => changeDuringSigning,
+            };
+            AssertRefusedWithoutStorage(api, run.Estate, recovered, beforeStore, reason);
+            if (changeDuringSigning == "authorization") Assert.True(checkedAuthorizationUnderLock);
+            return;
+        }
+
         Assert.True(recovered.Ok, recovered.Message);
         Assert.Contains("observed published again", recovered.Message, StringComparison.Ordinal);
         EstateModel after = run.Estate.Load();
@@ -106,9 +166,11 @@ public class ReleasePublicationTimingTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ACurrentHolderCanRecoverAfterALiveConfirmedStepSetsTheDueTime(bool estateChanges)
+    [InlineData("stable")]
+    [InlineData("estate-during-confirmation")]
+    [InlineData("lock-during-signing")]
+    [InlineData("confirmation-during-signing")]
+    public void ACurrentHolderCanRecoverAfterALiveConfirmedStepSetsTheDueTime(string scenario)
     {
         using var fixture = new ReleaseCommitVerificationFixture();
         ReleaseFlowFixture run = fixture.Run;
@@ -137,7 +199,8 @@ public class ReleasePublicationTimingTests
         provider.Publish(Repository, tag);
         ReleaseObservation live = provider.ObserveRelease(Repository, tag, new Dictionary<string, string>())!;
         RecordEnvelope release = run.Add("release", ReleaseFlow.PublishedBody(candidate.Body, live), builder: true, subject: run.Product.Reference, supersedes: candidate.Id);
-        RecordEnvelope earlyAct = estate.Add("observation", former.Id, new JsonObject
+        // With only the builder's observation, revision 2 reaches signing even though it cannot derive the live due time.
+        RecordEnvelope? earlyAct = scenario == "lock-during-signing" ? null : estate.Add("observation", former.Id, new JsonObject
         {
             ["kind"] = "release", ["asOf"] = RecordParser.FormatTimestamp(estate.Clock), ["summary"] = "Observed the existing publication.",
             ["facts"] = new JsonObject { ["event"] = "publication-reobserved", ["publishedAt"] = live.PublishedAt, ["url"] = live.Url },
@@ -150,11 +213,12 @@ public class ReleasePublicationTimingTests
         api.Providers = new ProviderRegistry();
         api.Providers.Register(provider);
         Action? duringConfirmation = null;
+        bool confirmationAvailable = true;
         api.Providers.RegisterEvidenceMatcher(SoftwareReleaseVerification.CiEvidenceMatcher, (record, _, _) =>
         {
             Assert.Equal(verification.Reference, record.Reference);
             duringConfirmation?.Invoke();
-            return new EvidenceMatch(verification.AtTime);
+            return confirmationAvailable ? new EvidenceMatch(verification.AtTime) : new EvidenceMatch(null, "The test confirmation is unavailable.");
         });
 
         FlowPosition.Position Position(DateTimeOffset at) => FlowPosition.Derive(api.Session.JudgeAfresh().Model, goal, at);
@@ -164,33 +228,48 @@ public class ReleasePublicationTimingTests
         FlowPosition.StepInstance commit = Assert.Single(beforeDue.Steps, step => step.Step.Key == "release-commit");
         Assert.Equal("done", commit.State);
         DateTimeOffset dueAt = commit.DoneAt!.Value.AddHours(2);
-        FlowPosition.StepInstance armed = Assert.Single(beforeDue.Steps, step => step.Step.Key == "publish");
-        Assert.Equal(("blocked", dueAt), (armed.State, armed.Due!.At));
-        Assert.StartsWith("armed:", armed.Reasons[0], StringComparison.Ordinal);
-        Assert.Contains("nothing to observe", api.ReleaseObserve(observe).Message, StringComparison.Ordinal);
+        if (earlyAct is not null)
+        {
+            FlowPosition.StepInstance armed = Assert.Single(beforeDue.Steps, step => step.Step.Key == "publish");
+            Assert.Equal(("blocked", dueAt), (armed.State, armed.Due!.At));
+            Assert.StartsWith("armed:", armed.Reasons[0], StringComparison.Ordinal);
+            Assert.Contains("nothing to observe", api.ReleaseObserve(observe).Message, StringComparison.Ordinal);
+        }
 
         formerBody["roles"] = new JsonArray("contributor");
         run.Add("principal", formerBody, supersedes: former.Id);
         run.AssertValid();
         FlowPosition.StepInstance stopped = Assert.Single(Position(dueAt).Steps, step => step.Step.Key == "publish");
         Assert.Equal(("stopped", dueAt), (stopped.State, stopped.ReservedActDueAt));
-        Assert.True(FlowPosition.IsReservedAct(estate.Load(), earlyAct));
+        if (earlyAct is not null) Assert.True(FlowPosition.IsReservedAct(estate.Load(), earlyAct));
         Assert.False(FlowPosition.HoldsReservedAct(estate.Load(), former.Id));
         api.PolicyClock = TimeProvider.System;
-        if (estateChanges)
+        if (scenario == "estate-during-confirmation")
         {
+            Inventory? beforeStore = null;
             duringConfirmation = () =>
             {
                 Assert.False(api.Session.WriteLock!.Entered);
                 duringConfirmation = null;
                 run.Add("decision", run.Records.DecisionBody());
+                beforeStore = ReadInventory(api, estate);
             };
             ReleaseResponse changed = api.ReleaseObserve(observe);
             Assert.Equal("conflict", changed.Problem?.Code);
+            AssertRefusedWithoutStorage(api, estate, changed, Assert.IsType<Inventory>(beforeStore), "estate");
             Assert.Single(estate.Load().About(release.Id, "observation"));
         }
 
-        ReleaseResponse recovered = api.ReleaseObserve(observe);
+        bool changesDuringSigning = scenario == "confirmation-during-signing";
+        (ReleaseResponse recovered, Inventory? beforeWrite) = scenario is "lock-during-signing" or "confirmation-during-signing"
+            ? ObserveDuringSigning(api, estate, observe, changesDuringSigning ? () => confirmationAvailable = false : null)
+            : (api.ReleaseObserve(observe), null);
+        if (changesDuringSigning)
+        {
+            AssertRefusedWithoutStorage(api, estate, recovered, Assert.IsType<Inventory>(beforeWrite), "confirmation");
+            return;
+        }
+
         Assert.True(recovered.Ok, recovered.Message);
         Assert.Contains("observed published again", recovered.Message, StringComparison.Ordinal);
         RecordEnvelope replacement = Assert.Single(estate.Load().About(release.Id, "observation"), record => record.By == op);
@@ -199,10 +278,57 @@ public class ReleasePublicationTimingTests
         Assert.Equal(("done", replacement.AtTime), (done.State, done.DoneAt));
         IReadOnlyList<RecordReference> read = Assert.Single(done.Done).Verdict.Read;
         Assert.Contains(replacement.Reference, read);
-        Assert.DoesNotContain(earlyAct.Reference, read);
+        if (earlyAct is not null) Assert.DoesNotContain(earlyAct.Reference, read);
         Assert.Contains("nothing to observe", api.ReleaseObserve(observe).Message, StringComparison.Ordinal);
-        Assert.Equal(2, estate.Load().About(release.Id, "observation").Count());
+        Assert.Equal(earlyAct is null ? 1 : 2, estate.Load().About(release.Id, "observation").Count());
         run.AssertValid();
+    }
+
+    private static (ReleaseResponse Response, Inventory BeforeStore) ObserveDuringSigning(
+        EstateService api, TestEstate estate, ReleaseObserveRequest request, Action? change = null)
+    {
+        string home = Directory.CreateTempSubdirectory("vc-observe-").FullName;
+        try
+        {
+            using EstateService writer = EstateService.Open(estate.Root, null, home);
+            Assert.NotEqual(api.Session.Live.Path, writer.Session.Live.Path);
+            writer.Session.WriteLock!.Wait = TimeSpan.FromMilliseconds(300);
+            Inventory? beforeStore = null;
+            api.BeforeSigningRecord = () =>
+            {
+                // The observation signs first. An ordinary interval checkpoint may sign during storage.
+                api.BeforeSigningRecord = null;
+                WorkingTreeLock.Hold? hold = null;
+                Assert.Null(Record.Exception(() => { hold = writer.Session.HoldWriteLock(); }));
+                using var writerHold = hold;
+                change?.Invoke();
+                beforeStore = ReadInventory(writer, estate);
+            };
+            ReleaseResponse response = api.ReleaseObserve(request);
+            return (response, Assert.IsType<Inventory>(beforeStore));
+        }
+        finally
+        {
+            api.BeforeSigningRecord = null;
+            TestDirectoryCleanup.Delete(home);
+        }
+    }
+
+    private sealed record Inventory(string[] Objects, RecordReference[] Records);
+
+    private static Inventory ReadInventory(EstateService api, TestEstate estate) =>
+        new(api.Objects().Select(row => row.Hash).Order(StringComparer.Ordinal).ToArray(),
+            estate.Load().Records.OrderBy(record => record.Id, StringComparer.Ordinal).Select(record => record.Reference).ToArray());
+
+    private static void AssertRefusedWithoutStorage(EstateService api, TestEstate estate, ReleaseResponse response,
+        Inventory beforeStore, string reason)
+    {
+        Assert.False(response.Ok, response.Message);
+        Assert.NotNull(response.Problem);
+        Assert.Contains(reason, response.Problem.Message, StringComparison.OrdinalIgnoreCase);
+        Inventory afterRefusal = ReadInventory(api, estate);
+        Assert.Equal(beforeStore.Objects, afterRefusal.Objects);
+        Assert.Equal(beforeStore.Records, afterRefusal.Records);
     }
 
     private static void BuildObserved(PolicyFixture run, RecordEnvelope product, FakeReleaseProvider provider, string version)

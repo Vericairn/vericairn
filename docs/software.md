@@ -491,6 +491,9 @@ The release as intent, then observed effect:
    against the existing release when the step lacks evidence it can count, including when an early
    observation's author lost the act before the step was due. Recovery uses the same due time as the
    flow, including when publication is delayed from a release commit confirmed by its verification provider.
+   An unrelated release cannot use up this release's confirmation time. If a required confirmation is
+   unavailable or the publication evidence changes while the holder is signing, observation reports
+   the problem and records nothing.
 5. `vericairn estate upgrade --to X --by <principal>` pins the estate to the published release (for Vericairn itself; the
    bootstrap fetches `vericairn-<version>-<platform>` by the hash the published record names).
 
