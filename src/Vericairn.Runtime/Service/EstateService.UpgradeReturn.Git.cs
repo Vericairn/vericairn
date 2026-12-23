@@ -242,10 +242,11 @@ public sealed partial class EstateService
         }
         $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($name in 'records', 'estate', 'docs/registers') { [void]$names.Add($name) }
+        $estatePrefix = G rev-parse --show-prefix
         foreach ($tree in @($before, $head, $original, $savedTree, $savedIndex, $stagedTree, $workingTree) | Where-Object { $_ }) {
             foreach ($path in @(G ls-tree -r --name-only $tree -- records/document-revision)) {
                 CheckPath $path
-                $json = (G show "${tree}:$path") -join "`n"
+                $json = (G show "${tree}:${estatePrefix}$path") -join "`n"
                 $record = ConvertFrom-Json -InputObject $json -ErrorAction Stop
                 $name = $record.body.path
                 CheckPath $name
@@ -366,13 +367,17 @@ public sealed partial class EstateService
     private static string RestoreWantedRecord(string git, bool windows) =>
         windows
             ? $$"""
+                $ErrorActionPreference = 'Stop'
                 $savedBranch = Read-Host 'Saved Git branch'
                 $wanted = Read-Host 'Estate-relative record path'
                 $page = Read-Host 'Estate-relative generated page path, or Enter'
                 $paths = @($wanted)
                 if ($page) { $paths += $page }
-                $estateRoot = {{git}} rev-parse --show-toplevel
+                $repositoryRoot = {{git}} rev-parse --show-toplevel
                 if ($LASTEXITCODE -ne 0) { throw 'Could not locate the estate repository.' }
+                $prefix = {{git}} rev-parse --show-prefix
+                if ($LASTEXITCODE -ne 0) { throw 'Could not locate the estate in the repository.' }
+                $estateRoot = Join-Path $repositoryRoot "$prefix."
                 {{WindowsReturnPathGuard}}
                 foreach ($name in $paths) {
                     if (!$name -or $name -match '[:\\"\x00-\x1f\x7f]') { throw "Unsafe estate path: $name" }
@@ -387,6 +392,7 @@ public sealed partial class EstateService
                 if ($LASTEXITCODE -ne 0) { throw 'Could not restore the selected files.' }
                 """
             : $$"""
+                set -e
                 (
                     printf '%s\n' 'Saved Git branch:'
                     IFS= read -r savedBranch || exit
@@ -394,7 +400,9 @@ public sealed partial class EstateService
                     IFS= read -r wanted || exit
                     printf '%s\n' 'Estate-relative generated page path, or Enter:'
                     IFS= read -r page || exit
-                    estateRoot=$({{git}} rev-parse --show-toplevel) || exit
+                    repositoryRoot=$({{git}} rev-parse --show-toplevel)
+                    prefix=$({{git}} rev-parse --show-prefix)
+                    estateRoot="$repositoryRoot/$prefix."
                     {{ShellReturnPathGuard}}
                     set -- "$wanted"
                     if test -n "$page"; then set -- "$@" "$page"; fi

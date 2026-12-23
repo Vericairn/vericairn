@@ -31,7 +31,7 @@ public sealed partial class EstateService
         string setup = SelectReturnPoint(root, windows);
         if (repository is not null)
             setup += "\n" + GitReturnSetup(git, repository.Commit, windows);
-        Step($"Stop the runtime with the estate's own bootstrap when it is present. Close other writers and let in-flight commands finish. Run the return blocks together as one {(windows ? "PowerShell" : "shell")} script. Enter the directory named in the applied output. Keep the point and its after-upgrade folder until you have checked the returned estate and retained records.",
+        Step($"Stop the runtime with the estate's own bootstrap when it is present. Close other writers and let in-flight commands finish. From the estate folder {root}, run the return blocks together as one {(windows ? "PowerShell" : "shell")} script. Enter the restore point directory named in the applied output. Keep the point and its after-upgrade folder until you have checked the returned estate and retained records.",
             setup + "\n" + StopReturnRuntime(windows, localOnly));
 
         if (!localOnly && repository is null)
@@ -43,7 +43,7 @@ public sealed partial class EstateService
             : ""), PreflightReturnCopies(clone, legacyNames, windows, localOnly));
 
         if (repository is not null)
-            Step("Save the current repository on one branch through a temporary index. It holds every file Git does not ignore. Look at it before pushing it. If staging had its own version, it is in the saved commit's second parent. Run git show <branch>^2:<path> to see that version. After an interruption, the steps reuse the existing saved branch.",
+            Step("Save the current repository on one branch through a temporary index. It holds every file Git does not ignore. Look at it before pushing it. If staging had its own version, it is in the saved commit's second parent. Run git show <branch>^2:<repository-relative path> to see that version. After an interruption, the steps reuse the existing saved branch.",
                 PrepareGitReturn(windows));
 
         Step("Move the present local state, including the event journal and database companions, to after-upgrade before copying anything back." + (localOnly
@@ -86,7 +86,7 @@ public sealed partial class EstateService
 
         if (repository is not null)
         {
-            Step("Optional recovery. In a separate run, bring back one wanted record with its generated page, if it has one. Run the earlier release's estate check before committing. Leave any record that it cannot read on the saved branch.",
+            Step($"Optional recovery. From the estate folder {root}, run this separately to bring back one wanted record with its generated page, if it has one. Enter paths relative to that folder. Run the earlier release's estate check before committing. Leave any record that it cannot read on the saved branch.",
                 RestoreWantedRecord(git, windows));
             Step("Optional recovery. In a separate run, bring back the records and register pages added or changed on sibling branches. Run the earlier release's estate check before committing. Leave records and pages it cannot read on the saved branch.",
                 RestoreSiblingRecords(git, repository.Commit, windows));

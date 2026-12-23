@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using Vericairn.Records.Estate;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Adapters.Git;
 
@@ -128,14 +129,27 @@ public sealed partial class GitCommandAdapter
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentException.ThrowIfNullOrWhiteSpace(commit);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        string git = Path.Combine(root, ".git");
-        if (!Directory.Exists(git) && !File.Exists(git)) return null;
-        if (commit.Length is not (40 or 64) || !commit.All(char.IsAsciiHexDigitLower) || path.StartsWith('-') || path.Contains(':', StringComparison.Ordinal)) return null;
+        if (commit.Length is not (40 or 64) || !commit.All(char.IsAsciiHexDigitLower) || !CommitFilePath(path)) return null;
         try
         {
-            return GitFileSource.RunIsolated(root, out byte[] bytes, "cat-file", "blob", commit + ":" + path) == 0 ? bytes : null;
+            using GitHardening? hardening = GitFileSource.OpenView(root, out _);
+            if (hardening is null) return null;
+            string prefix = CommitPathPrefix(hardening.Acquire(root), root);
+            return GitFileSource.RunIsolated(hardening, root, out byte[] bytes, "cat-file", "blob", commit + ":" + prefix + path) == 0 ? bytes : null;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { return null; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ProviderRefusedException) { return null; }
+    }
+
+    private static bool CommitFilePath(string path) => !path.StartsWith('-') && !path.Contains(':', StringComparison.Ordinal)
+        && !path.Contains('\\', StringComparison.Ordinal) && path.Split('/').All(part => part is not ("" or "." or ".."));
+
+    private static string CommitPathPrefix(AcquisitionGitView view, string root)
+    {
+        string prefix = Path.GetRelativePath(view.Root, WorkspacePaths.Canonical(root));
+        if (prefix == ".") return string.Empty;
+        if (Path.IsPathRooted(prefix) || prefix.Split(Path.DirectorySeparatorChar)[0] == "..")
+            throw new ProviderRefusedException("The estate path is outside the repository's working tree.");
+        return prefix.Replace(Path.DirectorySeparatorChar, '/') + "/";
     }
 
     /// <summary>Runs git against the estate's own repository with both directories pinned, ambient overrides, alternate indexes and configuration discarded, and no fsmonitor or signature program.</summary>
