@@ -85,8 +85,10 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         }
         else if (runId is null || !model.ById.TryGetValue(runId, out RecordEnvelope? run) || run.ComputedHash != runHash
             || !GoalRules.Before(run, receipt) || QueueGroup(model, merge, run) != through) return false;
-        return SettledFactsAgree(model, receipt, scope)
-            && ValidFindings(model, false, scope, receipt, receipt.Body.GetProperty("target"));
+        JsonElement target = receipt.Body.GetProperty("target");
+        return SettledFactsAgree(receipt)
+            && VisibilityPinMatches(model, receipt, target, scope)
+            && ValidFindings(model, false, scope, receipt, target);
     }
 
     private static bool KeepsMergePins(RecordEnvelope receipt, RecordEnvelope merge) =>
@@ -474,7 +476,7 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         if (!SettledFactsAgree(receipt))
             context.BodyError(code, "The audit's coverage and observation facts must agree.");
 
-        if (!VisibilityPinMatches(context, target, scope))
+        if (!VisibilityPinMatches(context.Model, receipt, target, scope))
             context.BodyError(code, "The audit must pin the exact repository revision used for the visibility comparison.");
 
         if (!ValidFindings(context.Model, context.CheckingBody, scope, receipt, target))
@@ -501,18 +503,18 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             && host is null or "private" or "public" or "internal";
     }
 
-    private static bool VisibilityPinMatches(ValidationContext context, JsonElement target, ChangeAuditScope scope)
+    private static bool VisibilityPinMatches(EstateModel model, RecordEnvelope receipt, JsonElement target, ChangeAuditScope scope)
     {
-        RecordEnvelope receipt = context.Record;
-        RecordEnvelope? declared = context.Find(scope.Repository);
+        RecordEnvelope? declared = model.ById.GetValueOrDefault(scope.Repository);
         string? recorded = Fact(receipt, "recordedVisibility");
         if (!target.TryGetProperty("visibilityRepository", out _) && !target.TryGetProperty("visibilityRepositoryHash", out _))
             return recorded == (declared is null ? null : EstateModel.BodyString(declared, "visibility"));
 
         return declared is { Type: "resource" }
-            && context.Find(Fact(receipt, "visibilityRepository")) is { Type: "resource" } resource
+            && Fact(receipt, "visibilityRepository") is { } id
+            && model.ById.GetValueOrDefault(id) is { Type: "resource" } resource
             && resource.ComputedHash == Fact(receipt, "visibilityRepositoryHash")
-            && context.Model.Counts(resource) && context.Model.Chain(resource).Contains(declared.Id)
+            && model.Counts(resource) && model.Chain(resource).Contains(declared.Id)
             && RepositoryPublication.SameLocation(declared, resource)
             && EstateModel.BodyString(resource, "kind") == "repository"
             && EstateModel.BodyString(resource, "visibility") == recorded;

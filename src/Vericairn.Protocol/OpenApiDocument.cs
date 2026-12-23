@@ -1387,7 +1387,7 @@ public static class OpenApiDocument
             ["OperatorRecordResponse"] = Object(("identity", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("nextStep", "string"), ("record", "object"), ("branch", "string"), ("head", "string"), ("change", "object"), ("problem", "object")),
             ["ChangesOpenRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("title", "string"), ("body", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string")),
             ["ChangesMergeRequest"] = Object(("product", "string"), ("pullRequest", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string")),
-            ["ChangesScanRequest"] = Object(("product", "string"), ("by", "string"), ("repository", "string")),
+            ["ChangesScanRequest"] = Required(Object(("product", "string"), ("by", "string"), ("repository", "string")), "by"),
             ["ChangesObserveRequest"] = Object(("operation", "string"), ("by", "string"), ("cancel", "string"), ("resume", "boolean")),
             ["ChangesAuditRequest"] = Required(Object(("product", "string"), ("by", "string"), ("repository", "string"), ("from", "string")), "product", "by"),
             ["PackagesObserveRequest"] = Object(("by", "string"), ("product", "string"), ("version", "string"), ("operation", "string"), ("reserved", "boolean")),
