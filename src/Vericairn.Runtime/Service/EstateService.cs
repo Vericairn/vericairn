@@ -178,7 +178,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             using IDisposable pin = EstateFiles.Pin(session.Root);
             EstateModel judged = MeasureStatus("load-and-validate", session.Load, observe);
             EstateModel model = McpReadView(judged);
-            PolicySections sections = SharedPolicySections(model, observe);
+            PolicySections sections = SharedPolicySections(model, observe, judged);
             // Paired clients use this response to decide whether the device can proceed with a judgment.
             bool trusted = !McpActive && (requestDevice.Value is { Closed: false } || journal is not null && PresentsStatusAttention);
             FindingList checks = MeasureStatus("repository-and-section-checks", () => SectionChecks(model, McpChecks(judged, model, forView: true, trusted: trusted), sections), observe);
@@ -265,17 +265,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             using ViewRead view = BeginView();
             EstateModel judged = session.Load();
             EstateModel model = McpReadView(judged);
-            ProgressResponse progress = McpActive ? ProgressCore(model, McpChecks(judged, model, forView: true)) : SharedProgress(model);
+            ProgressResponse progress = McpActive ? ProgressCore(model, McpChecks(judged, model, forView: true), judged) : SharedProgress(model);
             JsonObject json = JsonNode.Parse(progress.Json.GetRawText())!.AsObject();
             json["attention"] = JsonSerializer.SerializeToNode(RequiredAttention(model, () => progress), ProtocolJson.Options);
             return view.Complete(progress with { Json = Element(json), EventsCursor = EventsCursorLocked(judged, null, new EventPass { Runs = true }) });
         }
     }
 
-    private ProgressResponse ProgressCore(EstateModel model, FindingList checks)
+    private ProgressResponse ProgressCore(EstateModel model, FindingList checks, EstateModel? judged = null)
     {
         using IDisposable stage = ClientOperationActivity.Stage("deriving progress");
-        PolicySections sections = SharedPolicySections(model);
+        PolicySections sections = SharedPolicySections(model, judged: judged);
         checks = SectionChecks(model, checks, sections);
         JsonObject json = JsonNode.Parse(ProgressReport.RenderJson(model, checks))!.AsObject();
         AddPolicySections(json, sections);

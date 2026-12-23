@@ -316,6 +316,37 @@ public sealed class GuardJudgmentTests
     }
 
     [Fact]
+    public void TheGuardPrintsTheApprovalWhenAnExactReplacementTrailerIsNeeded()
+    {
+        using var f = new Fixture();
+        using var signing = new Signing(f.Estate);
+        Declare(f.Estate, signing, "commit-messages", Rule("messages", CommitMessages.Kind, new() { ["trailer"] = Trailer }));
+        string decision = Approve(f, signing);
+        const string replacement = "Reviewed-by: Repository Reviewer";
+        JsonObject entry = f.Entry("code");
+        entry["settings"] = new JsonObject
+        {
+            ["requiresReader"] = true,
+            ["messages"] = new JsonObject { ["trailer"] = replacement },
+        };
+        entry["relaxations"] = new JsonArray(Approval("messages.trailer", decision));
+        f.Declare(f.Product, signing.Signer, entry);
+        int records = f.Estate.Load().Records.Count;
+
+        f.Adapter.Commits = [new(Head, "A clean change\n\n" + replacement)];
+        string notice = Assert.Single(Judge(f, Update("work/topic")));
+        Assert.Contains("messages.trailer", notice, StringComparison.Ordinal);
+        Assert.Contains(decision, notice, StringComparison.Ordinal);
+        Assert.Contains(ApprovalReason, notice, StringComparison.Ordinal);
+
+        f.Adapter.Commits = [new(Head, "A clean change\n\n" + replacement + "\n" + Trailer)];
+        Assert.Empty(Judge(f, Update("work/topic")));
+        Assert.Equal("guard.target", Assert.Throws<GuardRefusedException>(() => Judge(f, Update("main"))).Code);
+        Assert.Equal(records, f.Estate.Load().Records.Count);
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
+    [Fact]
     public void AppliedGuardApprovalKeepsItsDecisionWithoutRepeatingCredentialShapedText()
     {
         using var f = new Fixture();
