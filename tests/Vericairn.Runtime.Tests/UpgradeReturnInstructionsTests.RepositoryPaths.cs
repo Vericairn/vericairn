@@ -12,6 +12,22 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed partial class UpgradeReturnInstructionsTests
 {
+    [Fact]
+    public async Task RepositoryReturnPrintsItsOwnFailFastSettingInEachScript()
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        estate.AdmitFileSigner();
+        await InitRepository(estate.Root);
+        await Commit(estate.Root, "Before upgrade");
+        UpgradeReturn preview = Upgrade(estate.Root, estate.OperatorId, check: true);
+        var setup = preview.Steps.Where(step => step.StartsWith("Stop the runtime", StringComparison.Ordinal)
+            || step.StartsWith("Optional recovery.", StringComparison.Ordinal));
+        string setting = OperatingSystem.IsWindows() ? "$ErrorActionPreference = 'Stop'" : "set -e";
+        Assert.Equal(3, setup.Count());
+        foreach (string step in setup)
+            Assert.Contains(step.Split('\n'), line => line.Trim() == setting);
+    }
+
     [Theory]
     [InlineData("unowned register file")]
     [InlineData("descendant of named page")]

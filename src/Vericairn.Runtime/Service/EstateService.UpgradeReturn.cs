@@ -48,14 +48,15 @@ public sealed partial class EstateService
             : ""), PreflightReturnCopies(clone, legacyNames, windows, localOnly));
 
         if (repository is not null)
-            Step("Save the current repository on one branch through a temporary index. It holds every file Git does not ignore. Look at it before pushing it. If staging had its own version, it is in the saved commit's second parent. Run git show <branch>^2:<repository-relative path> to see that version. After an interruption, the steps reuse the existing saved branch.",
+            Step("Save the current repository on one branch through a temporary index. It holds every file Git does not ignore. Look at it before pushing it. If staging had its own version, it is in the saved commit's second parent. Run git show <branch>^2:./<estate-relative path> to see that version. After an interruption, the steps reuse the existing saved branch.",
                 PrepareGitReturn(windows));
 
         Step("Move the present local state, including the event journal and database companions, to after-upgrade before copying anything back." + (localOnly
             ? " The folder also holds the replaced estate files. This is where the records written since the upgrade are kept."
             : ""), MoveReturnFiles(windows, localOnly));
         Step("Put back the exported local state, except the event journal and its sidecars. The earlier runtime starts a fresh journal, and clients with old cursors must refresh their view."
-            + (!localOnly ? " A repository-synced estate with no exported live store rebuilds it from its records." : " Put back the saved estate files in the same step."),
+            + (!localOnly ? " A repository-synced estate with no exported live store rebuilds it from its records." : " Put back the saved estate files in the same step.")
+            + " A retry skips completed copies. If an unfinished copy finds a different file in place, move that version aside before retrying. Move live.db and its companions together.",
             CopyReturnFiles(windows, localOnly));
 
         if (repository is not null)
@@ -93,8 +94,8 @@ public sealed partial class EstateService
         {
             Step($"Optional recovery. From the estate folder {root}, run this separately to bring back one wanted record with its generated page, if it has one. Enter paths relative to that folder. Run the earlier release's estate check before committing. Leave any record that it cannot read on the saved branch.",
                 RestoreWantedRecord(git, windows));
-            Step("Optional recovery. In a separate run, bring back the records and register pages added or changed on sibling branches. Run the earlier release's estate check before committing. Leave records and pages it cannot read on the saved branch.",
-                RestoreSiblingRecords(git, repository.Commit, windows));
+            Step($"Optional recovery. From the estate folder {root}, run this separately to bring back wanted records from sibling branches. Enter the sibling tip and the commit where it branched. Press Enter at the tip prompt to list what is available. To recover a record listed as left on the saved branch, use the one-record step with its path. Run the earlier release's estate check before committing.",
+                RestoreSiblingRecords(git, windows));
         }
 
         return new UpgradeReturn(plan.FromPin, readability.Readability, readability.Reasons, steps);

@@ -442,7 +442,11 @@ public sealed partial class UpgradeReturnInstructionsTests
         await Git(root, "add", "--", notes);
         File.WriteAllText(Path.Combine(root, notes), "Working.");
 
-        await commands.Follow(applied, upgradeCommit: upgradeCommit, siblings: true);
+        string siblingTip = await Git(root, "rev-parse", "HEAD^1");
+        string siblingFork = await Git(root, "merge-base", before, siblingTip);
+        await commands.Follow(applied, upgradeCommit: upgradeCommit);
+        ProcessResult recovered = await RunPrintedSiblingRecovery(root, applied, siblingTip, siblingFork);
+        Assert.True(recovered.ExitCode == 0, recovered.Error + recovered.Output);
 
         string saved = "vericairn-after-upgrade-" + applied.RestorePoint!.Id;
         Assert.Equal(before, applied.RestorePoint.Commit);
@@ -696,13 +700,13 @@ public sealed partial class UpgradeReturnInstructionsTests
         return written.Written!;
     }
 
-    private static async Task<ReturnShell> InitRepository(string root)
+    private static async Task<ReturnShell> InitRepository(string root, string? estateRoot = null)
     {
         TestPrerequisites.RequireGit();
         await Git(root, "init", "-q", "-b", "main");
         await Git(root, "config", "core.autocrlf", "false");
         await Git(root, "config", "commit.gpgsign", "false");
-        return new ReturnShell(Path.Combine(root, ".git", "return-fixture"), root);
+        return new ReturnShell(Path.Combine(root, ".git", "return-fixture"), estateRoot ?? root);
     }
 
     private static async Task CommitPaths(string root, string message, params string[] paths)
@@ -862,14 +866,14 @@ public sealed partial class UpgradeReturnInstructionsTests
         }
 
         internal async Task Follow(UpgradeReturn instructions, string? earlierFiles = null, string? upgradeCommit = null,
-            string? wantedRecord = null, string? wantedPage = null, bool siblings = false)
+            string? wantedRecord = null, string? wantedPage = null)
         {
-            ProcessResult result = await RunReturn(instructions, earlierFiles, upgradeCommit, wantedRecord, wantedPage, siblings);
+            ProcessResult result = await RunReturn(instructions, earlierFiles, upgradeCommit, wantedRecord, wantedPage);
             Assert.True(result.ExitCode == 0, result.Error + result.Output);
         }
 
         internal async Task<ProcessResult> RunReturn(UpgradeReturn instructions, string? earlierFiles = null,
-            string? upgradeCommit = null, string? wantedRecord = null, string? wantedPage = null, bool siblings = false,
+            string? upgradeCommit = null, string? wantedRecord = null, string? wantedPage = null,
             Func<string, bool>? throughStep = null)
         {
             var mandatory = new List<string>();
@@ -902,24 +906,11 @@ public sealed partial class UpgradeReturnInstructionsTests
                 input.Add(wantedRecord);
                 if (!old) input.Add(wantedPage ?? string.Empty);
             }
-            bool missingSiblingInstructions = false;
-            if (siblings)
-            {
-                string? select = instructions.Steps.SingleOrDefault(step =>
-                    Optional(step) && step.Contains("sibling branches", StringComparison.Ordinal));
-                if (select is not null)
-                {
-                    mandatory.AddRange(Commands(select));
-                    input.Add(point.Directory);
-                }
-                else missingSiblingInstructions = true;
-            }
-
             string script = Path.Combine(tools, OperatingSystem.IsWindows() ? "return.ps1" : "return.sh");
             if (OperatingSystem.IsWindows())
-                File.WriteAllLines(script, ["$ErrorActionPreference = 'Stop'", .. mandatory], new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+                File.WriteAllLines(script, mandatory, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
             else
-                File.WriteAllLines(script, ["set -e", .. mandatory]);
+                File.WriteAllLines(script, mandatory);
             ProcessResult result;
             if (OperatingSystem.IsWindows())
             {
@@ -933,7 +924,6 @@ public sealed partial class UpgradeReturnInstructionsTests
                 result = await RunProcess(root, posixShell, [script], string.Join('\n', input), tools);
             }
 
-            if (result.ExitCode == 0) Assert.False(missingSiblingInstructions, "No printed instructions recover another branch's records.");
             return result;
         }
 

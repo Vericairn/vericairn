@@ -484,79 +484,160 @@ public sealed partial class EstateService
                 )
                 """;
 
-    private static string RestoreSiblingRecords(string git, string before, bool windows) =>
+    private static string RestoreSiblingRecords(string git, bool windows) =>
         windows
             ? $$"""
+                $ErrorActionPreference = 'Stop'
+                function G {
+                    $encoding = [Console]::OutputEncoding
+                    try {
+                        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+                        $lines = {{git}} -c core.quotePath=false @args
+                        if ($LASTEXITCODE -ne 0 -and !($args[0] -ceq 'grep' -and $LASTEXITCODE -eq 1)) {
+                            throw "Git $($args[0]) failed (exit $LASTEXITCODE)."
+                        }
+                        $lines
+                    } finally { [Console]::OutputEncoding = $encoding }
+                }
                 $point = Read-Host 'Restore point directory'
-                $savedBranch = 'vericairn-after-upgrade-' + (Split-Path $point -Leaf)
-                $range = "{{before}}..refs/heads/$savedBranch^1"
-                $all = {{git}} rev-list --no-merges $range
-                if ($LASTEXITCODE -ne 0) { throw 'Could not list saved commits.' }
-                $after = {{git}} rev-list --no-merges --ancestry-path $range
-                if ($LASTEXITCODE -ne 0) { throw 'Could not list commits after the restore point.' }
-                $estateRoot = {{git}} rev-parse --show-toplevel
-                if ($LASTEXITCODE -ne 0) { throw 'Could not locate the estate repository.' }
-                {{WindowsReturnPathGuard}}
-                $siblings = @(
-                    foreach ($commit in $all) {
-                        if ($commit -cin $after) { continue }
-                        {{git}} -c core.quotePath=false diff-tree -r --no-renames --no-commit-id --name-only --diff-filter=AM $commit -- records docs/registers
-                        if ($LASTEXITCODE -ne 0) { throw "Could not list paths in $commit." }
+                $id = Split-Path $point -Leaf
+                $savedBranch = "vericairn-after-upgrade-$id"
+                $savedRef = "refs/heads/$savedBranch"
+                $mark = "Returned from restore point $id"
+                $returned = G log --format='%H %s' --fixed-strings "--grep=$mark" HEAD |
+                    Where-Object { ($_ -split ' ', 2)[1] -ceq $mark } | Select-Object -First 1
+                if (!$returned) { throw 'Run the return before recovering records.' }
+                $returned = ($returned -split ' ', 2)[0]
+                $tip = Read-Host 'Sibling branch tip, or Enter to list the saved records'
+                $eligible = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                if ($tip) {
+                    $fork = Read-Host 'Commit where the sibling branch began'
+                    if (!$fork) { throw 'Enter the sibling branch fork commit.' }
+                    $tip = G rev-parse --verify --end-of-options "$tip^{commit}"
+                    $fork = G rev-parse --verify --end-of-options "$fork^{commit}"
+                    G merge-base --is-ancestor $fork $tip
+                    foreach ($name in (G diff --relative --name-only --no-renames --diff-filter=A $fork $tip -- records)) {
+                        [void]$eligible.Add($name)
                     }
-                )
-                $paths = @(
-                    foreach ($name in ($siblings | Sort-Object -CaseSensitive -Unique)) {
+                }
+                $selected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                foreach ($name in (G diff --relative --name-only --no-renames --diff-filter=A $returned $savedRef -- records)) {
+                    if ($eligible.Contains($name)) { [void]$selected.Add($name) }
+                    else { Write-Output "Left on $savedBranch. To recover by name: $name" }
+                }
+                if ($selected.Count) {
+                    $pages = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                    foreach ($name in (G grep -l -I -E {{RegisterHeaderArguments(windows)}} $savedRef -- docs/registers)) {
+                        [void]$pages.Add($name)
+                    }
+                    $paths = [Collections.Generic.List[string]]::new()
+                    $paths.AddRange($selected)
+                    foreach ($line in (G grep -I -e '^Source: \[' $savedRef -- docs/registers)) {
+                        if ($line -cmatch '^(?<page>.*):Source: \[.*\]\(\.\./\.\./\.\./\.\./(?<record>records/[^)]+)\) at sha256:[0-9a-f]+\.$' -and
+                            $pages.Contains($Matches.page) -and $selected.Contains($Matches.record)) {
+                            $paths.Add($Matches.page.Substring($savedRef.Length + 1))
+                        }
+                    }
+                    $estateRoot = Join-Path (G rev-parse --show-toplevel) "$(G rev-parse --show-prefix)."
+                    {{WindowsReturnPathGuard}}
+                    foreach ($name in $paths) {
                         if ($name -match '[:\\"\x00-\x1f\x7f]') { throw "Cannot recover path automatically: $name. Recover it manually from $savedBranch." }
                         foreach ($part in $name.Split('/')) {
                             if (!$part -or $part -ieq '.git' -or $part.TrimEnd([char[]]' .') -cne $part) { throw "Unsafe estate path: $name" }
                         }
                         GuardReturnPath $name
-                        $changes = {{git}} status --porcelain --ignored --untracked-files=all -- $name
-                        if ($LASTEXITCODE -ne 0 -or $changes) { throw "Copy changes to $name aside before restoring it." }
-                        {{git}} cat-file -e "refs/heads/${savedBranch}:$name" 2>$null
-                        if ($LASTEXITCODE -eq 0) { $name }
+                        $entry = @(G ls-tree -r $savedRef -- $name)
+                        if ($entry.Count -ne 1 -or $entry[0] -cnotmatch '^100(644|755) blob [0-9a-f]+\t' -or
+                            !$entry[0].EndsWith(([string][char]9 + $name), [StringComparison]::Ordinal)) {
+                            throw "The saved path $name is not a regular file. Recover it manually from $savedBranch."
+                        }
+                        if (G status --porcelain --ignored --untracked-files=all -- $name) { throw "Copy changes to $name aside before restoring it." }
+                        if (G diff --name-only $returned HEAD -- $name) { throw "The returned path $name has since changed. Recover it manually from $savedBranch." }
                     }
-                )
-                if ($paths.Count) {
-                    $list = Join-Path $point 'return-siblings'
-                    [IO.File]::WriteAllLines($list, [string[]]$paths, [Text.UTF8Encoding]::new($false))
-                    {{git}} restore "--source=refs/heads/$savedBranch" --staged --worktree "--pathspec-from-file=$list"
-                    if ($LASTEXITCODE -ne 0) { throw 'Could not restore the sibling records.' }
+                    $list = Join-Path $point ("return-siblings." + [Guid]::NewGuid())
+                    try {
+                        [IO.File]::WriteAllLines($list, $paths, [Text.UTF8Encoding]::new($false))
+                        G restore "--source=$savedRef" --staged --worktree "--pathspec-from-file=$list"
+                    } finally {
+                        Remove-Item -LiteralPath $list -ErrorAction SilentlyContinue
+                    }
                 }
                 """
             : $$"""
+                set -e
                 (
                     export LC_ALL=C
                     G() { {{git}} -c core.quotePath=false "$@"; }
                     printf '%s\n' 'Restore point directory:'
-                    IFS= read -r point || exit
+                    IFS= read -r point
                     point="${point%/}"
-                    savedBranch="vericairn-after-upgrade-${point##*/}"
-                    range="{{before}}..refs/heads/$savedBranch^1"
-                    all=$(G rev-list --no-merges "$range") && after=$(G rev-list --no-merges --ancestry-path "$range") || exit
-                    scratch=$(mktemp -d "$point/return-siblings.XXXXXXXX") || exit
+                    id="${point##*/}"
+                    savedBranch="vericairn-after-upgrade-$id"
+                    savedRef="refs/heads/$savedBranch"
+                    mark="Returned from restore point $id"
+                    commits=$(G log --format='%H %s' --fixed-strings --grep="$mark" HEAD)
+                    returned=$(printf '%s\n' "$commits" | awk -v mark="$mark" 'substr($0,index($0," ")+1)==mark {print $1; exit}')
+                    if test -z "$returned"; then printf '%s\n' 'Run the return before recovering records.' >&2; exit 1; fi
+                    scratch=$(mktemp -d "$point/return-siblings.XXXXXXXX")
                     trap 'rm -r -- "$scratch"' EXIT
-                    printf '%s\n' "$all" | sort > "$scratch/all" || exit
-                    printf '%s\n' "$after" | sort > "$scratch/after" || exit
-                    comm -23 "$scratch/all" "$scratch/after" > "$scratch/commits" || exit
-                    while IFS= read -r commit; do
-                        test -n "$commit" || continue
-                        G diff-tree -r --no-renames --no-commit-id --name-only --diff-filter=AM "$commit" -- records docs/registers || exit
-                    done < "$scratch/commits" > "$scratch/names" || exit
-                    sort -u "$scratch/names" > "$scratch/unique" || exit
-                    estateRoot=$(G rev-parse --show-toplevel) || exit
+                    G diff --relative --name-only --no-renames --diff-filter=A "$returned" "$savedRef" -- records > "$scratch/missing"
+                    printf '%s\n' 'Sibling branch tip, or Enter to list the saved records:'
+                    IFS= read -r tip
+                    : > "$scratch/eligible"
+                    if test -n "$tip"; then
+                        printf '%s\n' 'Commit where the sibling branch began:'
+                        IFS= read -r fork
+                        if test -z "$fork"; then printf '%s\n' 'Enter the sibling branch fork commit.' >&2; exit 1; fi
+                        tip=$(G rev-parse --verify --end-of-options "$tip^{commit}")
+                        fork=$(G rev-parse --verify --end-of-options "$fork^{commit}")
+                        G merge-base --is-ancestor "$fork" "$tip"
+                        G diff --relative --name-only --no-renames --diff-filter=A "$fork" "$tip" -- records > "$scratch/eligible"
+                    fi
+                    : > "$scratch/selected"
+                    RETURN_RECOVERY_LIST="$scratch/selected" awk -v branch="$savedBranch" '
+                        FILENAME==ARGV[1] {eligible[$0]=1; next}
+                        $0 in eligible {print > ENVIRON["RETURN_RECOVERY_LIST"]; next}
+                        {print "Left on " branch ". To recover by name: " $0}
+                    ' "$scratch/eligible" "$scratch/missing"
+                    if ! test -s "$scratch/selected"; then exit 0; fi
+                    G grep -l -I -E {{RegisterHeaderArguments(windows)}} "$savedRef" -- docs/registers > "$scratch/generated" || test "$?" -eq 1
+                    G grep -I -e '^Source: \[' "$savedRef" -- docs/registers > "$scratch/sources" || test "$?" -eq 1
+                    cp "$scratch/selected" "$scratch/paths"
+                    awk '
+                        FILENAME==ARGV[1] {selected[$0]=1; next}
+                        FILENAME==ARGV[2] {generated[$0]=1; next}
+                        {
+                            start=index($0, ":Source: [")
+                            path=substr($0,1,start-1)
+                            if (!(path in generated)) next
+                            source=substr($0,start+1)
+                            if (!sub(/^.*\]\(\.\.\/\.\.\/\.\.\/\.\.\//,"",source) ||
+                                !sub(/\) at sha256:[0-9a-f]+\.$/,"",source)) next
+                            if (source in selected && !seen[path]++) print substr(path,index(path,":")+1)
+                        }
+                    ' "$scratch/selected" "$scratch/generated" "$scratch/sources" >> "$scratch/paths"
+                    repositoryRoot=$(G rev-parse --show-toplevel)
+                    prefix=$(G rev-parse --show-prefix)
+                    estateRoot="$repositoryRoot/$prefix."
                     {{ShellReturnPathGuard}}
+                    tab=$(printf '\t')
                     while IFS= read -r name; do
                         case "/$name/" in
-                            *//*|*/./*|*/../*|*/.[gG][iI][tT]/*|*'\'*|*:*|*/\"*)
+                            *//*|*/./*|*/../*|*/.[gG][iI][tT]/*|*'\'*|*:*|*/\"*|*[.\ ]/*)
                                 printf 'Cannot recover path automatically: %s. Recover it manually from %s.\n' "$name" "$savedBranch" >&2; exit 1 ;;
                         esac
-                        GuardReturnPath "$name" || exit
-                        changes=$(G status --porcelain --ignored --untracked-files=all -- "$name") || exit
+                        GuardReturnPath "$name"
+                        entry=$(G ls-tree -r "$savedRef" -- "$name")
+                        case "$entry" in
+                            '100644 blob '*"$tab$name"|'100755 blob '*"$tab$name") ;;
+                            *) printf 'The saved path %s is not a regular file. Recover it manually from %s.\n' "$name" "$savedBranch" >&2; exit 1 ;;
+                        esac
+                        changes=$(G status --porcelain --ignored --untracked-files=all -- "$name")
                         if test -n "$changes"; then printf 'Copy changes to %s aside before restoring it.\n' "$name" >&2; exit 1; fi
-                        if G cat-file -e "refs/heads/$savedBranch:$name" 2>/dev/null; then printf '%s\n' "$name"; fi
-                    done < "$scratch/unique" > "$scratch/paths" || exit
-                    if test -s "$scratch/paths"; then G restore --source="refs/heads/$savedBranch" --staged --worktree --pathspec-from-file="$scratch/paths"; fi
+                        changed=$(G diff --name-only "$returned" HEAD -- "$name")
+                        if test -n "$changed"; then printf 'The returned path %s has since changed. Recover it manually from %s.\n' "$name" "$savedBranch" >&2; exit 1; fi
+                    done < "$scratch/paths"
+                    G restore --source="$savedRef" --staged --worktree --pathspec-from-file="$scratch/paths"
                 )
                 """;
 
