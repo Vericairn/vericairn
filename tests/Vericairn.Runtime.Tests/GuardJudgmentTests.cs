@@ -467,6 +467,325 @@ public sealed class GuardJudgmentTests
         }
     }
 
+    // The four answers of a host: readable and public, readable and private, unreadable, and no installed reader.
+    public static TheoryData<string, string, bool> CorrectedPublicRecords()
+    {
+        TheoryData<string, string, bool> rows = new();
+        foreach (string record in new[] { "public record", "public record, declared elsewhere", "hook record", "declared record", "both records", "root commit" })
+        foreach (string host in new[] { "PUBLIC", "PRIVATE", "unreadable", "no reader" })
+        foreach (bool sameRepository in new[] { true, false })
+            rows.Add(record, host, sameRepository);
+        return rows;
+    }
+
+    [Theory]
+    [MemberData(nameof(CorrectedPublicRecords))]
+    public void APublicRecordThatMatchesInAnyFieldIsCorrectedBeforeThePush(string record, string host, bool sameRepository)
+    {
+        const string cover = "Example/cover";
+        const string coverAddress = "https://github.com/example/cover";
+        const string other = "Example/other";
+        const string otherAddress = "https://github.com/example/other";
+        const string mirror = "https://git.example.invalid/team/mirror.git";
+        const string address = "https://github.com/Example/cover.git";
+        using var f = new Fixture();
+        f.Estate.AdmitFileSigner();
+        SoftwareGuardDestinations.Register(f.Service.Providers);
+        var root = new string('a', 40);
+        (JsonObject published, JsonObject hook) = record switch
+        {
+            "hook record" => (new JsonObject { ["github"] = other }, new JsonObject { ["github"] = cover, ["url"] = otherAddress }),
+            "declared record" => (new JsonObject { ["url"] = otherAddress }, new JsonObject { ["url"] = coverAddress }),
+            "both records" => (new JsonObject { ["github"] = other, ["url"] = mirror }, new JsonObject { ["github"] = cover, ["url"] = mirror }),
+            "root commit" => (new JsonObject { ["rootCommit"] = root }, new JsonObject { ["github"] = cover, ["rootCommit"] = root }),
+            _ => (new JsonObject { ["github"] = other, ["url"] = coverAddress }, new JsonObject { ["github"] = cover }),
+        };
+        string publicRepository = Add("Published edition", published, "public");
+        string hookRepository = Add("Hook edition", hook, "private");
+        string named = hookRepository;
+        if (record == "declared record")
+        {
+            named = Add("Declared edition", new JsonObject { ["github"] = cover, ["url"] = otherAddress }, "private");
+            Declare(named);
+        }
+        else if (record == "public record, declared elsewhere")
+        {
+            Declare(publicRepository);
+        }
+        Host();
+
+        GuardRefusedException refused = Assert.Throws<GuardRefusedException>(Push);
+
+        Assert.Equal("guard.remote", refused.Code);
+        Assert.DoesNotContain("changes scan", refused.Message, StringComparison.Ordinal);
+        const string correct = " Correct that resource's location so that it names one repository, then push again.";
+        Assert.Equal(record switch
+        {
+            "hook record" or "declared record" => $"Resource {named} names two repositories. Its location.url matches public resource {publicRepository} "
+                + "and its location.github does not." + correct
+                + $" If the repository was renamed, write its present name or address into public resource {publicRepository} too.",
+            "both records" => $"Public resource {publicRepository} names two repositories. Its location.url matches resource {named} and its location.github does not. "
+                + $"Resource {named} names two repositories. Its location.url matches public resource {publicRepository} and its location.github does not. "
+                + "Correct both locations so that each resource names one repository, then push again.",
+            "root commit" => $"Public resource {publicRepository} and resource {named} have the same root commit, and resource {publicRepository} holds no name or address. "
+                + "A fork has the root commit of its source, so the records do not show whether both are the same repository. "
+                + $"Write the repository's own name or address into resource {publicRepository}, then push again.",
+            _ => $"Public resource {publicRepository} names two repositories. Its location.url matches resource {named} and its location.github does not." + correct,
+        }, refused.Message);
+        Assert.Equal(0, f.Adapter.Pushes);
+
+        f.Adapter.HistorySnapshot = new(AdvertisedRefs, new("scanner", "1.2.3", AdvertisedRefs, "passed", 0), []);
+        f.Adapter.ObservedHistory = AdvertisedRefs;
+        if (!sameRepository)
+        {
+            // The two are different repositories. Each record that is wrong gives up the other's field.
+            if (record is "hook record" or "declared record")
+            {
+                Correct(named, new JsonObject { ["github"] = cover, ["url"] = coverAddress });
+                if (record == "declared record") Declare(f.Estate.Load().Latest(f.Estate.Load().ById[named]).Id);
+            }
+            else if (record == "root commit")
+            {
+                // A public resource takes a new location only after a scan of it, through a resource that is registered there.
+                Scan(Add("Fork", new JsonObject { ["url"] = mirror }, "private"));
+                Correct(publicRepository, new JsonObject { ["url"] = mirror, ["rootCommit"] = root });
+            }
+            else
+            {
+                Correct(publicRepository, new JsonObject { ["github"] = other, ["url"] = otherAddress });
+            }
+            if (host == "PUBLIC")
+            {
+                // No record says public any more, and the host does. The hook's own record is the one to scan and publish.
+                GuardRefusedException mismatch = Assert.Throws<GuardRefusedException>(Push);
+                Assert.Equal("change.visibility-mismatch", mismatch.Code);
+                Assert.DoesNotContain(publicRepository, mismatch.Message, StringComparison.Ordinal);
+            }
+            else
+            {
+                AssertAdmitted();
+            }
+            return;
+        }
+
+        // Both are one repository, as after a rename. The public resource takes its present location and then needs its own scan.
+        if (record is "hook record" or "declared record")
+        {
+            Correct(named, new JsonObject { ["github"] = cover, ["url"] = coverAddress });
+            if (record == "declared record") Declare(f.Estate.Load().Latest(f.Estate.Load().ById[named]).Id);
+        }
+        Scan(hookRepository);
+        Correct(publicRepository, new JsonObject { ["github"] = cover });
+        GuardRefusedException unscanned = Assert.Throws<GuardRefusedException>(Push);
+        Assert.Equal("change.public-unscanned", unscanned.Code);
+        string present = f.Estate.Load().Latest(f.Estate.Load().ById[publicRepository]).Id;
+        Assert.Contains($"--repository {present} --by {f.Estate.OperatorId}", unscanned.Message, StringComparison.Ordinal);
+        Scan(present);
+        AssertAdmitted();
+
+        IReadOnlyList<string> Push() => Judge(f, Update("work/change"), hookRepository, address);
+
+        void AssertAdmitted()
+        {
+            IReadOnlyList<string> notices = Push();
+            if (host is "unreadable" or "no reader")
+                Assert.Contains("public disclosure hold was applied", Assert.Single(notices), StringComparison.Ordinal);
+            else
+                Assert.Empty(notices);
+            Assert.Equal(0, f.Adapter.Pushes);
+        }
+
+        // The runtime that records a correction or a scan reads the host, whatever the hook can read.
+        void Host(bool readable = false)
+        {
+            f.Reopen();
+            SoftwareGuardDestinations.Register(f.Service.Providers);
+            if (host == "no reader" && !readable)
+                Assert.Null(f.Service.Providers.PullRequests("github-pull-requests"));
+            else
+                RepositoryPublicationPolicyTests.RegisterGitHubHost(f.Service.Providers, cover,
+                    host is "PUBLIC" or "PRIVATE" ? host : readable ? "PRIVATE" : null);
+        }
+
+        string Add(string name, JsonObject location, string visibility)
+        {
+            // An earlier runtime can have recorded a public resource without its own destination.
+            string id = f.Estate.Add("resource", f.Estate.OperatorId, new JsonObject
+            {
+                ["kind"] = "repository", ["name"] = name, ["role"] = "Source", ["location"] = location, ["visibility"] = visibility,
+            }.ToJsonString()).Id;
+            RepositoryClones.Register(f.Estate.Estate.Id, id, f.Estate.Root);
+            return id;
+        }
+
+        void Declare(string repository)
+        {
+            JsonObject entry = f.Entry("code");
+            entry["provider"] = "github-pull-requests";
+            entry["repository"] = repository;
+            EstateModel model = f.Estate.Load();
+            f.Declare(model.Latest(model.ById[f.Product]).Id, entry);
+        }
+
+        void Correct(string repository, JsonObject location)
+        {
+            Host(readable: true);
+            EstateModel model = f.Estate.Load();
+            RecordEnvelope latest = model.Latest(model.ById[repository]);
+            JsonObject body = JsonNode.Parse(latest.Body.GetRawText())!.AsObject();
+            body["location"] = location;
+            WriteOutcome written = f.Service.NewRecord(new("resource", f.Estate.OperatorId, JsonSerializer.SerializeToElement(body), Supersedes: latest.Id));
+            Assert.True(written.Ok, written.Problem?.Message);
+            RepositoryClones.Register(f.Estate.Estate.Id, written.Written!.Id, f.Estate.Root);
+            Host();
+        }
+
+        void Scan(string repository)
+        {
+            Host(readable: true);
+            ChangeResponse scan = f.Service.ChangesScan(new(null, f.Estate.OperatorId, repository));
+            Assert.True(scan.Ok, scan.Message);
+            Host();
+        }
+    }
+
+    [Fact]
+    public void APublicRecordOfThePushedRepositoryAsksForItsScanBesideOneThatNamesTwo()
+    {
+        const string address = "https://github.com/Example/cover.git";
+        using var f = new Fixture();
+        f.Estate.AdmitFileSigner();
+        SoftwareGuardDestinations.Register(f.Service.Providers);
+        string two = Add("""{"github":"Example/other","url":"https://github.com/Example/cover"}""", "public");
+        string own = Add("""{"url":"https://github.com/example/cover","rootCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}""", "public");
+        string hook = Add("""{"github":"Example/cover"}""", "private");
+
+        GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/change"), hook, address));
+
+        Assert.Equal("change.public-unscanned", refused.Code);
+        Assert.Contains("--repository " + own, refused.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(two, refused.Message, StringComparison.Ordinal);
+        f.Adapter.HistorySnapshot = new(AdvertisedRefs, new("scanner", "1.2.3", AdvertisedRefs, "passed", 0), []);
+        f.Adapter.ObservedHistory = AdvertisedRefs;
+        Assert.True(f.Service.ChangesScan(new(null, f.Estate.OperatorId, own)).Ok);
+        Assert.Contains("public disclosure hold was applied",
+            Assert.Single(Judge(f, Update("work/change"), hook, address)), StringComparison.Ordinal);
+
+        string Add(string location, string visibility)
+        {
+            string id = f.Estate.Add("resource", f.Estate.OperatorId, $$"""
+                {"kind":"repository","name":"Edition","role":"Source","location":{{location}},"visibility":"{{visibility}}"}
+                """).Id;
+            RepositoryClones.Register(f.Estate.Estate.Id, id, f.Estate.Root);
+            return id;
+        }
+    }
+
+    [Theory]
+    [InlineData("""{"github":"Example/source","rootCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}""", "repository")]
+    [InlineData("""{"rootCommit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}""", "repository")]
+    [InlineData("""{"url":"https://github.com/Example/cover"}""", "service")]
+    public void AForksPublicSourceOrAnotherKindOfRecordHoldsNoPush(string location, string kind)
+    {
+        using var f = new Fixture();
+        SoftwareGuardDestinations.Register(f.Service.Providers);
+        f.Estate.Add("resource", f.Estate.OperatorId, $$"""
+            {"kind":"{{kind}}","name":"Published source","role":"Source","location":{{location}},"visibility":"public"}
+            """);
+        string hook = f.Estate.Add("resource", f.Estate.OperatorId, """
+            {"kind":"repository","name":"Fork","role":"Source","location":{"github":"Example/cover","rootCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"visibility":"private"}
+            """).Id;
+
+        Assert.Contains("public disclosure hold was applied",
+            Assert.Single(Judge(f, Update("work/change"), hook, "https://github.com/Example/cover.git")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AHookRecordWithOnlyARootCommitIsAskedForItsOwnLocationBesideAPublicRecordWithTheSameOne()
+    {
+        const string location = "https://git.example.invalid/team/fork.git";
+        var root = new string('a', 40);
+        using var f = new Fixture();
+        SoftwareGuardDestinations.Register(f.Service.Providers);
+        f.Service.Providers.RegisterIfAbsent(new RootGuardDestination());
+        string published = f.Estate.Add("resource", f.Estate.OperatorId, $$"""
+            {"kind":"repository","name":"Source","role":"Source","location":{"github":"Example/source","rootCommit":"{{root}}"},"visibility":"public"}
+            """).Id;
+        string hook = f.Estate.Add("resource", f.Estate.OperatorId, $$"""
+            {"kind":"repository","name":"Fork","role":"Source","location":{"rootCommit":"{{root}}"},"visibility":"private"}
+            """).Id;
+
+        GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() =>
+            Judge(f, Update("work/change"), hook, RootGuardDestination.Prefix + root));
+
+        Assert.Equal("guard.remote", refused.Code);
+        Assert.Equal($"Public resource {published} and resource {hook} have the same root commit, and resource {hook} holds no name or address. "
+            + "A fork has the root commit of its source, so the records do not show whether both are the same repository. "
+            + $"Write the repository's own name or address into resource {hook}, then push again.", refused.Message);
+        WriteOutcome located = f.Service.NewRecord(new("resource", f.Estate.OperatorId, JsonSerializer.SerializeToElement(new
+        {
+            kind = "repository", name = "Fork", role = "Source", location = new { url = location, rootCommit = root }, visibility = "private",
+        }), Supersedes: hook));
+        Assert.True(located.Ok, located.Problem?.Message);
+        Assert.Contains("public disclosure hold was applied",
+            Assert.Single(Judge(f, Update("work/change"), hook, location)), StringComparison.Ordinal);
+    }
+
+    private sealed class RootGuardDestination : IGuardDestinationProvider
+    {
+        internal const string Prefix = "https://archive.example.invalid/";
+
+        public string Provider => "archive";
+
+        public GuardDestination? Resolve(JsonElement location) => !location.TryGetProperty("url", out _) && !location.TryGetProperty("github", out _)
+            && location.TryGetProperty("rootCommit", out JsonElement root) ? new(Prefix + root.GetString(), null) : null;
+
+        public bool LocationsMatch(JsonElement first, JsonElement second) => Resolve(first) is { } resolved && resolved == Resolve(second);
+
+        public bool MatchesSource(JsonElement location, string identity, string? address) => false;
+
+        public string? MatchGuardAddress(string expectedAddress, string suppliedAddress) =>
+            expectedAddress == suppliedAddress ? expectedAddress : null;
+    }
+
+    [Fact]
+    public void APublicRecordDeclaredForAProviderThatCannotScanItNamesItsDeclaration()
+    {
+        const string address = "https://github.com/Example/edition.git";
+        using var f = new Fixture();
+        f.Estate.AdmitFileSigner();
+        SoftwareGuardDestinations.Register(f.Service.Providers);
+        RepositoryPublicationPolicyTests.RegisterGitHubHost(f.Service.Providers, "Example/edition", "PUBLIC");
+        string published = Add("""{"github":"Example/edition"}""", "public");
+        string hook = Add("""{"url":"https://github.com/Example/edition"}""", "private");
+        JsonObject entry = f.Entry("code");
+        entry["repository"] = published;
+        entry["provider"] = "git";
+        string product = f.Declare(f.Product, entry);
+
+        GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/change"), hook, address));
+
+        Assert.Equal("guard.remote", refused.Code);
+        Assert.Equal($"Public resource {published} names the repository pushed to, and its history cannot be scanned there. "
+            + "The declared pull-request provider is unavailable. Correct the provider that its product declares, then push again.", refused.Message);
+        entry["provider"] = "github-pull-requests";
+        product = f.Declare(product, entry);
+        f.Adapter.HistorySnapshot = new(AdvertisedRefs, new("scanner", "1.2.3", AdvertisedRefs, "passed", 0), []);
+        f.Adapter.ObservedHistory = AdvertisedRefs;
+        ChangeResponse scan = f.Service.ChangesScan(new(product, f.Estate.OperatorId, "code"));
+        Assert.True(scan.Ok, scan.Message);
+        Assert.Empty(Judge(f, Update("work/change"), hook, address));
+
+        string Add(string location, string visibility)
+        {
+            string id = f.Estate.Add("resource", f.Estate.OperatorId, $$"""
+                {"kind":"repository","name":"Edition","role":"Source","location":{{location}},"visibility":"{{visibility}}"}
+                """).Id;
+            RepositoryClones.Register(f.Estate.Estate.Id, id, f.Estate.Root);
+            return id;
+        }
+    }
+
     [Fact]
     public void AnAlreadyPublicGitHubGuardStillRequiresAReceiptWithoutTheVisibilityProvider()
     {

@@ -33,8 +33,20 @@ internal static class RecordedLocations
                    select new Match(one.Name, other.Name)];
     }
 
+    /// <summary>Another name or address of the location that is a different repository than this field, or null.</summary>
+    internal static string? OtherRepository(IReadOnlyList<IGuardDestinationProvider> providers, JsonElement location, string field)
+    {
+        JsonElement named = Fields(location).First(entry => entry.Name == field).Location;
+        return Places(location).FirstOrDefault(entry => entry.Name != field
+            && !providers.Any(provider => provider.LocationsMatch(entry.Location, named))).Name;
+    }
+
     /// <summary>Whether the location records the repository's first commit and no name or address.</summary>
     internal static bool HoldsOnlyRootCommit(JsonElement location) => Fields(location) is [{ Name: RootCommit }];
+
+    /// <summary>The recorded names and addresses, each as a location of its own.</summary>
+    internal static IEnumerable<(string Name, JsonElement Location)> Places(JsonElement location) =>
+        Fields(location).Where(field => field.Name != RootCommit);
 
     // Each field stands alone, so that a provider which reads one field first still compares the others.
     private static (string Name, JsonElement Location)[] Fields(JsonElement location) => location.ValueKind != JsonValueKind.Object ? []

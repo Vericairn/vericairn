@@ -55,7 +55,8 @@ public sealed partial class EstateService
         bool effectivePublic = EstateModel.BodyString(effectiveRepository, "visibility") == "public";
         bool hookPublic = EstateModel.BodyString(resource, "visibility") == "public";
         RecordEnvelope? publicRepository = effectivePublic ? effectiveRepository : hookPublic ? resource : null;
-        var additionalPublic = publicRepository is null ? FindPublicGuardRepository(model, provider, expected, cancellationToken) : null;
+        var additionalPublic = publicRepository is null ? FindPublicGuardRepository(model, provider, expected,
+            resource.Id == effectiveRepository.Id ? [resource] : [resource, effectiveRepository], cancellationToken) : null;
         publicRepository ??= additionalPublic?.Repository;
         bool recordedPublic = publicRepository is not null;
         // The declaration still governs coverage. History receipts belong to the resource that records public visibility.
@@ -228,30 +229,63 @@ public sealed partial class EstateService
         return selected;
     }
 
-    private (RecordEnvelope Repository, HistoryDestination Destination)? FindPublicGuardRepository(
-        EstateModel model, IGuardDestinationProvider provider, GuardDestination expected, CancellationToken cancellationToken)
+    // Finds a current record that says the repository pushed to is public. Its scan is the way forward only when that scan reads
+    // this repository. Every other record that can name it is corrected first.
+    private (RecordEnvelope Repository, HistoryDestination Destination)? FindPublicGuardRepository(EstateModel model,
+        IGuardDestinationProvider provider, GuardDestination expected, IReadOnlyList<RecordEnvelope> pushed, CancellationToken cancellationToken)
     {
+        IReadOnlyList<IGuardDestinationProvider> providers = Providers.GuardDestinationProviders;
+        string? correction = null;
         foreach (RecordEnvelope candidate in model.Current("resource"))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (EstateModel.BodyString(candidate, "kind") != "repository" || EstateModel.BodyString(candidate, "visibility") != "public")
                 continue;
 
-            HistoryDestination destination;
-            try { destination = RepositoryHistoryDestination(model, candidate); }
-            catch (ProviderRefusedException error)
+            foreach (RecordEnvelope named in pushed)
             {
-                // If the recorded location still resolves to the bound destination, its public visibility cannot be ignored.
-                if (provider.Resolve(GuardLocation(candidate)) is { } location
-                    && provider.MatchGuardAddress(expected.Address, location.Address) is not null)
-                    throw new GuardRefusedException("guard.remote", error.Message, error);
-                continue;
+                if (RecordedLocations.Matches(providers, GuardLocation(candidate), GuardLocation(named)) is not [{ } match, ..]) continue;
+                string? unavailable = null;
+                try
+                {
+                    HistoryDestination destination = RepositoryHistoryDestination(model, candidate);
+                    if (destination.ProviderId == provider.Provider && provider.MatchGuardAddress(expected.Address, destination.Remote) is not null)
+                        return (candidate, destination);
+                }
+                catch (ProviderRefusedException error)
+                {
+                    unavailable = error.Message;
+                }
+                correction ??= PublicRecordCorrection(providers, candidate, named, match, unavailable);
             }
-
-            if (destination.ProviderId == provider.Provider && provider.MatchGuardAddress(expected.Address, destination.Remote) is not null)
-                return (candidate, destination);
         }
-        return null;
+        return correction is null ? null : throw new GuardRefusedException("guard.remote", correction);
+    }
+
+    private static string PublicRecordCorrection(IReadOnlyList<IGuardDestinationProvider> providers, RecordEnvelope published,
+        RecordEnvelope named, RecordedLocations.Match match, string? unavailable)
+    {
+        JsonElement publicLocation = GuardLocation(published);
+        JsonElement namedLocation = GuardLocation(named);
+        if ((RecordedLocations.HoldsOnlyRootCommit(publicLocation) ? published
+            : RecordedLocations.HoldsOnlyRootCommit(namedLocation) ? named : null) is { } bare)
+            return $"Public resource {published.Id} and resource {named.Id} have the same root commit, and resource {bare.Id} holds no name or address. "
+                + "A fork has the root commit of its source, so the records do not show whether both are the same repository. "
+                + $"Write the repository's own name or address into resource {bare.Id}, then push again.";
+
+        string? publicOther = RecordedLocations.OtherRepository(providers, publicLocation, match.First);
+        string? namedOther = RecordedLocations.OtherRepository(providers, namedLocation, match.Second);
+        string publicTwo = $"Public resource {published.Id} names two repositories. Its location.{match.First} matches resource {named.Id} and its location.{publicOther} does not.";
+        string namedTwo = $"Resource {named.Id} names two repositories. Its location.{match.Second} matches public resource {published.Id} and its location.{namedOther} does not.";
+        const string correct = " Correct that resource's location so that it names one repository, then push again.";
+        return (publicOther, namedOther) switch
+        {
+            (not null, not null) => $"{publicTwo} {namedTwo} Correct both locations so that each resource names one repository, then push again.",
+            (not null, null) => publicTwo + correct,
+            (null, not null) => namedTwo + correct + $" If the repository was renamed, write its present name or address into public resource {published.Id} too.",
+            _ => $"Public resource {published.Id} names the repository pushed to, and its history cannot be scanned there. "
+                + (unavailable is null ? "" : unavailable + " ") + "Correct the provider that its product declares, then push again.",
+        };
     }
 
     private (GuardDestination Destination, IGuardDestinationProvider Provider) UndeclaredGuardRemote(JsonElement location)
