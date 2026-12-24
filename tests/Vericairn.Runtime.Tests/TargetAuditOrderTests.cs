@@ -207,6 +207,94 @@ public sealed class TargetAuditOrderTests
         }
     }
 
+    [Theory]
+    [InlineData("rewritten")]
+    [InlineData("history unread")]
+    [InlineData("workflow unread")]
+    [InlineData("visibility")]
+    [InlineData("visibility unread")]
+    [InlineData("rule")]
+    [InlineData("workflow changed")]
+    [InlineData("nothing else")]
+    [InlineData("rewritten|visibility")]
+    [InlineData("rewritten|rule")]
+    [InlineData("rewritten|workflow changed")]
+    [InlineData("history unread|rule")]
+    [InlineData("history unread|visibility unread")]
+    [InlineData("workflow unread|visibility")]
+    [InlineData("visibility|rule")]
+    [InlineData("rule|workflow changed")]
+    public void TheQuestionSaysWhatIsWrongThenTheCountsThenTheCommits(string kinds)
+    {
+        string[] found = kinds.Split('|');
+        using var host = new Host(queue: true, custody: false);
+        if (found.Contains("rule")) host.Provider.CheckedPushRules = Rules(CheckedPushStatus.Context, queue: false);
+        if (found.Contains("visibility")) host.Provider.TargetAuditVisibility = "public";
+        if (found.Contains("visibility unread")) host.Provider.TargetAuditVisibility = null;
+        int changes = found.Contains("workflow changed") ? 2 : 0;
+        string reading = found.FirstOrDefault(kind => kind is "rewritten" or "history unread" or "workflow unread") ?? "whole";
+        int next = 1;
+        foreach (int count in new[] { 5, 45, 60, 100, 300 })
+        {
+            string[] commits = Commits(count);
+            ChangeResponse audit = host.Fixture.Service.ChangesAudit(host.Request(Head));
+            string text = EstateModel.BodyString(host.Record(audit.Ask), "question")!;
+            Assert.InRange(text.Length, 1, 4000);
+            int first = text.IndexOf("Target commit `", StringComparison.Ordinal);
+            Assert.All(found.Select(Sentence).Where(sentence => sentence.Length > 0), sentence =>
+                Assert.InRange(text.IndexOf(sentence, StringComparison.Ordinal), 0, first));
+            // Everything that is not named is counted.
+            int named = commits.Count(commit => text.Contains($"`{commit}` has no recorded checked merge.", StringComparison.Ordinal));
+            int workflows = commits.Count(commit => text.Contains($"`{commit}` changed the checked-push queue workflow.", StringComparison.Ordinal));
+            string left = string.Join(" and ", new[]
+            {
+                named < count ? $"{count - named} unmatched commits" : null, workflows < changes ? $"{changes - workflows} queue workflow changes" : null,
+            }.OfType<string>());
+            if (count == 5) Assert.Equal((5, changes), (named, workflows));
+            else Assert.InRange(named, 30, count - 1);
+            Assert.EndsWith(left.Length == 0 ? "." : $" The question leaves out {left}. The pinned observation names them all.", text, StringComparison.Ordinal);
+            Assert.Equal(left.Length == 0, !text.Contains("leaves out", StringComparison.Ordinal));
+
+            // An ask that was written in the earlier order is still the ask of its receipt.
+            _ = Commits(count);
+            host.Interrupt(IsAsk);
+            ChangeResponse unasked = host.Fixture.Service.ChangesAudit(host.Request(Head));
+            Assert.Null(unasked.Ask);
+            host.Interrupt(null);
+            AssertEarlierAskIsRecognized(host.Fixture, host.Record(unasked.Observation));
+        }
+        host.Valid();
+
+        string[] Commits(int count)
+        {
+            string[] commits = [.. Enumerable.Range(next, count).Select(number => number.ToString("x40", CultureInfo.InvariantCulture))];
+            next += count;
+            host.Provider.TargetHistory = (_, _) => Reading(reading, commits[^1], commits, count, changes);
+            return commits;
+        }
+    }
+
+    [Fact]
+    public void EachUnmetHostRequirementHasItsOwnQuestionBesideALongListOfCommits()
+    {
+        using var host = new Host(queue: true, custody: false);
+        string[] commits = [.. Enumerable.Range(1, 100).Select(number => number.ToString("x40", CultureInfo.InvariantCulture))];
+        host.Provider.TargetHistory = (_, _) => Reading("history unread", commits[^1], commits, commits.Length);
+        List<string> questions = [];
+        foreach (bool queue in new[] { false, true })
+        {
+            host.Provider.CheckedPushRules = Rules(queue ? "tests" : CheckedPushStatus.Context, queue);
+            ChangeResponse audit = host.Fixture.Service.ChangesAudit(host.Request(Head));
+            questions.Add(EstateModel.BodyString(host.Record(audit.Ask), "question")!);
+            Assert.Contains(queue ? "the host does not require the merge queue's check" : "the declaration requires a merge queue, and the host does not",
+                questions[^1], StringComparison.Ordinal);
+            Assert.Equal(audit.Ask, host.Fixture.Service.ChangesAudit(host.Request(Head)).Ask);
+        }
+        Assert.NotEqual(questions[0], questions[1]);
+        Assert.Equal(2, host.Asks().Length);
+        host.Valid();
+    }
+
     // What the target's reading says for one cause. It places the newest of the given commits.
     private static TargetHistoryObservation Reading(string cause, string end, string[] commits, int placed, int workflowChanges = 0) => new(end,
         [.. commits.Select((commit, index) => new TargetHistoryCommit(commit, index >= commits.Length - workflowChanges, index == 0 ? cause == "rewritten" ? null : Head : commits[index - 1]))
@@ -227,6 +315,52 @@ public sealed class TargetAuditOrderTests
         "workflow changed" or "nothing else" => "",
         _ => Unread,
     };
+
+    /// <summary>Writes the lost ask of a receipt in the earlier order. The receipt then has its ask, and an observation writes no other.</summary>
+    internal static void AssertEarlierAskIsRecognized(Fixture fixture, RecordEnvelope receipt)
+    {
+        string by = fixture.Estate.OperatorId;
+        WriteOutcome written = fixture.Service.NewRecord(new("ask", by, JsonSerializer.SerializeToElement(new
+        {
+            to = by, state = "open", question = EarlierQuestion(receipt),
+            recommendation = "Review the pinned target-history observation and reconcile the target branch and host settings.",
+            consequence = "The target audit findings remain unresolved.",
+        }), $"operation:{receipt.Id}:{receipt.ComputedHash}"));
+        Assert.True(written.Ok, written.Problem?.Message);
+        int before = fixture.Service.Session.Load().Current("ask").Count();
+        Assert.Equal(written.Written, fixture.Service.ChangesObserve(new(receipt.Id, by)).Ask);
+        Assert.Equal(before, fixture.Service.Session.Load().Current("ask").Count());
+    }
+
+    // The order before this revision: the omitted evidence, the credit that was not established, the gap of an unread history, then the
+    // commits, and everything else until the 4,000 characters are full.
+    private static string EarlierQuestion(RecordEnvelope receipt)
+    {
+        JsonElement target = receipt.Body.GetProperty("target");
+        string? Fact(string name) => target.TryGetProperty(name, out JsonElement value) ? value.GetString() : null;
+        int unmatched = int.Parse(Fact("unmatched")!, CultureInfo.InvariantCulture);
+        string question = "How should the target audit findings be resolved?";
+        List<string> rest = [.. receipt.Body.GetProperty("evidence").EnumerateArray().Where(item => !item.TryGetProperty("location", out _))
+            .Select(item => item.GetProperty("summary").GetString()!)];
+        foreach (string first in new[]
+        {
+            Fact("retentionGap"),
+            Fact("notEstablished") is null ? null : rest.Single(finding => finding.StartsWith("Checked merge credit was not established", StringComparison.Ordinal)),
+            Fact("historyAttention") == "true" ? Fact("gap") : null,
+        }.OfType<string>())
+        {
+            question += " " + first;
+            rest.Remove(first);
+        }
+        int included = 0;
+        while (included < rest.Count && question.Length + 1 + rest[included].Length + Omission(included + 1).Length <= 4000)
+            question += " " + rest[included++];
+        return question + Omission(included);
+
+        string Omission(int shown) => unmatched > shown ? $" The question leaves out {unmatched - shown} unmatched commits. The pinned observation names "
+                + (Fact("retentionGap") is null ? "them all." : "the retained commits.")
+            : shown < rest.Count ? " The pinned observation shows the remaining findings." : "";
+    }
 
     [Fact]
     public void AGapWithoutAnEndpointAsksAgainAfterAReadingFromItsStartReachedOne()

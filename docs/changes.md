@@ -983,13 +983,16 @@ Audits of one target are recorded in the order in which they read it. An audit
 that another process overtook while it read reads the target again, up to three
 times, and is then reported as pending.
 
-If the ask's question reaches its length limit, it states how many
-commit names it leaves out. The operator's ask view shows the full list from
-the pinned observation. If the audit receipt was stored and the ask write was
-interrupted, run `changes observe --operation <audit-id> --by <principal-id>`
-to finish that audit's ask from the retained observation. The next audit of
-the same target, on demand or at a checked merge, also records the missing
-ask before it adds newer findings.
+The ask's question says first what is wrong: the gap, with a possible rewrite,
+and each unmet host requirement. Then come the counts, and then the commits. If
+the question reaches its length limit, it states how many unmatched commits and
+queue workflow changes it leaves out. The operator's ask view shows the full
+list from the pinned observation. If the audit receipt was stored and the ask
+write was interrupted, run
+`changes observe --operation <audit-id> --by <principal-id>` to finish that
+audit's ask from the retained observation. The next audit of the same target,
+on demand or at a checked merge, also records the missing ask before it adds
+newer findings.
 
 While `operator record` or `operator unfinished --finish` waits for a target
 run, each look carries the existing audit and ask. The command audits the

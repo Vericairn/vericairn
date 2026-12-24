@@ -30,6 +30,7 @@ internal abstract partial class ChangeAuditProfile
     internal abstract RecordEnvelope? StandingGap(EstateModel model, ChangeAuditScope scope, ChangeAuditRange range, ChangeAuditRead read,
         Func<RecordEnvelope, bool> valid);
     internal abstract string Question(RecordEnvelope receipt);
+    internal abstract bool IsQuestion(RecordEnvelope receipt, string? question);
     internal abstract string Recommendation { get; }
 
     internal bool IsAudit(RecordEnvelope record) => record.Type == "operation" && Fact(record, "observation") == Kind;
@@ -41,7 +42,7 @@ internal abstract partial class ChangeAuditProfile
 
     internal RecordEnvelope? Ask(EstateModel model, RecordEnvelope receipt) => model.OfType("ask").FirstOrDefault(ask =>
         ask.Subject == receipt.Reference && EstateModel.BodyString(ask, "to") == model.RootOperator
-        && EstateModel.BodyString(ask, "question") == Question(receipt) && model.Counts(ask));
+        && IsQuestion(receipt, EstateModel.BodyString(ask, "question")) && model.Counts(ask));
 
     internal static string? Fact(RecordEnvelope record, string name) =>
         record.Body.TryGetProperty("target", out JsonElement target) ? Text(target, name) : null;

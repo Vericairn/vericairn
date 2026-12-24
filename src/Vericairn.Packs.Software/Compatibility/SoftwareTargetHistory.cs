@@ -419,48 +419,59 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
         receipt.Body.TryGetProperty("evidence", out JsonElement evidence) && evidence.ValueKind == JsonValueKind.Array
         ? [.. evidence.EnumerateArray().Where(item => Text(item, "location") is null).Select(item => Text(item, "summary")).OfType<string>()] : [];
 
+    // The order of the question, for every kind of finding. First what is wrong: the gap, which says when the target may have been
+    // rewritten, and each finding about the host. Then the counts. Then the commits, as many as fit, and how many more the record names.
+    // A long list of commits then pushes out neither a kind of finding nor what tells one ask from another.
     internal override string Question(RecordEnvelope receipt)
     {
-        string introduction = "How should the target audit findings be resolved?";
-        const int limit = 4000;
         string[] findings = Findings(receipt);
-        string? version = Fact(receipt, "historyVersion");
-        string? retentionGap = version == "3" || Compact(version) ? Fact(receipt, "retentionGap") : null;
-        if (retentionGap is not null)
-        {
-            introduction += " " + retentionGap;
-            if (findings.LastOrDefault() == retentionGap) findings = findings[..^1];
-        }
-        if (Compact(version))
-        {
-            if (Fact(receipt, "notEstablished") is { } count)
-                IncludeFirst(NotEstablished(int.Parse(count, CultureInfo.InvariantCulture)));
-            if (Fact(receipt, "historyAttention") == "true" && Fact(receipt, "gap") is { } gap)
-                IncludeFirst(gap);
-        }
+        return Question(receipt, [Fact(receipt, "gap"), .. HostFindings(findings), OmittedEvidence(receipt), NotEstablished(receipt)],
+            (unmatched, others) => $" The question leaves out {(unmatched > 0 ? FormattableString.Invariant($"{unmatched} unmatched commits") : "")}"
+                + (unmatched > 0 && others > 0 ? " and " : "") + (others > 0 ? FormattableString.Invariant($"{others} queue workflow changes") : "")
+                + $". The pinned observation names {(OmittedEvidence(receipt) is null ? "them all" : "the retained commits")}.");
+    }
+
+    internal override bool IsQuestion(RecordEnvelope receipt, string? question) =>
+        question == Question(receipt) || question == EarlierQuestion(receipt);
+
+    // Asks written before that order are still their receipts' asks.
+    private static string EarlierQuestion(RecordEnvelope receipt) => Question(receipt,
+        [OmittedEvidence(receipt), NotEstablished(receipt), Fact(receipt, "historyAttention") == "true" ? Fact(receipt, "gap") : null],
+        (unmatched, _) => unmatched == 0 ? " The pinned observation shows the remaining findings."
+            : FormattableString.Invariant($" The question leaves out {unmatched} unmatched commits. The pinned observation names ")
+                + (OmittedEvidence(receipt) is null ? "them all." : "the retained commits."));
+
+    private static string? OmittedEvidence(RecordEnvelope receipt) =>
+        Fact(receipt, "historyVersion") is { } version && (version == "3" || Compact(version)) ? Fact(receipt, "retentionGap") : null;
+
+    private static string? NotEstablished(RecordEnvelope receipt) =>
+        Compact(Fact(receipt, "historyVersion")) && Fact(receipt, "notEstablished") is { } count
+            ? NotEstablished(int.Parse(count, CultureInfo.InvariantCulture)) : null;
+
+    private static string Question(RecordEnvelope receipt, IEnumerable<string?> first, Func<int, int, string> leavesOut)
+    {
+        const int limit = 4000;
+        string[] leading = [.. first.OfType<string>().Distinct(StringComparer.Ordinal)];
+        string question = string.Join(' ', leading.Prepend("How should the target audit findings be resolved?"));
+        string[] rest = [.. Findings(receipt).Except(leading, StringComparer.Ordinal)];
         int unmatched = int.Parse(Fact(receipt, "unmatched") ?? "0", CultureInfo.InvariantCulture);
         int included = 0;
-        int length = introduction.Length;
-        while (included < findings.Length)
+        int length = question.Length;
+        while (included < rest.Length)
         {
-            int next = length + 1 + findings[included].Length;
-            if (next + Omission(Math.Max(0, unmatched - included - 1), included + 1 < findings.Length, retentionGap is not null).Length > limit) break;
+            int next = length + 1 + rest[included].Length;
+            if (next + Omission(included + 1).Length > limit) break;
             length = next;
             included++;
         }
-        return introduction + (included == 0 ? "" : " " + string.Join(' ', findings.Take(included)))
-            + Omission(Math.Max(0, unmatched - included), included < findings.Length, retentionGap is not null);
+        return string.Join(' ', rest.Take(included).Prepend(question)) + Omission(included);
 
-        void IncludeFirst(string finding)
+        string Omission(int count)
         {
-            introduction += " " + finding;
-            findings = findings.Where(item => item != finding).ToArray();
+            int commits = Math.Max(0, unmatched - count);
+            return count == rest.Length ? "" : leavesOut(commits, rest.Length - count - commits);
         }
     }
-
-    private static string Omission(int omitted, bool more, bool limited) => omitted > 0
-        ? $" The question leaves out {omitted} unmatched commits. The pinned observation names {(limited ? "the retained commits" : "them all")}."
-        : more ? " The pinned observation shows the remaining findings." : "";
 
     internal override void Validate(ValidationContext context, JsonElement target)
     {

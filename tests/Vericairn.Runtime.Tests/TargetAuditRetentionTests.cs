@@ -148,6 +148,61 @@ public sealed class TargetAuditRetentionTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void TheQuestionNamesARewriteAndTheHostBeforeWhatTheReceiptLeavesOut(bool earlierWording)
+    {
+        string checkedSide = Commit(1);
+        string unknownSide = Commit(2);
+        string[] landings = [.. Enumerable.Range(100, 300).Select(Commit)];
+        using var fixture = new Fixture(provider: new TargetAuditTests.AuditProvider());
+        fixture.SeedPull();
+        Assert.True(fixture.Service.ChangesMerge(fixture.Merge).Ok);
+        var provider = (TargetAuditTests.AuditProvider)fixture.Provider;
+        provider.TargetAuditVisibility = "public";
+        provider.TargetHistory = (_, _) => new TargetHistoryObservation(landings[^1],
+            [new(Merged, false, Basis), .. landings.Select((commit, index) => new TargetHistoryCommit(commit, false, index == 0 ? Merged : landings[index - 1]))],
+            Complete: false, BaselineMissing: true)
+        {
+            CommitHistoryRead = true,
+            AdditionalCommits =
+            [
+                new(Head, Merged, [checkedSide, .. Enumerable.Range(1000, 27000).Select(Commit), unknownSide]),
+                new(checkedSide, Merged, [Basis]), new(unknownSide, Merged, [Basis]),
+            ],
+        };
+        if (earlierWording)
+            fixture.Service.BeforeValidatingRecords = records =>
+            {
+                if (records.Any(record => record.Envelope.Type == "ask")) throw new IOException("Interrupted ask write.");
+            };
+
+        ChangeResponse result = Audit(fixture);
+        fixture.Service.BeforeValidatingRecords = null;
+
+        RecordEnvelope receipt = Receipt(fixture, result);
+        if (earlierWording)
+        {
+            Assert.Null(result.Ask);
+            TargetAuditOrderTests.AssertEarlierAskIsRecognized(fixture, receipt);
+        }
+        else
+        {
+            string question = Text(fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(result.Ask).Id].Body, "question")!;
+            Assert.InRange(question.Length, 1, 4000);
+            string[] order = ["The target may have been rewritten.", "The host reports public visibility.", Fact(receipt, "retentionGap")!,
+                "Checked merge credit was not established for ", "Target commit `", " The question leaves out "];
+            int[] places = [.. order.Select(part => question.IndexOf(part, StringComparison.Ordinal))];
+            Assert.DoesNotContain(-1, places);
+            Assert.Equal(places.Order(), places);
+            int named = question.Split("has no recorded checked merge.").Length - 1;
+            Assert.EndsWith($" The question leaves out {int.Parse(Fact(receipt, "unmatched")!, CultureInfo.InvariantCulture) - named} unmatched commits. "
+                + "The pinned observation names the retained commits.", question, StringComparison.Ordinal);
+        }
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void MissingFirstParentLinksCannotRestoreCheckedSideCredit(bool incompleteRead)
     {
         string landing = Commit(1);

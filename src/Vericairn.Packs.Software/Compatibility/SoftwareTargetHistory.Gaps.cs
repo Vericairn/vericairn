@@ -148,6 +148,9 @@ internal sealed partial class SoftwareTargetHistory
 
     private static bool Says(string? gap, string sentence) => gap?.Contains(sentence, StringComparison.Ordinal) == true;
 
+    private static string[] HostFindings(string[] findings) =>
+        [.. new[] { VisibilityFinding(findings) }.OfType<string>(), .. Drifts(findings)];
+
     private static string? VisibilityFinding(IEnumerable<string> findings) =>
         findings.FirstOrDefault(finding => finding.StartsWith(VisibilityStart, StringComparison.Ordinal));
 
