@@ -17,7 +17,7 @@ internal abstract partial class ChangeAuditProfile
     private static partial ChangeAuditProfile ShippedProfile() => new SoftwareTargetHistory();
 }
 
-internal sealed class SoftwareTargetHistory : ChangeAuditProfile
+internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
 {
     private const int InlineParents = 9;
     private const int ParentsPerPiece = 11;
@@ -25,8 +25,6 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
     private const string CurrentVersion = "4";
 
     private static readonly string[] MergePins = ["product", "productHash", "repository", "repositoryHash", "destination", "target", "head"];
-    private static readonly string[] OutcomeFacts = ["complete", "attention", "gap", "retentionGap",
-        "omittedHistory", "omittedAdditions", "unmatched"];
     internal override string Kind => PresenceSessionProtocol.TargetHistoryObservation;
     internal override string Recommendation => "Review the pinned target-history observation and reconcile the target branch and host settings.";
 
@@ -41,10 +39,6 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
     internal override bool MatchesTarget(EstateModel model, ChangeAuditScope scope, RecordEnvelope receipt) =>
         Within(model, scope, receipt);
 
-    internal override bool SameOutcome(RecordEnvelope receipt, ChangeAuditRead read) =>
-        OutcomeFacts.All(name => Fact(receipt, name) == read.Facts.GetValueOrDefault(name))
-        && Findings(receipt).ToHashSet(StringComparer.Ordinal).SetEquals(read.Findings);
-
     private static IEnumerable<RecordEnvelope> Merges(EstateModel model, ChangeAuditScope scope, RecordEnvelope? before) =>
         model.OfType("operation").Where(record => EstateModel.BodyString(record, "action") == "change-merge"
             && EstateModel.BodyString(record, "status") == "observed-success" && Commit(Fact(record, "mergeCommit"))
@@ -52,7 +46,10 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             && ChangeOperationRules.LastMergeDispatch(model, record) is not null);
 
     internal override ChangeAuditRange? Range(EstateModel model, ChangeAuditScope scope, RecordEnvelope? merge,
-        RecordEnvelope? endpointReceipt, RecordEnvelope? before)
+        RecordEnvelope? endpointReceipt, RecordEnvelope? before) => Range(model, scope, merge, endpointReceipt, before, pastEndpoint: false);
+
+    private ChangeAuditRange? Range(EstateModel model, ChangeAuditScope scope, RecordEnvelope? merge,
+        RecordEnvelope? endpointReceipt, RecordEnvelope? before, bool pastEndpoint)
     {
         RecordEnvelope? first = Merges(model, scope, before).OrderBy(record => record.AtTime).ThenBy(record => record.Id, StringComparer.Ordinal).FirstOrDefault();
         string? baseline = first is null ? null : Commit(Fact(first, "targetHead")) ? Fact(first, "targetHead") : Fact(first, "mergeCommit");
@@ -68,12 +65,16 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             && Within(model, scope, receipt) && model.Counts(receipt) && (before is null || GoalRules.Before(receipt, before)))
             .OrderBy(receipt => receipt.AtTime).ThenBy(receipt => receipt.Id, StringComparer.Ordinal))
         {
-            if (Fact(receipt, "baseline") == baseline && ProvenCoverage(model, scope, receipt)
+            // A later merge's audit can reach past this endpoint. A range that started at its end would not hold the endpoint.
+            if (Fact(receipt, "baseline") == baseline && (pastEndpoint || !LeadsPast(receipt, through)) && ProvenCoverage(model, scope, receipt)
                 && (!NeedsAsk(receipt) || Ask(model, receipt) is { } ask && (before is null || GoalRules.Before(ask, before))))
                 baseline = Fact(receipt, "observedHead");
         }
         return new(baseline!, through, through == landing ? null : endpointReceipt);
     }
+
+    private static bool LeadsPast(RecordEnvelope receipt, string commit) =>
+        Fact(receipt, "observedHead") != commit && FirstParents([receipt]).ContainsKey(commit);
 
     private static bool ProvenCoverage(EstateModel model, ChangeAuditScope scope, RecordEnvelope receipt)
     {
@@ -169,8 +170,7 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
     internal static string Unmatched(string commit) => $"Target commit `{commit}` has no recorded checked merge.";
     internal static string Workflow(string commit) => $"Target commit `{commit}` changed the checked-push queue workflow.";
     internal static string Visibility(string host, string? recorded) =>
-        $"The host reports {host} visibility. The repository resource records {recorded ?? "no visibility"}.";
-    internal const string Drift = "The host target rules differ from the declaration on the merge route or required checked-push check.";
+        $"{VisibilityStart}{host} visibility. The repository resource records {recorded ?? "no visibility"}.";
 
     internal override ILookup<string, string?> CoveredLandings(EstateModel model, ChangeAuditScope scope) =>
         CheckedLandings(model, scope);
@@ -180,13 +180,12 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
 
     internal override ChangeAuditRead Unavailable(ChangeAuditRange range, RecordEnvelope resource) =>
         Receipt(range, null, [], [], Array.Empty<string>().ToLookup(commit => commit, _ => (string?)null), null,
-            EstateModel.BodyString(resource, "visibility"), false, false,
-            "The provider has no target history and visibility capability.");
+            EstateModel.BodyString(resource, "visibility"), [], false, NoCapability);
 
     internal static ChangeAuditRead Receipt(ChangeAuditRange range, string? head,
         IReadOnlyList<(string Commit, string? Parent, bool Workflow, bool Prior)> rows,
         IReadOnlyList<Addition> additions,
-        ILookup<string, string?> covered, string? host, string? recorded, bool drift, bool rewrite, string? gap,
+        ILookup<string, string?> covered, string? host, string? recorded, IReadOnlyList<string> drift, bool rewrite, string? gap,
         bool historyComplete = false, long availableBytes = EstateLayout.MaxFileBytes, bool historyAttention = false,
         Func<ChangeAuditRead, long>? measureReceipt = null)
     {
@@ -254,7 +253,7 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             {
                 ["historyVersion"] = CurrentVersion,
                 ["showEvidenceInAsk"] = "true",
-                ["rulesDrift"] = drift ? "true" : "false",
+                ["rulesDrift"] = drift.Count > 0 ? "true" : "false",
                 ["rewrite"] = rewrite ? "true" : "false",
             };
             if (head is not null) facts["observedHead"] = head;
@@ -348,7 +347,7 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             if (notEstablished > 0) findings.Add(NotEstablished(notEstablished));
             findings.AddRange(workflows);
             if (host is not null && host != recorded) findings.Add(Visibility(host, recorded));
-            if (drift) findings.Add(Drift);
+            findings.AddRange(drift);
             facts["attention"] = findings.Count > 0 || rewrite || omittedEvidence || historyAttention ? "true" : "false";
             if (gap is not null) findings.Add(gap);
             if (retentionGap is not null) findings.Add(retentionGap);
@@ -461,6 +460,8 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             string? runHash = Fact(receipt, "targetRunHash");
             RecordEnvelope? run = context.Find(runId);
             ChangeAuditRange? expected = Range(context.Model, scope, merge, run, receipt);
+            // Receipts written before FIX-267 could start after their own endpoint.
+            if (expected?.Baseline != baseline) expected = Range(context.Model, scope, merge, run, receipt, pastEndpoint: true);
             if (expected is null || expected.Baseline != baseline || expected.Through != through
                 || expected.EndpointReceipt?.Id != runId || expected.EndpointReceipt?.ComputedHash != runHash
                 || run is not null && !GoalRules.Before(run, receipt))
@@ -615,7 +616,9 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         if (unknown > 0) findings.Add(NotEstablished(unknown));
         findings.AddRange(workflows);
         if (host is not null && host != recorded) findings.Add(Visibility(host, recorded));
-        if (drift) findings.Add(Drift);
+        string[] mismatches = Drifts(Findings(receipt));
+        if (drift != mismatches.Length > 0 || mismatches.Length > 1 && mismatches.Contains(UnnamedDrift, StringComparer.Ordinal)) return false;
+        findings.AddRange(mismatches);
         if (gap is not null) findings.Add(gap);
         if (retentionGap is not null) findings.Add(retentionGap);
         bool attention = uncheckedCommits.Count != 0 || workflows.Count != 0 || host is not null && host != recorded || drift

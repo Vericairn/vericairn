@@ -14,6 +14,7 @@
     <Compile Remove="Presence/SoftwarePresenceObservations.cs" />
     <Compile Remove="Compatibility/SoftwareLegacyCheckPolicy.cs" />
     <Compile Remove="Compatibility/SoftwareTargetHistory.cs" />
+    <Compile Remove="Compatibility/SoftwareTargetHistory.Gaps.cs" />
     <!-- DocsTool reads these simple project-relative includes from the exact build commit. -->
     <CompanionSource Include="Companions/*.cs" />
     <CompanionSource Include="../Vericairn.Runtime/Portability/ExportZip.cs" />

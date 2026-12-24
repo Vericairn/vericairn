@@ -955,21 +955,32 @@ The signed `change-observe` operation of kind `target-history` records the
 range, counts, and findings. It names every unmatched commit in the observed
 history, including a direct push or outside queue landing. It also records
 landed changes to the queue job, recorded-versus-host visibility differences,
-and relevant host-rule drift. Findings result in one ask pinned to the exact
-audit. A repeat that finds the same gap for the same target, starting commit,
-and endpoint returns the existing receipt and ask, even after the ask is
-answered or closed. A changed gap or a new finding raises its own ask. A
-gap that clears and later returns raises a new ask.
+and relevant host-rule drift, with each declared requirement that the host
+does not meet. Findings result in one ask pinned to the exact audit.
+
+A repeat that finds the same gap for the same target, starting commit, and
+endpoint returns the existing receipt and ask, even after the ask is
+answered or closed. This also holds when the repeat can name fewer commits
+than before. A changed gap or a new finding raises its own ask, and a
+different unmet host requirement is a new finding. A gap that closes and
+later returns raises a new ask. It closes when later audits prove its whole
+interval, whatever endpoints those audits have.
 
 If the ask's question reaches its length limit, it states how many
 commit names it leaves out. The operator's ask view shows the full list from
 the pinned observation. If the audit receipt was stored and the ask write was
 interrupted, run `changes observe --operation <audit-id> --by <principal-id>`
-to finish that audit's ask from the retained observation.
+to finish that audit's ask from the retained observation. The next audit of
+the same target, on demand or at a checked merge, also records the missing
+ask before it adds newer findings.
 
 While `operator record` or `operator unfinished --finish` waits for a
 target run, each look carries the existing audit and ask. The command
-refreshes the audit at the end of the wait.
+audits the target once when the wait ends. The action completes only on an
+audit made after the target run that passed. If that audit is interrupted,
+the answer shows the earlier audit and ask, says which audit is pending,
+and leaves the action unfinished. Run `operator unfinished --finish` again
+to make it.
 
 The audit detects discrepancies after landing. If a rewrite removes an observed
 basis from the target's first-parent history, the audit reports the continuity

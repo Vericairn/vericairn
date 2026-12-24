@@ -68,10 +68,9 @@ internal static class SoftwareTargetAudit
         CheckedPushRulesObservation? rules = !cancellationToken.IsCancellationRequested && input.RequiresStatus && provider is ICheckedPushProvider checkedPush
             ? TryRead(() => checkedPush.ObserveCheckedPushRules(scope.Destination, scope.Target)) : null;
         string? queue = input.Configuration.Declaration.Entry.TryGetProperty("mergeQueue", out var declared) ? declared.GetString() : null;
-        bool rulesDrift = rules is { Complete: true }
-            && (queue == "required" && !rules.MergeQueueRequired || queue == "none" && rules.MergeQueueRequired
-                || rules.MergeQueueRequired && rules.RequiredChecks.Contains(CheckedPushStatus.Context, StringComparer.Ordinal)
-                || !rules.RequiredChecks.Contains(rules.MergeQueueRequired ? CheckedPushStatus.QueueCheck : CheckedPushStatus.Context, StringComparer.Ordinal));
+        IReadOnlyList<string> rulesDrift = rules is { Complete: true } ? SoftwareTargetHistory.RulesDrift(queue, rules.MergeQueueRequired,
+            pushStatusRequired: rules.RequiredChecks.Contains(CheckedPushStatus.Context, StringComparer.Ordinal),
+            queueCheckRequired: rules.RequiredChecks.Contains(CheckedPushStatus.QueueCheck, StringComparer.Ordinal)) : [];
 
         string? head = history?.Head;
         List<(string Commit, string? Parent, bool Workflow, bool Prior)> rows = [];
@@ -107,8 +106,8 @@ internal static class SoftwareTargetAudit
         if (linkGap is not null) gaps.Add(linkGap);
         else if (!linked && history?.Reason is { Length: > 0 and <= 220 } reason) gaps.Add(reason);
         else if (!linked && !rewrite && !unconfirmedHistory) gaps.Add("The provider could not establish the target's first-parent interval.");
-        if (visibility is null) gaps.Add("The host's visibility could not be read.");
-        if (input.RequiresStatus && rules is not { Complete: true }) gaps.Add("The required host rules could not be read.");
+        if (visibility is null) gaps.Add(SoftwareTargetHistory.VisibilityUnread);
+        if (input.RequiresStatus && rules is not { Complete: true }) gaps.Add(SoftwareTargetHistory.RulesUnread);
         return SoftwareTargetHistory.Receipt(range, head, rows, additions, input.Covered, visibility,
             EstateModel.BodyString(input.Configuration.Repository, "visibility"), rulesDrift, rewrite,
             gaps.Count == 0 ? null : string.Join(' ', gaps), linked, input.AvailableReceiptBytes, historyAttention, input.MeasureReceipt);

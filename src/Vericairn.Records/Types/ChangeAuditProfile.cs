@@ -26,11 +26,15 @@ internal abstract partial class ChangeAuditProfile
     internal abstract ChangeAuditRead Unavailable(ChangeAuditRange range, RecordEnvelope resource);
     internal abstract bool MatchesTarget(EstateModel model, ChangeAuditScope scope, RecordEnvelope receipt);
     internal abstract bool SameOutcome(RecordEnvelope receipt, ChangeAuditRead read);
+    /// <summary>The recorded gap that a reading repeats: its ask names everything the reading found, and no later evidence closed it.</summary>
+    internal abstract RecordEnvelope? StandingGap(EstateModel model, ChangeAuditScope scope, ChangeAuditRange range, ChangeAuditRead read,
+        Func<RecordEnvelope, bool> valid);
     internal abstract string Question(RecordEnvelope receipt);
     internal abstract string Recommendation { get; }
 
     internal bool IsAudit(RecordEnvelope record) => record.Type == "operation" && Fact(record, "observation") == Kind;
     internal static bool NeedsAsk(RecordEnvelope record) => Fact(record, "attention") == "true";
+    internal static string? Endpoint(RecordEnvelope receipt) => Fact(receipt, "through") ?? Fact(receipt, "observedHead");
     internal bool IsReceipt(RecordEnvelope record) => IsAudit(record)
         && EstateModel.BodyString(record, "status") is "observed-success" or "uncertain"
         && Fact(record, "complete") is "true" or "false";

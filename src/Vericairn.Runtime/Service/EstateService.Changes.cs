@@ -1852,9 +1852,9 @@ public sealed partial class EstateService
         try { targetEvidence = ObserveChange(claim, "target-run", ReadTarget, out recorded); }
         catch (Exception exception) when (AuditWriteInterrupted(exception) || exception is ProviderRefusedException)
         {
-            return WithMergeAudit(claim, ChangeAnswer(claim, false,
-                "The merge is recorded; its target checks could not be observed. Observe this operation again.") with { CheckStatus = "uncertain" },
-                refresh: targetWaitPoll);
+            ChangeResponse unobserved = ChangeAnswer(claim, false,
+                "The merge is recorded; its target checks could not be observed. Observe this operation again.") with { CheckStatus = "uncertain" };
+            return targetWaitPoll ? WithRecordedMergeAudit(claim, unobserved).Response : WithMergeAudit(claim, unobserved);
         }
 
         CheckedChangeTargetObservation ReadTarget(ChangeClaim observation)
@@ -1885,10 +1885,8 @@ public sealed partial class EstateService
             : failed ? "The merge is recorded; its target run failed and an operator ask was recorded."
             : "The merge is recorded; its target checks are incomplete or pending. Observe this operation again.")
             with { Observation = recorded, CheckStatus = passed ? "passed" : failed ? "failed" : unknown ? "uncertain" : "pending" };
-        // A waiting command keeps the recorded audit visible until the checks settle or its wait expires.
-        response = targetWaitPoll && response.CheckStatus == "pending"
-            ? WithRecordedMergeAudit(claim, response)
-            : WithMergeAudit(claim, response, refresh: targetWaitPoll);
+        // A waiting command keeps the recorded audit visible at each look, and makes one audit itself when its wait is over.
+        response = targetWaitPoll ? WithRecordedMergeAudit(claim, response).Response : WithMergeAudit(claim, response);
         RecordWritten? ask = null;
         if (failed)
         {

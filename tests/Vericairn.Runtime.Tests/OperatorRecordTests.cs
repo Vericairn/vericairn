@@ -2383,6 +2383,277 @@ public sealed class OperatorRecordPollingTests
         Assert.Equal($"Signed {signed} of {signed}.", notices[^1].Text);
     }
 
+    [Theory]
+    [InlineData(false, "read")]
+    [InlineData(false, "not-started")]
+    [InlineData(false, "dispatched")]
+    [InlineData(false, "uncertain")]
+    [InlineData(false, "ask")]
+    [InlineData(true, "read")]
+    [InlineData(true, "not-started")]
+    [InlineData(true, "dispatched")]
+    [InlineData(true, "uncertain")]
+    [InlineData(true, "ask")]
+    public void AnActionCompletesOnlyOnASettledAuditMadeAfterItsPassingTargetRun(bool finish, string interrupted)
+    {
+        using var f = new OperatorRecordTests.Fixture();
+        var target = new TargetWait(f);
+        OperatorRecordResponse? first = finish ? f.Run() : null;
+        if (first is not null) Assert.Equal("pending", first.Change?.CheckStatus);
+        target.PassAtNextLook = true;
+        target.Interrupt = interrupted;
+        OperatorRecordResponse Start() => finish
+            ? f.Service.OperatorFinish(new(f.Estate.OperatorId, 5), TestContext.Current.CancellationToken)
+            : f.Service.OperatorRecord(f.Request with { WaitSeconds = 5 }, TestContext.Current.CancellationToken);
+
+        OperatorRecordResponse? stopped = null;
+        if (interrupted == "read") Assert.Throws<NotSupportedException>(Start);
+        else stopped = Start();
+
+        RecordEnvelope earlier = Assert.Single(target.Audits("observed-success"));
+        RecordEnvelope earlierAsk = Assert.Single(f.Service.Session.Load().Current("ask"));
+        Assert.Equal(earlier.Reference, earlierAsk.Subject);
+        Assert.Equal("passed", f.Service.OperatorUnfinished().Action?.CheckStatus);
+        AssertPending(stopped);
+        int reads = target.Reads;
+
+        // Another process finds the last look unfinished and is interrupted at the same step.
+        f.Reopen();
+        target.Watch();
+        if (interrupted == "read") Assert.Throws<NotSupportedException>(Finish);
+        else AssertPending(Finish());
+        Assert.Equal(interrupted == "ask" ? reads : ++reads, target.Reads);
+
+        target.Interrupt = null;
+        OperatorRecordResponse finished = target.Signed(Finish);
+        Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
+        // A stored receipt whose ask was lost keeps its gap open, so it is read once more after its ask is recorded.
+        Assert.Equal(reads + 1, target.Reads);
+        RecordEnvelope last = Assert.Single(target.Audits("uncertain"));
+        Assert.Equal(last.Id, finished.Change?.Audit?.Id);
+        RecordEnvelope ask = Assert.Single(f.Service.Session.Load().Current("ask"), ask => ask.Id != earlierAsk.Id);
+        Assert.Equal(last.Reference, ask.Subject);
+        Assert.Equal(ask.Id, finished.Change?.AuditAsk?.Id);
+        Assert.Contains(TargetWait.Unread, EstateModel.BodyString(ask, "question"), StringComparison.Ordinal);
+        Assert.Null(f.Service.OperatorUnfinished().Action);
+        Assert.True(f.Run().Ok);
+        Assert.Equal(0, f.Service.Validate().Errors);
+
+        OperatorRecordResponse Finish() => f.Service.OperatorFinish(new(f.Estate.OperatorId, 0), TestContext.Current.CancellationToken);
+
+        void AssertPending(OperatorRecordResponse? answer)
+        {
+            Assert.NotNull(f.Service.OperatorUnfinished().Action);
+            if (answer is null) return;
+            Assert.False(answer.Ok);
+            Assert.Equal("stopped", answer.Status);
+            Assert.Contains("operator unfinished --finish", answer.NextStep, StringComparison.Ordinal);
+            ChangeResponse change = Assert.IsType<ChangeResponse>(answer.Change);
+            Assert.Equal("passed", change.CheckStatus);
+            if (interrupted == "ask")
+            {
+                Assert.Equal(Assert.Single(target.Audits("uncertain")).Id, change.Audit?.Id);
+                Assert.Null(change.AuditAsk);
+                Assert.Contains("The ask is pending", answer.Message, StringComparison.Ordinal);
+                return;
+            }
+            // The audit before the interrupted one and its ask stay readable, and the answer says what it waits for.
+            Assert.Equal(earlier.Id, change.Audit?.Id);
+            Assert.Equal(earlierAsk.Id, change.AuditAsk?.Id);
+            Assert.Contains("The target audit is pending", answer.Message, StringComparison.Ordinal);
+            Assert.Contains("Earlier audit", answer.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void FinishingWithoutAWaitAuditsTheTargetAfterTheRunThatPassed(bool gap, bool interrupted)
+    {
+        using var f = new OperatorRecordTests.Fixture();
+        var target = new TargetWait(f);
+        OperatorRecordResponse waiting = f.Run();
+        Assert.Equal("pending", waiting.Change?.CheckStatus);
+        Assert.Equal(1, target.Reads);
+        target.PassAtNextLook = true;
+        if (interrupted)
+        {
+            target.Interrupt = "uncertain";
+            Assert.False(Finish().Ok);
+            target.Interrupt = null;
+        }
+        if (!gap) target.KeepReadable = true;
+
+        OperatorRecordResponse finished = target.Signed(Finish);
+
+        Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
+        Assert.Equal(interrupted ? 3 : 2, target.Reads);
+        Assert.Equal(gap ? 2 : 1, f.Service.Session.Load().Current("ask").Count());
+        if (gap) Assert.NotEqual(waiting.Change!.Audit, finished.Change?.Audit);
+        else
+        {
+            // Nothing changed, so the look after the run answers with the audit that already says so.
+            Assert.Equal(waiting.Change!.Audit, finished.Change?.Audit);
+            Assert.Equal(waiting.Change!.AuditAsk, finished.Change?.AuditAsk);
+        }
+        Assert.Equal(0, f.Service.Validate().Errors);
+
+        OperatorRecordResponse Finish() => f.Service.OperatorFinish(new(f.Estate.OperatorId, 0), TestContext.Current.CancellationToken);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnObservationAfterAnInterruptedLastLookReadsTheHistoryAgain(bool readable)
+    {
+        using var f = new OperatorRecordTests.Fixture();
+        var target = new TargetWait(f);
+        OperatorRecordResponse waiting = f.Run();
+        target.PassAtNextLook = true;
+        target.Interrupt = "uncertain";
+        OperatorRecordResponse stopped = f.Service.OperatorFinish(new(f.Estate.OperatorId, 0), TestContext.Current.CancellationToken);
+        Assert.False(stopped.Ok);
+        Assert.Equal(2, target.Reads);
+        target.Interrupt = null;
+        target.KeepReadable = readable;
+
+        ChangeResponse observed = f.Service.ChangesObserve(new(waiting.Change!.Operation!.Id, f.Estate.OperatorId));
+
+        Assert.True(observed.Ok, observed.Message);
+        Assert.Equal(3, target.Reads);
+        Assert.NotNull(observed.AuditAsk);
+        if (readable)
+        {
+            // The history reads as it did before, so its audit and ask stand.
+            Assert.Equal(waiting.Change.Audit, observed.Audit);
+            Assert.Equal(waiting.Change.AuditAsk, observed.AuditAsk);
+        }
+        else
+        {
+            Assert.NotEqual(waiting.Change.Audit, observed.Audit);
+            Assert.NotEqual(waiting.Change.AuditAsk, observed.AuditAsk);
+        }
+        OperatorRecordResponse finished = f.Service.OperatorFinish(new(f.Estate.OperatorId, 0), TestContext.Current.CancellationToken);
+        Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
+        Assert.Equal(observed.Audit, finished.Change?.Audit);
+        Assert.Equal(observed.AuditAsk, finished.Change?.AuditAsk);
+        Assert.Equal(readable ? 1 : 2, f.Service.Session.Load().Current("ask").Count());
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void AQueuedActionCompletesOnAnAuditOfItsGroupMadeAfterTheRunThatPassed()
+    {
+        using var f = new OperatorRecordTests.Fixture();
+        const string destination = "Example/widget";
+        string merged = f.Remote.Memory.MergeCommit;
+        string group = new('e', 40);
+        ChangeCheck[] passing = [.. f.Remote.Memory.ObserveTarget(destination, "main", merged).Checks.Select(check => check with { Head = group })];
+        bool readable = true;
+        List<string?> endpoints = [];
+        f.Remote.ReadTargetHistory = (baseline, through) =>
+        {
+            endpoints.Add(through);
+            return readable ? new(group, [new(merged, false, baseline), new(group, false, merged)]) { CommitHistoryRead = true }
+                : new(group, [new(group, false)], Complete: false, Reason: TargetWait.Unread) { CommitHistoryRead = false };
+        };
+        f.Remote.Memory.QueueRequired = true;
+        Assert.Equal("waiting", f.Run().Status);
+        f.Remote.Memory.SettleQueue(destination, "1", "merged");
+        f.Remote.Memory.SetQueuedTarget(destination, new("main", merged, []) { Group = group });
+        OperatorRecordResponse pending = f.Run();
+        Assert.Equal("pending", pending.Change?.CheckStatus);
+        Assert.NotNull(pending.Change?.AuditAsk);
+
+        readable = false;
+        f.Remote.Memory.SetQueuedTarget(destination, new("main", merged, passing) { Group = group });
+        OperatorRecordResponse finished = f.Service.OperatorFinish(new(f.Estate.OperatorId, 0), TestContext.Current.CancellationToken);
+
+        Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
+        Assert.Equal([group, group], endpoints);
+        RecordEnvelope audit = f.Service.Session.Load().ById[Assert.IsType<RecordWritten>(finished.Change?.Audit).Id];
+        JsonElement target = audit.Body.GetProperty("target");
+        Assert.Equal("false", target.GetProperty("complete").GetString());
+        Assert.Equal(finished.Change!.Observation!.Id, target.GetProperty("targetRun").GetString());
+        Assert.NotEqual(pending.Change!.AuditAsk, finished.Change.AuditAsk);
+        Assert.Equal(2, f.Service.Session.Load().Current("ask").Count());
+        Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    /// <summary>A target whose checks pass at a chosen look, and whose history can no longer be read from that look on.</summary>
+    private sealed class TargetWait
+    {
+        internal const string Unread = "The target history read was interrupted.";
+        private const string Destination = "Example/widget";
+        private static readonly string Unchecked = new('d', 40);
+        private readonly OperatorRecordTests.Fixture fixture;
+        private readonly TargetObservation passing;
+        private bool passed;
+
+        internal TargetWait(OperatorRecordTests.Fixture fixture)
+        {
+            this.fixture = fixture;
+            string merged = fixture.Remote.Memory.MergeCommit;
+            passing = fixture.Remote.Memory.ObserveTarget(Destination, "main", merged);
+            fixture.Remote.Memory.SetTarget(Destination, passing with { Checks = [] });
+            int looks = 0;
+            fixture.OnStep = step =>
+            {
+                // The first look follows the merge. A command that waits passes at its second one.
+                if (step != "target" || ++looks == 1 || !PassAtNextLook) return;
+                fixture.Remote.Memory.SetTarget(Destination, passing);
+                passed = true;
+            };
+            fixture.Remote.ReadTargetHistory = (baseline, through) =>
+            {
+                Assert.Equal(merged, through);
+                Reads++;
+                if (passed && Interrupt == "read") throw new NotSupportedException("The controlled process stopped.");
+                return passed && !KeepReadable
+                    ? new(merged, [new(merged, false)], Complete: false, Reason: Unread) { CommitHistoryRead = false }
+                    : new(merged, [new(Unchecked, false, baseline), new(merged, false, Unchecked)]) { CommitHistoryRead = true };
+            };
+            Watch();
+        }
+
+        internal int Reads { get; private set; }
+        internal bool PassAtNextLook { get; set; }
+        internal bool KeepReadable { get; set; }
+        /// <summary>The step of the last look's audit that stops: its read, the status of the record it writes, or its ask.</summary>
+        internal string? Interrupt { get; set; }
+
+        internal void Watch() => fixture.Service.BeforeValidatingRecords = records =>
+        {
+            if (passed && Interrupt is { } step && records.Any(record => step == "ask" ? record.Envelope.Type == "ask"
+                : IsAudit(record.Envelope) && EstateModel.BodyString(record.Envelope, "status") == step))
+                throw new IOException("The controlled audit write was interrupted.");
+        };
+
+        internal RecordEnvelope[] Audits(string status) => [.. fixture.Service.Session.Load().Current("operation")
+            .Where(record => IsAudit(record) && EstateModel.BodyString(record, "status") == status)];
+
+        private static bool IsAudit(RecordEnvelope record) => record.Type == "operation" && record.Body.TryGetProperty("target", out JsonElement target)
+            && target.TryGetProperty("observation", out JsonElement kind) && kind.ValueEquals("target-history");
+
+        // Runs with presence, and requires that each announced signature is asked for and made.
+        internal OperatorRecordResponse Signed(Func<OperatorRecordResponse> action)
+        {
+            var custody = new RecordingCustody(VericairnHome.Path());
+            fixture.Service.KeyStores = [custody];
+            fixture.Service.PresenceRequired = device => device == fixture.Device;
+            HashSet<string> before = [.. fixture.Service.Session.Load().Records.Select(record => record.Id)];
+            long cursor = fixture.Service.PresencePrompts(new()).Cursor;
+            OperatorRecordResponse result = action();
+            int signed = fixture.Service.Session.Load().Records.Count(record => !before.Contains(record.Id) && record.Signatures.Count > 0);
+            IReadOnlyList<PresenceNotice> notices = fixture.Service.PresencePrompts(new(cursor)).Notices;
+            Assert.Equal(signed, custody.Reasons.Count);
+            Assert.Equal(signed, notices.Count(notice => notice.Kind == "prompt"));
+            if (signed > 0) Assert.Equal($"Signed {signed} of {signed}.", notices[^1].Text);
+            return result;
+        }
+    }
+
     // The acceptance action announces and asks for each per-signature check.
     [Trait("Journey", "J135")]
     [Fact]

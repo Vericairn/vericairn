@@ -40,13 +40,16 @@ public sealed partial class EstateService
                 if (request.From is not null && !AuditProfile.AllowsBaseline(model, request.By, request.From))
                     return ChangeProblem("change.audit-baseline", "Only the operator can name an exact starting commit with --from.");
                 configuration = ChangeConfigurationFor(model, request.Product, request.Repository, currentDeclaration: true);
-                RecordEnvelope? pending = model.Current("operation").FirstOrDefault(candidate => ChangeAuditProfile.Fact(candidate, "operation") is null
-                    && ChangeAuditProfile.Fact(candidate, "product") == configuration.Product.Id
-                    && ChangeAuditProfile.Fact(candidate, "repository") == configuration.Repository.Id
-                    && ChangeAuditProfile.Fact(candidate, "declarationHash") == configuration.Declaration.Hash
-                    && (request.From is null || ChangeAuditProfile.Fact(candidate, "baseline") == request.From)
-                    && ChangeAuditProfile.NeedsAsk(candidate) && ValidAuditReceipt(model, candidate) && AuditProfile.Ask(model, candidate) is null);
-                if (pending is not null) return RecoverAuditAsk(request.By, pending);
+                List<(RecordEnvelope Receipt, ChangeResponse Answer)> recovered = RecoverPendingAsks(model, AuditScope(configuration), request.By);
+                if (recovered is [.., { Answer: { Ask: null } held }]) return held;
+                // The receipt of an interrupted request like this one is this request's answer.
+                ChangeResponse? own = recovered.LastOrDefault(earlier => ChangeAuditProfile.Fact(earlier.Receipt, "operation") is null
+                    && ChangeAuditProfile.Fact(earlier.Receipt, "product") == configuration.Product.Id
+                    && ChangeAuditProfile.Fact(earlier.Receipt, "repository") == configuration.Repository.Id
+                    && ChangeAuditProfile.Fact(earlier.Receipt, "declarationHash") == configuration.Declaration.Hash
+                    && (request.From is null || ChangeAuditProfile.Fact(earlier.Receipt, "baseline") == request.From)).Answer;
+                if (own is not null) return own;
+                if (recovered.Count > 0) model = session.Load();
                 ChangeAuditRange? selected = request.From is { } start ? new(start) : AuditProfile.Range(model, AuditScope(configuration));
                 if (selected is null)
                     return ChangeProblem("change.audit-baseline", "No checked merge is recorded for this target. The operator can name an exact starting commit with --from.");
@@ -118,11 +121,11 @@ public sealed partial class EstateService
                 return UnderWriteLock(() =>
                 {
                     EstateModel model = session.Load();
-                    string? endpoint = range.Through ?? result.Facts.GetValueOrDefault("observedHead");
-                    RecordEnvelope? prior = TargetAuditReceipts(model, scope, range, endpoint).FirstOrDefault();
-                    if (prior is not null && AuditEndpoint(prior) == endpoint && AuditProfile.SameOutcome(prior, result)
-                        && (NamesGap(prior) || merge is not null && ChangeAuditProfile.Fact(prior, "operation") == merge.Written.Id
-                                && ChangeAuditProfile.Fact(prior, "through") == range.Through))
+                    if (AuditProfile.StandingGap(model, scope, range, result, receipt => ValidAuditReceipt(model, receipt)) is { } standing)
+                        return standing;
+                    // A look at a merge that shows what its own receipt without a gap shows adds neither a receipt nor a second ask.
+                    if (merge is not null && EndpointReceipts(model, scope, range).FirstOrDefault() is { } prior && !NamesGap(prior)
+                        && ChangeAuditProfile.Fact(prior, "operation") == merge.Written.Id && AuditProfile.SameOutcome(prior, result))
                         return prior;
 
                     string key = merge is null ? "product " + configuration.Product.Id : OperationKey(EstateServiceValues.Element(merge.Body));
@@ -239,19 +242,37 @@ public sealed partial class EstateService
             && ValidAuditReceipt(model, receipt))
             .OrderByDescending(receipt => receipt.AtTime).ThenByDescending(receipt => receipt.Id, StringComparer.Ordinal).FirstOrDefault();
 
-    private static IEnumerable<RecordEnvelope> TargetAuditReceipts(EstateModel model, ChangeAuditScope scope,
-        ChangeAuditRange range, string? endpoint) =>
+    // The receipts of a merge's range on either route, newest first.
+    private static IEnumerable<RecordEnvelope> EndpointReceipts(EstateModel model, ChangeAuditScope scope, ChangeAuditRange range) =>
         model.Current("operation").Where(receipt => AuditProfile.IsReceipt(receipt) && AuditProfile.MatchesTarget(model, scope, receipt)
-            && ChangeAuditProfile.Fact(receipt, "baseline") == range.Baseline
-            && (AuditEndpoint(receipt) == endpoint || range.Through is null && ChangeAuditProfile.Fact(receipt, "operation") is null))
+            && ChangeAuditProfile.Fact(receipt, "baseline") == range.Baseline && ChangeAuditProfile.Endpoint(receipt) == range.Through)
             .OrderByDescending(receipt => receipt.AtTime).ThenByDescending(receipt => receipt.Id, StringComparer.Ordinal)
             .Where(receipt => ValidAuditReceipt(model, receipt));
 
+    // Records the lost ask of each earlier receipt of this target, whichever route wrote it, oldest first. Newer findings wait for them,
+    // so this stops at the first ask that still cannot be recorded. Caller holds the gate.
+    private List<(RecordEnvelope Receipt, ChangeResponse Answer)> RecoverPendingAsks(EstateModel model, ChangeAuditScope scope, string by)
+    {
+        var recovered = new List<(RecordEnvelope Receipt, ChangeResponse Answer)>();
+        foreach (RecordEnvelope receipt in model.Current("operation").Where(receipt => AuditProfile.IsReceipt(receipt)
+            && ChangeAuditProfile.NeedsAsk(receipt) && AuditProfile.MatchesTarget(model, scope, receipt)
+            && AuditProfile.Ask(model, receipt) is null && ValidAuditReceipt(model, receipt))
+            .OrderBy(receipt => receipt.AtTime).ThenBy(receipt => receipt.Id, StringComparer.Ordinal).ToArray())
+        {
+            recovered.Add((receipt, RecoverAuditAsk(by, receipt)));
+            if (recovered[^1].Answer.Ask is null) break;
+        }
+        return recovered;
+    }
+
+    // Whether an audit of the same merge was started after this receipt and never recorded what it found.
+    private static bool AuditInterrupted(EstateModel model, RecordEnvelope receipt) =>
+        ChangeAuditProfile.Fact(receipt, "operation") is { } merge && model.Current("operation").Any(started =>
+            AuditProfile.IsAudit(started) && !AuditProfile.IsReceipt(started) && ChangeAuditProfile.Fact(started, "operation") == merge
+            && GoalRules.Before(receipt, started) && model.Counts(started));
+
     private static bool NamesGap(RecordEnvelope receipt) =>
         ChangeAuditProfile.NeedsAsk(receipt) && ChangeAuditProfile.Fact(receipt, "complete") == "false";
-
-    private static string? AuditEndpoint(RecordEnvelope receipt) =>
-        ChangeAuditProfile.Fact(receipt, "through") ?? ChangeAuditProfile.Fact(receipt, "observedHead");
 
     private bool MergeAuditRecorded(EstateModel model, RecordEnvelope merge, ChangeResponse response, bool checkCurrentBaseline)
     {
@@ -263,7 +284,7 @@ public sealed partial class EstateService
             ChangeAuditScope scope = AuditScope(ChangeConfigurationForOperation(model, merge));
             ChangeAuditRange? range = AuditProfile.Range(model, scope, merge, AuditRun(model, response));
             if (range is null || !NamesGap(receipt) || !AuditProfile.MatchesTarget(model, scope, receipt)
-                || AuditEndpoint(receipt) != range.Through) return false;
+                || ChangeAuditProfile.Endpoint(receipt) != range.Through) return false;
             // Completion checks the current range. Replay uses the receipt and ask the completed action pinned.
             if (checkCurrentBaseline && ChangeAuditProfile.Fact(receipt, "baseline") != range.Baseline) return false;
         }
@@ -275,8 +296,19 @@ public sealed partial class EstateService
         response.Observation is { } observed && model.ById.TryGetValue(observed.Id, out RecordEnvelope? run)
             && run.ComputedHash == observed.Hash ? run : null;
 
-    private ChangeResponse RecoverMergeAudit(string by, RecordEnvelope merge, ChangeResponse response, bool refresh = false)
+    /// <summary>When a look at a merge reads its target's history again.</summary>
+    private enum AuditLook
     {
+        /// <summary>Only when the recorded audit leaves something open.</summary>
+        WhenOpen,
+
+        /// <summary>Unless an audit was made after the target run that the answer pins.</summary>
+        AfterTargetRun,
+    }
+
+    private ChangeResponse RecoverMergeAudit(string by, RecordEnvelope merge, ChangeResponse response, AuditLook look, out bool current)
+    {
+        current = false;
         try
         {
             ChangeClaim claim;
@@ -286,12 +318,27 @@ public sealed partial class EstateService
                 ChangeConfiguration configuration = ChangeConfigurationForOperation(model, merge);
                 claim = new(configuration, by, JsonNode.Parse(merge.Body.GetRawText())!.AsObject(), AuditWritten(merge));
             }
-            return WithMergeAudit(claim, response, refresh);
+            return WithMergeAudit(claim, response, look, out current);
         }
         catch (ProviderRefusedException) { return AuditPending(response, merge.Id); }
     }
 
-    private ChangeResponse WithRecordedMergeAudit(ChangeClaim merge, ChangeResponse response)
+    // Whether this settled audit was started after the target run that the answer pins.
+    private static bool AuditFollowsRun(EstateModel model, ChangeResponse response, RecordEnvelope? receipt) =>
+        receipt is not null && AuditRun(model, response) is { } run && GoalRules.Before(run, model.ById[model.Chain(receipt)[0]]);
+
+    private bool AuditFollowsRun(ChangeResponse response)
+    {
+        lock (gate)
+        {
+            EstateModel model = session.Load();
+            return AuditFollowsRun(model, response, response.Audit is { } saved && model.ById.TryGetValue(saved.Id, out RecordEnvelope? receipt)
+                && receipt.ComputedHash == saved.Hash && ValidAuditReceipt(model, receipt) ? receipt : null);
+        }
+    }
+
+    // The answer with the audit and ask that the merge already has, and what that audit says.
+    private (ChangeResponse Response, string? Summary) WithRecordedMergeAudit(ChangeClaim merge, ChangeResponse response)
     {
         lock (gate)
         {
@@ -299,58 +346,79 @@ public sealed partial class EstateService
             RecordEnvelope? receipt = MergeAuditReceipt(model, merge.Written.Id);
             ChangeAuditScope scope = AuditScope(merge.Configuration);
             ChangeAuditRange? range = AuditProfile.Range(model, scope, model.ById[merge.Written.Id], AuditRun(model, response));
-            if (range is not null && TargetAuditReceipts(model, scope, range, range.Through).FirstOrDefault() is { } latest
-                && NamesGap(latest)) receipt = latest;
-            if (receipt is null) return response;
+            if (range is not null && EndpointReceipts(model, scope, range).FirstOrDefault() is { } latest && NamesGap(latest)) receipt = latest;
+            if (receipt is null) return (response, null);
             RecordEnvelope? ask = AuditProfile.Ask(model, receipt);
-            string summary = ask is null && ChangeAuditProfile.NeedsAsk(receipt) ? PendingAuditAsk(receipt) : AuditSummary(receipt);
-            return response with
-            {
-                Audit = AuditWritten(receipt), AuditAsk = ask is null ? null : AuditWritten(ask), Message = response.Message + " " + summary,
-            };
+            return (response with { Audit = AuditWritten(receipt), AuditAsk = ask is null ? null : AuditWritten(ask) },
+                ask is null && ChangeAuditProfile.NeedsAsk(receipt) ? PendingAuditAsk(receipt) : AuditSummary(receipt));
         }
     }
 
-    private ChangeResponse WithMergeAudit(ChangeClaim merge, ChangeResponse response, bool refresh = false)
+    private ChangeResponse WithMergeAudit(ChangeClaim merge, ChangeResponse response) =>
+        WithMergeAudit(merge, response, AuditLook.WhenOpen, out _);
+
+    /// <summary>Adds the merge's audit and ask to its answer. The audit is current when it was made after the answer's target run.</summary>
+    private ChangeResponse WithMergeAudit(ChangeClaim merge, ChangeResponse response, AuditLook look, out bool current)
     {
+        current = false;
         try
         {
             RecordEnvelope? recorded;
             ChangeAuditRange? range;
+            bool follows;
             lock (gate)
             {
                 EstateModel model = session.Load();
                 ChangeAuditScope scope = AuditScope(merge.Configuration);
                 recorded = MergeAuditReceipt(model, merge.Written.Id);
                 range = AuditProfile.Range(model, scope, model.ById[merge.Written.Id], AuditRun(model, response));
-                if (recorded is not null && range is not null && ShouldReadAgain(recorded, range, scope, model))
+                follows = AuditFollowsRun(model, response, recorded);
+                if (recorded is null || range is not null && ShouldReadAgain(recorded, range, scope, model, follows))
                 {
-                    // Settle the earlier exact ask before attempting new coverage.
-                    if (ChangeAuditProfile.NeedsAsk(recorded) && AuditProfile.Ask(model, recorded) is null)
+                    List<(RecordEnvelope Receipt, ChangeResponse Answer)> recovered = RecoverPendingAsks(model, scope, merge.By);
+                    if (recovered is [.., { Answer.Ask: null } held])
                     {
-                        ChangeResponse earlier = RecoverAuditAsk(merge.By, recorded);
-                        if (earlier.Ask is null) return WithAuditResponse(response, earlier);
+                        ChangeResponse waiting = WithRecordedMergeAudit(merge, response).Response with { Message = response.Message + " " + held.Answer.Message };
+                        return waiting.Audit?.Id == held.Receipt.Id ? waiting : AuditPending(waiting, merge.Written.Id);
                     }
+                    if (recovered.Count > 0)
+                    {
+                        // An ask recorded now can let the next range start later.
+                        model = session.Load();
+                        range = AuditProfile.Range(model, scope, model.ById[merge.Written.Id], AuditRun(model, response));
+                    }
+                    if (range is null) return AuditPending(response, merge.Written.Id);
                     recorded = null;
                 }
-                if (recorded is null && range is null) return AuditPending(response, merge.Written.Id);
             }
+            bool read = recorded is null;
             recorded ??= ReadAndRecordAudit(merge.Configuration, merge.By, range!, merge, out _);
+            current = read || follows;
             return WithAuditResponse(response, RecoverAuditAsk(merge.By, recorded));
         }
         catch (Exception exception) when (AuditWriteInterrupted(exception) || exception is ProviderRefusedException)
         {
-            return AuditPending(response, merge.Written.Id);
+            return AuditPending(WithEarlierAudit(), merge.Written.Id);
         }
 
-        bool ShouldReadAgain(RecordEnvelope receipt, ChangeAuditRange range, ChangeAuditScope scope, EstateModel model)
+        // An audit made before the interrupted one stays readable, and the answer says that it is the earlier one.
+        ChangeResponse WithEarlierAudit()
         {
-            if (refresh) return true;
+            try
+            {
+                (ChangeResponse earlier, string? summary) = WithRecordedMergeAudit(merge, response);
+                return summary is null ? earlier : earlier with { Message = $"{response.Message} Earlier audit: {summary}" };
+            }
+            catch (Exception exception) when (AuditWriteInterrupted(exception) || exception is ProviderRefusedException) { return response; }
+        }
+
+        bool ShouldReadAgain(RecordEnvelope receipt, ChangeAuditRange range, ChangeAuditScope scope, EstateModel model, bool follows)
+        {
+            if (look == AuditLook.AfterTargetRun && !follows || AuditInterrupted(model, receipt)) return true;
             if (range.Through != ChangeAuditProfile.Fact(receipt, "through")) return range.EndpointReceipt is not null;
             // Keep looking at an endpoint whose coverage was once incomplete so a returning gap is visible.
             return ChangeAuditProfile.Fact(receipt, "complete") == "false"
-                || TargetAuditReceipts(model, scope, range, range.Through)
-                    .Any(earlier => ChangeAuditProfile.Fact(earlier, "complete") == "false");
+                || EndpointReceipts(model, scope, range).Any(earlier => ChangeAuditProfile.Fact(earlier, "complete") == "false");
         }
     }
 

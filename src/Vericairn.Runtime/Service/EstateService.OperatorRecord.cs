@@ -433,20 +433,20 @@ public sealed partial class EstateService
             bool polledTarget = false;
             while (!change.Ok && change.Status == "observed-success" && change.CheckStatus == "pending")
             {
-                if (!Pause(targetWatch))
-                {
-                    if (polledTarget) change = AuditAfterTargetWait(request.By, change);
-                    return Stopped(change);
-                }
+                if (!Pause(targetWatch)) break;
                 Guard();
                 ExpectPresence(request.By, ObservationPresence("pull request " + pullRequest, "target-run"), "the target branch's run at the merge commit is still running, so it is observed again");
                 change = ObserveChangeOperation(new(change.Operation!.Id, request.By), targetWaitPoll: true);
                 polledTarget = true;
             }
+            // The first observation audited the target itself. Passing checks need an audit that was made after the run that shows them.
+            bool audited = AuditFollowsRun(change);
+            if (polledTarget || !audited && change is { CheckStatus: "passed", Audit: not null })
+                change = AuditAfterTargetRun(request.By, change, AuditLook.AfterTargetRun, out audited);
             if (!change.Ok || change.CheckStatus != "passed") return Stopped(change);
             lock (gate)
             {
-                if (!OperatorCompletionRecorded(checkpoint, change))
+                if (!audited || !OperatorCompletionRecorded(checkpoint, change))
                     return Answer("stopped", change.Message, false, FinishAuditStep(request.By, change.Operation), change);
                 SaveOperatorCheckpoint(identity, checkpoint with { Completed = change });
                 session.Live.SetMeta(OperatorActive, string.Empty);
@@ -764,24 +764,22 @@ public sealed partial class EstateService
             FinishSession(identity, merge, waitSeconds, checksPassed));
         cancellationToken.ThrowIfCancellationRequested();
         ChangeResponse change = checksPassed
-            ? RecoverMergeAudit(by, merge, new(EstateModel.BodyString(merge, "identity")!, "observed-success", "The pinned merge and its target checks are recorded as successful.", true,
+            ? new(EstateModel.BodyString(merge, "identity")!, "observed-success", "The pinned merge and its target checks are recorded as successful.", true,
                 new(merge.ExpectedPath, merge.Id, merge.ComputedHash), new(progress.Target!.ExpectedPath, progress.Target.Id, progress.Target.ComputedHash),
-                PullRequest: progress.PullRequest, Head: checkpoint.Head, MergeCommit: progress.MergeCommit, CheckStatus: "passed"))
-            : ObserveChangeOperation(new(merge.Id, by), targetWaitPoll: waitSeconds > 0);
+                PullRequest: progress.PullRequest, Head: checkpoint.Head, MergeCommit: progress.MergeCommit, CheckStatus: "passed")
+            : ObserveChangeOperation(new(merge.Id, by), targetWaitPoll: true);
         var watch = Stopwatch.StartNew();
         while (!change.Ok && change.Status == "observed-success" && change.CheckStatus == "pending" && change.Operation is not null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             TimeSpan left = TimeSpan.FromSeconds(waitSeconds) - watch.Elapsed;
-            if (left <= TimeSpan.Zero)
-            {
-                if (waitSeconds > 0) change = RecoverMergeAudit(by, merge, change, refresh: true);
-                break;
-            }
+            if (left <= TimeSpan.Zero) break;
             if (cancellationToken.WaitHandle.WaitOne(left < TimeSpan.FromSeconds(2) ? left : TimeSpan.FromSeconds(2))) cancellationToken.ThrowIfCancellationRequested();
             ExpectPresence(by, ObservationPresence(pull, "target-run"), "the target branch's run at the merge commit is still running, so it is observed again");
             change = ObserveChangeOperation(new(change.Operation.Id, by), targetWaitPoll: true);
         }
+        // One audit ends the wait. Passing checks need one that was made after the run that shows them, whether or not anything waited.
+        change = AuditAfterTargetRun(by, change, waitSeconds > 0 || change.CheckStatus == "passed" ? AuditLook.AfterTargetRun : AuditLook.WhenOpen, out bool audited);
         if (!change.Ok || change.CheckStatus != "passed")
         {
             lock (gate) progress = OperatorProgressLocked(identity, checkpoint);
@@ -789,7 +787,7 @@ public sealed partial class EstateService
         }
         lock (gate)
         {
-            if (!OperatorCompletionRecorded(checkpoint, change))
+            if (!audited || !OperatorCompletionRecorded(checkpoint, change))
                 return Answer(false, "stopped", change.Message + " Finishing evidence is incomplete and the action remains unfinished.", FinishAuditStep(by, change.Operation), change);
             SaveOperatorCheckpoint(identity, checkpoint with { Completed = change });
             if (session.Live.Meta(OperatorActive) == identity) session.Live.SetMeta(OperatorActive, string.Empty);
@@ -803,16 +801,19 @@ public sealed partial class EstateService
                 checkpoint.Branch, checkpoint.Head, latest);
     }
 
-    private ChangeResponse AuditAfterTargetWait(string by, ChangeResponse change)
+    // An operator action's own audit of its recorded merge. It is current when it was made after the target run that the answer pins, and
+    // only a current one completes the action. A look that its deadline or a refusal stopped observed nothing to audit.
+    private ChangeResponse AuditAfterTargetRun(string by, ChangeResponse change, AuditLook look, out bool current)
     {
-        RecordWritten operation = change.Operation!;
+        current = false;
+        if (change is not { Status: "observed-success", CheckStatus: not null, Problem: null, Operation: { } operation }) return change;
         RecordEnvelope merge;
         lock (gate)
         {
             if (!session.Load().ById.TryGetValue(operation.Id, out merge!) || merge.ComputedHash != operation.Hash)
                 return AuditPending(change, operation.Id);
         }
-        return RecoverMergeAudit(by, merge, change, refresh: true);
+        return RecoverMergeAudit(by, merge, change, look, out current);
     }
 
     private static string FinishAuditStep(string by, RecordWritten? merge) =>

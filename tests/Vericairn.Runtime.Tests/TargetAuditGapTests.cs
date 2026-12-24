@@ -338,15 +338,15 @@ public sealed class TargetAuditGapTests
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
-    private static RecordEnvelope[] AuditReceipts(Fixture fixture) =>
+    internal static RecordEnvelope[] AuditReceipts(Fixture fixture) =>
         [.. fixture.Service.Session.Load().Current("operation").Where(IsAuditReceipt)];
 
-    private static bool IsAuditReceipt(RecordEnvelope record) =>
+    internal static bool IsAuditReceipt(RecordEnvelope record) =>
         record.Type == "operation" && record.Body.TryGetProperty("target", out var target)
         && target.TryGetProperty("observation", out var kind) && kind.ValueEquals("target-history")
         && target.TryGetProperty("complete", out _);
 
-    private static RecordEnvelope AssertGap(Fixture fixture, RecordWritten? receipt, RecordWritten? ask, string finding)
+    internal static RecordEnvelope AssertGap(Fixture fixture, RecordWritten? receipt, RecordWritten? ask, string finding)
     {
         EstateModel model = fixture.Service.Session.Load();
         RecordEnvelope audit = model.ById[Assert.IsType<RecordWritten>(receipt).Id];
@@ -357,7 +357,7 @@ public sealed class TargetAuditGapTests
         return question;
     }
 
-    private static RecordingCustody UsePresence(Fixture fixture, string device)
+    internal static RecordingCustody UsePresence(Fixture fixture, string device)
     {
         var custody = new RecordingCustody(VericairnHome.Path());
         fixture.Service.KeyStores = [custody];
@@ -365,7 +365,7 @@ public sealed class TargetAuditGapTests
         return custody;
     }
 
-    private static ChangeResponse WithPresence(Fixture fixture, RecordingCustody custody, int signatures, Func<ChangeResponse> action)
+    internal static ChangeResponse WithPresence(Fixture fixture, RecordingCustody custody, int signatures, Func<ChangeResponse> action)
     {
         long cursor = fixture.Service.PresencePrompts(new()).Cursor;
         int before = custody.Reasons.Count;
