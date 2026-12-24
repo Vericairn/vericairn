@@ -15,8 +15,7 @@ internal sealed class ReviewTestConnection : IEstateConnection
     {
         Root = root;
         Service = EstateService.Open(root);
-        Api = DispatchProxy.Create<IEstateApi, ReviewTestApi>();
-        StandIn.Service = Service;
+        Restart();
     }
 
     internal EstateService Service { get; }
@@ -29,11 +28,21 @@ internal sealed class ReviewTestConnection : IEstateConnection
 
     public string Root { get; }
     internal bool IsAvailable { get; set; } = true;
-    public IEstateApi Api { get; }
+    public IEstateApi Api { get; private set; } = null!;
     IEstateApi? IEstateConnection.Api => IsAvailable ? Api : null;
     public string Mode => IsAvailable ? "daemon" : "unavailable";
     public string Where => "in-process review test service";
     public void Refresh() { }
+
+    /// <summary>Answers from now on as a runtime that was started again.</summary>
+    internal void Restart()
+    {
+        var intercept = Api is null ? null : Intercept;
+        Api = DispatchProxy.Create<IEstateApi, ReviewTestApi>();
+        StandIn.Service = Service;
+        Intercept = intercept;
+    }
+
     public void Dispose() => Service.Dispose();
 }
 

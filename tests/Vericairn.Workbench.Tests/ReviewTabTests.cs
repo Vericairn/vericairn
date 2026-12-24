@@ -416,6 +416,7 @@ public sealed partial class ReviewTabTests(HeadlessFixture fixture)
                 string notice = DraftNotice(page);
                 Assert.Contains("outcome is unknown", notice, StringComparison.OrdinalIgnoreCase);
                 Assert.Contains("vericairn work observe", notice, StringComparison.Ordinal);
+                Assert.Contains("For any other subject, the Workbench guide (docs/workbench.md) says where to run records_list", notice, StringComparison.Ordinal);
                 Assert.Contains("copy", notice, StringComparison.OrdinalIgnoreCase);
                 Assert.Contains("unsent", notice, StringComparison.OrdinalIgnoreCase);
                 Assert.Contains("restart Workbench", notice, StringComparison.Ordinal);

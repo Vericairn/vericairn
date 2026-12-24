@@ -324,7 +324,7 @@ public sealed partial class ShellViewModel
                 }
                 switch (page)
                 {
-                    case AssignmentComposer composer: composer.Status = composer.UncertainEffect is not null ? composer.UncertainNotice : failure.Message; break;
+                    case AssignmentComposer composer: composer.ShowNotice(composer.UncertainEffect is not null ? composer.UncertainNotice : failure.Message); break;
                     case ReviewWorkspace review: review.ShowNotice(review.UncertainEffect is not null ? review.UncertainNotice : failure.Message); break;
                     case ReleaseWorkspace release: release.Status = failure.Message; break;
                     case LivingDocumentsWorkspace document: document.Status = failure.Message; break;
@@ -468,7 +468,7 @@ public sealed partial class ShellViewModel
         {
             refusal = DraftMismatch(page, target, api, author);
             if (refusal is null) return true;
-            page.Status = refusal;
+            page.ShowNotice(refusal);
             return false;
         }
     }

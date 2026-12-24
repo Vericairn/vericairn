@@ -53,17 +53,19 @@ public sealed partial class ReviewTabTests
 
     [Theory]
     [MemberData(nameof(ReceiptForms))]
-    public Task ReopeningKeepsOnlyUnsentFieldsAndAllowsTheNewWordsToBeSent(string form, int width, int height) =>
+    public Task ReopeningAChangedFormBringsItBackWholeAndSendsIt(string form, int width, int height) =>
         WithReceiptFormAsync(form, width, height, async (estate, shell, window, page) =>
         {
             string receipt = await SendFirstAsync(estate, shell, window, page, form);
             await fixture.Ui(() => EditReceiptForm(estate, window, page, form));
+            // The person sent "fail" with two findings and changed only the words after it.
+            if (page is ReviewWorkspace review && form == "review") Assert.Equal(("fail", TwoFindings), (review.ReviewOutcome, review.ReviewFindings));
             await AssertEditedFormAsync(estate, shell, window, form, receipt);
         });
 
     [Theory]
     [MemberData(nameof(ReceiptForms))]
-    public Task ReconnectingAndUsingAnotherPathToTheFolderKeepsTheReceiptAndUnsentFields(string form, int width, int height) =>
+    public Task ReconnectingAndUsingAnotherPathToTheFolderKeepsTheReceiptAndTheChangedForm(string form, int width, int height) =>
         WithReceiptFormAsync(form, width, height, async (estate, shell, window, page) =>
         {
             string receipt = await SendFirstAsync(estate, shell, window, page, form);
@@ -234,22 +236,8 @@ public sealed partial class ReviewTabTests
     {
         await fixture.Ui(() =>
         {
-            if (page is AssignmentComposer composer)
-            {
-                Assert.NotEqual(estate.Contributor, composer.Contributor?.Id);
-                FillComposer(composer, estate.Contributor);
-            }
-            else if (page is ReviewWorkspace review && form == "review")
-            {
-                review.ReviewOutcome = "fail";
-                review.ReviewFindings = ReviewFindings;
-            }
-            else if (page is ReviewWorkspace acceptance)
-            {
-                acceptance.Reviews.Single(review => !review.Display.EndsWith(SecondReview, StringComparison.Ordinal)).Selected = true;
-            }
-
-            TypeReceiptField(window, form, FirstWords(form));
+            if (page is AssignmentComposer composer) Assert.NotEqual(estate.Contributor, composer.Contributor?.Id);
+            FillFirst(estate, window, page, form);
         });
         await SendReceiptFormAsync(shell, window, page, form, pointer: true);
         string receipt = ReceiptStatus(page);
@@ -275,28 +263,15 @@ public sealed partial class ReviewTabTests
 
     private async Task AssertEditedFormAsync(Estate estate, ShellViewModel shell, MainWindow window, string form, string receipt)
     {
+        string open = await fixture.Ui(() => Shown(window, form));
+        Assert.Contains("New words for this subject.", open, StringComparison.Ordinal);
         Document reopened = await OpenReceiptFormAsync(estate, shell, form);
         Assert.Equal(receipt, ReceiptStatus(reopened));
-        Assert.Equal("New words for this subject.", ReceiptWords(reopened, form));
-        if (reopened is AssignmentComposer assignment)
-        {
-            Assert.Empty(assignment.ProhibitedEffects);
-            Assert.Empty(assignment.Limits);
-            Assert.Empty(assignment.Note);
-            Assert.Equal("the revised manuscript", assignment.PermittedChanges);
-            Assert.Equal(estate.Reviewer, assignment.Contributor?.Id);
-        }
-        else if (reopened is ReviewWorkspace review)
-        {
-            Assert.Empty(review.ReviewFindings);
-            Assert.Equal("pass", review.ReviewOutcome);
-            if (form == "acceptance")
-                Assert.EndsWith(SecondReview, Assert.Single(review.Reviews, row => row.Selected).Display, StringComparison.Ordinal);
-        }
-
+        Assert.Equal(open, await fixture.Ui(() => Shown(window, form)));
         await fixture.Ui(() => Assert.True(ReceiptButton(window, reopened, form).IsEnabled));
         await SendReceiptFormAsync(shell, window, reopened, form, pointer: false);
         Assert.Equal(2, StoredReceiptCount(estate, form));
+        Assert.Equal(open, StoredForm(estate, reopened, form));
         Assert.StartsWith($"Written: {form}", ReceiptStatus(reopened), StringComparison.Ordinal);
         Assert.NotEqual(receipt, ReceiptStatus(reopened));
     }

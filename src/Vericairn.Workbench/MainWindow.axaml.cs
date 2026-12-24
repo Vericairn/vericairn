@@ -893,12 +893,27 @@ public partial class MainWindow : Window
         FocusReviewNotice(page);
     }
 
+    /// <summary>A Send that turns off while it has the focus gives it to the receipt, or to the notice that the outcome is unknown.</summary>
+    private void OnSendLostFocus(object? sender, FocusChangedEventArgs e)
+    {
+        if (sender is not Button { IsEffectivelyEnabled: false, DataContext: Document page }) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (FocusManager?.GetFocusedElement() is null) FocusNotice(page);
+        });
+    }
+
     private void FocusReviewNotice(ReviewWorkspace page)
     {
-        if (!page.NeedsAttention || shell.StatusIsRefusal || !ReferenceEquals(shell.SelectedDocument, page)) return;
+        if (page.NeedsAttention && !shell.StatusIsRefusal) FocusNotice(page);
+    }
+
+    private void FocusNotice(Document page)
+    {
+        if (!ReferenceEquals(shell.SelectedDocument, page)) return;
         DocumentTabs.UpdateLayout();
         var notice = DocumentTabs.GetVisualDescendants().OfType<SelectableTextBlock>().FirstOrDefault(text =>
-            ReferenceEquals(text.DataContext, page) && AutomationProperties.GetAutomationId(text) == "ReviewStatus");
+            ReferenceEquals(text.DataContext, page) && AutomationProperties.GetAutomationId(text) is "ReviewStatus" or "AssignmentStatus");
         if (notice is null) return;
         notice.Focus(NavigationMethod.Tab);
         // A long refusal can extend below a compact viewport. Start at its first line.

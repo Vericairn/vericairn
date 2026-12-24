@@ -474,7 +474,7 @@
                   </StackPanel>
                 </ScrollViewer>
               </DataTemplate>
-              <DataTemplate x:DataType="local:AssignmentComposer">
+              <local:FormTemplate x:DataType="local:AssignmentComposer">
                 <ScrollViewer>
                   <StackPanel Margin="8" Spacing="6" MaxWidth="900" HorizontalAlignment="Left">
                     <TextBlock Text="{Binding Title}" FontSize="18" FontWeight="SemiBold" />
@@ -505,11 +505,13 @@
                     <TextBox Text="{Binding Recovery}" MinHeight="28" AutomationProperties.Name="Recovery" />
                     <TextBlock Text="Note" />
                     <TextBox Text="{Binding Note}" MinHeight="28" AutomationProperties.Name="Note" />
-                    <Button Content="Send the assignment" MinHeight="32" IsEnabled="{Binding CanSubmit}" Click="OnSubmitAssignment" />
-                    <SelectableTextBlock MinHeight="24" Text="{Binding Status}" TextWrapping="Wrap" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" />
+                    <Button Content="Send the assignment" MinHeight="32" IsEnabled="{Binding CanSubmit}" Click="OnSubmitAssignment" LostFocus="OnSendLostFocus" />
+                    <SelectableTextBlock MinHeight="24" Text="{Binding Status}" Focusable="True" AutomationProperties.AutomationId="AssignmentStatus"
+                                         AutomationProperties.Name="{Binding Status}" AutomationProperties.LiveSetting="Polite"
+                                         TextWrapping="Wrap" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" />
                   </StackPanel>
                 </ScrollViewer>
-              </DataTemplate>
+              </local:FormTemplate>
               <DataTemplate x:DataType="local:LivingDocumentsWorkspace">
                 <ScrollViewer>
                   <StackPanel Margin="8" Spacing="6" MaxWidth="900" HorizontalAlignment="Left">
@@ -560,7 +562,7 @@
                   <Button Content="Open the review workspace" MinHeight="28" Click="OnInboxOpen" />
                 </StackPanel>
               </DataTemplate>
-              <DataTemplate x:DataType="local:ReviewWorkspace">
+              <local:FormTemplate x:DataType="local:ReviewWorkspace">
                 <ScrollViewer>
                   <StackPanel Margin="8" Spacing="6" MaxWidth="900" HorizontalAlignment="Left">
                     <StackPanel.Styles>
@@ -595,18 +597,18 @@
                     <ComboBox ItemsSource="{x:Static local:ReviewWorkspace.Outcomes}" SelectedItem="{Binding ReviewOutcome}" MinHeight="28" AutomationProperties.Name="Review outcome" />
                     <TextBox Text="{Binding ReviewSummary}" AcceptsReturn="True" MinHeight="48" AutomationProperties.Name="Review summary" />
                     <TextBox Text="{Binding ReviewFindings}" AcceptsReturn="True" MinHeight="48" AutomationProperties.Name="Findings, one per line, prefixed error:, warning: or info:" />
-                    <Button Classes="review-command" Content="Send the review" MinHeight="32" IsEnabled="{Binding CanSubmitReview}" Click="OnSubmitReview" />
+                    <Button Classes="review-command" Content="Send the review" MinHeight="32" IsEnabled="{Binding CanSubmitReview}" Click="OnSubmitReview" LostFocus="OnSendLostFocus" />
                     <Button Classes="review-command" Content="Check the subject" MinHeight="32" Click="OnCheckPrepared" />
                     <TextBlock Text="Acceptance" FontWeight="SemiBold" />
                     <TextBox Text="{Binding AcceptanceStatement}" AcceptsReturn="True" MinHeight="48" AutomationProperties.Name="Acceptance statement" />
-                    <Button Classes="review-command" Content="Send the acceptance" MinHeight="32" IsEnabled="{Binding CanSubmitAcceptance}" Click="OnSubmitAcceptance" />
+                    <Button Classes="review-command" Content="Send the acceptance" MinHeight="32" IsEnabled="{Binding CanSubmitAcceptance}" Click="OnSubmitAcceptance" LostFocus="OnSendLostFocus" />
                     <SelectableTextBlock MinHeight="24" Text="{Binding Status}" Focusable="True" AutomationProperties.AutomationId="ReviewStatus"
                                          AutomationProperties.Name="{Binding Status}" AutomationProperties.LiveSetting="Polite"
                                          TextWrapping="Wrap" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" />
                     <TextBlock Text="{Binding PreparedState}" TextWrapping="Wrap" Opacity="0.8" />
                   </StackPanel>
                 </ScrollViewer>
-              </DataTemplate>
+              </local:FormTemplate>
               <DataTemplate x:DataType="local:RuntimeDocument">
                 <ScrollViewer>
                   <StackPanel Margin="8" Spacing="8" MaxWidth="900" HorizontalAlignment="Left">
