@@ -480,6 +480,33 @@ public sealed partial class GitHubProductReleaseProofTests
         Assert.Equal(1, fixture.Dispatches);
     }
 
+    // The dry check judges the record that a submission would sign by the same rule as the write, so it finds this before anything is signed.
+    [Fact]
+    public void TheDryCheckRefusesARetryThatWouldTakeAwayASignedDispatchFact()
+    {
+        using var fixture = new Fixture();
+        fixture.DispatchRefusal = HttpStatusCode.NotFound;
+        Assert.Equal("known-failure", fixture.Service.ReleaseSubmit(fixture.Submit).Status);
+        ReleaseSubmitRequest retry = fixture.Submit with { Reconciliation = "The workflow file is there now." };
+        Assert.True(fixture.Service.ReleaseCheck(retry).Ok);
+
+        // Another provider of the same name, which does not sign the address list that the first record holds.
+        var provider = new FakeReleaseProvider(GitHubReleaseProvider.ProviderId) { HeadSha = Commit };
+        fixture.Service.Providers.Register(provider);
+        var before = fixture.RecordPins();
+        ReleaseResponse check = fixture.Service.ReleaseCheck(retry);
+        ReleaseResponse submitted = fixture.Service.ReleaseSubmit(retry);
+
+        const string reason = "This revision does not state release-authorities, which an earlier record of this release signed.";
+        Assert.False(check.Ok);
+        Assert.Contains(check.Check!.Objections, objection => objection.Code == "release.dispatch-facts"
+            && objection.Message.Contains(reason, StringComparison.Ordinal));
+        Assert.False(submitted.Ok);
+        Assert.Contains(reason, submitted.Message, StringComparison.Ordinal);
+        Assert.Empty(provider.Dispatches);
+        Assert.Equal(before, fixture.RecordPins());
+    }
+
     private static bool IsRunLookup(string path) => path.Contains("/runs", StringComparison.Ordinal);
 
     public sealed partial class Fixture : IDisposable
