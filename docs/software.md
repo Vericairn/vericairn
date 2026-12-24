@@ -495,7 +495,9 @@ The release as intent, then observed effect:
    any setting. Only the signed release commit and address list of an earlier record cannot be taken away.
    This computer's release journal says what each earlier attempt still permits. If you put an older copy
    of the records back, nothing is submitted, canceled or resumed from a step that the journal knows was
-   followed by a later one: put the newest copy back first. While a living document of the
+   followed by a later one: put the newest copy back first. A version belongs to the first copy of the estate
+   on a computer that submits it. Another clone or a restored folder there submits and cancels nothing of that
+   version. While a living document of the
    product is due at level `refuse`, or is unavailable while it declares `refuse`, the submission is refused before the intent,
    naming every such document ([record-format-v2.md](record-format-v2.md#living-documents-due)). This first gate
    derives repository `covers` triggers and compares reviewed document bytes at a commit of each

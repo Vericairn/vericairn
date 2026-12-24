@@ -167,7 +167,7 @@ public sealed class ReleaseClaimRuleTests
     private sealed class ProcessEnded : Exception;
 
     /// <summary>The records of one moment, and what this computer's journal and the host held then.</summary>
-    private sealed record Copy(IReadOnlyDictionary<string, byte[]> Files, byte[]? Journal, int Builds);
+    private sealed record Copy(IReadOnlyDictionary<string, byte[]> Files, IReadOnlyDictionary<string, byte[]> Journal, int Builds);
 
     /// <summary>One estate, this computer's journal and a host that counts the builds. Every command runs in a runtime of its own.</summary>
     private sealed class World : IDisposable
@@ -272,12 +272,8 @@ public sealed class ReleaseClaimRuleTests
             if (host.LastRun is { } run) host.Complete(run);
         }
 
-        public Copy Take()
-        {
-            string journal = JournalPath();
-            return new(Files().ToDictionary(path => path, path => File.ReadAllBytes(Path.Combine(Service.Root, path)), StringComparer.Ordinal),
-                File.Exists(journal) ? File.ReadAllBytes(journal) : null, Builds);
-        }
+        public Copy Take() => new(Files().ToDictionary(path => path, path => File.ReadAllBytes(Path.Combine(Service.Root, path)), StringComparer.Ordinal),
+            JournalPaths().Where(File.Exists).ToDictionary(path => path, File.ReadAllBytes, StringComparer.Ordinal), Builds);
 
         /// <summary>Puts the records back to a copy. This computer's journal stays, or is the one of the chain's end where a new case begins.</summary>
         public void Restore(Copy records, Copy? end = null, string? start = null)
@@ -296,8 +292,8 @@ public sealed class ReleaseClaimRuleTests
             if (end is not null)
             {
                 Builds = end.Builds;
-                if (end.Journal is { } journal) File.WriteAllBytes(JournalPath(), journal);
-                else File.Delete(JournalPath());
+                foreach (string path in JournalPaths().Where(path => !end.Journal.ContainsKey(path))) File.Delete(path);
+                foreach ((string path, byte[] bytes) in end.Journal) File.WriteAllBytes(path, bytes);
             }
 
             fixture.Run.Reopen();
@@ -387,11 +383,12 @@ public sealed class ReleaseClaimRuleTests
             RunEstate.Ok(Service.NewRecord(new("product", fixture.Operator, product.Body, Supersedes: product.Id, Expected: product.ComputedHash)));
         }
 
-        private string JournalPath()
+        // This copy's journal, and the claims that every copy of the estate on this computer shares.
+        private string[] JournalPaths()
         {
             var session = Service.Session;
-            string store = EstateLocations.LiveStorePath(session.Root, session.Manifest.Estate, session.Manifest.Profile, session.Home);
-            return Path.Combine(Path.GetDirectoryName(store)!, "release-dispatch.db");
+            string state = Path.GetDirectoryName(EstateLocations.LiveStorePath(session.Root, session.Manifest.Estate, session.Manifest.Profile, session.Home))!;
+            return [Path.Combine(state, "release-dispatch.db"), Path.Combine(Path.GetDirectoryName(state)!, "release-claims.db")];
         }
 
         private IEnumerable<string> Files() => Directory.EnumerateFiles(Service.Root, "*", SearchOption.AllDirectories)

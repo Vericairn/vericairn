@@ -5,6 +5,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
@@ -192,6 +193,59 @@ public sealed partial class ReleaseExposureExitTests
         Assert.True(retried.Ok, retried.Message);
         DispatchRequest effect = Assert.Single(fixture.Provider.Builds.Dispatches);
         Assert.False(effect.Settings.ContainsKey("proof-profile"));
+    }
+
+    [Theory]
+    [InlineData("before the submission")]
+    [InlineData("a held stop")]
+    [InlineData("a canceled intent")]
+    public void AnotherCopyOfTheEstateOnThisComputerStartsNoSecondBuild(string moment)
+    {
+        using var fixture = new Fixture();
+        if (moment != "a held stop") ReleaseGateSource.Prepare(fixture.Service, Repository, fixture.Commit);
+        if (moment == "a held stop") fixture.Stop();
+        if (moment == "a canceled intent")
+        {
+            // A revised product ends the first intent before its handoff. No claim was entered yet.
+            fixture.Service.ReleaseBoundary = stage =>
+            {
+                if (stage != "before-dispatch") return;
+                fixture.Service.ReleaseBoundary = null;
+                RunEstate.Ok(fixture.Service.NewRecord(new("product", fixture.Operator, fixture.Product.Body, Supersedes: fixture.Product.Id, Expected: fixture.Product.ComputedHash)));
+            };
+            Assert.Equal("canceled", fixture.Service.ReleaseSubmit(fixture.Submit).Status);
+        }
+
+        // An older clone or a restored folder beside this one. The build starts here first.
+        string folder = Path.Combine(fixture.Run.Scratch, "another-copy");
+        foreach (string file in Directory.EnumerateFiles(fixture.Service.Root, "*", SearchOption.AllDirectories))
+        {
+            string to = Path.Combine(folder, Path.GetRelativePath(fixture.Service.Root, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            File.Copy(file, to);
+        }
+        RecordEnvelope product = fixture.Service.Session.Load().Latest(fixture.Product);
+        ReleaseSubmitRequest submit = fixture.Submit with { Product = product.Id, Expected = product.ComputedHash, Reconciliation = "Nothing was sent." };
+        if (moment == "a held stop")
+        {
+            using var signer = new WritePresenceSigner(fixture.Run.Estate, fixture.Service, "desktop", charterPresence: null);
+            RecordEnvelope stop = Assert.Single(fixture.Service.Session.Load().OfType("operation"));
+            fixture.Approve(stop, signer);
+            Assert.True(fixture.Service.ReleaseObserve(Resume(fixture.Observe, stop)).Ok);
+        }
+        else Assert.True(fixture.Service.ReleaseSubmit(submit).Ok);
+        Assert.Single(fixture.Provider.Builds.Dispatches);
+
+        using EstateService other = EstateService.Open(folder);
+        other.Providers = fixture.Service.Providers;
+        RecordReference[] before = [.. other.Session.Load().Records.Select(record => record.Reference)];
+        ReleaseResponse submitted = other.ReleaseSubmit(submit);
+        ReleaseResponse canceled = other.ReleaseObserve(fixture.Observe with { Cancel = "It never left." });
+
+        Assert.False(submitted.Ok);
+        Assert.False(canceled.Ok);
+        Assert.Single(fixture.Provider.Builds.Dispatches);
+        Assert.Equal(before, other.Session.Load().Records.Select(record => record.Reference));
     }
 
     private static HashSet<string> RecordIds(Fixture fixture) =>

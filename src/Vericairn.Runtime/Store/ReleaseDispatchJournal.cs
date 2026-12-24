@@ -35,6 +35,10 @@ namespace Vericairn.Runtime.Store;
 /// whatever copy of the records it stands.
 /// </para>
 /// <para>
+/// Another copy of the estate on this computer, in a folder of its own, has a journal of its own. The first of them that claims a version
+/// keeps it, which the others find beside their journals. There they have no proof and permit nothing.
+/// </para>
+/// <para>
 /// So a claim is entered only when the one before it is settled, and only the latest claim can be a build. <see cref="Stands"/> is this
 /// rule; nothing else decides it.
 /// </para>
@@ -62,6 +66,9 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
     private const string TakenOver = "taken-over";
     private const string NoClaim = "none";
 
+    // The entry of a version that all copies of the estate on this computer share: the copy whose claims it has.
+    private const string ClaimingCopy = "claiming-copy";
+
     // Earlier builds of 0.9.7 entered claims under these names. They do not say which claim a proof settled, so nothing settles them.
     private static readonly string[] EarlierClaims = ["ordinary", "claimed", "resumed-dispatch"];
 
@@ -73,10 +80,12 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
     // The canonical local store survives relocation. Dispatch proof belongs to the originating root.
     private string DatabasePath => Path.Combine(StateDirectory, IsLocal ? $"release-dispatch-{Key(Root)}.db" : "release-dispatch.db");
 
+    private string SharedPath => Path.Combine(Path.GetDirectoryName(StateDirectory)!, "release-claims.db");
+
     // The working tree write lock serializes changes to the journal and its corresponding release records.
 
     /// <summary>What the journal knows of a version, seen from the record a command would go on from, or from no record at all.</summary>
-    internal ReleaseClaimState State(string identity, RecordEnvelope? record) => Judge(read =>
+    internal ReleaseClaimState State(string identity, RecordEnvelope? record) => Judge(DatabasePath, read =>
     {
         string version = Key(identity);
         if (record is not null && Stands(read, version, record)) return ReleaseClaimState.NothingStarted;
@@ -88,37 +97,38 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
     }, ReleaseClaimState.Unsettled);
 
     /// <summary>Whether the version has a claim of which nothing proves that it started no build.</summary>
-    internal bool HasOpenClaim(string identity) => Judge(read => Open(read, Key(identity)), true);
+    internal bool HasOpenClaim(string identity) => Judge(DatabasePath, read => Open(read, Key(identity)), true);
 
     /// <summary>Whether this runtime ever claimed the version. This journal was introduced in 0.9.7, so a claim fences the exception for older releases.</summary>
-    internal bool HasDispatchClaim(string identity) => Judge(read => Claimed(read, Key(identity)), true);
+    internal bool HasDispatchClaim(string identity) => Judge(DatabasePath, read => Claimed(read, Key(identity)), true);
 
-    internal bool IsFenced(string identity) => Judge(read => Fenced(read, Key(identity)), true);
+    internal bool IsFenced(string identity) => Judge(DatabasePath, read => Fenced(read, Key(identity)), true);
 
     /// <summary>Whether the version may be claimed by a submission that goes on from this record, or that is its first.</summary>
-    internal bool CanClaimOrdinary(string identity, RecordEnvelope? prior) => Judge(read => MayFollow(read, Key(identity), prior), false);
+    internal bool CanClaimOrdinary(string identity, RecordEnvelope? prior) => Judge(DatabasePath, read => MayFollow(read, Key(identity), prior), false);
 
     /// <summary>Whether the version may be claimed by the approved resumption of this stop.</summary>
     internal bool CanResume(RecordEnvelope stop, string identity) =>
-        Judge(read => read(Held, stop.Id) == stop.ComputedHash && Stands(read, Key(identity), stop), false);
+        Judge(DatabasePath, read => read(Held, stop.Id) == stop.ComputedHash && Stands(read, Key(identity), stop), false);
 
     /// <summary>Whether nothing was started for the version, as far as this stop's own proof and every later claim show.</summary>
-    internal bool ProvesNeverDispatched(RecordEnvelope stop, string identity) => Judge(read =>
+    internal bool ProvesNeverDispatched(RecordEnvelope stop, string identity) => Judge(DatabasePath, read =>
         read(Held, stop.Id) == stop.ComputedHash && !Fenced(read, Key(identity)) && !Open(read, Key(identity)), false);
 
-    internal bool ClaimOrdinary(string identity, RecordEnvelope? prior, RecordEnvelope attempt) => Commit((read, write) =>
+    internal bool ClaimOrdinary(string identity, RecordEnvelope? prior, RecordEnvelope attempt) => CanClaimOrdinary(identity, prior)
+        && KeepForThisCopy(Key(identity)) && Commit(DatabasePath, (read, write) =>
     {
         string version = Key(identity);
         if (!MayFollow(read, version, prior) || prior is not null && !write(TakenOver, prior.Id, attempt.ComputedHash, false)) return false;
         return write(LatestClaim, version, attempt.ComputedHash, true);
     });
 
-    internal bool Claim(string identity, RecordEnvelope stop) => Commit((read, write) =>
+    internal bool Claim(string identity, RecordEnvelope stop) => CanResume(stop, identity) && KeepForThisCopy(Key(identity)) && Commit(DatabasePath, (read, write) =>
         read(Held, stop.Id) == stop.ComputedHash && Stands(read, Key(identity), stop)
         && write(LatestClaim, Key(identity), stop.ComputedHash, true));
 
     /// <summary>Settles the version's latest claim: its attempt was refused and started nothing. The proof stands on the attempt.</summary>
-    internal bool SettleClaim(string identity, RecordEnvelope claim, RecordEnvelope attempt) => Commit((read, write) =>
+    internal bool SettleClaim(string identity, RecordEnvelope claim, RecordEnvelope attempt) => Commit(DatabasePath, (read, write) =>
     {
         string version = Key(identity);
         return read(LatestClaim, version) == claim.ComputedHash && !EarlierClaimed(read, version)
@@ -131,7 +141,7 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
     /// Moves a proof to the record that goes on from it: a refusal's own record, a cancellation, or a stop held for approval, which
     /// alone can be resumed. Without an earlier record the proof is that the version has no claim yet.
     /// </summary>
-    internal bool TakeOver(string identity, RecordEnvelope? from, RecordEnvelope to, bool hold = false) => Commit((read, write) =>
+    internal bool TakeOver(string identity, RecordEnvelope? from, RecordEnvelope to, bool hold = false) => Commit(DatabasePath, (read, write) =>
     {
         string version = Key(identity);
         return MayFollow(read, version, from)
@@ -141,10 +151,10 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
     });
 
     /// <summary>Uses a proof up without a next step, as the cancellation of a stop does: no copy of it can be resumed.</summary>
-    internal bool Spend(string identity, RecordEnvelope from, RecordEnvelope by) => Commit((read, write) =>
+    internal bool Spend(string identity, RecordEnvelope from, RecordEnvelope by) => Commit(DatabasePath, (read, write) =>
         Stands(read, Key(identity), from) && write(TakenOver, from.Id, by.ComputedHash, false));
 
-    internal bool FenceForReconciliation(string identity, RecordEnvelope stop) => Commit((read, write) =>
+    internal bool FenceForReconciliation(string identity, RecordEnvelope stop) => Commit(DatabasePath, (read, write) =>
         read(Held, stop.Id) == stop.ComputedHash && Stands(read, Key(identity), stop)
         && write(Fence, Key(identity), stop.ComputedHash, false));
 
@@ -153,15 +163,23 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
         (read(Refused, record.Id) ?? read(Held, record.Id)) == record.ComputedHash
         && read(TakenOver, record.Id) is null
         && read(Settles, record.Id) == (read(LatestClaim, version) ?? NoClaim)
-        && !EarlierClaimed(read, version) && !Fenced(read, version);
+        && !EarlierClaimed(read, version) && !Fenced(read, version) && !ClaimedByAnotherCopy(version);
 
     private bool MayFollow(Entry read, string version, RecordEnvelope? prior) =>
         prior is null ? !Claimed(read, version) && !Fenced(read, version) : Stands(read, version, prior);
 
-    private bool Claimed(Entry read, string version) => read(LatestClaim, version) is not null || EarlierClaimed(read, version);
+    private bool Claimed(Entry read, string version) =>
+        read(LatestClaim, version) is not null || EarlierClaimed(read, version) || ClaimedByAnotherCopy(version);
 
-    private bool Open(Entry read, string version) =>
-        EarlierClaimed(read, version) || read(LatestClaim, version) is { } claim && read(SettledClaim, version) != claim;
+    private bool Open(Entry read, string version) => EarlierClaimed(read, version) || ClaimedByAnotherCopy(version)
+        || read(LatestClaim, version) is { } claim && read(SettledClaim, version) != claim;
+
+    // The entry is made before the claim itself, so that two copies never both claim a version.
+    private bool KeepForThisCopy(string version) => Commit(SharedPath, (read, write) =>
+        read(ClaimingCopy, version) is { } copy ? copy == Key(Root) : write(ClaimingCopy, version, Key(Root), false));
+
+    private bool ClaimedByAnotherCopy(string version) =>
+        Judge(SharedPath, read => read(ClaimingCopy, version) is { } copy && copy != Key(Root), true);
 
     private bool Fenced(Entry read, string version) => read(Fence, version) is not null || MarkerExists(Fence, version);
 
@@ -194,13 +212,12 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
     // Stores one entry. An entry of a record is stored once; an entry of a version may take the place of the one before it.
     private delegate bool Store(string kind, string key, string hash, bool replace);
 
-    private bool Commit(Func<Entry, Store, bool> write)
+    private bool Commit(string path, Func<Entry, Store, bool> write)
     {
         // Tests stop a command here, between the journal and the records it belongs to. No production caller supplies this.
         boundary?.Invoke("journal-write");
         try
         {
-            string path = DatabasePath;
             RequireOutsideEstate(path);
             OwnerOnlyState.CreateDirectory(StateDirectory, session.Home);
             VerifyOwnedDatabaseFiles(path);
@@ -226,11 +243,10 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
         return true;
     }
 
-    private T Judge<T>(Func<Entry, T> judge, T unreadable)
+    private T Judge<T>(string path, Func<Entry, T> judge, T unreadable)
     {
         try
         {
-            string path = DatabasePath;
             RequireOutsideEstate(path);
             if (!PathExists(path)) return judge(static (_, _) => null);
             VerifyOwnedDatabaseFiles(path);
