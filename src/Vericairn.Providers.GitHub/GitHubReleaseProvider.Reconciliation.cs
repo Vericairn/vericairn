@@ -44,16 +44,43 @@ public sealed partial class GitHubReleaseProvider
         string repository = request.Destination;
         string workflow = request.Setting("workflow", "release.yml");
         if (!workflow.StartsWith(WorkflowDirectory, StringComparison.Ordinal)) workflow = WorkflowDirectory + workflow;
+        bool useReceiptCommit = request.UseLegacyReceiptCommit && recordedRunId is not null;
+        string? commit = request.ExpectedCommit;
         if (!RepositoryName(repository) || !FileName(workflow[WorkflowDirectory.Length..]) ||
-            request.ExpectedCommit is not { } commit || !Patterns.Commit.IsMatch(commit) ||
+            (commit is null ? !useReceiptCommit : !Patterns.Commit.IsMatch(commit)) ||
             request.Inputs.Count != 1 || !request.Inputs.TryGetValue("version", out string? version) || !FileName(version))
             return new(Pending: "The original release dispatch settings or inputs are missing or unreadable.");
 
         var requests = new Requests(this, request.Settings);
         string tag = ReleaseFlow.Tag(version);
+        string reference = request.Setting("ref", "main");
         string evidence = $"The draft for release tag {tag}";
         try
         {
+            long receiptId = 0;
+            JsonElement? receiptRun = null;
+            if (recordedRunId is not null)
+            {
+                if (!long.TryParse(recordedRunId, NumberStyles.None, CultureInfo.InvariantCulture, out receiptId) || receiptId <= 0 ||
+                    receiptId.ToString(CultureInfo.InvariantCulture) != recordedRunId)
+                    return new(Pending: "The recorded release build run number is unreadable.");
+                evidence = $"The release build run {recordedRunId}";
+                receiptRun = requests.GetJson($"repos/{repository}/actions/runs/{recordedRunId}");
+            }
+
+            commit ??= useReceiptCommit && receiptRun is { } legacyRun ? Text(legacyRun, "head_sha") : null;
+            if (commit is null || !Patterns.Commit.IsMatch(commit))
+                return new(Pending: "The recorded release build run does not identify a readable commit.");
+            if (receiptRun is { } known)
+            {
+                string? knownUrl = ExactRunUrl(known, receiptId, repository, workflow, reference, commit);
+                if (useReceiptCommit && knownUrl is null)
+                    return new(Pending: "The recorded release build run does not identify the exact release.");
+                if (knownUrl is not null && RunningBuild(RunStatus(known), knownUrl) is { } active)
+                    return active;
+            }
+
+            evidence = $"The draft for release tag {tag}";
             var (draft, draftRefusal) = ReadDraftEvidence(requests, repository, tag);
             if (draftRefusal is not null) return draftRefusal;
 
@@ -67,13 +94,17 @@ public sealed partial class GitHubReleaseProvider
             if (recordedRunId is not null && recordedRunId != runNumber)
                 return new(Pending: $"The draft notes for {tag} do not identify the recorded release build run.");
 
-            string reference = request.Setting("ref", "main");
             string runPath = $"repos/{repository}/actions/runs/{runNumber}";
             evidence = $"The release build run {runNumber}";
-            if (requests.GetJson(runPath) is not { } run)
+            if ((recordedRunId is null ? requests.GetJson(runPath) : receiptRun) is not { } run)
                 return new(Pending: $"{evidence} is missing or unreadable on GitHub.");
-            if (!MatchesRun(run, runId, repository, workflow, reference, commit) ||
-                ExactHtmlUrl(Text(run, "html_url"), $"/{repository}/actions/runs/{runNumber}") is not { } runUrl)
+            if (ExactRunUrl(run, runId, repository, workflow, reference, commit) is not { } runUrl)
+                return new(Pending: $"{evidence} does not prove a successful build of the exact release.");
+            string? status = RunStatus(run);
+            if (RunningBuild(status, runUrl) is { } draftRun)
+                return draftRun;
+            if (status != "completed" || RunConclusion(run) != "success" ||
+                !MatchesPackageWorkflow(run, repository, reference, commit))
                 return new(Pending: $"{evidence} does not prove a successful build of the exact release.");
             evidence = $"The release artifact and run checksums for run {runNumber}";
             if (!HasVersionArtifact(requests, runPath, version) ||
@@ -165,27 +196,35 @@ public sealed partial class GitHubReleaseProvider
             long.TryParse(link[..space], NumberStyles.None, CultureInfo.InvariantCulture, out long id) && id > 0 ? id : null;
     }
 
-    private static bool MatchesRun(JsonElement run, long runId, string repository, string workflow, string reference, string commit)
+    private static string? ExactRunUrl(JsonElement run, long runId, string repository, string workflow, string reference, string commit)
     {
         string? path = Text(run, "path");
-        string? pathRef = path is not null && path.StartsWith(workflow + "@", StringComparison.Ordinal) ? path[(workflow.Length + 1)..] : null;
         string branch = RefName(reference);
+        string resolvedRef = reference.StartsWith("refs/", StringComparison.Ordinal) ? reference : "refs/heads/" + branch;
         if (Number(run, "id") != runId || Number(run, "run_attempt") != 1 ||
             !string.Equals(Text(Field(run, "repository"), "full_name"), repository, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(Text(Field(run, "head_repository"), "full_name"), repository, StringComparison.OrdinalIgnoreCase) ||
             Text(run, "event") != "workflow_dispatch" || Text(run, "head_sha") != commit || Text(run, "head_branch") != branch ||
-            (path != workflow && pathRef is null) ||
-            Text(run, "status") != "completed" || Text(run, "conclusion") != "success")
-            return false;
+            path != workflow && path != workflow + "@" + branch && path != workflow + "@" + resolvedRef)
+            return null;
 
+        return ExactHtmlUrl(Text(run, "html_url"), $"/{repository}/actions/runs/{runId.ToString(CultureInfo.InvariantCulture)}");
+    }
+
+    private static bool MatchesPackageWorkflow(JsonElement run, string repository, string reference, string commit)
+    {
         // The checked release uses the reusable package workflow from the same repository, exact ref and commit.
         string packagePath = repository + "/" + PackageWorkflow + "@";
+        string resolvedRef = reference.StartsWith("refs/", StringComparison.Ordinal) ? reference : "refs/heads/" + reference;
         return Items(run, "referenced_workflows").Count(item =>
             Text(item, "path")?.StartsWith(packagePath, StringComparison.OrdinalIgnoreCase) == true &&
-            Text(item, "sha") == commit && Text(item, "ref") is { } resolvedRef &&
-            (pathRef is null || pathRef == resolvedRef || pathRef == RefName(resolvedRef)) &&
-            resolvedRef == (reference.StartsWith("refs/", StringComparison.Ordinal) ? reference : "refs/heads/" + branch)) == 1;
+            Text(item, "sha") == commit && Text(item, "ref") == resolvedRef) == 1;
     }
+
+    private static ReleaseDispatchEvidence? RunningBuild(string? status, string runUrl) =>
+        status is not (null or "unknown" or "completed")
+            ? new(Pending: $"The release build is {status.Replace('_', ' ')} at {runUrl}.") { RunUrl = runUrl }
+            : null;
 
     private static bool HasVersionArtifact(Requests requests, string runPath, string version)
     {

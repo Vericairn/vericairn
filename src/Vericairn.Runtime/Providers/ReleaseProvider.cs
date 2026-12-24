@@ -10,6 +10,9 @@ namespace Vericairn.Runtime.Providers;
 /// <param name="ExpectedCommit">Exact commit used for admission. A provider must refuse before starting a build if its ref no longer resolves to this commit.</param>
 public sealed record DispatchRequest(string Destination, IReadOnlyDictionary<string, string> Settings, IReadOnlyDictionary<string, string> Inputs, string? ExpectedCommit = null)
 {
+    // Only observation of an authenticated pre-upgrade receipt may take its commit from the hosted run.
+    internal bool UseLegacyReceiptCommit { get; init; }
+
     /// <summary>A setting's value, or the fallback when the request does not carry it.</summary>
     public string Setting(string name, string fallback) => Settings.TryGetValue(name, out string? value) && !string.IsNullOrWhiteSpace(value) ? value : fallback;
 }
@@ -96,11 +99,26 @@ internal interface IReleaseDispatchProof
     ReleaseDispatchEvidence ObserveReconciliationProof(DispatchRequest request, string? recordedRunId);
 }
 
+// These facts fence provider reads after dispatch. The provider owns the setting and its old built-in values.
+internal interface IReleaseDispatchRecordFacts
+{
+    string AuthoritiesSetting { get; }
+
+    bool ValidAuthorities(string? declared);
+
+    IReadOnlyDictionary<string, string> WithLegacyAuthorities(IReadOnlyDictionary<string, string> settings);
+
+    RunObservation? ReadLegacyReceiptRun(DispatchRequest request, string recordedRunId);
+}
+
 internal enum ReleaseDraftMismatch { Identity, Assets }
 
 /// <summary>Evidence from a receipt, a completed failure, or the reason proof could not be made.</summary>
 internal sealed record ReleaseDispatchEvidence(ReleaseDispatchObservation? Proof = null, RunObservation? FailedRun = null,
-    string? Pending = null, ReleaseDraftMismatch? Mismatch = null);
+    string? Pending = null, ReleaseDraftMismatch? Mismatch = null)
+{
+    public string? RunUrl { get; init; }
+}
 
 /// <summary>
 /// The release provider contract, version 1: a release is built by a dispatched build on a ref of a destination, observed as a

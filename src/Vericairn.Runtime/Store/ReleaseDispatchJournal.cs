@@ -108,6 +108,9 @@ internal sealed class ReleaseDispatchJournal(EstateSession session)
         catch (Exception exception) when (Unavailable(exception)) { return false; }
     }
 
+    // This journal was introduced in 0.9.7. Either claim fences the legacy exception, even if the records later differ.
+    internal bool HasDispatchClaim(string identity) => Exists("ordinary", identity) || HasClaim(identity) || Exists("resumed-dispatch", identity);
+
     internal bool HasClaim(string identity) => Exists("claimed", identity);
 
     internal bool BlocksDispatch(string identity) => HasClaim(identity) || Exists("reconcile", identity);
@@ -288,7 +291,11 @@ internal sealed class ReleaseDispatchJournal(EstateSession session)
                 """;
             retire.Parameters.AddWithValue("$stop", Key(stop.Id));
             retire.Parameters.AddWithValue("$hash", stop.ComputedHash);
-            return retire.ExecuteNonQuery() == 1;
+            if (retire.ExecuteNonQuery() != 1) return false;
+            // Retirement releases the retry fence. It does not make this identity look pre-upgrade again.
+            string key = Key(identity);
+            return Read(connection, transaction, "resumed-dispatch", key) is not null
+                || Insert(connection, transaction, "resumed-dispatch", key, stop.ComputedHash);
         });
 
     internal bool RetireStop(string identity, RecordEnvelope stop) =>

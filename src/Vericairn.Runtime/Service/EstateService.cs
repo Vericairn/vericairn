@@ -3343,6 +3343,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
 
         if (RefuseCheckedChangeRevision(current, draft, permitCheckedChangeInventory) is Problem conversion) return (null, conversion);
+        if (ReleaseDispatchWriteRefusal(draft, current) is string releaseRefusal) return Refused(releaseRefusal);
 
         // From 0.9.2 (MCP-03): under device signing nothing on this machine signs. A record authored without signers is a candidate
         // only, which the store refuses; the one signer allowed is the requesting device's verified signature over its plan.

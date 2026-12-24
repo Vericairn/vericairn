@@ -27,7 +27,7 @@ internal sealed partial class ReleaseCoordinationService
 
     private static string? ReleasePin(JsonElement target, string name) => RunExposure.Text(target, name);
 
-    private static Dictionary<string, string> ReleaseSettings(JsonElement target) => target.EnumerateObject()
+    internal static Dictionary<string, string> ReleaseSettings(JsonElement target) => target.EnumerateObject()
         .Where(property => property.Value.ValueKind == JsonValueKind.String && !RecoveryPins.Contains(property.Name, StringComparer.Ordinal)
             && !ReleaseMetadataKeys.Contains(property.Name, StringComparer.Ordinal))
         .ToDictionary(property => property.Name, property => property.Value.GetString()!, StringComparer.Ordinal);
@@ -242,7 +242,10 @@ internal sealed partial class ReleaseCoordinationService
             JsonElement target = stopped.Body.GetProperty("target");
             if (ReleasePin(target, "releaseCommit") is not { } commit || ReleasePin(target, "releaseProductHash") is not { } productHash
                 || ReleasePin(target, "product") is not { } product)
-                return ReleaseProblem(identity, "held", "release.resume", "The exact prepared product and release commit are unavailable. Reconcile this release.");
+                return ReleaseProblem(identity, "held", "release.resume", "The exact prepared product and release commit are unavailable. Reconcile this release, then use release submit to prepare an intent if no run was dispatched.");
+            if (Providers.Release(EstateModel.BodyString(stopped, "provider") ?? "") is IReleaseDispatchRecordFacts facts
+                && string.IsNullOrWhiteSpace(ReleasePin(target, facts.AuthoritiesSetting)))
+                return ReleaseProblem(identity, "held", "release.resume", "This stop lacks the signed release address list. Reconcile this release, then use release submit to prepare an intent if no run was dispatched.");
             resume = new(stopped, approved);
             submission = new(product, request.Version, null, request.By, Provider: EstateModel.BodyString(stopped, "provider"),
                 Settings: ReleaseSettings(target), Commit: commit, Expected: productHash)
@@ -323,7 +326,8 @@ internal sealed partial class ReleaseCoordinationService
     }
 
     private static bool ExactRecoveredDraft(DispatchRequest request, ReleaseDispatchObservation proof) =>
-        request.ExpectedCommit is { } commit && proof.Run.HeadSha == commit && proof.Draft.TargetCommit == commit
+        (proof.Run.HeadSha == request.ExpectedCommit || request.UseLegacyReceiptCommit && Patterns.Commit.IsMatch(proof.Run.HeadSha))
+        && proof.Draft.TargetCommit == proof.Run.HeadSha
         && proof.Run.Status == "completed" && proof.Run.Conclusion == "success"
         && proof.Draft.Draft && proof.Draft.Tag == ReleaseFlow.Tag(request.Inputs["version"])
         && proof.Draft.ChecksumNames is { Count: > 0 };

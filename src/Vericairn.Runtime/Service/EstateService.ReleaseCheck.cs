@@ -9,6 +9,9 @@ using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Store;
 
 namespace Vericairn.Runtime.Service;
@@ -37,11 +40,51 @@ public sealed partial class EstateService
         return (refusal is null ? signer?.DeviceId : null, refusal);
     }
 
+    // New writes use the installed provider's declaration. This rule never judges stored records.
+    private string? ReleaseDispatchWriteRefusal(RecordDraft draft, EstateModel model)
+    {
+        if (draft.Type != "operation" || PolicyRecords.Text(draft.Body, "action") != ReleaseFlow.DispatchAction
+            || PolicyRecords.Text(draft.Body, "provider") is not { } provider)
+            return null;
+
+        IReleaseProvider? registered = Providers.Release(provider);
+        RecordEnvelope? predecessor = draft.Supersedes is { } id ? model.ById.GetValueOrDefault(id) : null;
+        bool first = predecessor?.Type != "operation"
+            || EstateModel.BodyString(predecessor, "provider") != provider
+            || EstateModel.BodyString(predecessor, "action") != ReleaseFlow.DispatchAction
+            || EstateModel.BodyString(predecessor, "identity") != PolicyRecords.Text(draft.Body, "identity");
+        if (registered is null && first)
+            return $"Install release provider '{provider}' and use release submit to record its dispatch facts.";
+
+        var facts = registered as IReleaseDispatchRecordFacts;
+        JsonElement target = PolicyRecords.Property(draft.Body, "target");
+        JsonElement[] priorTargets = first ? []
+            : [.. model.Chain(predecessor!).Select(record => PolicyRecords.Property(model.ById[record].Body, "target"))];
+        if ((first && facts is not null || priorTargets.Any(previous => HasFact(previous, "releaseCommit")))
+            && (PolicyRecords.Text(target, "releaseCommit") is not { } commit || !Patterns.Commit.IsMatch(commit)))
+            return "A release dispatch needs its exact releaseCommit. Use release submit to prepare and record it.";
+        if (facts is not null)
+            return (first || priorTargets.Any(previous => HasFact(previous, facts.AuthoritiesSetting)))
+                && !facts.ValidAuthorities(PolicyRecords.Text(target, facts.AuthoritiesSetting))
+                ? $"A release dispatch needs its signed {facts.AuthoritiesSetting} list. Use release submit to prepare and record it." : null;
+
+        // A missing or substituted provider cannot identify a signed address list. Keep the prior
+        // settings even on a retry, when the ordinary revision rule permits changing the target.
+        string? missing = priorTargets.Where(previous => previous.ValueKind == JsonValueKind.Object)
+            .SelectMany(ReleaseCoordinationService.ReleaseSettings)
+            .Where(setting => !string.IsNullOrWhiteSpace(setting.Value) && string.IsNullOrWhiteSpace(PolicyRecords.Text(target, setting.Key)))
+            .Select(setting => setting.Key).FirstOrDefault();
+        return missing is null ? null : $"A release revision keeps its signed {missing} setting. Use release submit to prepare and record the next dispatch.";
+
+        static bool HasFact(JsonElement target, string name) => PolicyRecords.Property(target, name).ValueKind != JsonValueKind.Undefined;
+    }
+
     // The proposal exists only in memory. Signature availability is checked without invoking Sign or presence.
     // Actual writes still run AuthorLocked and the complete signed-record validation under the same gate.
     private List<FindingDto> CheckReleaseRecord(RecordDraft draft, EstateModel model)
     {
         List<FindingDto> objections = [];
+        if (ReleaseDispatchWriteRefusal(draft, model) is string dispatchRefusal) objections.Add(new("error", "release.dispatch-facts", "release", dispatchRefusal));
         if (CommunicationWriteRefusal(draft, model) is { } communication) objections.Add(new("error", "release.author", "release", communication));
         string? refusal = ResolveSigner(model, draft, out IRecordSigner? signer);
         if (refusal is not null || model.Manifest?.RecordFormat >= 3 && signer is null)

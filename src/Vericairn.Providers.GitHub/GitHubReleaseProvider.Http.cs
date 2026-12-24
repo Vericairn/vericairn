@@ -99,6 +99,14 @@ public sealed partial class GitHubReleaseProvider
         ReleaseAsset,
     }
 
+    private static HashSet<string>? ParseAuthorities(string? declared)
+    {
+        if (declared is null) return null;
+        var authorities = new HashSet<string>(declared.Split(','), StringComparer.Ordinal);
+        if (authorities.Remove(JobLogAuthorities)) authorities.UnionWith(JobLogHosts);
+        return authorities.Contains(ApiHost) && authorities.IsSubsetOf(FirstPartyAuthorities) ? authorities : null;
+    }
+
     private sealed class Requests
     {
         private readonly GitHubReleaseProvider provider;
@@ -109,12 +117,9 @@ public sealed partial class GitHubReleaseProvider
         public Requests(GitHubReleaseProvider provider, IReadOnlyDictionary<string, string>? settings = null)
         {
             this.provider = provider;
-            // Older signed intents name the single API authority. They do not gain newly added redirect authority.
-            string declared = settings?.GetValueOrDefault(AuthoritiesSetting) ?? ApiHost;
-            authorities = new HashSet<string>(declared.Split(','), StringComparer.Ordinal);
-            if (authorities.Remove(JobLogAuthorities)) authorities.UnionWith(JobLogHosts);
-            if (!authorities.Contains(ApiHost) || !authorities.IsSubsetOf(FirstPartyAuthorities))
-                throw Denied($"The signed GitHub release authority must contain {ApiHost} and only exact hosts in the first-party profile.");
+            // The runtime supplies the provider's built-in list only after establishing a legacy receipt.
+            authorities = ParseAuthorities(settings?.GetValueOrDefault(AuthoritiesSetting) ?? ApiHost)
+                ?? throw Denied($"The signed GitHub release authority must contain {ApiHost} and only exact hosts in the first-party profile.");
         }
 
         public JsonElement? GetJson(string path) => GetJson(path, out _);

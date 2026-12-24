@@ -12,6 +12,7 @@ using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
+using Vericairn.TestSupport;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -44,6 +45,7 @@ public sealed class ReleaseDispatchJournalTests
              "editions":[{"name":"Community","slug":"community","summary":"Free."}],
              "surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}]}
             """))));
+        original.Providers.Register(new FakeReleaseProvider("fixture-releases"));
         JsonObject intent = ReleaseFlow.IntentBody("fixture-releases", "fixture-destination", new Dictionary<string, string>(),
             "1.0.0", product.Id);
         var exposure = new RunExposure();

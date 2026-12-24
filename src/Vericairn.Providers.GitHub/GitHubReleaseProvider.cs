@@ -14,7 +14,7 @@ using Vericairn.Runtime.Release;
 namespace Vericairn.Providers.GitHub;
 
 /// <summary>The GitHub release provider over the REST API with the operator's existing GitHub CLI login.</summary>
-public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDispatchSettings, IReleaseDispatchProof
+public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDispatchSettings, IReleaseDispatchProof, IReleaseDispatchRecordFacts
 {
     private const string Host = "github.com";
     private const string RefSetting = "ref";
@@ -79,6 +79,13 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
         ["github"]);
 
     bool IReleaseDispatchSettings.IsDispatchOnly(string setting) => setting == RefSetting;
+
+    string IReleaseDispatchRecordFacts.AuthoritiesSetting => AuthoritiesSetting;
+
+    bool IReleaseDispatchRecordFacts.ValidAuthorities(string? declared) => ParseAuthorities(declared) is not null;
+
+    IReadOnlyDictionary<string, string> IReleaseDispatchRecordFacts.WithLegacyAuthorities(IReadOnlyDictionary<string, string> settings) =>
+        new Dictionary<string, string>(settings, StringComparer.Ordinal) { [AuthoritiesSetting] = DefaultAuthorities };
 
     /// <inheritdoc />
     public string? ResolveCommit(string destination, IReadOnlyDictionary<string, string> settings)
@@ -158,16 +165,18 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
             ExactHtmlUrl(Text(run, "html_url"), $"/{destination}/actions/runs/{id.ToString(CultureInfo.InvariantCulture)}") is not { } url)
             return null;
 
-        string status = Text(run, "status") switch
-        {
-            "completed" => "completed", "queued" => "queued", "in_progress" => "in_progress",
-            "requested" => "requested", "waiting" => "waiting", "pending" => "pending", _ => "unknown",
-        };
+        string status = RunStatus(run) ?? "unknown";
         string? conclusion = RunConclusion(run);
         if (status == "completed" && conclusion is null) return null;
         return new RunObservation(runId, status, conclusion, commit, url, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
             "github-actions", new Dictionary<string, string>(StringComparer.Ordinal) { ["runner"] = "github-hosted" })
         { Redirects = requests.Redirects };
+    }
+
+    private static string? RunStatus(JsonElement run)
+    {
+        string? status = Text(run, "status");
+        return status is "completed" or "queued" or "in_progress" or "requested" or "waiting" or "pending" ? status : null;
     }
 
     private static string? RunConclusion(JsonElement run) => Text(run, "conclusion") switch

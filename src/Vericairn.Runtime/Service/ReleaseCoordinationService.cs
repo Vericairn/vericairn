@@ -620,10 +620,12 @@ internal sealed partial class ReleaseCoordinationService(
             JsonObject intentBody = ReleaseFlow.IntentBody(providerId, destination, settings, request.Version, request.Product);
             JsonObject intentTarget = intentBody["target"]!.AsObject();
             AddReleaseMetadata(intentTarget, request);
-            if (model.Manifest?.RecordFormat >= 3)
+            bool boundFormat = model.Manifest?.RecordFormat >= 3;
+            if (releaseCommit is not null && (boundFormat || provider is IReleaseDispatchRecordFacts))
+                intentTarget["releaseCommit"] = releaseCommit;
+            if (boundFormat)
             {
                 intentTarget["releaseProductHash"] = request.Expected;
-                if (releaseCommit is not null) intentTarget["releaseCommit"] = releaseCommit;
                 intentTarget["releaseDestination"] = destination;
             }
 
@@ -1128,8 +1130,41 @@ internal sealed partial class ReleaseCoordinationService(
         string checksums = settings.TryGetValue("checksums", out string? checksumFile) ? checksumFile : "SHA256SUMS";
         ReleaseObservation? release;
         RunObservation? run;
-        string? pinnedCommit = ReleasePin(effectTarget, "releaseCommit") ?? ReleasePin(effectTarget, "commit")
-            ?? (ReleasePin(effectTarget, "ref") is { } exactRef && Patterns.Commit.IsMatch(exactRef) ? exactRef : null);
+        string? pinnedCommit = ReleasePin(effectTarget, "releaseCommit");
+        bool useLegacyReceiptCommit = false;
+        if (provider is IReleaseDispatchRecordFacts facts)
+        {
+            bool needsCommit = pinnedCommit is null || !Patterns.Commit.IsMatch(pinnedCommit);
+            bool needsAuthorities = string.IsNullOrWhiteSpace(recordedSettings.GetValueOrDefault(facts.AuthoritiesSetting));
+            if (needsCommit || needsAuthorities)
+            {
+                EstateModel model = session.Load();
+                if (!model.IsCurrent(current) || model.ById.GetValueOrDefault(current.Id)?.ComputedHash != current.ComputedHash)
+                    return ReleaseProblem(identity, "held", "conflict", "The original release changed during reconciliation. Observe it again.");
+                RecordEnvelope first = model.ById[model.Chain(current)[0]];
+                JsonElement firstTarget = PolicyRecords.Property(first.Body, "target");
+                bool legacy = first.Supersedes is null
+                    && (!needsCommit || PolicyRecords.Property(effectTarget, "releaseCommit").ValueKind == JsonValueKind.Undefined)
+                    && (!needsAuthorities || PolicyRecords.Property(effectTarget, facts.AuthoritiesSetting).ValueKind == JsonValueKind.Undefined)
+                    && PolicyRecords.Property(firstTarget, "releaseCommit").ValueKind == JsonValueKind.Undefined
+                    && PolicyRecords.Property(firstTarget, facts.AuthoritiesSetting).ValueKind == JsonValueKind.Undefined
+                    && SignatureChecks.IsAuthentic(model, first)
+                    && !dispatchJournal.HasDispatchClaim(JournalIdentity(identity))
+                    && runId is not null && RecordedDispatchRun(model, current, runId) == runId;
+                if (!legacy)
+                    return ReleaseProblem(identity, "held", "release.dispatch-facts", needsCommit
+                        ? "The submitted release commit is missing or unreadable. Reconcile the original release before continuing."
+                        : "The signed release address list is missing or unreadable. Reconcile the original release before continuing.") with { Recovery = recovery };
+                if (needsAuthorities) settings = facts.WithLegacyAuthorities(settings);
+                if (needsCommit) pinnedCommit = null;
+                useLegacyReceiptCommit = needsCommit;
+            }
+        }
+        else
+        {
+            pinnedCommit ??= ReleasePin(effectTarget, "commit")
+                ?? (ReleasePin(effectTarget, "ref") is { } exactRef && Patterns.Commit.IsMatch(exactRef) ? exactRef : null);
+        }
         // A version has one release. From record format 3 it can be another destination's, which this observation neither offers, records nor
         // refuses for: only a release that names this destination is held to this operation's own evidence.
         RecordEnvelope? recorded = recoveredCandidate;
@@ -1152,11 +1187,12 @@ internal sealed partial class ReleaseCoordinationService(
             || status == "observed-success" && recorded is null;
         bool needExactProof = (releaseStop is not null && (status != "observed-success" || recorded is null))
             || waitingForCandidate && (failedRunId is not null || runId is null || provider.RequiresDraftProof);
-        DispatchRequest original = DispatchFor(destination, settings, request.Version, pinnedCommit);
+        DispatchRequest original = DispatchFor(destination, settings, request.Version, pinnedCommit) with { UseLegacyReceiptCommit = useLegacyReceiptCommit };
         if (status == "observed-success" && !needExactProof)
             return ObservePublication(request, identity, product, current, selection, recorded, bound, original, runId, tag, provider, checksums);
 
         string? waitingForExactProof = null;
+        string? waitingRunUrl = null;
         bool usedReceiptProof = false;
         (ReleaseRecordFormat Formats, string Evidence, bool Stated, IReadOnlyList<ProviderRedirect> Redirects)? candidateFormats = null;
         try
@@ -1176,6 +1212,7 @@ internal sealed partial class ReleaseCoordinationService(
                 else
                 {
                     waitingForExactProof = evidence.Pending ?? "The original provider has not proved the exact run and draft.";
+                    waitingRunUrl = evidence.RunUrl;
                     run = null;
                     release = null;
                 }
@@ -1188,6 +1225,7 @@ internal sealed partial class ReleaseCoordinationService(
                     waitingForExactProof = FailedDraftRun(failure) + " The candidate still needs a successful attempt.";
                 else
                     waitingForExactProof = evidence.Pending;
+                waitingRunUrl = evidence.RunUrl;
                 run = waitingForExactProof is null ? evidence.FailedRun ?? evidence.Proof?.Run : null;
                 release = evidence.Proof?.Draft;
             }
@@ -1229,9 +1267,9 @@ internal sealed partial class ReleaseCoordinationService(
         }
 
         if (waitingForExactProof is not null)
-            return failedRunId is not null ? HeldFailedRun(waitingForExactProof)
+            return failedRunId is not null ? HeldFailedRun(waitingForExactProof, waitingRunUrl)
                 : new(identity, "held", waitingForExactProof + " Dispatch remains held.", true,
-                    Operation: OperationPin(releaseStop ?? current), Pending: "provider reconciliation", Run: runId) { Recovery = recovery };
+                    Operation: OperationPin(releaseStop ?? current), Pending: "provider reconciliation", Run: runId, Url: waitingRunUrl) { Recovery = recovery };
 
         if (needExactProof)
         {
@@ -1441,9 +1479,9 @@ internal sealed partial class ReleaseCoordinationService(
                 true, revision, ReleaseId: existing.Id, Run: run?.RunId, Url: release?.Url);
         }
 
-        ReleaseResponse HeldFailedRun(string reason) =>
+        ReleaseResponse HeldFailedRun(string reason, string? runUrl = null) =>
             new(identity, "held", reason + " Dispatch remains fenced for this identity. If the same run is repeated on GitHub, observe again.",
-                true, Operation: OperationPin(current), Pending: "provider reconciliation", Run: failedRunId);
+                true, Operation: OperationPin(current), Pending: "provider reconciliation", Run: failedRunId, Url: runUrl);
     }
 
     /// <summary>
@@ -1579,21 +1617,23 @@ internal sealed partial class ReleaseCoordinationService(
         RunObservation? possibleFailure = receiptProof is null ? preliminary : receiptProof.FailedRun;
         string? expectedFailureRun = receiptProof is null ? runId : receiptRunId;
         if (possibleFailure is { Status: "completed", Conclusion: { Length: > 0 } conclusion }
-            && conclusion != "success" && possibleFailure.RunId == expectedFailureRun && possibleFailure.HeadSha == original.ExpectedCommit)
+            && conclusion != "success" && possibleFailure.RunId == expectedFailureRun
+            && (possibleFailure.HeadSha == original.ExpectedCommit || original.UseLegacyReceiptCommit && Patterns.Commit.IsMatch(possibleFailure.HeadSha)))
             return new(FailedRun: possibleFailure);
 
         ReleaseDispatchEvidence? evidence = receiptProof;
-        if (evidence is null && original.ExpectedCommit is not null)
+        if (evidence is null && (original.ExpectedCommit is not null || original.UseLegacyReceiptCommit && receiptRunId is not null))
         {
             evidence = proofProvider is null ? new(Proof: provider.ObserveDispatch(original))
-                : proofProvider.ObserveReconciliationProof(original, runId);
+                : proofProvider.ObserveReconciliationProof(original, original.UseLegacyReceiptCommit ? receiptRunId : runId);
             if (evidence.Proof is null && dispatched && runId is not null && !provider.RequiresDraftProof
                 && ReadRelease(provider, original, runId, ReleaseFlow.Tag(original.Inputs["version"])) is ({ } receiptRun, { } receiptDraft))
                 evidence = new(Proof: new(receiptRun, receiptDraft));
         }
 
         if (evidence?.Proof is not { } proof || !ExactRecoveredDraft(original, proof) || runId is not null && runId != proof.Run.RunId)
-            return new(Pending: evidence?.Pending ?? "The original provider has not proved the exact run and draft.", Mismatch: evidence?.Mismatch);
+            return new(Pending: evidence?.Pending ?? "The original provider has not proved the exact run and draft.", Mismatch: evidence?.Mismatch)
+                { RunUrl = evidence?.RunUrl };
 
         RunObservation run = proof.Run with { Redirects = [.. (preliminary?.Redirects ?? []), .. proof.Run.Redirects] };
         return new(Proof: proof with { Run = run });
@@ -1644,7 +1684,14 @@ internal sealed partial class ReleaseCoordinationService(
             {
                 if (release is null || release.Draft || release.PublishedAt is null)
                     return Judged(ObserveDraft(release, run));
-                if (provider.RequiresDraftProof)
+                if (original.UseLegacyReceiptCommit && provider is IReleaseDispatchRecordFacts facts)
+                {
+                    run = runId is null ? null : facts.ReadLegacyReceiptRun(original, runId);
+                    if (run is not { Status: "completed", Conclusion: "success" } || run.HeadSha != EstateModel.BodyString(recorded, "commit"))
+                        return Judged(ReleaseProblem(identity, status, "release.publication-identity",
+                            "The original build run does not prove the published candidate's commit.") with { ReleaseId = recorded.Id });
+                }
+                else if (provider.RequiresDraftProof)
                     run = ReadReleaseRun(provider, original, runId);
             }
         }

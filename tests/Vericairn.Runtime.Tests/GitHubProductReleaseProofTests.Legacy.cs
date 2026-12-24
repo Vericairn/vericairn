@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Vericairn.Protocol;
+using Vericairn.Providers.GitHub;
+using Vericairn.Records.Authoring;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
+using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Store;
+using Vericairn.TestSupport;
+
+namespace Vericairn.Runtime.Tests;
+
+public sealed partial class GitHubProductReleaseProofTests
+{
+    [Theory]
+    [InlineData(2, "running")]
+    [InlineData(2, "finished")]
+    [InlineData(2, "candidate")]
+    [InlineData(2, "accepted")]
+    [InlineData(2, "public")]
+    [InlineData(3, "finished")]
+    public void AReleaseBegunBeforeTheUpgradeUsesItsExactRunAndTheProvidersAddresses(int format, string state)
+    {
+        using var fixture = new Fixture(recordFormat: format);
+        RecordEnvelope receipt = fixture.StoreHistoricalReceipt();
+        fixture.RedirectChecksum = true;
+        if (state == "running") fixture.Run["status"] = "in_progress";
+        RecordEnvelope? candidate = null;
+        if (state is "candidate" or "accepted" or "public") candidate = fixture.StoreHistoricalCandidate(receipt);
+        if (state is "accepted" or "public") fixture.Accept(candidate!);
+        if (state == "public") fixture.PublishByHand(PublishCommand, Commit);
+        var before = fixture.RecordPins();
+        fixture.Reopen();
+
+        ReleaseResponse result = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.Contains(RunPath, fixture.Reads);
+        Assert.Equal([RunPath], fixture.Reads.Where(IsRunLookup).Distinct());
+        Assert.Equal(0, fixture.Dispatches);
+        if (state == "running")
+        {
+            Assert.Contains("in progress", result.Message, StringComparison.Ordinal);
+            Assert.Equal($"https://github.com/{Repository}/actions/runs/{ReceiptRun}", result.Url);
+            Assert.DoesNotContain(ChecksumPath, fixture.Reads);
+            Assert.Equal(before, fixture.RecordPins());
+            return;
+        }
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Contains("fixture-checksums", fixture.Reads);
+        if (state == "public")
+        {
+            Assert.Equal("published", result.Status);
+            Assert.NotNull(result.Release);
+        }
+        else if (state == "finished")
+        {
+            RecordEnvelope written = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(result.Candidate).Id];
+            Assert.Equal(Commit, written.Body.GetProperty("commit").GetString());
+            // The 0.9.7 observation is a revision of the legacy chain. Its missing dispatch pins remain permitted.
+            RecordEnvelope latest = fixture.Service.Session.Load().Latest(receipt);
+            Assert.Equal("observed-success", EstateModel.BodyString(latest, "status"));
+            Assert.False(latest.Body.GetProperty("target").TryGetProperty("releaseCommit", out _));
+        }
+        else
+        {
+            Assert.Equal(candidate!.Id, result.ReleaseId);
+            Assert.Equal(state == "accepted" ? PublishCommand : null, result.Publish);
+            Assert.Equal(before, fixture.RecordPins());
+        }
+    }
+
+    [Theory]
+    [InlineData(2, true, true)]
+    [InlineData(2, true, false)]
+    [InlineData(2, false, true)]
+    [InlineData(3, true, true)]
+    [InlineData(3, true, false)]
+    [InlineData(3, false, true)]
+    public void GenericRecordWritingRejectsAnInitialDispatchWithoutItsSignedFacts(int format, bool omitCommit, bool omitAddresses)
+    {
+        using var fixture = new Fixture(recordFormat: format);
+        JsonObject body = fixture.DispatchIntent();
+        if (omitCommit) body["target"]!.AsObject().Remove("releaseCommit");
+        if (omitAddresses) body["target"]!.AsObject().Remove(GitHubReleaseProvider.AuthoritiesSetting);
+        var before = fixture.RecordPins();
+
+        WriteOutcome written = fixture.Service.NewRecord(new("operation", fixture.Observe.By, JsonSerializer.SerializeToElement(body), fixture.ReleaseSubject));
+
+        Assert.False(written.Ok);
+        Assert.Contains("release submit", written.Problem!.Message, StringComparison.Ordinal);
+        Assert.Equal(before, fixture.RecordPins());
+        Assert.Empty(fixture.Reads);
+        Assert.Equal(0, fixture.Dispatches);
+    }
+
+    [Theory]
+    [InlineData(2, "releaseCommit")]
+    [InlineData(3, GitHubReleaseProvider.AuthoritiesSetting)]
+    public void ADeviceWriteWithNoDispatchFactIsRefusedBeforeOfferingASignature(int format, string removed)
+    {
+        using var fixture = new Fixture(recordFormat: format);
+        JsonObject body = fixture.DispatchIntent();
+        body["target"]!.AsObject().Remove(removed);
+        var request = new NewRecordRequest("operation", fixture.Observe.By, JsonSerializer.SerializeToElement(body), fixture.ReleaseSubject);
+        string publicKey = EstateModel.BodyString(fixture.Service.Session.Load().ById[fixture.OperatorDevice], "publicKey")!;
+        var before = fixture.RecordPins();
+
+        using EstateService.RequestDeviceScope scope = fixture.Service.ForDeviceRequest(fixture.OperatorDevice, publicKey);
+        RecordPrepareResponse prepared = fixture.Service.PrepareRecord(request);
+
+        Assert.False(prepared.Ok);
+        Assert.Null(prepared.Prepared);
+        Assert.Contains("release submit", prepared.Problem!.Message, StringComparison.Ordinal);
+        Assert.Equal(before, fixture.RecordPins());
+        Assert.Empty(fixture.Reads);
+        Assert.Equal(0, fixture.Dispatches);
+    }
+
+    [Theory]
+    [InlineData(2, "releaseCommit", "declared")]
+    [InlineData(2, GitHubReleaseProvider.AuthoritiesSetting, "declared")]
+    [InlineData(3, "releaseCommit", "declared")]
+    [InlineData(3, GitHubReleaseProvider.AuthoritiesSetting, "declared")]
+    [InlineData(3, "releaseCommit", "unavailable")]
+    [InlineData(3, GitHubReleaseProvider.AuthoritiesSetting, "unavailable")]
+    [InlineData(3, GitHubReleaseProvider.AuthoritiesSetting, "substituted")]
+    public void ARevisionKeepsTheDispatchFactsEvenWhenRetrying(int format, string removed, string provider)
+    {
+        using var fixture = new Fixture(recordFormat: format);
+        RecordWritten initial = RunEstate.Ok(fixture.Service.NewRecord(new("operation", fixture.Observe.By,
+            JsonSerializer.SerializeToElement(fixture.DispatchIntent()), fixture.ReleaseSubject)));
+        RecordEnvelope intent = fixture.Service.Session.Load().ById[initial.Id];
+        RecordWritten refusal = RunEstate.Ok(fixture.Service.NewRecord(new("operation", fixture.Observe.By,
+            JsonSerializer.SerializeToElement(ReleaseFlow.AfterRefusal(intent.Body, "Fixture refused before handoff.")), fixture.ReleaseSubject, intent.Id)));
+        RecordEnvelope prior = fixture.Service.Session.Load().ById[refusal.Id];
+        JsonObject retry = ReleaseFlow.RetryIntent(prior.Body, fixture.DispatchIntent(), "The fixture confirmed no run began.");
+        retry["target"]!.AsObject().Remove(removed);
+        if (provider == "unavailable") fixture.Service.Providers = new ProviderRegistry();
+        if (provider == "substituted") fixture.Service.Providers.Register(new FakeReleaseProvider());
+        var before = fixture.RecordPins();
+
+        WriteOutcome revised = fixture.Service.NewRecord(new("operation", fixture.Observe.By,
+            JsonSerializer.SerializeToElement(retry), fixture.ReleaseSubject, prior.Id));
+
+        Assert.False(revised.Ok);
+        Assert.Contains("release submit", revised.Problem!.Message, StringComparison.Ordinal);
+        Assert.Equal(before, fixture.RecordPins());
+        Assert.Equal(0, fixture.Dispatches);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void SubmissionSignsTheDispatchFactsInBothFormats(int format)
+    {
+        using var fixture = new Fixture(recordFormat: format);
+        ReleaseResponse submitted = fixture.Dispatch();
+        EstateModel model = fixture.Service.Session.Load();
+        RecordEnvelope receipt = model.ById[Assert.IsType<RecordWritten>(submitted.Operation).Id];
+        RecordEnvelope first = model.ById[model.Chain(receipt)[0]];
+        JsonElement target = first.Body.GetProperty("target");
+        Assert.Equal(format, first.Format);
+        Assert.Equal(Commit, target.GetProperty("releaseCommit").GetString());
+        Assert.Equal(GitHubReleaseProvider.DefaultAuthorities, target.GetProperty(GitHubReleaseProvider.AuthoritiesSetting).GetString());
+        Assert.True(first.HasSignatures);
+    }
+
+    [Fact]
+    public void ADispatchKnownToThisJournalDoesNotGetTheLegacyException()
+    {
+        using var fixture = new Fixture();
+        RecordEnvelope receipt = fixture.StoreHistoricalReceipt();
+        var journal = new ReleaseDispatchJournal(fixture.Service.Session);
+        string identity = EstateModel.BodyString(receipt, "identity")!;
+        Assert.True(journal.ClaimOrdinary(identity, null, receipt));
+        fixture.RedirectChecksum = true;
+        var before = fixture.RecordPins();
+
+        ReleaseResponse result = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.Null(result.Candidate);
+        Assert.Null(result.Publish);
+        Assert.Contains("release commit", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("fixture-checksums", fixture.Reads);
+        Assert.Equal(before, fixture.RecordPins());
+    }
+
+    public sealed partial class Fixture
+    {
+        public string OperatorDevice => Estate.OperatorDevice;
+
+        public string ReleaseSubject => $"product:{Submit.Product}";
+
+        public JsonObject DispatchIntent(bool historical = false)
+        {
+            var settings = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["repository"] = Repository, ["workflow"] = Workflow, ["ref"] = historical ? "main" : DispatchRef, ["checksums"] = Checksums,
+            };
+            if (!historical) settings[GitHubReleaseProvider.AuthoritiesSetting] = GitHubReleaseProvider.DefaultAuthorities;
+            JsonObject body = ReleaseFlow.IntentBody(GitHubReleaseProvider.ProviderId, Repository, settings, Version, Submit.Product);
+            if (!historical) body["target"]!["releaseCommit"] = Commit;
+            return body;
+        }
+
+        // These fixtures carry the signed facts 0.9.6 wrote. The current runtime's writer is deliberately not used for the imported records.
+        public RecordEnvelope StoreHistoricalReceipt()
+        {
+            Run["head_branch"] = "main";
+            Run["path"] = $".github/workflows/{Workflow}@main";
+            RecordEnvelope intent = Store("operation", DispatchIntent(historical: true));
+            var receipt = new DispatchReceipt(ReceiptRun, Run["html_url"]!.GetValue<string>(),
+                $"Workflow {Workflow} dispatched on main; run {ReceiptRun} started.", intent.At);
+            return Store("operation", ReleaseFlow.AfterDispatch(intent.Body, receipt), intent.Id);
+        }
+
+        public RecordEnvelope StoreHistoricalCandidate(RecordEnvelope receipt)
+        {
+            string runUrl = Run["html_url"]!.GetValue<string>();
+            string draftUrl = Draft["html_url"]!.GetValue<string>();
+            var run = new RunObservation(ReceiptRun, "completed", "success", Commit, runUrl, receipt.At);
+            var draft = new ReleaseObservation(Tag, true, draftUrl, Commit, null,
+                [new(Checksums, Manifest.Length, null), new(Artifact, 40, ArtifactHash), new(OtherArtifact, 20, OtherArtifactHash)], receipt.At);
+            Store("operation", ReleaseFlow.AfterObservation(receipt.Body, run, draft, Version, ReleaseProfile.None, Checksums), receipt.Id);
+            JsonObject body = ReleaseFlow.CandidateBody(Version, Repository, Commit, draft,
+                [$"Release build run {ReceiptRun} on commit {Commit} succeeded: {runUrl}", $"Draft release {Tag} observed at {draftUrl} with 3 assets and checksums for every asset."],
+                [], "The provider built the fixture release.", [], ReleaseProfile.None, Checksums, new([1, 2], 2));
+            return Store("release", body);
+        }
+
+        private RecordEnvelope Store(string type, JsonObject body, string? supersedes = null)
+        {
+            var draft = new RecordDraft(type, Observe.By, JsonSerializer.SerializeToElement(body), new("product", Submit.Product, null), supersedes,
+                Format: type == "operation" ? 2 : Estate.Estate.RecordFormat);
+            var signer = new StoreSigner(new FileKeyStore(VericairnHome.Path()), Estate.OperatorDevice);
+            AuthoredRecord authored = RecordAuthor.Create(draft, [signer]);
+            RecordAuthor.Write(Root, authored);
+            return authored.Envelope;
+        }
+    }
+}
