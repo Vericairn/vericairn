@@ -228,6 +228,46 @@ public sealed partial class GitHubTargetHistoryTests
     }
 
     [Fact]
+    public void AStartThatIsListedLateDoesNotMakeItsOwnHistoryLookNew()
+    {
+        // Commit dates are not in order here: the list shows the start's parent on its first page and the start on its second.
+        HistoryNode root = Node(1);
+        HistoryNode held = Node(2, root.Sha);
+        HistoryNode baseline = Node(3, held.Sha);
+        HistoryNode[] others = [.. Enumerable.Range(100, 97).Select(id => Node(id))];
+        HistoryNode tip = Node(400, [baseline.Sha, held.Sha, .. others.Select(node => node.Sha)]);
+        List<string> requests = [];
+        GitHubPullRequestProvider host = PagedHost([baseline, .. others, root, held, tip], tip.Sha, requests,
+            (route, _) => route == CompareRoute(baseline.Sha, tip.Sha) ? Unavailable : null, commitList: true);
+
+        TargetHistoryObservation observed = host.ObserveTargetHistory(Repository, "main", baseline.Sha,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(observed.Complete, observed.Reason);
+        Assert.Equal(others.Select(node => node.Sha), observed.AdditionalCommits.Select(row => row.Commit));
+        Assert.Equal([ListRoute(tip.Sha, 1), ListRoute(tip.Sha, 2)], requests.Where(route => route.StartsWith(CommitList, StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void ACutListAfterARewriteNamesNoSideCommitThatTheStartMayHold()
+    {
+        HistoryNode root = Node(1);
+        HistoryNode held = Node(2, root.Sha);
+        HistoryNode baseline = Node(3, held.Sha);
+        HistoryNode[] unrelated = [Node(100), .. Enumerable.Range(101, 120).Select(id => Node(id, Id(id - 1)))];
+        HistoryNode tip = Node(400, root.Sha, held.Sha, unrelated[^1].Sha);
+        GitHubPullRequestProvider host = PagedHost([.. unrelated, root, held, baseline, tip], tip.Sha, [], (route, _) =>
+            route == CompareRoute(baseline.Sha, tip.Sha) || route == ListRoute(tip.Sha, 2) ? Unavailable : null, commitList: true);
+
+        TargetHistoryObservation observed = host.ObserveTargetHistory(Repository, "main", baseline.Sha,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(observed.Complete);
+        Assert.Equal([root.Sha, tip.Sha], observed.Commits.Select(commit => commit.Commit));
+        Assert.Empty(observed.AdditionalCommits);
+    }
+
+    [Fact]
     public void TheListEndsAtItsBoundAndStaysIncomplete()
     {
         var nodes = new List<HistoryNode>(10200) { Node(1) };
