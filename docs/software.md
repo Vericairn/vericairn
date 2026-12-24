@@ -416,10 +416,13 @@ command that exceeds a limit fails without using partial output. Timeout or canc
 owned process group on POSIX or Job Object on Windows, including descendants retaining output pipes
 behind an exited parent. Cleanup waits at most one additional second and keeps native ownership for
 later cleanup if exit cannot be confirmed. For 0.9.7 requests, a failed login lookup before dispatch is
-a refusal. GitHub HTTP 401, 403, 404 or 422 also counts as a refusal when a successful read of the
-workflow's runs for the release ref finds no run. Fix the cause before submitting the same version
-again. If a run exists or the list cannot be read, keep the original identity held. An interruption or
-other response after a possible handoff also keeps it held for observation and reconciliation.
+a refusal. GitHub HTTP 401, 403, 404 or 422 also counts as a refusal when GitHub's list of dispatched
+runs at the exact release commit shows no run of the release's own workflow file. A missing workflow
+file is confirmed in this way too. Fix the cause before submitting the same version again. A run of
+that workflow at that commit can be this release, whatever ref it names, so it keeps the original
+identity held. So does a list that cannot be read in full, and the answer says that it could not. An
+interruption or other response after a possible handoff also keeps it held for observation and
+reconciliation.
 On POSIX, this uses the worker's exclusive child-ownership rule: run the runtime under an init process,
 not as PID 1, and without ignored SIGCHLD or automatic child reaping; an unsupported host is refused
 before launching a command.
@@ -488,7 +491,11 @@ The release as intent, then observed effect:
    Only verified non-dispatch makes the original identity eligible for another claim.
    For an ordinary retry, `--reconciliation` describes how the earlier outcome was settled. For a
    checked exposure stop, use the current rendered approval and explicit `release observe --resume`.
-   An active dispatch must return before cancellation or reconciliation. While a living document of the
+   An active dispatch must return before cancellation or reconciliation. A retry can leave out or change
+   any setting. Only the signed release commit and address list of an earlier record cannot be taken away.
+   This computer's release journal says what each earlier attempt still permits. If you put an older copy
+   of the records back, nothing is submitted, canceled or resumed from a step that the journal knows was
+   followed by a later one: put the newest copy back first. While a living document of the
    product is due at level `refuse`, or is unavailable while it declares `refuse`, the submission is refused before the intent,
    naming every such document ([record-format-v2.md](record-format-v2.md#living-documents-due)). This first gate
    derives repository `covers` triggers and compares reviewed document bytes at a commit of each
@@ -541,7 +548,18 @@ The release as intent, then observed effect:
    recorded run when its first signed operation has neither an address list nor a release commit and the
    local dispatch journal has no later dispatch for that identity. New first records carry their
    provider's required facts, and subsequent revisions preserve those facts. For a record received
-   through a restore, import, or join, the runtime cannot know more than its signed facts.
+   through a restore, import, or join, the runtime cannot know more than its signed facts. A release that
+   is already public is recorded from the candidate that 0.9.6 signed and the comparison with the published
+   files, whatever its run shows now.
+
+   **Before you upgrade to 0.9.7,** finish in 0.9.6 every version that it left refused, or without a build
+   number because the answer to its submission was lost. 0.9.6 kept no proof that no build was started, so
+   0.9.7 neither submits nor cancels such a version, and its answers say so. After the upgrade, use the next
+   version number.
+
+   A release through a provider that is not installed here is recorded by hand: write the `operation` with
+   `vericairn records new`, and its outcome as revisions of it. If a provider of that name is installed later,
+   it neither submits nor observes that release unless the record states the facts it needs.
 3. The operator accepts the exact candidate (`vericairn records new acceptance --by <operator id> --subject release:<id>:<hash> --body <file>`,
    whose body states `statement`, `basis` and `self`). Run `vericairn release observe` again immediately before publishing.
    The runtime repeats the original dispatch's draft proof and compares the proven tag, commit, and recorded
@@ -576,13 +594,79 @@ The release as intent, then observed effect:
    exact publication with the sanitized hops. A signing key that requires presence prompts separately for the
    observation.
 
-   If checked observation cannot finish the release, reconcile the original provider identity and hold for
-   the operator's own release-specific decision. For an existing verified run, the operator writes the
-   successful operation revision and records the candidate with the exact run, draft and artifact hashes,
-   then accepts that candidate by its exact ID and hash. Run the candidate checks under OPS-61 before the
-   operator publishes by hand and records the published revision. Use checked observation if it can verify
-   the publication. This fallback uses the original run. A separate decision may authorize an out-of-band
-   first dispatch only after verified non-dispatch and fencing the previous dispatch path.
+   **When checked observation cannot finish a release.** Reconcile the original provider identity and hold for
+   the operator's own release-specific decision. This fallback uses the original run and starts no other. After
+   the operator has verified that run and its draft by hand:
+
+   1. Write the successful revision of the operation. Take the body of its current revision
+      (`vericairn records show <operation-id> --json`), keep every signed fact in its `target`, above all
+      `releaseCommit` and `release-authorities`, and change only `status` and `observed`. A revision that leaves
+      out one of these facts is refused, and the refusal names it.
+   2. Record the candidate with the commit the run built and each file of the draft by its name, SHA-256 and
+      size, without the checksum file itself. Its evidence pins the revision from step 1: the `location` is
+      `release-build-operation:<id>` and the `hash` is that revision's hash. The publication is recorded only
+      for a candidate with this pin.
+   3. Check the candidate's own files, not a local build. Compare each file's name, size and SHA-256 with the
+      draft and its checksum file. Install the build on every platform that the candidate names as qualified, and
+      run the product's main tasks with it on a copy of real data. For Vericairn itself these are a submission
+      check, a signed write and a full `vericairn estate check`, on a copy of the estate. Keep the output. A
+      failed check holds the publication.
+   4. Accept the candidate by its exact ID and hash, and publish by hand. Then observe again: the runtime compares
+      the published files with the candidate and records the publication.
+
+   For example, for run 4711 of version 1.4.0, whose operation revision is `<operation-id>`:
+
+   ```sh
+   vericairn records new operation --by <operator-id> --subject product:<product-id> --supersedes <operation-id> --body build.json
+   vericairn records new release --by <operator-id> --subject product:<product-id> --body candidate.json
+   vericairn records new acceptance --by <operator-id> --subject release:<candidate-id>:<candidate-hash> --body accept-release.json
+   gh release edit v1.4.0 -R github.com/example/widget --draft=false --latest
+   vericairn release observe --version 1.4.0 --product <product-id> --by <operator-id>
+   ```
+
+   `build.json` is the current body with these two members in place of its own:
+
+   ```json
+   {
+     "status": "observed-success",
+     "observed": {
+       "summary": "Run 4711 succeeded. Its draft attaches every file that the checksum file names.",
+       "reference": "4711",
+       "url": "https://github.com/example/widget/releases/tag/v1.4.0",
+       "at": "2026-12-24T14:00:00Z"
+     }
+   }
+   ```
+
+   `candidate.json` pins the revision that the first command wrote, by its ID and hash:
+
+   ```json
+   {
+     "version": "1.4.0",
+     "repository": "example/widget",
+     "commit": "<release-commit>",
+     "status": "candidate",
+     "artifacts": [
+       { "name": "widget.zip", "hash": "<widget-hash>", "bytes": 40, "platform": "any" },
+       { "name": "widget-manual.txt", "hash": "<manual-hash>", "bytes": 20, "platform": "any" }
+     ],
+     "recordFormat": { "reads": [1, 2, 3], "writes": 3 },
+     "evidence": [
+       {
+         "summary": "Exact successful release build operation.",
+         "location": "release-build-operation:<build-id>",
+         "hash": "<build-hash>"
+       },
+       { "summary": "Run 4711 and its draft were compared by hand." }
+     ],
+     "qualified": [],
+     "signing": "unsigned developer build",
+     "limitations": []
+   }
+   ```
+
+   A separate decision may authorize an out-of-band first dispatch only after verified non-dispatch and
+   fencing the previous dispatch path.
 
    From 0.9.7 (FIX-210), when an enabled flow step reserves `publish` for this release, the holder records
    publication even if the step is still waiting on earlier work. The current operator holds that act, and
