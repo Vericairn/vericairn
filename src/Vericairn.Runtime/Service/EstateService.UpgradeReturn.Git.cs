@@ -15,7 +15,9 @@ public sealed partial class EstateService
                     $encoding = [Console]::OutputEncoding
                     try {
                         [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-                        $lines = {{git}} -c core.quotePath=false @args
+                        # Handle Git's exit codes below, including grep's no-match status.
+                        $PSNativeCommandUseErrorActionPreference = $false
+                        $lines = @({{git}} -c core.quotePath=false @args)
                         if ($LASTEXITCODE -ne 0 -and !($args[0] -ceq 'grep' -and $LASTEXITCODE -eq 1)) {
                             throw "Git $($args[0]) failed (exit $LASTEXITCODE)."
                         }
@@ -286,13 +288,13 @@ public sealed partial class EstateService
         $estatePrefix = G rev-parse --show-prefix
         foreach ($tree in @($before, $head, $original, $savedTree, $savedIndex, $stagedTree, $workingTree) | Where-Object { $_ }) {
             # grep's exit 1 means that this tree contains no generated register members.
-            $generated = G grep -l -I -E {{RegisterHeaderArguments(true)}} $tree -- docs/registers
+            $generated = G grep -l -I -E {{RegisterHeaderArguments(true)}} $tree '--' docs/registers
             foreach ($line in @($generated)) {
                 if (!$line) { continue }
                 $name = $line.Substring($line.IndexOf(':') + 1)
                 if ($name -cmatch {{ReturnQuote(RegisterNamePattern(), true)}}) { [void]$names.Add($name) }
             }
-            foreach ($path in @(G ls-tree -r --name-only $tree -- records/document-revision)) {
+            foreach ($path in @(G ls-tree -r --name-only $tree '--' records/document-revision)) {
                 CheckPath $path
                 $json = (G show "${tree}:${estatePrefix}$path") -join "`n"
                 $record = ConvertFrom-Json -InputObject $json -ErrorAction Stop
@@ -396,7 +398,7 @@ public sealed partial class EstateService
                 $parents += '-p', $stagedCommit
             }
             $snapshot = G commit-tree $workingTree @parents -m 'The estate as it stood before the return'
-            G branch -- $savedBranch $snapshot
+            G branch '--' $savedBranch $snapshot
         }
         Write-Output "Saved Git branch: $savedBranch"
         """;
@@ -492,7 +494,9 @@ public sealed partial class EstateService
                     $encoding = [Console]::OutputEncoding
                     try {
                         [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-                        $lines = {{git}} -c core.quotePath=false @args
+                        # Handle Git's exit codes below, including grep's no-match status.
+                        $PSNativeCommandUseErrorActionPreference = $false
+                        $lines = @({{git}} -c core.quotePath=false @args)
                         if ($LASTEXITCODE -ne 0 -and !($args[0] -ceq 'grep' -and $LASTEXITCODE -eq 1)) {
                             throw "Git $($args[0]) failed (exit $LASTEXITCODE)."
                         }
@@ -516,23 +520,23 @@ public sealed partial class EstateService
                     $tip = G rev-parse --verify --end-of-options "$tip^{commit}"
                     $fork = G rev-parse --verify --end-of-options "$fork^{commit}"
                     G merge-base --is-ancestor $fork $tip
-                    foreach ($name in (G diff --relative --name-only --no-renames --diff-filter=A $fork $tip -- records)) {
+                    foreach ($name in (G diff --relative --name-only --no-renames --diff-filter=A $fork $tip '--' records)) {
                         [void]$eligible.Add($name)
                     }
                 }
                 $selected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-                foreach ($name in (G diff --relative --name-only --no-renames --diff-filter=A $returned $savedRef -- records)) {
+                foreach ($name in (G diff --relative --name-only --no-renames --diff-filter=A $returned $savedRef '--' records)) {
                     if ($eligible.Contains($name)) { [void]$selected.Add($name) }
                     else { Write-Output "Left on $savedBranch. To recover by name: $name" }
                 }
                 if ($selected.Count) {
                     $pages = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-                    foreach ($name in (G grep -l -I -E {{RegisterHeaderArguments(windows)}} $savedRef -- docs/registers)) {
+                    foreach ($name in (G grep -l -I -E {{RegisterHeaderArguments(windows)}} $savedRef '--' docs/registers)) {
                         [void]$pages.Add($name)
                     }
                     $paths = [Collections.Generic.List[string]]::new()
                     $paths.AddRange($selected)
-                    foreach ($line in (G grep -I -e '^Source: \[' $savedRef -- docs/registers)) {
+                    foreach ($line in (G grep -I -e '^Source: \[' $savedRef '--' docs/registers)) {
                         if ($line -cmatch '^(?<page>.*):Source: \[.*\]\(\.\./\.\./\.\./\.\./(?<record>records/[^)]+)\) at sha256:[0-9a-f]+\.$' -and
                             $pages.Contains($Matches.page) -and $selected.Contains($Matches.record)) {
                             $paths.Add($Matches.page.Substring($savedRef.Length + 1))
@@ -546,13 +550,13 @@ public sealed partial class EstateService
                             if (!$part -or $part -ieq '.git' -or $part.TrimEnd([char[]]' .') -cne $part) { throw "Unsafe estate path: $name" }
                         }
                         GuardReturnPath $name
-                        $entry = @(G ls-tree -r $savedRef -- $name)
+                        $entry = @(G ls-tree -r $savedRef '--' $name)
                         if ($entry.Count -ne 1 -or $entry[0] -cnotmatch '^100(644|755) blob [0-9a-f]+\t' -or
                             !$entry[0].EndsWith(([string][char]9 + $name), [StringComparison]::Ordinal)) {
                             throw "The saved path $name is not a regular file. Recover it manually from $savedBranch."
                         }
-                        if (G status --porcelain --ignored --untracked-files=all -- $name) { throw "Copy changes to $name aside before restoring it." }
-                        if (G diff --name-only $returned HEAD -- $name) { throw "The returned path $name has since changed. Recover it manually from $savedBranch." }
+                        if (G status --porcelain --ignored --untracked-files=all '--' $name) { throw "Copy changes to $name aside before restoring it." }
+                        if (G diff --name-only $returned HEAD '--' $name) { throw "The returned path $name has since changed. Recover it manually from $savedBranch." }
                     }
                     $list = Join-Path $point ("return-siblings." + [Guid]::NewGuid())
                     try {

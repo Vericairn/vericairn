@@ -2148,7 +2148,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             string[] legacyEstateFiles = [.. regenerated.Select(member => member.Path).Append(EstateLayout.ManifestPath)
                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
             var response = new UpgradeResponse(plan.FromPin, plan.ToPin, plan.FromFormat, plan.ToFormat, plan.Migrations, plan.Release.Id, plan.Artifacts, false, null, plan.Anchored.Count == 0 ? null : [.. plan.Anchored.Select(a => a.Id)])
-                { Line = plan.Line, Channel = plan.Channel, Regenerated = [.. regenerated.Select(m => m.Path)], Return = ReturnOf(readability, plan, restoreRepository, legacyEstateFiles), CheckedChangeRecovery = recoveryPlan };
+                { Line = plan.Line, Channel = plan.Channel, Regenerated = [.. regenerated.Select(m => m.Path)], Return = ReturnOf(readability, restoreRepository?.Commit, restoreRepository?.Clean, legacyEstateFiles, OperatingSystem.IsWindows()), CheckedChangeRecovery = recoveryPlan };
             if (request.Check)
             {
                 return (response, null);

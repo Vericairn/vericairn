@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
 using Vericairn.Providers.GitHub.Releases;
@@ -179,7 +180,7 @@ public sealed partial class UpgradeReturnInstructionsTests
             ProcessResult refused = await commands.RunReturn(applied, earlierFiles);
 
             Assert.NotEqual(0, refused.ExitCode);
-            Assert.Contains(missingName, refused.Output + refused.Error, StringComparison.Ordinal);
+            AssertRefusalNames(missingName, refused);
             Assert.Equal(liveBefore, File.ReadAllBytes(Path.Combine(clone, "live.db")));
             Assert.Equal(upgradedManifest, File.ReadAllBytes(manifest));
             Assert.True(File.Exists(Path.Combine(clone, EventJournal.FileName)));
@@ -533,7 +534,7 @@ public sealed partial class UpgradeReturnInstructionsTests
             ProcessResult refused = await commands.RunReturn(applied, upgradeCommit: oldHead);
 
             Assert.NotEqual(0, refused.ExitCode);
-            Assert.Contains(selected, refused.Output + refused.Error, StringComparison.Ordinal);
+            AssertRefusalNames(selected, refused);
             Assert.Contains("Copy that version aside", refused.Output + refused.Error, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("restore", refused.Output + refused.Error, StringComparison.OrdinalIgnoreCase);
             Assert.Equal(oldHead, await Git(root, "rev-parse", "HEAD"));
@@ -633,7 +634,7 @@ public sealed partial class UpgradeReturnInstructionsTests
         string printedPath = OperatingSystem.IsWindows() && recordPath.Contains('\\')
             ? JsonSerializer.Deserialize<string>("\"" + recordPath + "\"")!
             : recordPath;
-        Assert.Contains(printedPath, refused.Output + refused.Error, StringComparison.Ordinal);
+        AssertRefusalNames(printedPath, refused);
         Assert.Empty(await Git(root, "branch", "--list", "vericairn-after-upgrade-*"));
         Assert.Equal(head, await Git(root, "rev-parse", "HEAD"));
         Assert.Equal(index, await Git(root, "ls-files", "--stage"));
@@ -761,6 +762,19 @@ public sealed partial class UpgradeReturnInstructionsTests
 
     private static Task<string> Git(string root, params string[] args) => Run(root, "git",
         ["-c", "core.autocrlf=false", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", .. args]);
+
+    private static void AssertRefusalNames(string name, ProcessResult refusal, bool fileSystemPath = false)
+    {
+        string message = refusal.Output + refusal.Error;
+        if (OperatingSystem.IsWindows())
+        {
+            // Windows PowerShell can wrap a path at a space. Join-Path can also print native separators.
+            message = Regex.Replace(message, @"[ \t]*\r?\n[ \t]*", " ");
+            if (fileSystemPath)
+                message = message.Replace('\\', '/');
+        }
+        Assert.Contains(name, message, StringComparison.Ordinal);
+    }
 
     internal sealed record ProcessResult(int ExitCode, string Output, string Error);
 

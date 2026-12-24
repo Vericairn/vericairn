@@ -76,7 +76,7 @@ public sealed partial class UpgradeReturnInstructionsTests
         else
         {
             Assert.NotEqual(0, retry.ExitCode);
-            Assert.Contains(changed.Name, retry.Output + retry.Error, StringComparison.Ordinal);
+            AssertRefusalNames(changed.Name, retry, fileSystemPath: true);
             Assert.Contains("aside", retry.Output + retry.Error, StringComparison.Ordinal);
             Assert.False(File.Exists(fixture.Completed));
         }
@@ -106,7 +106,7 @@ public sealed partial class UpgradeReturnInstructionsTests
         ProcessResult retry = await fixture.Commands.RunReturn(fixture.Applied);
 
         Assert.NotEqual(0, retry.ExitCode);
-        Assert.Contains("live.db-wal", retry.Output + retry.Error, StringComparison.Ordinal);
+        AssertRefusalNames("live.db-wal", retry);
         Assert.False(File.Exists(fixture.Completed));
         Assert.Equal(File.ReadAllBytes(database.Source), File.ReadAllBytes(database.Destination));
         Assert.Equal("New companion bytes after the interruption"u8.ToArray(), File.ReadAllBytes(wal));

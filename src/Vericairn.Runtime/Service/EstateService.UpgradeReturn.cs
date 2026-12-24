@@ -13,9 +13,10 @@ public sealed partial class EstateService
     internal const string DirtyUpgradeWarning = "The working tree has uncommitted changes. The return keeps them on the saved branch. Commit or stash your own work before upgrading if you want to keep it apart from the upgrade.";
 
     // The applied response adds the restore point's identity to the same instructions the check showed.
-    private UpgradeReturn ReturnOf(UpgradeReadability readability, UpgradePlan plan, UpgradeRepository? repository, IReadOnlyList<string> legacyEstateFiles)
+    internal UpgradeReturn ReturnOf(UpgradeReadability readability, string? repositoryCommit, bool? repositoryClean,
+        IReadOnlyList<string> legacyEstateFiles, bool windows)
     {
-        bool windows = OperatingSystem.IsWindows();
+        string previousPin = readability.PreviousPin;
         bool localOnly = session.Manifest.Profile != "repository-synced";
         string root = ReturnQuote(session.Root, windows);
         string clone = ReturnQuote(Path.GetDirectoryName(session.Live.Path)!, windows);
@@ -24,22 +25,22 @@ public sealed partial class EstateService
         void Step(string text, string? command = null) =>
             steps.Add(command is null ? text : text + "\n    " + command.Replace("\n", "\n    ", StringComparison.Ordinal));
 
-        Step($"Applying records a restore point before it writes anything. {(repository is null
+        Step($"Applying records a restore point before it writes anything. {(repositoryCommit is null
             ? "The point names no repository commit."
-            : $"The point names pre-upgrade commit {repository.Commit}.")}"
-            + (repository?.Clean switch
+            : $"The point names pre-upgrade commit {repositoryCommit}.")}"
+            + (repositoryClean switch
             {
                 false => " " + DirtyUpgradeWarning,
-                null when repository is not null => " The working tree could not be checked for uncommitted changes. The return keeps any such changes on the saved branch.",
+                null when repositoryCommit is not null => " The working tree could not be checked for uncommitted changes. The return keeps any such changes on the saved branch.",
                 _ => string.Empty,
             }));
         string setup = SelectReturnPoint(root, windows);
-        if (repository is not null)
-            setup += "\n" + GitReturnSetup(git, repository.Commit, windows);
+        if (repositoryCommit is not null)
+            setup += "\n" + GitReturnSetup(git, repositoryCommit, windows);
         Step($"Stop the runtime with the estate's own bootstrap when it is present. Close other writers and let in-flight commands finish. From the estate folder {root}, run the return blocks together as one {(windows ? "PowerShell" : "shell")} script. Enter the restore point directory named in the applied output. Keep the point and its after-upgrade folder until you have checked the returned estate and retained records.",
             setup + "\n" + StopReturnRuntime(windows, localOnly));
 
-        if (!localOnly && repository is null)
+        if (!localOnly && repositoryCommit is null)
             Step($"This repository-synced estate's restore point has no repository commit. Preserve the entire current working tree, including uncommitted work, in a separate copy before proceeding. Use your repository history or a complete pre-upgrade estate folder backup to return {EstateLayout.ManifestPath}, the records, and the files the upgrade rewrote to their exact pre-upgrade state. Stop here if you cannot identify and recover that state.");
 
         string legacyNames = string.Join(windows ? ", " : " ", legacyEstateFiles.Select(path => ReturnQuote(path, windows)));
@@ -47,7 +48,7 @@ public sealed partial class EstateService
             ? " If the point has no estate file inventory, enter the root of the complete pre-upgrade estate backup with the exact manifest."
             : ""), PreflightReturnCopies(clone, legacyNames, windows, localOnly));
 
-        if (repository is not null)
+        if (repositoryCommit is not null)
             Step("Save the current repository on one branch through a temporary index. It holds every file Git does not ignore. Look at it before pushing it. If staging had its own version, it is in the saved commit's second parent. Run git show <branch>^2:./<estate-relative path> to see that version. After an interruption, the steps reuse the existing saved branch.",
                 PrepareGitReturn(windows));
 
@@ -59,13 +60,13 @@ public sealed partial class EstateService
             + " A retry skips completed copies. If an unfinished copy finds a different file in place, move that version aside before retrying. Move live.db and its companions together.",
             CopyReturnFiles(windows, localOnly));
 
-        if (repository is not null)
+        if (repositoryCommit is not null)
             Step("Restore the records, estate folder, generated registers and pages named by document revisions from the pre-upgrade commit. Commit those paths alone, with a mark naming this restore point.",
                 CommitGitReturn(windows));
 
         if (session.Manifest.Mode == "release")
         {
-            Step($"Run the previous release. The bootstrap reads the restored manifest and starts {plan.FromPin}.",
+            Step($"Run the previous release. The bootstrap reads the restored manifest and starts {previousPin}.",
                 windows
                     ? $"Set-Location -LiteralPath {root} -ErrorAction Stop\n& .\\bootstrap.ps1 runtime start"
                         + "\nif ($LASTEXITCODE -ne 0) { throw 'Could not start the previous release' }"
@@ -73,7 +74,7 @@ public sealed partial class EstateService
         }
         else
         {
-            Step($"Run the previous build, {plan.FromPin}, from the source commit in the restored manifest. Enter the full path to that build's executable.",
+            Step($"Run the previous build, {previousPin}, from the source commit in the restored manifest. Enter the full path to that build's executable.",
                 windows
                     ? $"$previous = Read-Host 'Previous vericairn executable'\n& $previous --estate {root} runtime start"
                         + "\nif ($LASTEXITCODE -ne 0) { throw 'Could not start the previous build' }"
@@ -81,16 +82,16 @@ public sealed partial class EstateService
         }
 
         string retained = localOnly ? "in the saved live.db and objects.db in after-upgrade"
-            : repository is null ? "in the separate copy of the repository's current working tree and history"
+            : repositoryCommit is null ? "in the separate copy of the repository's current working tree and history"
             : "on the saved Git branch";
         Step(readability.Readability switch
         {
-            UpgradeReadability.Readable => $"The readability check covers the upgrade itself. Records written afterward stay {retained}. A record can be carried back only if {plan.FromPin} reads its format and kind and all dependencies are available in the returned estate.",
-            UpgradeReadability.OneWay => $"This upgrade is one-way ({string.Join("; ", readability.Reasons)}). Records written afterward stay {retained}. Leave newer formats and kinds that {plan.FromPin} cannot read there.",
-            _ => $"Whether {plan.FromPin} reads the estate after the upgrade could not be confirmed ({string.Join("; ", readability.Reasons)}). Records written afterward stay {retained}. Check compatibility with that build before bringing anything back.",
+            UpgradeReadability.Readable => $"The readability check covers the upgrade itself. Records written afterward stay {retained}. A record can be carried back only if {previousPin} reads its format and kind and all dependencies are available in the returned estate.",
+            UpgradeReadability.OneWay => $"This upgrade is one-way ({string.Join("; ", readability.Reasons)}). Records written afterward stay {retained}. Leave newer formats and kinds that {previousPin} cannot read there.",
+            _ => $"Whether {previousPin} reads the estate after the upgrade could not be confirmed ({string.Join("; ", readability.Reasons)}). Records written afterward stay {retained}. Check compatibility with that build before bringing anything back.",
         });
 
-        if (repository is not null)
+        if (repositoryCommit is not null)
         {
             Step($"Optional recovery. From the estate folder {root}, run this separately to bring back one wanted record with its generated page, if it has one. Enter paths relative to that folder. Run the earlier release's estate check before committing. Leave any record that it cannot read on the saved branch.",
                 RestoreWantedRecord(git, windows));
@@ -98,7 +99,7 @@ public sealed partial class EstateService
                 RestoreSiblingRecords(git, windows));
         }
 
-        return new UpgradeReturn(plan.FromPin, readability.Readability, readability.Reasons, steps);
+        return new UpgradeReturn(previousPin, readability.Readability, readability.Reasons, steps);
     }
 
     // The warning is best-effort. A working-tree read cannot invalidate the independently verified pin.

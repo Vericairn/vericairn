@@ -7,6 +7,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Upgrade;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -26,6 +27,36 @@ public sealed partial class UpgradeReturnInstructionsTests
         Assert.Equal(3, setup.Count());
         foreach (string step in setup)
             Assert.Contains(step.Split('\n'), line => line.Trim() == setting);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PrintedPowerShellQuotesGitFunctionPathSeparators(bool nested)
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        string repository = estate.Root;
+        string root = nested ? Path.Combine(repository, "a project", "the estate") : repository;
+        if (nested)
+        {
+            Directory.CreateDirectory(root);
+            foreach (string directory in new[] { "estate", "records" })
+                Directory.Move(Path.Combine(repository, directory), Path.Combine(root, directory));
+        }
+        await InitRepository(repository, root);
+        await Commit(repository, "Before upgrade");
+        string commit = await Git(repository, "rev-parse", "HEAD");
+        using EstateService service = EstateService.OpenForUpgrade(root);
+        var readability = new UpgradeReadability("previous build", UpgradeReadability.Readable, []);
+        UpgradeReturn printed = service.ReturnOf(readability, commit, repositoryClean: true, [], windows: true);
+
+        string[] recovery = printed.Steps.Where(step => step.StartsWith("Optional recovery.", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(2, recovery.Length);
+        string returnScript = string.Join('\n', printed.Steps.Except(recovery));
+        Assert.Contains("function G {", returnScript, StringComparison.Ordinal);
+        Assert.Contains("function G {", recovery[1], StringComparison.Ordinal);
+        Assert.Contains("git -C " + EstateService.ReturnQuote(root, windows: true), returnScript, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"(?m)(?:^|[ \t(])G[ \t]+[^\r\n]*[ \t]--(?=[ \t]|$)", string.Join('\n', printed.Steps));
     }
 
     [Theory]
@@ -89,9 +120,9 @@ public sealed partial class UpgradeReturnInstructionsTests
         ProcessResult refused = await commands.RunReturn(applied);
 
         Assert.NotEqual(0, refused.ExitCode);
-        Assert.Contains(originalFile, refused.Output + refused.Error, StringComparison.Ordinal);
+        AssertRefusalNames(originalFile, refused);
         if (collision != "empty directory")
-            Assert.Contains(child, refused.Output + refused.Error, StringComparison.Ordinal);
+            AssertRefusalNames(child, refused);
         Assert.Contains("directory", refused.Output + refused.Error, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(head, await Git(root, "rev-parse", "HEAD"));
         Assert.Empty(await Git(root, "branch", "--list", "vericairn-after-upgrade-*"));
