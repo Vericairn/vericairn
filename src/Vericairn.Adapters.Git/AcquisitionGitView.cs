@@ -20,8 +20,17 @@ internal sealed class AcquisitionGitView
     private readonly string boundary;
     private readonly string administration;
     private readonly string common;
+    private readonly bool named;
 
-    internal AcquisitionGitView(string source, string? allowedRoot, string directory, bool includeObjects)
+    /// <param name="source">A path inside the repository.</param>
+    /// <param name="allowedRoot">The operator boundary, or null for the repository's own root.</param>
+    /// <param name="directory">The private directory that receives the copies.</param>
+    /// <param name="includeObjects">Whether the object store is copied.</param>
+    /// <param name="folders">
+    /// Only for the read of an estate's own release pin: the administration and common folders that Git itself named for this
+    /// repository. They are read where they are, also outside the boundary. Every other redirection stays inside.
+    /// </param>
+    internal AcquisitionGitView(string source, string? allowedRoot, string directory, bool includeObjects, (string Administration, string Common)? folders = null)
     {
         Directory = directory;
         string full = Path.GetFullPath(source);
@@ -35,7 +44,12 @@ internal sealed class AcquisitionGitView
             throw new ProviderRefusedException("The repository root is outside the selected operator boundary.");
 
         string marker = Path.Combine(Root, ".git");
-        if (!TryAttributes(marker, out FileAttributes attributes))
+        if (folders is { } answered)
+        {
+            administration = WorkspacePaths.Canonical(answered.Administration);
+            named = true;
+        }
+        else if (!TryAttributes(marker, out FileAttributes attributes))
         {
             Bare = true;
             administration = Root;
@@ -56,8 +70,15 @@ internal sealed class AcquisitionGitView
             administration = Redirect(Root, pointer[8..], ".git gitdir:");
         }
 
-        string? commonPointer = ReadText(Path.Combine(administration, "commondir"), 4096)?.TrimEnd('\r', '\n');
-        common = commonPointer is null ? administration : Redirect(administration, commonPointer, "commondir");
+        if (folders is { Common: var shared })
+        {
+            common = WorkspacePaths.Canonical(shared);
+        }
+        else
+        {
+            string? commonPointer = ReadText(Path.Combine(administration, "commondir"), 4096)?.TrimEnd('\r', '\n');
+            common = commonPointer is null ? administration : Redirect(administration, commonPointer, "commondir");
+        }
         BeforeCopy.Value?.Invoke(administration, common);
 
         System.IO.Directory.CreateDirectory(Directory);
@@ -67,7 +88,10 @@ internal sealed class AcquisitionGitView
         CopyMetadata(common, "shallow", Directory);
         string refs = Path.Combine(common, "refs");
         if (TryAttributes(refs, out _))
-            AcquisitionWorkingTree.CopyFrom(boundary, CheckedDirectory(refs, "refs"), Path.Combine(Directory, "refs"));
+        {
+            string physical = CheckedDirectory(refs, "refs");
+            AcquisitionWorkingTree.CopyFrom(BoundaryOf(physical), physical, Path.Combine(Directory, "refs"));
+        }
 
         AfterReferences.Value?.Invoke();
         string objects = Path.Combine(Directory, "objects");
@@ -180,7 +204,7 @@ internal sealed class AcquisitionGitView
             throw new ProviderRefusedException("The repository's object redirections exceed the acquisition limit.");
         string store = CheckedDirectory(source, "objects");
         if (!stores.Add(store)) return;
-        if (includeObjects) AcquisitionWorkingTree.CopyFrom(boundary, store, target, ObjectMember);
+        if (includeObjects) AcquisitionWorkingTree.CopyFrom(BoundaryOf(store), store, target, ObjectMember);
         string? alternates = ReadText(Path.Combine(store, "info", "alternates"), 32768);
         if (alternates is null) return;
         var copies = new List<string>();
@@ -229,13 +253,18 @@ internal sealed class AcquisitionGitView
 
     private string CheckedDirectory(string path, string member)
     {
-        if (!Contains(boundary, path))
+        if (!Contains(BoundaryOf(path), path))
             throw new ProviderRefusedException($"The repository's {member} points outside the selected operator boundary.");
         string physical = WorkspacePaths.Canonical(path);
-        if (!Contains(boundary, physical))
+        if (!Contains(BoundaryOf(physical), physical))
             throw new ProviderRefusedException($"The repository's {member} resolves outside the selected operator boundary.");
         return physical;
     }
+
+    // The boundary, except for a path in the two folders that Git named for the read of a release pin.
+    private string BoundaryOf(string path) => named && !Contains(boundary, path)
+        ? Contains(common, path) ? common : Contains(administration, path) ? administration : boundary
+        : boundary;
 
     private void CopyMetadata(string source, string name, string target, bool required = false)
     {
@@ -255,7 +284,7 @@ internal sealed class AcquisitionGitView
 
     private byte[]? ReadBytes(string path, int limit)
     {
-        using SafeFileHandle? handle = AcquisitionWorkingTree.TryOpenRegular(boundary, path);
+        using SafeFileHandle? handle = AcquisitionWorkingTree.TryOpenRegular(BoundaryOf(path), path);
         if (handle is null) return null;
         using var stream = new FileStream(handle, FileAccess.Read);
         if (stream.Length > limit)

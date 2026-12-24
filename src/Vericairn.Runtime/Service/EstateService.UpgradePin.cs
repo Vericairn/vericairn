@@ -61,6 +61,6 @@ public sealed partial class EstateService
             $"The present release pin must be committed before upgrading. Commit {path}, then run the upgrade again. Nothing changed.", []);
 
         static Problem Unreadable(string reason) => new("refused",
-            $"Could not verify the present release pin before upgrading. {reason}. Nothing changed.", []);
+            $"Could not verify the present release pin before upgrading. {reason}. Correct that, or upgrade in an independent clone of the repository (git clone --no-local), then run the upgrade again. Nothing changed.", []);
     }
 }

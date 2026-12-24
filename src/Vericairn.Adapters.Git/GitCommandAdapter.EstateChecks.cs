@@ -142,10 +142,17 @@ public sealed partial class GitCommandAdapter : ISourceHeadFiles
 
     SourceHeadFiles? ISourceHeadFiles.ReadFilesAtHead(string root, IReadOnlyList<string> paths)
     {
-        if (AcquisitionGitView.FindRoot(root) is null) return null;
+        if (AcquisitionGitView.FindRoot(root) is not { } repository) return null;
 
         using GitHardening hardening = Harden();
-        AcquisitionGitView view = hardening.Acquire(root);
+        // In a linked worktree, a submodule or beside a separate Git folder, .git is a file. Git says which folders it stands for.
+        // Only this read follows them outside the operator boundary.
+        (string Administration, string Common)? folders = null;
+        if (new FileInfo(Path.Combine(repository, ".git")) is { Exists: true, LinkTarget: null })
+            folders = Locate(hardening, repository, root, "--git-dir", "--git-common-dir") is [{ Length: > 0 } administration, { Length: > 0 } common]
+                ? (administration, common)
+                : throw new ProviderRefusedException("Git could not find the folders that the repository's .git file names.");
+        AcquisitionGitView view = hardening.Acquire(root, folders);
         string prefix = CommitPathPrefix(view, root);
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         if (Git(hardening, view.Directory, out string head, "rev-parse", "--verify", "--quiet", "HEAD^{commit}") != 0)
@@ -197,6 +204,25 @@ public sealed partial class GitCommandAdapter : ISourceHeadFiles
         if (Path.IsPathRooted(prefix) || prefix.Split(Path.DirectorySeparatorChar)[0] == "..")
             throw new ProviderRefusedException("The estate path is outside the repository's working tree.");
         return prefix.Replace(Path.DirectorySeparatorChar, '/') + "/";
+    }
+
+    // rev-parse names places alone. It opens no object, starts no program that the repository names, and writes nothing.
+    private string[]? Locate(GitHardening hardening, string repository, string root, params string[] questions)
+    {
+        string top = WorkspacePaths.Canonical(repository);
+        string marker = Path.Combine(top, ".git");
+        var info = new ProcessStartInfo("git")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+            CreateNoWindow = true, WorkingDirectory = WorkspacePaths.Canonical(root),
+        };
+        hardening.Apply(info, ["--git-dir=" + (Path.Exists(marker) ? marker : top), "--work-tree=" + top, "rev-parse", "--path-format=absolute", .. questions]);
+        ProcessResult result = run(info);
+        if (result.Outcome != ProcessOutcome.Exited)
+            throw new ProviderRefusedException($"Git could not say where the repository keeps its data: git {result.Description}.");
+        if (result.ExitCode != 0) return null;
+        string[] answers = result.StandardOutput.TrimEnd('\n').Split('\n');
+        return answers.Length == questions.Length ? answers : null;
     }
 
     /// <summary>Runs git against the estate's own repository with both directories pinned, ambient overrides, alternate indexes and configuration discarded, and no fsmonitor or signature program.</summary>

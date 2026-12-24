@@ -137,6 +137,36 @@ public class HistoryMemoryTests
     }
 
     [Fact]
+    public void OnlyThePinIsReadWhereTheGitFolderIsOutsideTheBoundary()
+    {
+        TestPrerequisites.RequireGit();
+        using var repository = new TestEstate();
+        using var place = new TestEstate();
+        RunEstate.Git(repository.Root, "init", "-q", "-b", "main");
+        RunEstate.Git(repository.Root, "config", "core.autocrlf", "false");
+        RunEstate.Git(repository.Root, "config", "maintenance.auto", "false");
+        RunEstate.Git(repository.Root, "add", "-A");
+        RunEstate.Git(repository.Root, "commit", "-qm", "The estate");
+        string commit = RunEstate.Git(repository.Root, "rev-parse", "HEAD");
+        string linked = Path.Combine(place.Root, "linked");
+        RunEstate.Git(repository.Root, "worktree", "add", "-q", "--detach", linked);
+        var adapter = new GitCommandAdapter();
+
+        SourceHeadFiles? head = ((ISourceHeadFiles)adapter).ReadFilesAtHead(linked, [EstateLayout.ManifestPath, "absent.txt"]);
+        Assert.Equal(commit, head!.Commit);
+        KeyValuePair<string, byte[]> pin = Assert.Single(head.Files);
+        Assert.Equal(EstateLayout.ManifestPath, pin.Key);
+        Assert.Equal(File.ReadAllBytes(Path.Combine(repository.Root, EstateLayout.ManifestPath)), pin.Value);
+
+        // Every other read still stops at the boundary.
+        ProviderRefusedException refused = Assert.Throws<ProviderRefusedException>(() => adapter.Inspect(linked));
+        Assert.Contains("points outside the selected operator boundary", refused.Message, StringComparison.Ordinal);
+        Assert.False(adapter.IsRepository(linked));
+        Assert.Null(adapter.FileAtCommit(linked, commit, EstateLayout.ManifestPath));
+        Assert.Null(adapter.ReadTreeAtCommit(linked, commit, [EstateLayout.RecordsDirectory]));
+    }
+
+    [Fact]
     public void AdoptionsCheckNamesAddingCommitsAndPointsOutBackdatedAndUncommittedRecords()
     {
         TestPrerequisites.RequireGit();

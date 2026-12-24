@@ -750,10 +750,24 @@ public sealed class UpgradeReturnTests
         UpgradeWithCommittedPin("large-edit", check);
 
     [Theory]
-    [InlineData("bad-blob")]
-    [InlineData("bad-ref")]
-    public Task AnUnreadableCommittedPinSaysWhyItCouldNotBeRead(string damage) =>
-        UpgradeWithCommittedPin(damage, check: true);
+    [InlineData("linked worktree", true)]
+    [InlineData("linked worktree", false)]
+    [InlineData("submodule", true)]
+    [InlineData("submodule", false)]
+    [InlineData("separate Git folder", true)]
+    [InlineData("separate Git folder", false)]
+    public Task ACommittedPinIsReadWhereTheGitFolderIsElsewhere(string layout, bool check) =>
+        UpgradeWithCommittedPin(layout, check);
+
+    [Theory]
+    [InlineData("bad-blob", true)]
+    [InlineData("bad-ref", true)]
+    [InlineData("shared objects", true)]
+    [InlineData("shared objects", false)]
+    [InlineData("missing Git folder", true)]
+    [InlineData("missing Git folder", false)]
+    public Task AnUnreadableCommittedPinSaysWhyItCouldNotBeRead(string damage, bool check) =>
+        UpgradeWithCommittedPin(damage, check);
 
     private static async Task UpgradeWithCommittedPin(string layout, bool check)
     {
@@ -770,9 +784,20 @@ public sealed class UpgradeReturnTests
         File.WriteAllText(ordinaryFile, "Ordinary working file.\n");
         Git(repository, "init", "-q", "-b", "main");
         Git(repository, "config", "core.autocrlf", "false");
+        Git(repository, "config", "maintenance.auto", "false");
+        Git(repository, "config", "gc.auto", "0");
         Git(repository, "add", "-A");
         Git(repository, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "The estate before the upgrade");
         string commit = Git(repository, "rev-parse", "HEAD");
+        bool elsewhere = layout is "linked worktree" or "submodule" or "separate Git folder";
+        if (elsewhere || layout == "missing Git folder")
+            root = await UpgradeReturnLayoutTests.LinkedCheckout(repository, scratch.Root, elsewhere ? layout : "separate Git folder");
+        if (layout == "missing Git folder") Directory.Move(Path.Combine(scratch.Root, "git data"), Path.Combine(scratch.Root, "moved git data"));
+        if (layout == "shared objects")
+        {
+            root = Path.Combine(scratch.Root, "a sharing clone");
+            Git(scratch.Root, "clone", "-q", "--shared", "-c", "core.autocrlf=false", repository, root);
+        }
         if (layout == "large-edit")
         {
             using FileStream edit = File.OpenWrite(ordinaryFile);
@@ -795,18 +820,30 @@ public sealed class UpgradeReturnTests
         service.DependencyPlatform = "linux-x64";
         service.Providers = new() { VericairnReleases = new GitHubReleaseSource(client) };
         service.Providers.Register(new GitCommandAdapter());
+        string clone = Path.GetDirectoryName(service.Session.Live.Path)!;
+        string[] before = Snapshot(root, exclude: [".git"]);
         (UpgradeResponse? response, Problem? problem) = service.Upgrade(new(PublishedReleaseFixture.Version,
             check ? null : initialized.Operator.Id, check) { OneWay = true });
 
-        if (layout is "bad-blob" or "bad-ref")
+        string? reason = layout switch
+        {
+            "bad-blob" => $"could not read the committed blob for {EstateLayout.ManifestPath}",
+            "bad-ref" => "could not read the checked-out commit",
+            "shared objects" => "objects/info/alternates points outside the selected operator boundary",
+            "missing Git folder" => "Git could not find the folders that the repository's .git file names",
+            _ => null,
+        };
+        if (reason is not null)
         {
             Assert.Null(response);
             Assert.Equal("refused", problem?.Code);
-            string reason = layout == "bad-blob" ? $"could not read the committed blob for {EstateLayout.ManifestPath}"
-                : "could not read the checked-out commit";
             Assert.Contains(reason, problem!.Message, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("must be committed", problem.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("git clone --no-local", problem.Message, StringComparison.Ordinal);
+            Assert.EndsWith("Nothing changed.", problem.Message, StringComparison.Ordinal);
             Assert.Empty(fixture.Requests);
+            Assert.Equal(before, Snapshot(root, exclude: [".git"]));
+            Assert.False(Directory.Exists(Path.Combine(clone, UpgradeReturns.RestorePointsDirectory)));
             return;
         }
 
@@ -814,8 +851,8 @@ public sealed class UpgradeReturnTests
         Assert.NotNull(response);
         Assert.Equal(!check, response.Applied);
         Assert.Contains($"pre-upgrade commit {commit}", response.Return!.Steps[0], StringComparison.Ordinal);
-        if (layout == "large-edit")
-            Assert.Contains("uncommitted changes", response.Return.Steps[0], StringComparison.Ordinal);
+        if (layout != "nested")
+            Assert.Contains("The working tree could not be checked for uncommitted changes.", response.Return.Steps[0], StringComparison.Ordinal);
         if (!check) Assert.Equal(commit, response.Return.RestorePoint!.Commit);
     }
 

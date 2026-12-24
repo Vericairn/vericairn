@@ -154,11 +154,12 @@ public sealed partial class GitCommandAdapter : ISourceAdapter, ISourceRepositor
         }
     }
 
-    internal (AcquisitionGitView View, AcquisitionConfiguration Settings) Acquire(GitHardening hardening, string path, string? boundary, bool includeObjects = true)
+    internal (AcquisitionGitView View, AcquisitionConfiguration Settings) Acquire(GitHardening hardening, string path, string? boundary,
+        bool includeObjects = true, (string Administration, string Common)? folders = null)
     {
         try
         {
-            var view = new AcquisitionGitView(path, boundary, Path.Combine(hardening.Control, "repository"), includeObjects);
+            var view = new AcquisitionGitView(path, boundary, Path.Combine(hardening.Control, "repository"), includeObjects, folders);
             var settings = new AcquisitionConfiguration(view, configuration =>
                 Git(hardening, view.Directory, out string entries, "config", "--file", configuration, "--no-includes", "--null", "--list") == 0
                     ? entries : throw new ProviderRefusedException("Git could not parse the repository's configuration as data."));
