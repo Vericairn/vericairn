@@ -1946,7 +1946,9 @@ applying will do) and, once applied, `restorePoint` (`id`, `createdAt`, `commit`
 From 0.9.7 (FIX-252), call `POST /v1/estate/upgrade` with `check: true` before applying. It writes nothing and
 reports the warning about uncommitted changes in the return steps. The applied answer repeats the warning. In a
 repository-synced Git estate, both calls refuse the upgrade while the current manifest or the release observation it
-names is uncommitted. Other uncommitted files are covered by the warning. The request and response shapes are unchanged.
+names is uncommitted, or when Git cannot read them. Other uncommitted files are covered by the warning. The request shape
+is unchanged. `restorePoint` adds `workingTree`: `clean`, `uncommitted-changes` or `not-checked`, or null without a commit.
+Its `clean` is true only when the working tree was seen to be clean.
 
 From 0.9.4 canonical status and the progress JSON add `standingAgents` while the estate has one: each standing agent's summary as of the
 estate's newest record, the fields of `vericairn.due/1` without `triggers` and `occurrences`.

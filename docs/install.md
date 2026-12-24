@@ -303,7 +303,8 @@ The verdict is `readable`, `one-way` (the upgrade adds a format, field or record
 `--check` and the applied upgrade print the same return steps for the estate, with commands for the shell the output names.
 Keep the applied upgrade's output. It identifies the restore point to use. For a repository-synced estate in Git,
 commit `estate/manifest.json` and the release observation it names before upgrading. Other uncommitted work
-produces a warning in the check and applied output.
+produces a warning in the check and applied output. A linked worktree, a submodule and a separate Git folder are
+upgraded the same way. If the committed pin cannot be read, the upgrade is refused with the reason and what to do.
 
 1. From the estate folder named in the output, close other writers and run the printed return script. Its stop step uses
    the estate's bootstrap when present.
@@ -314,14 +315,18 @@ produces a warning in the check and applied output.
 3. For a repository-synced estate, the steps save the current state of Git on one named branch, including uncommitted
    files and any distinct staged versions. Review that branch before pushing it. One marked commit restores the older
    estate's records, estate folder, generated registers and revision pages. Other files and their staging stay in place.
-   The return stops before staging if a file and directory conflict. Rerunning after the marked commit changes nothing.
+   The return stops before staging if a file and directory conflict at a path it puts back. Move the blocking version
+   aside, and commit the move if that version is committed. If records or other estate files were committed after an
+   interrupted run, the repeat stops before it changes anything, names them and prints the command that saves them on a
+   second branch. Run it, then run the steps again. Rerunning after the marked commit changes nothing.
 4. Start the earlier release with the command in the output. The bootstrap for a release-pinned estate reads the
    restored manifest. The earlier release starts a fresh event journal and tells clients with old cursors to refresh.
 
 The retained databases hold later local-only records. The saved branch holds later repository-synced records. Use the
 optional commands to bring back a compatible record and its generated page, or choose a sibling branch's tip and fork
-commit to bring back its records. The script lists the records left on the saved branch. Run the earlier release's estate
-check before committing and leave records it cannot read on the saved branch.
+commit to bring back its records. The script lists the records left on each saved branch, and the pages with the command
+that brings each one back. Run the earlier release's estate check before committing and leave records it cannot read on
+their saved branch.
 See [the operator's guide](operator-guide.md#the-restore-point-and-the-way-back-094).
 
 From 0.9.2 the upgrade also names the estate's first authority in the manifest's `firstAuthority`, the root

@@ -1569,19 +1569,26 @@ any live files.
   unfinished copies with their destinations, and stops on a different file. Move that version aside before retrying. The
   live database and its companion files count as one copy.
 - For a repository-synced estate in Git, commit the current `estate/manifest.json` and the release observation it names
-  before upgrading. Both the preview and the applied output warn about other uncommitted changes. On return, one named
+  before upgrading. This includes an estate in a linked worktree, in a submodule or beside a separate Git folder. If the
+  committed pin cannot be read, the upgrade is refused with the reason and what to do, and nothing is written. Both the
+  preview and the applied output warn about other uncommitted changes. When the working tree could not be checked, the
+  steps, the restore point and the migration record say so. On return, one named
   local branch saves the current files that Git does not ignore, including uncommitted files. Look at that branch before
   pushing it. A distinct staged version is available from `git show <branch>^2:./<estate-relative path>` when the saved commit has a second
   parent. If an unfinished merge prevents a save, finish or abort it before running the steps again.
 - The repository return puts the records, the estate folder, the generated registers and the pages named by document
   revision records back to the pre-upgrade commit in one marked commit. Other files and their staging stay in place.
-  File and directory conflicts stop the return before staging. The output names the paths to resolve.
-  A retry reuses the saved branch. If it finds a selected path with a version the return would lose, copy that version
+  A file and a directory that conflict at a path the return puts back stop it before staging. The output names the paths
+  to resolve. Move the blocking version aside, and commit the move if that version is committed.
+  A retry reuses the saved branch. When records or other estate files were committed since, it stops before it changes
+  anything, names them and prints the command that saves them on a second branch. Run that command, then run the steps
+  again. If the retry finds a selected path with an uncommitted version the return would lose, copy that version
   aside and follow the printed recovery command before retrying. A repeat after the marked commit changes nothing.
 - The optional recovery commands bring back a record with its generated page or records from sibling branches. Run
   them from the estate folder. For sibling records, enter the branch tip and the commit where it branched. The script
-  lists the records left on the saved branch, with paths you can use for individual recovery. Run the earlier release's
-  estate check before committing. Leave records that it cannot read on the saved branch.
+  lists the records left on each saved branch, with the branch and path to use for individual recovery, and each page
+  with the command that brings it back. Run the earlier release's estate check before committing. Leave records that it
+  cannot read on their saved branch.
 
 The earlier release starts with a fresh event journal. Clients with saved cursors are told to re-read state. Start
 the earlier release with the printed command, which uses the restored manifest for a release-pinned estate.

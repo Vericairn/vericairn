@@ -780,12 +780,17 @@ The migration record names the restore point's id, commit and inventory hash and
 `--check` and an applied upgrade print the same return steps. The applied response identifies the restore point directory.
 Run the printed scripts from the named estate folder.
 In a repository-synced Git estate, both forms refuse the upgrade if the current manifest or the release observation it
-names is uncommitted. Other uncommitted work produces a warning. The return saves the working files that Git does not
+names is uncommitted. Other uncommitted work produces a warning. The pin is also read in a linked worktree, in a submodule
+and beside a separate Git folder. When it cannot be read, the upgrade is refused with the reason and what to do, and
+nothing is written. The return saves the working files that Git does not
 ignore and any distinct staged versions on one local branch. Review it before pushing. One marked commit restores the
-estate paths from the pre-upgrade commit, leaving other files and their staging in place. File and directory conflicts
-stop the return before staging. A repeat after the mark changes nothing. Use the printed recovery commands to recover
-compatible records by path or by selecting the sibling branch tip and fork commit. Run the earlier release's estate
-check before committing.
+estate paths from the pre-upgrade commit, leaving other files and their staging in place. A file and a directory that
+conflict at a path the return puts back stop it before staging. Move the blocking version aside, and commit the move
+if that version is committed. When records or other estate files were committed after an interrupted run, the repeat stops
+before it changes anything, names them and prints the command that saves them on a second branch. A repeat after the mark
+changes nothing. Use the printed recovery commands to recover compatible records by path or by selecting the sibling
+branch tip and fork commit. They list what is left on each saved branch, and the command that brings back a page. Run the
+earlier release's estate check before committing.
 
 For local-only estates, the return finishes and marks all moves to `after-upgrade` before restoring the saved files and
 state. A retry skips completed copies and stops if an unfinished copy would replace a different file. Move that
@@ -794,8 +799,10 @@ missing saved copies before moving live files. The earlier runtime starts a fres
 [the operator's guide](operator-guide.md#the-restore-point-and-the-way-back-094).
 
 With `--json`, `return` has `previousPin`, `readability`, `oneWay`, `reasons`, `steps` and, once applied, `restorePoint`
-(`id`, `createdAt`, `commit`, `clean`, `directory`, `stateHash`, `files`). A restore point is removed again when the upgrade is not
-applied.
+(`id`, `createdAt`, `commit`, `clean`, `workingTree`, `directory`, `stateHash`, `files`). `clean` is true only when the working
+tree was seen to be clean. From 0.9.7 (FIX-252), `workingTree` says `clean`, `uncommitted-changes` or `not-checked`, and is null
+without a commit. The `restore point` line and the migration record say the same. A restore point is removed again when the
+upgrade is not applied.
 
 ```sh
 vericairn estate upgrade --to <published-version> --check
