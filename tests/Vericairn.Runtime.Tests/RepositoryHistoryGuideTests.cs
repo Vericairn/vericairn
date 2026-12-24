@@ -17,15 +17,39 @@ public sealed class RepositoryHistoryGuideTests
     [InlineData("content", "git show")]
     public void TheGuideShowsHowToInspectEachKindOfPlace(string kind, string command)
     {
-        string? root = AppContext.BaseDirectory;
-        while (root is not null && !File.Exists(Path.Combine(root, "Vericairn.slnx"))) root = Path.GetDirectoryName(root);
-        Assert.NotNull(root);
-        string[] rows = [.. File.ReadAllLines(Path.Combine(root, "docs", "changes.md"))
+        string[] rows = [.. File.ReadAllLines(Path.Combine(Root(), "docs", "changes.md"))
             .SkipWhile(line => !line.TrimStart().StartsWith("| Kind of place |", StringComparison.Ordinal))
             .Skip(2).TakeWhile(line => line.TrimStart().StartsWith('|'))];
 
         string row = Assert.Single(rows, row => kind.Split(' ').All(word =>
             row.Split('|')[1].Split([' ', ','], StringSplitOptions.RemoveEmptyEntries).Contains(word, StringComparer.OrdinalIgnoreCase)));
         Assert.Contains(command, row, StringComparison.Ordinal);
+    }
+
+    // FIX-250: each place of the guide that describes what the scan of a push reads leads to the one section that says it whole.
+    [Theory]
+    [InlineData("## Push and open")]
+    [InlineData("### Coverage (0.9.4)")]
+    [InlineData("### Commit messages (0.9.4)")]
+    [InlineData("## The pre-push guard (0.9.7)")]
+    public void TheGuideSaysWhatTheScanOfAPushReadsWhereItDescribesTheScan(string heading)
+    {
+        string[] lines = File.ReadAllLines(Path.Combine(Root(), "docs", "changes.md"));
+        Assert.Contains("(#commit-messages-and-authors-in-the-scan-097)", Section(heading), StringComparison.Ordinal);
+
+        string scan = Section("### Commit messages and authors in the scan (0.9.7)");
+        Assert.Contains("the message, the author and the committer", scan, StringComparison.Ordinal);
+        Assert.Contains("git log --format=raw", scan, StringComparison.Ordinal);
+
+        string Section(string title) => string.Join(' ', lines.SkipWhile(line => !line.StartsWith(title, StringComparison.Ordinal)).Skip(1)
+            .TakeWhile(line => !line.StartsWith("## ", StringComparison.Ordinal) && !line.StartsWith("### ", StringComparison.Ordinal)));
+    }
+
+    private static string Root()
+    {
+        string? root = AppContext.BaseDirectory;
+        while (root is not null && !File.Exists(Path.Combine(root, "Vericairn.slnx"))) root = Path.GetDirectoryName(root);
+        Assert.NotNull(root);
+        return root;
     }
 }

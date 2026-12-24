@@ -438,9 +438,12 @@ makes such a push: `operator record` pushes from the registered clone itself, an
 A checked push records its intent first. The git adapter reads the remote branch's
 actual head without fetching. For an existing branch, that head must be a known
 ancestor of the requested head. The scan covers every commit the push carries
-that the target does not hold, as [Coverage](#coverage-094) describes. Missing
-local objects refuse the operation; update the clone separately before retrying.
-Shallow clones are refused because they cannot establish the complete commit range.
+that the target does not hold, as [Coverage](#coverage-094) describes. From 0.9.7
+it reads each commit's
+[message, author and committer](#commit-messages-and-authors-in-the-scan-097) as well
+as the lines the commit adds. Missing local objects refuse the operation; update the
+clone separately before retrying. Shallow clones are refused because they cannot
+establish the complete commit range.
 From 0.9.4 (FIX-154) a push to the declared target branch itself is refused before
 anything is recorded, with the code `change.target-push`, and nothing relaxes it:
 a target takes commits only through a checked merge.
@@ -543,7 +546,9 @@ dispatch routes ship (CODE-205 and CODE-185, placed in 0.9.8). A branch pushed b
 
 Gitleaks 8.25.0 or later must be installed by the user; an older one leaves the
 scanner unavailable. It scans exactly `base..head` with redaction, Vericairn's own
-configuration, an empty ignore file, and inline allow comments disabled.
+configuration, an empty ignore file, and inline allow comments disabled. From 0.9.7
+it scans the [message, author and committer](#commit-messages-and-authors-in-the-scan-097)
+of each commit in the same way.
 
 The configuration holds gitleaks 8.30.1's default rules, each unchanged, with every
 built-in allowlist removed. None of its path exemptions apply, so a secret in a lock
@@ -629,6 +634,10 @@ configuration the scan applied by its SHA-256; with a basis's allowance that
 configuration follows from the bases the pushed commits carry, so it is derived
 again from them.
 
+The two allowances hold for the files that they name and never for a commit's
+message, author or committer: an inventory line or a basis's revision that stands
+there is scanned like any other text.
+
 The recorded scan's version names gitleaks' version and the configuration's SHA-256,
 for example `8.30.1; rules sha256:…`, so each scan identifies the rules it applied.
 Each merge commit of the range is read as its patch against its first parent,
@@ -669,8 +678,9 @@ history than the push carries, so that a commit of the push went unscanned. From
 folder the scan creates for itself in the temporary directory, and that folder is
 gitleaks' source. Git names the clone's git directory from the clone once; every
 later process reads that directory through `GIT_DIR` alone, with the empty folder as
-its work tree. Gitleaks applies only the rules and the empty ignore file the scan
-writes: no `.gitleaksignore` or `.gitleaks.toml` in the clone's working tree,
+its work tree. From 0.9.7 the processes that scan the commits' messages, authors and
+committers name a repository in the scan's own folder instead. Gitleaks applies only
+the rules and the empty ignore file the scan writes: no `.gitleaksignore` or `.gitleaks.toml` in the clone's working tree,
 committed or not, or in its git directory, and no `GITLEAKS_CONFIG` or
 `GITLEAKS_CONFIG_TOML` in the runtime's environment, changes what it reports. The
 scan's processes also drop every `GITLEAKS_` variable and every inherited git
@@ -727,6 +737,33 @@ scan, the message check and the disclosure hold while the push, which reads the
 real objects, delivered it. A clone used with `changes push` before 0.9.4 can be
 checked for an `info/grafts` file, and each pushed branch compared with the head
 Vericairn recorded.
+
+### Commit messages and authors in the scan (0.9.7)
+
+From 0.9.7 (FIX-250), the scan reads the message, the author and the committer of
+every commit the push carries that its target does not hold, by the same rules as the
+lines the commits add. It reads the author and the committer with their names and
+addresses, and any other line of the commit's header, such as a merged signed tag. It
+leaves out only the tree and parent ids at the start of the header, which git writes.
+It reads the message by its bytes, whatever its encoding. Before 0.9.7 it read the
+added lines alone, so a credential in one of these texts was pushed after a scan that
+passed. `changes scan --history` finds those that a repository already holds.
+
+A finding there refuses the push as one in a file does. The answer and the record hold
+the count of findings and name neither the text nor its place. If the files of the
+range hold no secret, read its messages and authors with
+`git log --format=raw <base>..<head>`. Change the message or the author of that commit
+before it is pushed. If the remote branch already holds the commit, do not rewrite the
+branch, and review the commit with the repository maintainer.
+
+If a message or an author cannot be read whole, such as a message that holds a zero
+byte, the scan is incomplete and the push refuses. The scan only reads the clone. It
+puts these texts into a repository in its own temporary folder, which only the account
+that runs it can open, and deletes the folder when it ends, fails or is canceled.
+
+The scan of a push does not look for a credential in a file or folder name, a branch
+name or a tag object. The scan of a [whole history](#make-a-repository-public-097)
+does.
 
 ### Disclosure holds (0.9.0)
 
@@ -822,9 +859,10 @@ terms](policies.md#blocked-terms-090), the same list and the same whole-term mat
 meet. A match refuses the push, to any repository, public or not. Where an estate policy sets the level to `warn` ([commit
 messages](policies.md#commit-messages-094)), the push goes ahead, and its response and recorded evidence say which commits
 carried a term. A term only in a file's content is not this check's concern; the secret scan and the disclosure hold read the
-pushed lines. A commit the target branch already holds, as the remote reported its head when the push was prepared, is in the
-repository already: a branch that takes in a newer target, with its merge commits that carry no required trailer, is checked
-only for its own commits.
+pushed lines. From 0.9.7 the [secret scan](#commit-messages-and-authors-in-the-scan-097) also looks for credentials in the
+messages, by its own rules. A commit the target branch already holds, as the remote reported its head when the push was
+prepared, is in the repository already: a branch that takes in a newer target, with its merge commits that carry no required
+trailer, is checked only for its own commits.
 
 A version 1 estate policy may also require an exact trailer line, such as a `Signed-off-by:` line, on every pushed commit. A commit
 whose closing paragraph lacks that exact line is refused, as is one whose closing paragraph carries the line's token with other
@@ -956,7 +994,10 @@ The hook reads the estate and the push's remote and ref updates. It protects the
 declared target or, for an undeclared repository, the remote's default branch.
 By default it refuses tags and non-fast-forward branch updates. Deleting a
 branch other than the target is allowed. The guard uses the checked push's
-coverage, commit-message checks, secret scanner and disclosure hold. An approved
+coverage, commit-message checks, secret scanner and disclosure hold. From 0.9.7 the
+scanner reads each commit's
+[message, author and committer](#commit-messages-and-authors-in-the-scan-097) too, and
+the refusal of a finding says what to do about one there. An approved
 branch exemption can permit a confirmed non-fast-forward update. An approved tag
 setting allows lightweight tags pointing directly to commits and tag deletions.
 The disclosure hold checks the full published tag ref as well as its exact

@@ -15,7 +15,8 @@ namespace Vericairn.Cli;
 internal sealed class ChangesGuardCommand : Command
 {
     internal ChangesGuardCommand(CommandContext context)
-        : base("guard", "Install or remove the pre-push hook, or judge Git's proposed updates read-only.")
+        : base("guard", "Install or remove the pre-push hook, or judge Git's proposed updates read-only. "
+            + "The judgment scans the added lines and each commit's message, author and committer for secrets.")
     {
         var repository = new Option<string?>("--repository") { Description = "Repository resource id." };
         var install = new Option<string?>("--install") { Description = "Install the guard in a matching clone." };
