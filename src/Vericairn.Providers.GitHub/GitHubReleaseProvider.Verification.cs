@@ -230,19 +230,16 @@ public sealed partial class GitHubReleaseProvider
     }
 
     private static RunObservation? ReadVerificationRun(Func<string, JsonElement?> read, string repository, string runId,
-        string? requiredAttempt, IReadOnlyList<string> requiredJobs, out string? reason)
+        string requiredAttempt, IReadOnlyList<string> requiredJobs, out string? reason)
     {
         reason = null;
         string origin = "https://github.com/" + repository;
-        string runPath = $"repos/{repository}/actions/runs/{runId}";
-        string attemptPath = requiredAttempt is null ? runPath : $"{runPath}/attempts/{requiredAttempt}";
+        string attemptPath = $"repos/{repository}/actions/runs/{runId}/attempts/{requiredAttempt}";
         JsonElement run = read(attemptPath) ?? default;
-        string? attempt = PositiveId(run, "run_attempt");
-        string? workflow = PositiveId(run, "workflow_id");
         if (PositiveId(run, "id") != runId || Text(run, "html_url") is not string url
-            || SoftwareVerificationSource.GitHubRunRepository(url, runId) is not string reportedOrigin
+            || SoftwareVerificationSource.GitHubRunRepository(url, runId) != origin
             || Text(run, "head_sha") is not string head || !Patterns.Commit.IsMatch(head)
-            || requiredAttempt is not null && (attempt != requiredAttempt || workflow is null || reportedOrigin != origin))
+            || PositiveId(run, "run_attempt") != requiredAttempt || PositiveId(run, "workflow_id") is not string workflow)
         {
             return null;
         }
@@ -250,54 +247,36 @@ public sealed partial class GitHubReleaseProvider
         string status = Text(run, "status") ?? "unknown";
         string? conclusion = Text(run, "conclusion");
         string? runEvent = Text(run, "event");
-        // Recording preserves the reported workflow and repository. Only a matching source can carry checkout evidence.
-        bool matchingSource = reportedOrigin == origin && workflow is not null;
         var environment = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["runner"] = matchingSource ? "github-actions" : "github-hosted",
+            ["runner"] = "github-actions",
+            ["runWorkflow"] = workflow,
+            ["checkSource"] = workflow,
+            ["repository"] = origin,
+            ["runAttempt"] = requiredAttempt,
         };
-        if (workflow is not null)
-        {
-            environment["runWorkflow"] = workflow;
-            environment["checkSource"] = workflow;
-            environment["repository"] = reportedOrigin;
-        }
-        if (matchingSource && runEvent is not null)
+        if (runEvent is not null)
             environment["runEvent"] = runEvent;
-        if (matchingSource && attempt is not null)
-            environment["runAttempt"] = attempt;
 
         // A dispatch selects its workflow at the event commit. Job head metadata alone is not a checkout.
         // Live confirmation also requires the reviewed workflow definitions that fix the checkout.
-        if (matchingSource && status == "completed" && conclusion == "success" && runEvent == DispatchEvent && attempt is not null
+        if (status == "completed" && conclusion == "success" && runEvent == DispatchEvent
             && Text(run, "updated_at") is string completedAt && RecordParser.IsTimestamp(completedAt)
             && Text(Field(run, "head_commit"), "id") == head && SameRepository(run, repository))
         {
-            if (requiredAttempt is not null && !VerifyJobs(read, attemptPath, runId, requiredAttempt, head, completedAt, requiredJobs))
+            if (!VerifyJobs(read, attemptPath, runId, requiredAttempt, head, completedAt, requiredJobs))
             {
                 reason = "GitHub Actions did not confirm successful completion of the required jobs for this run attempt. Check ci-gate and retry goal next.";
                 return null;
             }
 
-            string? workflowHash = null;
-            try
-            {
-                workflowHash = WorkflowHash(read, run, repository, head, requireReviewedCheckout: requiredAttempt is not null);
-            }
-            catch (ProviderRefusedException) when (requiredAttempt is null)
-            {
-                // General verification can record the run report when supplemental checkout evidence is unavailable.
-            }
-            if (workflowHash is not null)
-            {
-                environment["runWorkflowHash"] = workflowHash;
-                environment["runCompletedAt"] = completedAt;
-            }
-            else if (requiredAttempt is not null)
+            if (WorkflowHash(read, run, repository, head, requireReviewedCheckout: true) is not { } workflowHash)
             {
                 reason = "GitHub Actions did not confirm the reviewed checkout contract. Use the reviewed ci.yml and its same-commit package.yml as described in the release-flow procedure.";
                 return null;
             }
+            environment["runWorkflowHash"] = workflowHash;
+            environment["runCompletedAt"] = completedAt;
         }
 
         return new RunObservation(runId, status, conclusion, head, url, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), "github-actions", environment);
