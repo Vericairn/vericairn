@@ -254,7 +254,10 @@ without a pack that judges repository publication refuses the revision with
 For a new public registration, the runtime asks the host for its current
 visibility. The host must report public, and every current resource at the same
 destination must already record public visibility. If another resource records
-that destination as nonpublic, the refusal names it. Scan and revise that
+that destination as nonpublic, the refusal names it. The write also compares
+recorded location fields when a private resource's declared provider cannot
+resolve it. A shared location field can block registration. Moving a public
+record still requires the destination check above. Scan and revise the private
 resource. If the runtime cannot read the host, register the repository as private.
 For a host without a visibility provider, scan the registered repository and
 revise it to public after reviewing the result. An accepted public registration
@@ -274,11 +277,14 @@ scan and revise the resource directly.
    branches, tags, pull-request refs for branches that were deleted, and other
    refs the host advertises. The checked push scanner's rules apply to reachable
    Git content, the file and folder names throughout history, each commit's
-   message and entire header, tag messages and every advertised ref name.
+   message and entire header, tag messages and every advertised ref name. The
+   scan checks each distinct file or folder name once and attributes a finding
+   to the first object that holds it in scan order.
    Commit headers include the author and committer lines, extra headers and
    embedded merged tag messages. The scanner reads message bytes even when the
    text is not UTF-8. The estate's blocked terms and active disclosure hold keys
-   are checked in commit messages, branch and tag names, and tag messages.
+   are checked in commit messages, branch and tag names, and tag messages. That
+   includes names stored in tag objects and tag messages embedded in merge commits.
    The signed `change-scan` operation records the tool, version, verdict, finding
    count when available, and a digest of the advertised refs. A passing scan of a
    nonpublic repository also pins the exact resource revision. If the refs move
@@ -299,7 +305,11 @@ scan and revise the resource directly.
    The scan uses the provider and destination from a matching declaration.
    Several declarations of the same destination through the same provider count
    as one. Otherwise the scan uses the one installed provider that identifies
-   the destination from the resource location. The scan fetches the advertised
+   the destination from the resource location. If the record has only a root
+   commit, add the repository's HTTPS address or GitHub name and register its
+   clone before scanning. If a product declares a GitHub repository recorded by
+   its address, add the GitHub `owner/name` to the private resource and point
+   the declaration at that revision before scanning. The scan fetches the advertised
    history directly when the registered clone is shallow or partial. If the
    host's repository is shallow, make its history complete before trying again.
 
@@ -314,7 +324,8 @@ scan and revise the resource directly.
    | Content | For a commit, use `git show --no-ext-diff --no-textconv --diff-merges=separate <object-id>`. Use `git cat-file -t <object-id>` to identify other object types, `git ls-tree -r <object-id>` for a tree, and `git cat-file -p <object-id>` for a blob or tag. |
 
    Review the displayed material locally. The signed record keeps only the
-   finding count alongside the aggregate evidence.
+   finding count alongside the aggregate evidence. A finding blocks publication
+   in 0.9.7, including when local review determines it contains harmless text.
 
    Review objects beyond the advertised refs, pull-request, issue and discussion
    text, release assets, Actions logs and artifacts, and the wiki on the host.
@@ -944,8 +955,9 @@ provider and retry where a visibility reader is available. Otherwise, verify
 visibility on the host and scan and revise the resource if the repository is
 public. The outside-record check for the estate repository applies when the
 record or host says public. For the first-push check, the guard treats the
-repository as recorded public if the resource named by the hook or the one
-declared by a product records it as public. It checks the public resource's
+repository as recorded public if any current resource for the bound destination
+records public visibility. This includes resources the hook and product
+declarations do not name. The guard checks the public resource's
 [first-push receipt](#first-push-to-an-already-public-repository-097).
 
 From 0.9.7 (CODE-177), `changes push` records a held push and

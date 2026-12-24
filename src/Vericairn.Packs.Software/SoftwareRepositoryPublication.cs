@@ -14,6 +14,11 @@ namespace Vericairn.Packs.Software;
 
 internal static class SoftwareRepositoryPublication
 {
+    private const string ScanAndRevise = "Run vericairn changes scan --history and revise its resource to public after a passing scan.";
+    private const string DeclaredAddressRemedy = "Check that the declared provider is installed and record the location field it serves. "
+        + "For a GitHub declaration, set location.github to the repository's owner/name. Then update the product declaration "
+        + "to point to the revised resource and register its clone. " + ScanAndRevise;
+
     private static readonly RepositoryHistoryPolicy History = new(
         "The scan excludes objects unreachable from advertised refs, pull-request, issue and discussion text, release assets, Actions logs and artifacts, and the wiki. "
         + "It does not read the repositories that submodules point to, the contents of compressed archives, or files kept in large-file storage. Review these gaps before changing the repository's visibility.",
@@ -78,12 +83,14 @@ internal static class SoftwareRepositoryPublication
     private static Problem? JudgePublicRevision(EstateService runtime, EstateModel current, EstateModel proposed,
         RecordEnvelope previous, RecordEnvelope revision)
     {
-        if (!current.ById.ContainsKey(previous.Id) || !current.IsCurrent(previous)
-            || PublicationDestination(runtime, proposed, revision) is not { } destination) return Unscanned();
+        if (!current.ById.ContainsKey(previous.Id) || !current.IsCurrent(previous)) return Unscanned();
 
-        EstateService.HistoryDestination? before = PublicationDestination(runtime, current, previous);
         bool wasPublic = EstateModel.BodyString(previous, "kind") == "repository"
             && EstateModel.BodyString(previous, "visibility") == "public";
+        if (PublicationDestination(runtime, proposed, revision) is not { } destination)
+            return !wasPublic && HasGitHubAddressWithoutName(previous) ? Unscanned(DeclaredAddressRemedy) : Unscanned();
+
+        EstateService.HistoryDestination? before = PublicationDestination(runtime, current, previous);
         if (before is not null && SameDestination(runtime.Providers, before, destination))
         {
             if (wasPublic) return null;
@@ -92,7 +99,8 @@ internal static class SoftwareRepositoryPublication
         }
         else
         {
-            if (!wasPublic) return Unscanned();
+            if (!wasPublic)
+                return before is null && HasGitHubAddressWithoutName(previous) ? Unscanned(DeclaredAddressRemedy) : Unscanned();
             // A proposed revision is not available to scan. Use the receipt of a registered resource at the new destination.
             if (runtime.MatchingRepointHistoryReceipt(current, RepointScanSources(runtime, current, destination), destination.Remote) is null)
                 return Unscanned("Run changes scan --history with the resource ID registered for the new destination before moving this public repository.");
@@ -144,8 +152,12 @@ internal static class SoftwareRepositoryPublication
         try { destination = runtime.RepositoryHistoryDestination(model, repository); }
         catch (ProviderRefusedException)
         {
+            JsonElement location = RepositoryLocation(repository);
+            string remedy = Text(location, "rootCommit") is not null && Text(location, "github") is null && Text(location, "url") is null
+                ? " Register the repository as private with its HTTPS address or GitHub repository name, and register its clone. " + ScanAndRevise
+                : registerPrivate;
             return new(ChangeVisibility.UnavailableCode,
-                "No installed provider could identify and read the repository host's visibility." + registerPrivate, []);
+                "No installed provider could identify and read the repository host's visibility." + remedy, []);
         }
 
         if (VisibilityReader(destination) is not { } provider)
@@ -158,8 +170,13 @@ internal static class SoftwareRepositoryPublication
         RecordEnvelope? conflict = model.Current("resource").FirstOrDefault(resource =>
             EstateModel.BodyString(resource, "visibility") != "public" && MatchesRegistration(resource));
         if (conflict is not null)
+        {
+            string remedy = HasGitHubAddressWithoutName(conflict) && PublicationDestination(runtime, model, conflict) is null
+                ? DeclaredAddressRemedy
+                : "Scan its history and revise that resource to public.";
             return new(ChangeVisibility.MismatchCode,
-                $"Resource {conflict.Id} already records this destination as nonpublic. Scan its history and revise that resource to public.", []);
+                $"Resource {conflict.Id} already records this destination as nonpublic. {remedy}", []);
+        }
 
         return observed switch
         {
@@ -188,6 +205,13 @@ internal static class SoftwareRepositoryPublication
 
     private static JsonElement RepositoryLocation(RecordEnvelope repository) =>
         repository.Body.TryGetProperty("location", out JsonElement location) ? location : default;
+
+    private static bool HasGitHubAddressWithoutName(RecordEnvelope repository)
+    {
+        JsonElement location = RepositoryLocation(repository);
+        return Text(location, "github") is null && Text(location, "url") is { } address
+            && GitHubGuardDestination.RepositoryName(address) is not null;
+    }
 
     private static List<HistoryScanFinding> HistoryTextFindings(EstateModel model, RepositoryHistoryScan scan)
     {

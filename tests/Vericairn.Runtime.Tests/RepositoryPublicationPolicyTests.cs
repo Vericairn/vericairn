@@ -160,10 +160,13 @@ public sealed class RepositoryPublicationPolicyTests
 
     private static string DeclareRepository(ChangesFlowTests.Fixture fixture, string product, string repository, string provider)
     {
-        JsonObject entry = fixture.Entry("source");
-        entry["repository"] = repository;
-        entry["provider"] = provider;
-        return fixture.Declare(product, entry);
+        JsonObject body = JsonNode.Parse(fixture.Estate.Load().ById[product].Body.GetRawText())!.AsObject();
+        body["changes"]!["repository"] = repository;
+        body["changes"]!["provider"] = provider;
+        WriteOutcome declared = fixture.Service.NewRecord(new("product", fixture.Estate.OperatorId,
+            JsonSerializer.SerializeToElement(body), Supersedes: product));
+        Assert.True(declared.Ok, declared.Problem?.Message);
+        return declared.Written!.Id;
     }
 
     [Theory]
@@ -389,6 +392,54 @@ public sealed class RepositoryPublicationPolicyTests
     }
 
     [Fact]
+    public void ARepositoryKnownOnlyByItsRootCommitCanFollowThePublicRegistrationRefusal()
+    {
+        string root = new('a', 40);
+        const string address = "https://git.example.invalid/team/source.git";
+        using var fixture = new ChangesFlowTests.Fixture();
+        SoftwareGuardDestinations.Register(fixture.Service.Providers);
+
+        WriteOutcome refused = Register(fixture, "rootCommit", root, "public");
+
+        Assert.Equal("change.visibility-unavailable", refused.Problem?.Code);
+        Assert.Contains("HTTPS address", refused.Problem!.Message, StringComparison.Ordinal);
+        Assert.Contains("register its clone", refused.Problem.Message, StringComparison.Ordinal);
+        AssertScanAndRevisionRemedy(refused.Problem);
+        WriteOutcome original = Register(fixture, new JsonObject { ["rootCommit"] = root, ["url"] = address }, "private");
+        Assert.True(original.Ok, original.Problem?.Message);
+        RecordEnvelope scanned = Scan(fixture, original.Written!.Id, address);
+        WriteOutcome published = Publish(fixture.Service, fixture.Estate.OperatorId, scanned);
+        Assert.True(published.Ok, published.Problem?.Message);
+    }
+
+    [Fact]
+    public void ADeclaredGitHubRepositoryCanFollowThePublicRevisionRefusalToRecordItsName()
+    {
+        const string provider = "github-pull-requests";
+        const string name = "Example/shared";
+        const string address = "https://github.com/Example/shared.git";
+        using var fixture = new ChangesFlowTests.Fixture();
+        RegisterGitHubHost(fixture.Service.Providers, name, "PUBLIC");
+        WriteOutcome original = Register(fixture, "url", address, "private");
+        Assert.True(original.Ok, original.Problem?.Message);
+        string product = DeclareRepository(fixture, fixture.Product, original.Written!.Id, provider);
+        RecordEnvelope repository = fixture.Estate.Load().ById[original.Written.Id];
+
+        WriteOutcome refused = Publish(fixture.Service, fixture.Estate.OperatorId, repository);
+
+        Assert.Equal("change.public-unscanned", refused.Problem?.Code);
+        Assert.Contains("location.github", refused.Problem!.Message, StringComparison.Ordinal);
+        Assert.Contains("update the product declaration", refused.Problem.Message, StringComparison.Ordinal);
+        AssertScanAndRevisionRemedy(refused.Problem);
+        WriteOutcome named = Repoint(fixture, repository.Id, new JsonObject { ["url"] = address, ["github"] = name });
+        Assert.True(named.Ok, named.Problem?.Message);
+        DeclareRepository(fixture, product, named.Written!.Id, provider);
+        RecordEnvelope scanned = Scan(fixture, named.Written.Id, address);
+        WriteOutcome published = Publish(fixture.Service, fixture.Estate.OperatorId, scanned);
+        Assert.True(published.Ok, published.Problem?.Message);
+    }
+
+    [Fact]
     public void AHostWithoutAVisibilityReaderCannotHaveAPublicationRequest()
     {
         const string address = "https://git.example.invalid/team/source.git";
@@ -530,7 +581,8 @@ public sealed class RepositoryPublicationPolicyTests
         fixture.Adapter.HistorySnapshot = PassingScan([]);
         fixture.Adapter.ObservedHistory = Refs;
         ChangeResponse scan = fixture.Service.ChangesScan(new(null, fixture.Estate.OperatorId, repository));
-        Assert.True(scan.Ok, scan.Message);
+        Assert.True(scan.Ok, scan.Message + "\n"
+            + string.Join("\n", scan.Problem?.Findings.Select(finding => $"{finding.Code}: {finding.Message}") ?? []));
         Assert.Equal(remote, Assert.Single(fixture.Adapter.HistoryScans));
         return fixture.Estate.Load().ById[repository];
     }
