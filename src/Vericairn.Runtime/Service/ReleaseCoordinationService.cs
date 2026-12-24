@@ -1160,7 +1160,9 @@ internal sealed partial class ReleaseCoordinationService(
                     && PolicyRecords.Property(firstTarget, facts.AuthoritiesSetting).ValueKind == JsonValueKind.Undefined
                     && SignatureChecks.IsAuthentic(model, first)
                     && !dispatchJournal.HasDispatchClaim(JournalIdentity(identity))
-                    && runId is not null && RecordedDispatchRun(model, current, runId) == runId;
+                    // 0.9.6 could find the finished draft of a submission whose answer was lost. Its signed candidate stands without a run.
+                    && (runId is null ? status == "observed-success" && RecordedRelease(model, product, request.Version) is not null
+                        : RecordedDispatchRun(model, current, runId) == runId);
                 if (!legacy)
                     return ReleaseProblem(identity, "held", "release.dispatch-facts", needsCommit
                         ? "The submitted release commit is missing or unreadable. Reconcile the original release before continuing."
@@ -1697,14 +1699,9 @@ internal sealed partial class ReleaseCoordinationService(
             {
                 if (release is null || release.Draft || release.PublishedAt is null)
                     return Judged(ObserveDraft(release, run));
-                if (original.UseLegacyReceiptCommit && provider is IReleaseDispatchRecordFacts facts)
-                {
-                    run = runId is null ? null : facts.ReadLegacyReceiptRun(original, runId);
-                    if (run is not { Status: "completed", Conclusion: "success" } || run.HeadSha != EstateModel.BodyString(recorded, "commit"))
-                        return Judged(ReleaseProblem(identity, status, "release.publication-identity",
-                            "The original build run does not prove the published candidate's commit.") with { ReleaseId = recorded.Id });
-                }
-                else if (provider.RequiresDraftProof)
+                // A candidate from before 0.9.7 signed the commit that its operation lacks. The published files are compared with it, and the
+                // run, which can have been repeated or deleted since, is not judged.
+                if (provider.RequiresDraftProof && !original.UseLegacyReceiptCommit)
                     run = ReadReleaseRun(provider, original, runId);
             }
         }
@@ -2038,10 +2035,14 @@ internal sealed partial class ReleaseCoordinationService(
     private static bool MatchesLegacyCandidateEvidence(RecordEnvelope operation, JsonElement[] evidence, string tag, string commit)
     {
         JsonElement observation = RunExposure.Child(operation.Body, "observed");
-        if (ReleasePin(observation, "url") is not { } url || ReleasePin(observation, "reference") is not { } run)
+        if (ReleasePin(observation, "url") is not { } url)
             return false;
+        // An observation without a run belongs to a candidate that names none.
+        const string build = "Release build run ";
+        string[] runs = [.. evidence.Select(item => ReleasePin(item, "summary")).OfType<string>().Where(summary => summary.StartsWith(build, StringComparison.Ordinal))];
         return evidence.Any(item => ReleasePin(item, "summary")?.StartsWith($"Draft release {tag} observed at {url} with ", StringComparison.Ordinal) == true)
-            && evidence.Any(item => ReleasePin(item, "summary")?.StartsWith($"Release build run {run} on commit {commit} succeeded: ", StringComparison.Ordinal) == true);
+            && (ReleasePin(observation, "reference") is { } run
+                ? runs.Any(summary => summary.StartsWith($"{build}{run} on commit {commit} succeeded: ", StringComparison.Ordinal)) : runs.Length == 0);
     }
 
     private static bool MatchesCandidateAssets(JsonElement candidate, ReleaseObservation release, string checksums, out string difference)

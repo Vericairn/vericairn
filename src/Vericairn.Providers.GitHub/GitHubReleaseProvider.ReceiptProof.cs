@@ -70,13 +70,6 @@ public sealed partial class GitHubReleaseProvider
         }
     }
 
-    RunObservation? IReleaseDispatchRecordFacts.ReadLegacyReceiptRun(DispatchRequest request, string recordedRunId)
-    {
-        RequireRepository(request.Destination);
-        var requests = new Requests(this, request.Settings);
-        return ReadReceiptRun(requests, request, recordedRunId).ObservedRun;
-    }
-
     private static (RunObservation? ObservedRun, ReleaseDispatchEvidence? Refusal) ReadReceiptRun(
         Requests requests, DispatchRequest request, string recordedRunId)
     {

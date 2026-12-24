@@ -109,8 +109,6 @@ internal interface IReleaseDispatchRecordFacts
     bool ValidAuthorities(string? declared);
 
     IReadOnlyDictionary<string, string> WithLegacyAuthorities(IReadOnlyDictionary<string, string> settings);
-
-    RunObservation? ReadLegacyReceiptRun(DispatchRequest request, string recordedRunId);
 }
 
 internal enum ReleaseDraftMismatch { Identity, Assets }

@@ -41,8 +41,8 @@ public sealed partial class GitHubProductReleaseProofTests
 
         ReleaseResponse result = fixture.Service.ReleaseObserve(fixture.Observe);
 
-        Assert.Contains(RunPath, fixture.Reads);
-        Assert.Equal([RunPath], fixture.Reads.Where(IsRunLookup).Distinct());
+        // The signed candidate of a public release has the commit already.
+        Assert.Equal(state == "public" ? [] : [RunPath], fixture.Reads.Where(IsRunLookup).Distinct());
         Assert.Equal(0, fixture.Dispatches);
         if (state == "running")
         {
@@ -75,6 +75,83 @@ public sealed partial class GitHubProductReleaseProofTests
             Assert.Equal(state == "accepted" ? PublishCommand : null, result.Publish);
             Assert.Equal(before, fixture.RecordPins());
         }
+    }
+
+    [Theory]
+    [InlineData(2, "failed rerun")]
+    [InlineData(2, "unfinished")]
+    [InlineData(2, "missing run")]
+    [InlineData(2, "no recorded run")]
+    [InlineData(3, "failed rerun")]
+    [InlineData(3, "unfinished")]
+    [InlineData(3, "missing run")]
+    [InlineData(3, "no recorded run")]
+    public void APublicReleaseFromBeforeTheUpgradeIsRecordedFromItsSignedCandidateWhateverItsRunShows(int format, string run)
+    {
+        using var fixture = new Fixture(recordFormat: format);
+        bool recordedRun = run != "no recorded run";
+        RecordEnvelope candidate = fixture.StoreHistoricalCandidate(recordedRun ? fixture.StoreHistoricalReceipt() : fixture.StoreHistoricalLostReceipt(), recordedRun);
+        fixture.Accept(candidate);
+        fixture.PublishByHand(PublishCommand, Commit);
+        if (recordedRun) fixture.ChangeEvidence(run);
+        fixture.Reopen();
+
+        ReleaseResponse published = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.True(published.Ok, published.Message);
+        Assert.Equal("published", published.Status);
+        RecordEnvelope record = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(published.Release).Id];
+        Assert.Equal(candidate.Id, record.Supersedes);
+        Assert.Equal(Commit, EstateModel.BodyString(record, "commit"));
+        Assert.DoesNotContain(fixture.Reads, IsRunLookup);
+        Assert.Equal(0, fixture.Dispatches);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData("existing tag moved", "release.publication-identity")]
+    [InlineData("added release asset", "release.publication-assets")]
+    [InlineData("removed release asset", "release.publication-assets")]
+    [InlineData("changed release asset", "release.publication-assets")]
+    [InlineData("changed asset size", "release.publication-assets")]
+    public void APublicReleaseFromBeforeTheUpgradeIsStillComparedWithItsSignedCandidate(string difference, string code)
+    {
+        using var fixture = new Fixture(recordFormat: 2);
+        RecordEnvelope candidate = fixture.StoreHistoricalCandidate(fixture.StoreHistoricalReceipt());
+        fixture.Accept(candidate);
+        fixture.PublishByHand(PublishCommand, Commit);
+        // Without an exact target the published tag alone gives the commit.
+        if (code == "release.publication-identity") fixture.Draft["target_commitish"] = "main";
+        fixture.ChangeEvidence(difference);
+        fixture.Reopen();
+        var before = fixture.RecordPins();
+
+        ReleaseResponse refused = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.False(refused.Ok);
+        Assert.Equal(code, refused.Problem?.Code);
+        Assert.Equal(before, fixture.RecordPins());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ADraftFromBeforeTheUpgradeStillNeedsItsSuccessfulRun(bool recordedRun)
+    {
+        using var fixture = new Fixture(recordFormat: 2);
+        RecordEnvelope candidate = fixture.StoreHistoricalCandidate(recordedRun ? fixture.StoreHistoricalReceipt() : fixture.StoreHistoricalLostReceipt(), recordedRun);
+        fixture.Accept(candidate);
+        if (recordedRun) fixture.ChangeEvidence("failed rerun");
+        fixture.Reopen();
+        var before = fixture.RecordPins();
+
+        ReleaseResponse refused = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.False(refused.Ok);
+        Assert.Null(refused.Publish);
+        Assert.Equal("release.draft-proof", refused.Problem?.Code);
+        Assert.Contains(recordedRun ? "finished with failure" : "does not identify a recorded run", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(before, fixture.RecordPins());
     }
 
     [Theory]
@@ -222,16 +299,24 @@ public sealed partial class GitHubProductReleaseProofTests
             return Store("operation", ReleaseFlow.AfterDispatch(intent.Body, receipt), intent.Id);
         }
 
-        public RecordEnvelope StoreHistoricalCandidate(RecordEnvelope receipt)
+        // 0.9.6 lost the answer to this submission, and later found its finished draft.
+        public RecordEnvelope StoreHistoricalLostReceipt()
+        {
+            RecordEnvelope intent = Store("operation", DispatchIntent(historical: true));
+            return Store("operation", ReleaseFlow.AfterUncertainty(intent.Body, "The answer was lost."), intent.Id);
+        }
+
+        public RecordEnvelope StoreHistoricalCandidate(RecordEnvelope receipt, bool recordedRun = true)
         {
             string runUrl = Run["html_url"]!.GetValue<string>();
             string draftUrl = Draft["html_url"]!.GetValue<string>();
-            var run = new RunObservation(ReceiptRun, "completed", "success", Commit, runUrl, receipt.At);
+            RunObservation? run = recordedRun ? new(ReceiptRun, "completed", "success", Commit, runUrl, receipt.At) : null;
             var draft = new ReleaseObservation(Tag, true, draftUrl, Commit, null,
                 [new(Checksums, Manifest.Length, null), new(Artifact, 40, ArtifactHash), new(OtherArtifact, 20, OtherArtifactHash)], receipt.At);
             Store("operation", ReleaseFlow.AfterObservation(receipt.Body, run, draft, Version, ReleaseProfile.None, Checksums), receipt.Id);
             JsonObject body = ReleaseFlow.CandidateBody(Version, Repository, Commit, draft,
-                [$"Release build run {ReceiptRun} on commit {Commit} succeeded: {runUrl}", $"Draft release {Tag} observed at {draftUrl} with 3 assets and checksums for every asset."],
+                [.. recordedRun ? new[] { $"Release build run {ReceiptRun} on commit {Commit} succeeded: {runUrl}" } : [],
+                    $"Draft release {Tag} observed at {draftUrl} with 3 assets and checksums for every asset."],
                 [], "The provider built the fixture release.", [], ReleaseProfile.None, Checksums, new([1, 2], 2));
             return Store("release", body);
         }
