@@ -65,6 +65,36 @@ public class WorkspaceCleanupTests
         Assert.False(Directory.Exists(workspace));
     }
 
+    // FIX-250: Windows takes 0 as "change nothing" when attributes are set through a handle, so an entry whose only attribute was
+    // read-only stayed read-only and could not be deleted. Git's objects also have the archive attribute, which hid it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnEntryWhoseOnlyAttributeIsReadOnlyIsRemoved(bool folder)
+    {
+        Assert.SkipWhen(folder && !OperatingSystem.IsWindows(), "Windows directory attributes differ from Unix directory write permissions.");
+        using var run = new RunEstate();
+        string workspace = Path.Combine(run.Scratch, "workspace");
+        string entry = Path.Combine(workspace, "entry");
+        Directory.CreateDirectory(folder ? entry : workspace);
+        if (!folder) File.WriteAllText(entry, "read-only file");
+        File.SetAttributes(entry, FileAttributes.ReadOnly);
+        if (OperatingSystem.IsWindows())
+            Assert.Equal(folder ? FileAttributes.Directory | FileAttributes.ReadOnly : FileAttributes.ReadOnly, File.GetAttributes(entry));
+
+        WorkspaceCleanup.Delete(workspace);
+
+        Assert.False(Directory.Exists(workspace));
+    }
+
+    [Theory]
+    [InlineData(FileAttributes.ReadOnly, FileAttributes.Normal)]
+    [InlineData(FileAttributes.ReadOnly | FileAttributes.Archive, FileAttributes.Archive)]
+    [InlineData(FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System, FileAttributes.Hidden | FileAttributes.System)]
+    [InlineData(FileAttributes.ReadOnly | FileAttributes.Directory, FileAttributes.Directory)]
+    public void ClearingReadOnlyNeverAsksWindowsToChangeNothing(FileAttributes before, FileAttributes after) =>
+        Assert.Equal(after, WorkspaceCleanup.WithoutReadOnly(before));
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
