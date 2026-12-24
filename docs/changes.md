@@ -969,12 +969,19 @@ the audited range when available and says when the count is unknown. The count
 is for the reader and does not make an unchanged gap ask again.
 
 A repeat that finds the same gap for the same target, starting commit, and
-endpoint returns the existing receipt and ask, even after the ask is
-answered or closed. This also holds when the repeat can name fewer commits
-than before. A changed gap or a new finding raises its own ask, and a
-different unmet host requirement is a new finding. A gap that closes and
-later returns raises a new ask. It closes when later audits prove its whole
-interval, whatever endpoints those audits have.
+endpoint returns the existing receipt and ask, even after the ask is answered
+or closed. This also holds when the repeat can name fewer commits than before,
+and when another gap was found in between. A changed gap or a new finding
+raises its own ask, and a different unmet host requirement is a new finding. A
+gap that closes and later returns raises a new ask. Only an audit that read the
+target after the gap was recorded can close it. Such audits close a gap in the
+history when they prove its whole interval, whatever endpoints they have. What
+was proven before the gap does not count. A finding about a host setting closes
+when a later audit reads that setting otherwise.
+
+Audits of one target are recorded in the order in which they read it. An audit
+that another process overtook while it read reads the target again, up to three
+times, and is then reported as pending.
 
 If the ask's question reaches its length limit, it states how many
 commit names it leaves out. The operator's ask view shows the full list from
@@ -984,13 +991,17 @@ to finish that audit's ask from the retained observation. The next audit of
 the same target, on demand or at a checked merge, also records the missing
 ask before it adds newer findings.
 
-While `operator record` or `operator unfinished --finish` waits for a
-target run, each look carries the existing audit and ask. The command
-audits the target once when the wait ends. The action completes only on an
-audit made after the target run that passed. If that audit is interrupted,
-the answer shows the earlier audit and ask, says which audit is pending,
-and leaves the action unfinished. Run `operator unfinished --finish` again
-to make it.
+While `operator record` or `operator unfinished --finish` waits for a target
+run, each look carries the existing audit and ask. The command audits the
+target once when the wait ends. The action completes only when the command that
+completes it has itself looked at the target after the target run that passed
+was on record. An audit that another process recorded does not take the place
+of that look. A look that finds nothing changed writes nothing and asks
+nothing. If the look is interrupted, the answer shows the earlier audit and
+ask, says which audit is pending, and leaves the action unfinished. Run
+`operator unfinished --finish` again to make it. An ask that the action's
+audits write, or recover from an earlier audit, travels with the action's
+[trail](operator-actions.md#the-push-and-merge-trail-reaches-the-estate-093).
 
 The audit detects discrepancies after landing. A rewrite or a push from an
 older copy can leave the starting commit off the target's first-parent line.

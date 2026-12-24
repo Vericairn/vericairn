@@ -65,9 +65,9 @@ internal sealed partial class SoftwareTargetHistory
         SameFacts(OutcomeFacts, receipt, read) && WithoutHostCount(Findings(receipt)).SetEquals(WithoutHostCount(read.Findings));
 
     /// <remarks>
-    /// The latest receipts of the same start and endpoint must have the same gap, and the receipt returned names every finding of the
-    /// reading: a reading that places fewer commits than an earlier one shows nothing new. A gap that later evidence closed is a new
-    /// gap when it returns, whatever endpoint that evidence had.
+    /// The receipt returned has the reading's start, endpoint and gap, and names every finding of the reading: a reading that places fewer
+    /// commits than an earlier one shows nothing new. Another gap that was found in between does not take its ask away, so two causes that
+    /// take turns ask once each. A gap that later evidence closed is a new gap when it returns, whatever endpoint that evidence had.
     /// </remarks>
     internal override RecordEnvelope? StandingGap(EstateModel model, ChangeAuditScope scope, ChangeAuditRange range, ChangeAuditRead read,
         Func<RecordEnvelope, bool> valid)
@@ -80,10 +80,9 @@ internal sealed partial class SoftwareTargetHistory
         for (int index = 0; index < receipts.Length; index++)
         {
             RecordEnvelope receipt = receipts[index];
-            if (Fact(receipt, "baseline") != range.Baseline || Endpoint(receipt) != endpoint || !valid(receipt)) continue;
-            if (!SameGap(receipt, read)) return null;
-            if (!WithoutHostCount(Findings(receipt)).IsSupersetOf(WithoutHostCount(read.Findings))) continue;
-            return ClosedSince(model, range.Baseline, endpoint, read, receipts[..index], receipts[(index + 1)..]) ? null : receipt;
+            if (Fact(receipt, "baseline") != range.Baseline || Endpoint(receipt) != endpoint || !SameGap(receipt, read)
+                || !WithoutHostCount(Findings(receipt)).IsSupersetOf(WithoutHostCount(read.Findings)) || !valid(receipt)) continue;
+            return ClosedSince(model, receipt, range.Baseline, endpoint, read, receipts[..index]) ? null : receipt;
         }
         return null;
     }
@@ -93,48 +92,46 @@ internal sealed partial class SoftwareTargetHistory
         && VisibilityFinding(Findings(receipt)) == VisibilityFinding(read.Findings)
         && Drifts(Findings(receipt)).SequenceEqual(Drifts(read.Findings), StringComparer.Ordinal);
 
-    // Whether the evidence recorded after a gap's receipt closed what the reading finds open again.
-    private static bool ClosedSince(EstateModel model, string baseline, string? endpoint, ChangeAuditRead read,
-        RecordEnvelope[] later, RecordEnvelope[] earlier)
+    // What closes a gap. Only an audit that read the target after the gap was recorded counts, and only for what it covers:
+    //
+    // - The history, by complete audits that together cover the gap's whole interval. No gap says by name which commits it lacks, so a
+    //   part of the interval is not enough, and neither is a link that was proven before the gap. A gap in the commits is covered by
+    //   audits that read every commit, also where one of them could not read the queue workflow.
+    // - The missing endpoint of a gap that has none, by any audit from its start that reached one.
+    // - A finding about the host's visibility or rules, by any audit of the target that read that setting otherwise.
+    //
+    // Another gap in the same interval closes nothing by itself.
+    //
+    // Audits are recorded in the order of their reads (EstateService.ReadAndRecordAudit). The observation time tells an audit apart that
+    // read earlier elsewhere and arrived later, such as one from another clone.
+    private static bool ClosedSince(EstateModel model, RecordEnvelope gap, string baseline, string? endpoint, ChangeAuditRead read,
+        RecordEnvelope[] later)
     {
-        RecordEnvelope[] since = [.. later.Where(receipt => Sound(model, receipt))];
-        if (since.Length == 0) return false;
-        // The host's settings belong to the whole target, so every later receipt that read them counts.
+        RecordEnvelope[] since = [.. later.Where(receipt => !ObservedBefore(receipt, gap) && Sound(model, receipt))];
         if (since.Any(receipt => SettingsDiffer(receipt, read))) return true;
         if (read.Facts["historyComplete"] == "true") return false;
-        // A gap without an endpoint says that nothing was read from its start. A later reading from there that reached a head closed it.
         if (endpoint is null && since.Any(receipt => Fact(receipt, "baseline") == baseline && Fact(receipt, "observedHead") is not null)) return true;
 
-        // Commits that were read close a gap in the commits. Only a complete history closes a gap in the workflow observations.
         bool commitsOnly = read.Facts.ContainsKey("historyAttention");
         RecordEnvelope[] proofs = [.. since.Where(receipt => ReadHistory(receipt, commitsOnly))];
-        if (proofs.Length == 0) return false;
         Dictionary<string, string> proven = FirstParents(proofs);
-        var before = new Lazy<Dictionary<string, string>>(() =>
-            FirstParents(earlier.Where(receipt => ReadHistory(receipt, commitsOnly) && Sound(model, receipt))));
         return endpoint is not null ? Covers(endpoint) : proofs.Select(receipt => Fact(receipt, "observedHead")).OfType<string>().Any(Covers);
 
-        // The interval is closed when proven first-parent links join its end to its start, and either some of them had no proof before
-        // the gap or all of them were proven again after it. The later evidence can be one receipt or several, with any endpoints.
+        // The first-parent links of the later audits join the end of the interval to its start. Each of them also holds every side commit
+        // of its own links.
         bool Covers(string end)
         {
             if (end == baseline) return proven.ContainsKey(end) || proofs.Any(receipt => Fact(receipt, "baseline") == end);
-            bool first = false;
-            bool again = true;
             var walked = new HashSet<string>(StringComparer.Ordinal);
-            for (string cursor = end; cursor != baseline;)
-            {
-                if (!walked.Add(cursor)) return false;
-                bool now = proven.TryGetValue(cursor, out string? parent);
-                bool known = before.Value.TryGetValue(cursor, out string? earlierParent);
-                if (!now && !known) return false;
-                first |= !known;
-                again &= now;
-                cursor = parent ?? earlierParent!;
-            }
-            return first || again;
+            string? cursor = end;
+            while (cursor != baseline)
+                if (!walked.Add(cursor) || !proven.TryGetValue(cursor, out cursor)) return false;
+            return true;
         }
     }
+
+    private static bool ObservedBefore(RecordEnvelope receipt, RecordEnvelope gap) =>
+        receipt.Body.TryGetProperty("observed", out var observed) && Text(observed, "at") is { } at && string.CompareOrdinal(at, gap.At) < 0;
 
     private static bool SettingsDiffer(RecordEnvelope later, ChangeAuditRead read)
     {

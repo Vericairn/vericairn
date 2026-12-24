@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Packs.Software;
@@ -95,28 +96,137 @@ public sealed class TargetAuditOrderTests
         host.Valid();
     }
 
-    [Fact]
-    public void OnlyTheEvidenceThatAGapLackedClosesIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WhatWasProvenBeforeAGapNeverHelpsToCloseIt(bool sideParent)
     {
+        string side = new('9', 40);
         using var host = new Host();
+        Func<string, string?, TargetHistoryObservation> whole = host.Provider.TargetHistory;
+        bool sideUnread = false;
+        if (sideParent)
+            host.Provider.TargetHistory = (baseline, through) =>
+            {
+                // The side commit came in at the first landing. When it cannot be read, every first-parent link is still intact.
+                TargetHistoryObservation observed = whole(baseline, through);
+                if (baseline != Head) return observed;
+                return sideUnread && host.Tip == OutsideMerge
+                    ? observed with { Complete = false, Reason = Unread, CommitHistoryRead = false }
+                    : observed with { AdditionalCommits = [new(side, DirectPush, [Head])] };
+            };
         host.Tip = DirectPush;
         Assert.True(host.Audit(Head, 4).Ok);
-        host.Unreadable.Add((Head, OutsideMerge));
+        if (sideParent) sideUnread = true;
+        else host.Unreadable.Add((Head, OutsideMerge));
         host.Tip = OutsideMerge;
         ChangeResponse first = host.Audit(Head, 4);
+        AssertGap(host.Fixture, first.Observation, first.Ask, Unread);
 
-        // The start of the interval was read before the gap. The rest of it is read now.
-        Assert.True(host.Audit(DirectPush, 4).Ok);
-        ChangeResponse second = host.Audit(Head, 4);
-        Assert.NotEqual(first.Ask, second.Ask);
+        // The start of the interval was read before the gap. Reading only the rest of it now shows nothing about what the gap lacks.
+        for (int time = 0; time < 2; time++)
+        {
+            Assert.True(host.Audit(DirectPush, 4).Ok);
+            ChangeResponse repeated = host.Audit(Head, 0);
+            Assert.Equal((first.Observation, first.Ask), (repeated.Observation, repeated.Ask));
+        }
 
-        // Everything was proven before this gap, so reading a part of it again shows nothing about the rest.
-        Assert.True(host.Audit(DirectPush, 4).Ok);
-        ChangeResponse third = host.Audit(Head, 0);
-        Assert.Equal(second.Observation, third.Observation);
-        Assert.Equal(second.Ask, third.Ask);
+        // The start is read again too. Now later audits cover the whole interval, and the gap is a new one.
+        host.Tip = DirectPush;
+        Assert.True(host.Audit(Head, 4).Ok);
+        host.Tip = OutsideMerge;
+        ChangeResponse returned = host.Audit(Head, 4);
+        Assert.NotEqual(first.Ask, returned.Ask);
+        Assert.Equal(returned.Ask, host.Audit(Head, 0).Ask);
         host.Valid();
     }
+
+    [Fact]
+    public void AnAuditFromElsewhereThatReadBeforeTheGapDoesNotCloseIt()
+    {
+        using var host = new Host(custody: false);
+        host.Unreadable.Add((Head, OutsideMerge));
+        host.Tip = LaterMerge;
+        ChangeResponse complete = host.Fixture.Service.ChangesAudit(host.Request(Head));
+        Assert.True(complete.Ok, complete.Message);
+        RecordEnvelope earlier = host.Record(complete.Observation);
+        host.Tip = OutsideMerge;
+        ChangeResponse gap = host.Fixture.Service.ChangesAudit(host.Request(Head));
+
+        // Another clone's audit of the whole interval arrives. Its record is later than the gap, and it says that it observed earlier.
+        EstateModel model = host.Fixture.Service.Session.Load();
+        string? supersedes = null;
+        foreach (RecordEnvelope revision in model.Chain(earlier).Select(id => model.ById[id]))
+        {
+            JsonObject body = JsonNode.Parse(revision.Body.GetRawText())!.AsObject();
+            body["identity"] = "change-audit:another-clone";
+            if (body["dispatchedAt"] is not null) body["dispatchedAt"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow);
+            if (body["observed"] is JsonObject observed) observed["at"] = "2026-01-01T00:00:00Z";
+            WriteOutcome written = host.Fixture.Service.NewRecord(new("operation", host.By, JsonSerializer.SerializeToElement(body),
+                $"product:{revision.Subject!.Id}:{revision.Subject.Hash}", supersedes));
+            Assert.True(written.Ok, string.Join(' ', written.Problem?.Findings.Select(finding => finding.Message) ?? []));
+            supersedes = written.Written!.Id;
+        }
+        Assert.NotNull(host.Fixture.Service.ChangesObserve(new(supersedes!, host.By)).Ask);
+
+        ChangeResponse repeated = host.Fixture.Service.ChangesAudit(host.Request(Head));
+        Assert.Equal((gap.Observation, gap.Ask), (repeated.Observation, repeated.Ask));
+        host.Valid();
+    }
+
+    [Theory]
+    [InlineData("history unread", "rewritten", 2)]
+    [InlineData("history unread", "history unread, later part", 2)]
+    [InlineData("history unread, part placed", "rewritten", 2)]
+    // The second cause reads the commits, so it closes the first gap once. When it returns it has its ask and writes nothing.
+    [InlineData("history unread", "workflow unread", 3)]
+    public void TwoCausesThatTakeTurnsAskOnceEach(string one, string other, int asks)
+    {
+        foreach (bool merge in new[] { false, true })
+        {
+            using var host = new Host(custody: false);
+            string cause = one;
+            host.Tip = OutsideMerge;
+            Func<string, string?, TargetHistoryObservation> whole = host.Provider.TargetHistory;
+            host.Provider.TargetHistory = (baseline, through) => (baseline, through ?? host.Tip) != (Head, OutsideMerge) ? whole(baseline, through)
+                : Reading(cause, OutsideMerge, [DirectPush, OutsideMerge], cause.EndsWith("placed", StringComparison.Ordinal) ? 1 : 2);
+            if (merge) host.Merge("1", Head);
+            ChangeResponse? merged = merge ? host.Merge("2", OutsideMerge) : null;
+            var answers = new List<(string Cause, RecordWritten? Audit, RecordWritten? Ask)>();
+            for (int look = 0; look < 8; look++)
+            {
+                cause = look % 2 == 0 ? one : other;
+                ChangeResponse answer = merge ? host.Observe(merged!, null) : host.Fixture.Service.ChangesAudit(host.Request(Head));
+                answers.Add((cause, merge ? answer.Audit : answer.Observation, merge ? answer.AuditAsk : answer.Ask));
+            }
+            Assert.All(answers, answer => Assert.Equal(host.Record(answer.Audit).Reference, host.Record(answer.Ask).Subject));
+            Assert.All(answers, answer => Assert.Contains(Sentence(answer.Cause), host.Fact(answer.Audit, "gap"), StringComparison.Ordinal));
+            Assert.Equal(asks, answers.Select(answer => answer.Ask).Distinct().Count());
+            Assert.Equal(asks, host.Asks().Length);
+            host.Valid();
+        }
+    }
+
+    // What the target's reading says for one cause. It places the newest of the given commits.
+    private static TargetHistoryObservation Reading(string cause, string end, string[] commits, int placed, int workflowChanges = 0) => new(end,
+        [.. commits.Select((commit, index) => new TargetHistoryCommit(commit, index >= commits.Length - workflowChanges, index == 0 ? cause == "rewritten" ? null : Head : commits[index - 1]))
+            .TakeLast(placed)],
+        Complete: cause == "whole", Reason: cause == "whole" ? null : Sentence(cause), BaselineMissing: cause == "rewritten")
+    {
+        CommitHistoryRead = !cause.StartsWith("history unread", StringComparison.Ordinal),
+    };
+
+    private static string Sentence(string kind) => kind switch
+    {
+        "rewritten" => "The target may have been rewritten.",
+        "history unread, later part" => "A later parent could not be read.",
+        "workflow unread" => "The queue workflow could not be read at every pinned target commit.",
+        "visibility" => "The host reports public visibility.",
+        "visibility unread" => "The host's visibility could not be read.",
+        "rule" => "the declaration requires a merge queue, and the host does not.",
+        "workflow changed" or "nothing else" => "",
+        _ => Unread,
+    };
 
     [Fact]
     public void AGapWithoutAnEndpointAsksAgainAfterAReadingFromItsStartReachedOne()
