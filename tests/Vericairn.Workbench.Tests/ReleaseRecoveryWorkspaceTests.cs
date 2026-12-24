@@ -63,7 +63,7 @@ public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
             {
                 Recovery = recovery with { Rendering = JsonSerializer.SerializeToElement(new { workflow = "fixture.yml" }) },
             }, ProtocolJson.Options);
-            byte[]? Respond(string path) => path == "/v1/releases/observe" ? response : null;
+            byte[]? Respond(string path) => path == "/v1/releases/recover" ? response : null;
             using LocalResponder peer = kind == "pipe" ? LocalResponder.OnPipe(address, Respond) : LocalResponder.AtSocket(address, Respond);
 
             await fixture.UiAsync(async () =>
