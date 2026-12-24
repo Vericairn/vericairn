@@ -340,13 +340,12 @@ public sealed class GuardJudgmentTests
         f.Adapter.HistorySnapshot = new(AdvertisedRefs, new("scanner", "1.2.3", AdvertisedRefs, "passed", 0), []);
         f.Adapter.ObservedHistory = AdvertisedRefs;
 
+        Assert.Empty(f.Estate.Load().Current("operation"));
+        RefuseWithoutPublicReceipt();
+
         ChangeResponse privateScan = f.Service.ChangesScan(new(product, f.Estate.OperatorId, "code"));
         Assert.True(privateScan.Ok, ScanDiagnostic(privateScan));
-        GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() =>
-            Judge(f, Update("work/change"), publicRepository, address));
-        Assert.Equal("change.public-unscanned", refused.Code);
-        Assert.Contains($"--repository {publicRepository} --by {f.Estate.OperatorId}", refused.Message, StringComparison.Ordinal);
-        Assert.Empty(f.Adapter.HistoryObservations);
+        RefuseWithoutPublicReceipt();
 
         ChangeResponse publicScan = f.Service.ChangesScan(new(null, f.Estate.OperatorId, publicRepository));
         Assert.True(publicScan.Ok, ScanDiagnostic(publicScan));
@@ -361,9 +360,18 @@ public sealed class GuardJudgmentTests
         else
             Assert.Contains("sign in through the host's provider", Assert.Single(notices), StringComparison.Ordinal);
         Assert.Equal("https://github.com/" + declaredDestination + ".git", Assert.Single(f.Adapter.HistoryObservations));
-        Assert.Equal(2, reads.Count);
+        Assert.Equal(3, reads.Count);
         Assert.All(reads, read => Assert.Contains("github.com/" + declaredDestination, read));
         Assert.Equal(0, f.Adapter.Pushes);
+
+        void RefuseWithoutPublicReceipt()
+        {
+            GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() =>
+                Judge(f, Update("work/change"), publicRepository, address));
+            Assert.Equal("change.public-unscanned", refused.Code);
+            Assert.Contains($"--repository {publicRepository} --by {f.Estate.OperatorId}", refused.Message, StringComparison.Ordinal);
+            Assert.Empty(f.Adapter.HistoryObservations);
+        }
 
         static string ScanDiagnostic(ChangeResponse scan) => scan.Message + "\n"
             + string.Join("\n", scan.Problem?.Findings.Select(finding => $"{finding.Code}: {finding.Message}") ?? []);
