@@ -6,7 +6,9 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.VisualTree;
+using Vericairn.Presentation;
 using Vericairn.Protocol;
+using Vericairn.Records.Identity;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Workbench.Tests;
@@ -253,6 +255,80 @@ public sealed partial class ReviewTabTests
             });
         }
         finally { await fixture.Ui(window.Close); }
+    }
+
+    [Fact]
+    public async Task ReleaseRecoveryFollowsTheDeviceChosenAlsoWhileACommandRuns()
+    {
+        Estate estate = SeedEstate(addDevices: true);
+        var connection = new ReviewTestConnection(estate.Root);
+        using var shell = NewShell(_ => connection, estate.Operator);
+        await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, Token));
+        ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await fixture.UiAsync(() => shell.OpenReleaseAsync(Token)));
+        string stop = Ulid.NewUlid().Value;
+        var recovery = new ReleaseRecovery(stop, null, "verified-non-dispatch", "resume");
+        await fixture.UiAsync(async () =>
+        {
+            page.Selected = new("fixture:destination:v0.9.7", "0.9.7", "destination", stop, "not-started", null, null, null,
+                "intent recorded", "held", "none", "no candidate recorded", "fixture", "product")
+            {
+                ExposureStop = new("Held release", "The original release holds.") { Recovery = recovery },
+            };
+
+            // The first choice also replaces the principal named with --as. Every later one is the device alone.
+            Choose(estate.Reviewer);
+            await shell.PendingOperation.WaitAsync(TestTiming.HangTimeout, Token);
+            Assert.False(page.CanResumeRelease);
+            // A role that is already at hand is read within the choice itself, after the earlier recovery was closed.
+            connection.Intercept = (name, arguments, call) => name == nameof(IEstateApi.RecordsAsync) && Equals(arguments[0], "principal")
+                ? Task.FromResult(connection.Service.Records("principal")) : call();
+            Choose(estate.Operator);
+            await shell.PendingOperation.WaitAsync(TestTiming.HangTimeout, Token);
+            Assert.True(page.CanResumeRelease);
+
+            connection.Intercept = (name, _, call) => name == nameof(IEstateApi.ReleaseObserveAsync)
+                ? Task.FromResult(new ReleaseResponse("fixture:destination:v0.9.7", "not-started", "Held.", true) { Recovery = recovery })
+                : call();
+            await page.PreviewRecoveryAsync(connection.Api, estate.Operator, Token);
+            Assert.NotEmpty(page.RecoveryPreview);
+
+            await ChooseDuringACommandAsync(estate.Reviewer);
+            Assert.Equal("Reviewer One (device Reviewer device)", shell.ActingPrincipal);
+            Assert.False(page.CanResumeRelease);
+            Assert.True(page.NeedsRecoveryHandoff);
+
+            await ChooseDuringACommandAsync(estate.Operator);
+            Assert.Equal("Operator (device Operator device)", shell.ActingPrincipal);
+            Assert.True(page.CanResumeRelease);
+        });
+
+        void Choose(string principal) => shell.SelectedActing = shell.ActingCandidates.Single(device => device.Principal == principal);
+
+        async Task ChooseDuringACommandAsync(string principal)
+        {
+            var entered = TestTiming.Signal();
+            var release = TestTiming.Signal();
+            connection.Intercept = (name, _, call) => name == nameof(IEstateApi.ProgressAsync) && !entered.Task.IsCompleted
+                ? HoldAsync((Task<ProgressResponse>)call()!) : call();
+            Task command = shell.RefreshProgressAsync(Token);
+            try
+            {
+                await entered.Task.WaitAsync(TestTiming.HangTimeout, Token);
+                Choose(principal);
+                Assert.True(shell.IsBusy);
+                Assert.Empty(page.RecoveryPreview);
+                Assert.False(page.CanResumeRelease);
+            }
+            finally { release.TrySetResult(); }
+            await command.WaitAsync(TestTiming.HangTimeout, Token);
+
+            async Task<ProgressResponse> HoldAsync(Task<ProgressResponse> answer)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(Token);
+                return await answer;
+            }
+        }
     }
 
     private static async Task RefreshFromKeyboardAsync(MainWindow window, ShellViewModel shell)
