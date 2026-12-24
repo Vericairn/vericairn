@@ -25,11 +25,12 @@ public sealed class ChangesMergeRecoveryTests
     [InlineData("direct-older-empty-inventory")]
     public void ObservingARetryRecoversTheEarlierDispatchEvidence(string scenario)
     {
-        using var f = new Fixture();
+        bool trailerApproved = scenario is "queued-interrupted" or "direct-interrupted" or "direct-refused";
+        using var f = new Fixture(provider: trailerApproved ? new TargetAuditTests.AuditProvider() : null);
         bool queued = scenario.StartsWith("queued", StringComparison.Ordinal);
         string product = f.Product;
         string? decision = null;
-        if (scenario is "queued-interrupted" or "direct-interrupted" or "direct-refused")
+        if (trailerApproved)
         {
             using var signing = new CommitMessageTests.Signing(f.Estate);
             (product, decision) = PushWithTrailerApproval(f, signing, queued);
@@ -132,6 +133,22 @@ public sealed class ChangesMergeRecoveryTests
             AssertTrailerApproval(settled, decision);
             AssertTrailerApproval(model.ById[found.Observation!.Id], decision);
             AssertTrailerApprovalOnLanding(model, decision, attempt.Id);
+            RecordEnvelope audit = model.ById[Assert.IsType<RecordWritten>(found.Audit).Id];
+            Assert.Equal(settled.Reference, audit.Subject);
+            Assert.Equal("target-history", audit.Body.GetProperty("target").GetProperty("observation").GetString());
+            Assert.Equal(Merged, audit.Body.GetProperty("target").GetProperty("through").GetString());
+            Assert.Equal("observed-success", EstateModel.BodyString(audit, "status"));
+            Assert.Null(found.AuditAsk);
+            AssertTrailerApproval(audit, decision);
+            string[] dispatchTrailer = TrailerEvidence(dispatch);
+            Assert.Equal(2, dispatchTrailer.Length);
+            Assert.Equal(dispatchTrailer, TrailerEvidence(model.ById[found.Observation.Id]));
+            Assert.Equal(dispatchTrailer, TrailerEvidence(audit));
         }
+
+        static string[] TrailerEvidence(RecordEnvelope operation) =>
+            [.. operation.Body.GetProperty("evidence").EnumerateArray()
+                .Where(row => row.TryGetProperty("location", out JsonElement location) && location.ValueEquals("settings.messages.trailer"))
+                .Select(row => row.GetProperty("summary").GetString()!)];
     }
 }

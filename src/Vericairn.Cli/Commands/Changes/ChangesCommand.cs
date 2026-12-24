@@ -14,5 +14,6 @@ internal sealed class ChangesCommand : Command
         Subcommands.Add(new ChangesOpenCommand(context));
         Subcommands.Add(new ChangesMergeCommand(context));
         Subcommands.Add(new ChangesObserveCommand(context));
+        Subcommands.Add(new ChangesAuditCommand(context));
     }
 }

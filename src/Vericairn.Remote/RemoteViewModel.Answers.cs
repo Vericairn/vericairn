@@ -27,7 +27,8 @@ public sealed class RemoteAnswerChoice(OperatorAnswerItem item) : Observable
 
     /// <summary>The ask and its recommendation by hash first, then the words.</summary>
     public string Label => "Ask " + Item.Ask.Id + " at " + Item.Ask.Hash + "\nRecommendation " + Item.RecommendationHash + ": " + Item.Recommendation +
-        "\nQuestion: " + Item.Question + "\nIf unanswered: " + Item.Consequence;
+        "\nQuestion: " + Item.Question + "\nIf unanswered: " + Item.Consequence
+        + string.Concat((Item.SubjectEvidence ?? []).Select(finding => "\nPinned evidence: " + finding));
 }
 
 /// <summary>

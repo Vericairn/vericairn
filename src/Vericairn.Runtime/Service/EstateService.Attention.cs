@@ -195,6 +195,7 @@ public sealed partial class EstateService
                 {
                     Queued = item.QueuedAsks,
                     Subject = delivered.Subject is { } subject ? SubjectKey(model, subject) : null,
+                    SubjectEvidence = global::Vericairn.Records.Estate.Asks.PinnedSubjectEvidence(model, delivered),
                 };
             bool effectHold = item.State is "held" or "interrupted" or "request-pending";
             string next = item.Command ?? item.Guidance ?? (effectHold ? "" : "vericairn status");

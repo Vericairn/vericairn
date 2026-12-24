@@ -1301,11 +1301,33 @@ public sealed class RuntimeDocument : Document
 /// <summary>One destination of a release as the records show it, with the four stages the design keeps apart.</summary>
 public sealed record DestinationRow(string Identity, string Version, string Repository, string OperationId, string OperationStatus, string? Run, string? ReleaseId, string? ReleaseStatus, string Preparation, string Submission, string ExternalReview, string Availability, string Provider = "", string? Product = null)
 {
-    /// <summary>First line.</summary>
-    public string Heading => $"{Version} at {Repository} through {Provider}: {StateLanguage.Label("operation", OperationStatus)}" + (ReleaseStatus is null ? string.Empty : $"; release {StateLanguage.Label("release", ReleaseStatus)}");
+    /// <summary>The runtime's format-3 destination evidence and edition authority.</summary>
+    public ReleaseDestinationStatus? Evidence { get; init; }
 
-    /// <summary>Second line: the four stages separately.</summary>
-    public string Detail => $"preparation: {Preparation}. submission: {Submission}. external review: {ExternalReview}. observed availability: {Availability}.";
+    /// <summary>Whether the available records leave the destination evidence unresolved.</summary>
+    public bool EvidenceUnavailable { get; init; }
+
+    internal bool EarlierRuntimeBinding { get; init; }
+
+    internal bool UsesDestinationBinding => Evidence is not null || EarlierRuntimeBinding;
+
+    /// <summary>Whether the operator retired this edition.</summary>
+    public bool IsHistorical => Evidence?.EditionStatus == "retired";
+
+    /// <summary>First line.</summary>
+    public string Heading => $"{Version} at {Repository} through {Provider}: {StateLanguage.Label("operation", OperationStatus)}"
+        + (ReleaseStatus is null ? string.Empty : $"; release {StateLanguage.Label("release", ReleaseStatus)}")
+        + (Evidence?.EditionStatus switch
+        {
+            "active" => "; authorized edition",
+            "retired" => "; historical edition",
+            _ => string.Empty,
+        });
+
+    /// <summary>The recorded stages, last provider observation and any authorized successor.</summary>
+    public string Detail => $"preparation: {Preparation}. submission: {Submission}. external review: {ExternalReview}. observed availability: {Availability}."
+        + (Evidence?.ProviderObservation is string observation ? $" Last provider observation: {observation}" : string.Empty)
+        + (IsHistorical && Evidence?.ActiveVersion is string active ? $" Authorized edition: {active}." : string.Empty);
 }
 
 /// <summary>One setting the selected provider declares, as the release form shows it: the product's declared value, or empty for the provider's default.</summary>
@@ -1342,6 +1364,10 @@ public sealed class ReleaseWorkspace : Document
     private ProductRow? product;
     private ProviderRow? provider;
     private DestinationRow? selected;
+    private PublicationTarget? publicationTarget;
+    private string? publicationCandidate;
+
+    private sealed record PublicationTarget(string? Product, string Version, string? Provider, string? Destination);
 
     /// <summary>The release workspace over the products and the release providers the runtime can reach.</summary>
     public ReleaseWorkspace(IReadOnlyList<ProductRow> products, IReadOnlyList<ProviderRow> providers) : base("Releases", "release")
@@ -1358,7 +1384,19 @@ public sealed class ReleaseWorkspace : Document
     public ObservableCollection<ReleaseRowView> Releases { get; } = [];
 
     /// <summary>The selected destination; observe and accept act on it.</summary>
-    public DestinationRow? Selected { get => selected; set => Set(ref selected, value); }
+    public DestinationRow? Selected
+    {
+        get => selected;
+        set
+        {
+            if (!Set(ref selected, value)) return;
+            Raise(nameof(Publish));
+            Raise(nameof(CanAcceptDestination));
+        }
+    }
+
+    /// <summary>Whether this selection can be used to start an acceptance.</summary>
+    public bool CanAcceptDestination => Selected is not { IsHistorical: true } and not { EvidenceUnavailable: true };
 
     /// <summary>Products a release can belong to.</summary>
     public IReadOnlyList<ProductRow> Products { get; }
@@ -1383,6 +1421,7 @@ public sealed class ReleaseWorkspace : Document
                 Commit = string.Empty;
                 SelectedProvider = value?.ReleaseProvider is string declared ? Providers.FirstOrDefault(p => p.Provider == declared) : null;
                 RebuildSettings();
+                Raise(nameof(Publish));
             }
         }
     }
@@ -1401,7 +1440,7 @@ public sealed class ReleaseWorkspace : Document
     }
 
     /// <summary>Version to release.</summary>
-    public string Version { get => version; set => Set(ref version, value); }
+    public string Version { get => version; set { if (Set(ref version, value)) Raise(nameof(Publish)); } }
 
     /// <summary>The exact prepared commit the runtime evaluates before dispatch.</summary>
     public string Commit { get => commit; set => Set(ref commit, value); }
@@ -1425,7 +1464,16 @@ public sealed class ReleaseWorkspace : Document
     public string Status { get => status; internal set => Set(ref status, value); }
 
     /// <summary>The operator's manual publication command, as the runtime named it; never run here.</summary>
-    public string Publish { get => publish; private set => Set(ref publish, value); }
+    public string Publish => !MissingDestinationEvidence && (publicationTarget is null || (publicationTarget == CurrentPublicationTarget()
+        && Selected is not { IsHistorical: true } && Selected is not { ReleaseStatus: "published" or "withdrawn" }
+        && (Selected?.ReleaseId is not string release || release == publicationCandidate)))
+        ? publish : string.Empty;
+
+    private bool MissingDestinationEvidence => Selected?.EvidenceUnavailable ?? Destinations.Any(row => row.EvidenceUnavailable);
+
+    private PublicationTarget CurrentPublicationTarget() => Selected is { } destination
+        ? new(destination.Product, destination.Version, destination.Provider, destination.Repository)
+        : new(Product?.Id, Version.Trim(), null, null);
 
     /// <summary>The last response.</summary>
     public ReleaseResponse? LastResponse { get; private set; }
@@ -1478,6 +1526,7 @@ public sealed class ReleaseWorkspace : Document
     /// <summary>Observes the selected destination (or the form's product and version): the run, the draft, the publication; or cancels with the reason given.</summary>
     public async Task ObserveAsync(IEstateApi api, string? by, CancellationToken cancellationToken = default)
     {
+        ClearPublication();
         ArgumentNullException.ThrowIfNull(api);
         if (string.IsNullOrWhiteSpace(by))
         {
@@ -1492,12 +1541,44 @@ public sealed class ReleaseWorkspace : Document
             return;
         }
 
+        if (MissingDestinationEvidence)
+        {
+            Status = MissingDestinationEvidenceStatus;
+            return;
+        }
+
+        // The operator can retire an edition after this page was read, and an earlier Runtime does not refuse it.
+        if ((Selected?.EarlierRuntimeBinding ?? Destinations.Any(row => row.EarlierRuntimeBinding))
+            && await MayBeRetiredAsync(api, Selected is null ? Product!.Id : Selected.Product, targetVersion, cancellationToken).ConfigureAwait(true))
+        {
+            Status = MissingDestinationEvidenceStatus;
+            return;
+        }
+
         string? cancel = string.IsNullOrWhiteSpace(CancelReason) ? null : CancelReason.Trim();
         string signingState = string.IsNullOrWhiteSpace(Signing) ? "unsigned developer build" : Signing.Trim();
         ReleaseObserveRequest request = Selected is not null
             ? new ReleaseObserveRequest(targetVersion, Selected.Repository, by, Lines(Qualified), Lines(Limitations), signingState, cancel, Selected.Product, Selected.Provider)
             : new ReleaseObserveRequest(targetVersion, null, by, Lines(Qualified), Lines(Limitations), signingState, cancel, Product!.Id);
-        await AnswerAsync(async () => (await api.ReleaseObserveAsync(request, cancellationToken: cancellationToken).ConfigureAwait(true))).ConfigureAwait(true);
+        PublicationTarget? target = Selected?.UsesDestinationBinding == true || Destinations.Any(row => row.UsesDestinationBinding)
+            ? CurrentPublicationTarget() : null;
+        await AnswerAsync(() => api.ReleaseObserveAsync(request, cancellationToken: cancellationToken), target).ConfigureAwait(true);
+    }
+
+    private const string MissingDestinationEvidenceStatus =
+        "The runtime did not supply the destination evidence. Refresh the estate or connect to a runtime that can identify this release operation.";
+
+    private async Task<bool> MayBeRetiredAsync(IEstateApi api, string? subject, string named, CancellationToken cancellationToken)
+    {
+        try
+        {
+            EarlierRuntimeEditions editions = await EarlierRuntimeEditions.ReadAsync(api, cancellationToken).ConfigureAwait(true);
+            return subject is null || editions.MayRetire(Products.Select(known => known.Id).ToHashSet(StringComparer.Ordinal), subject, named);
+        }
+        catch (Exception exception) when ((exception is IOException or InvalidOperationException or HttpRequestException or JsonException) && ClientFailure.FromException(exception) is null)
+        {
+            return true;
+        }
     }
 
     private void RebuildSettings()
@@ -1515,14 +1596,21 @@ public sealed class ReleaseWorkspace : Document
         }
     }
 
-    private async Task AnswerAsync(Func<Task<ReleaseResponse>> call)
+    private async Task AnswerAsync(Func<Task<ReleaseResponse>> call, PublicationTarget? target = null)
     {
         try
         {
             LastResponse = null;
+            if (target is not null) SetPublication(string.Empty, target, null);
             ReleaseResponse response = await call().ConfigureAwait(true);
             LastResponse = response;
-            Status = response.Problem is null ? response.Message : AssignmentComposer.Refusal(response.Problem);
+            string message = response.Problem is null ? response.Message : AssignmentComposer.Refusal(response.Problem);
+            if (target is not null && response.Publish is { Length: > 0 } command)
+            {
+                message = message.Replace($"'{command}'", "the command under Publish by hand", StringComparison.Ordinal)
+                    .Replace(command, "the command under Publish by hand", StringComparison.Ordinal);
+            }
+            Status = message;
             if (response.Check is { } check)
                 Status += $"\nChecked commit: {check.Commit ?? "unavailable"}; product hash: {check.Expected ?? "unavailable"}." +
                     $"\nClient build: {check.ClientBuild ?? "unavailable"}; runtime build: {check.RuntimeBuild}." +
@@ -1531,7 +1619,7 @@ public sealed class ReleaseWorkspace : Document
             foreach (string hash in response.BasisEvidence ?? []) Status += "\nRetained evidence: vericairn release basis " + hash;
             if (response.Publish is not null)
             {
-                Publish = response.Publish;
+                SetPublication(response.Publish, target, response.Candidate?.Id ?? response.ReleaseId);
             }
         }
         catch (Exception exception) when (ClientFailure.FromException(exception) is not null)
@@ -1543,6 +1631,25 @@ public sealed class ReleaseWorkspace : Document
         {
             Status = "The runtime did not answer: " + exception.Message;
         }
+    }
+
+    /// <summary>
+    /// Removes the publication command an earlier answer named, with that answer and the status text, which can repeat it. An
+    /// observation does this before anything else, so that one which stops early leaves no command on the page.
+    /// </summary>
+    internal void ClearPublication()
+    {
+        SetPublication(string.Empty, null, null);
+        LastResponse = null;
+        Status = string.Empty;
+    }
+
+    private void SetPublication(string command, PublicationTarget? target, string? candidate)
+    {
+        publish = command;
+        publicationTarget = target;
+        publicationCandidate = candidate;
+        Raise(nameof(Publish));
     }
 
     private static List<string> Lines(string text) => text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();

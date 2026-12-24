@@ -2,6 +2,11 @@
   <Import Project="../tools/BuildTelemetry.targets" />
   <ItemGroup Condition="'$(IsTestProject)' == 'true'">
     <Using Include="Vericairn.TestSupport" />
+    <Compile Include="$(MSBuildThisFileDirectory)TestSupport/CiTestActivity.cs" Link="TestSupport/CiTestActivity.cs" />
+    <TestingPlatformBuilderHook Include="A4B33535-698B-4FA3-8BCC-B91A5F6CEB1E">
+      <DisplayName>Vericairn CI test activity</DisplayName>
+      <TypeFullName>Vericairn.TestSupport.CiTestActivity</TypeFullName>
+    </TestingPlatformBuilderHook>
     <Compile Include="$(MSBuildThisFileDirectory)TestSupport/TestTiming.cs" Link="TestSupport/TestTiming.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)TestSupport/ClientClock.cs" Link="TestSupport/ClientClock.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)TestSupport/MacFileNotifications.cs" Link="TestSupport/MacFileNotifications.cs" />

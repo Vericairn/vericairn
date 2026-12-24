@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -28,6 +29,24 @@ namespace Vericairn.Workbench.Tests;
 [Collection("workbench")]
 public class OperatorActSurfaceTests(HeadlessFixture fixture)
 {
+    [Fact]
+    public void TheAskShowsItsPinnedEvidenceAlongsideTheQuestion()
+    {
+        const string question = "Which findings need review?";
+        const string final = "The final finding from the pinned observation.";
+        string actor = Ulid.NewUlid().Value;
+        string ask = Ulid.NewUlid().Value;
+        string hash = "sha256:" + new string('a', 64);
+        var item = new OperatorActItem("answer:" + ask, "answer", actor, question, "Answers the ask", "decision", "ask",
+            new(ask, hash), [], false, false, question, "Review the observation.", hash)
+        { SubjectEvidence = ["The first finding.", final] };
+
+        string label = new OperatorActRow(item, () => { }).Label;
+
+        Assert.Contains(question, label, StringComparison.Ordinal);
+        Assert.Contains(final, label, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AHoldWithAPendingRequestIdentifiesTheOperationWithoutAnOpenButton()
     {
@@ -375,41 +394,95 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
     [Fact]
     public async Task TheReviewedListSignsTheChosenItemsAndLeavesTheRestWaiting()
     {
-        string root = Seed.Temp("wb-operator-act");
-        string person = Seed.Init(root);
-        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-operator-act-prefs"))) { ActingOverride = person };
+        using var estate = new TestEstate(3);
+        string person = estate.OperatorId;
+        StoreSigner signer = estate.AdmitFileSigner();
+        const string question = "How should the target findings be resolved?";
+        const string recommendation = "Review the target history.";
+        const string finding = "A target commit has no recorded checked merge.";
+        RecordEnvelope audit = estate.Add("operation", person, JsonSerializer.Serialize(new
+        {
+            provider = "fixture", action = "inspect-items", identity = "fixture:target-audit", intent = "Inspect the target.",
+            status = "not-started", target = new { showEvidenceInAsk = "true" }, evidence = new[] { new { summary = finding } },
+        }));
+        RecordEnvelope first = Ask(estate, question, recommendation, audit.Reference);
+        RecordEnvelope second = Ask(estate, "Wait on it?", "Wait.");
+        RecordEnvelope work = estate.Add("work-order", person,
+            """{"key":"PUBLISH","kind":"ordinary","title":"Publish the book","intent":"Publish the book.","scope":["publication"],"exitQuestion":"Published?","inputs":[],"deliverables":["result"]}""");
+        const string draft = "Exact draft.";
+        var publicationBody = new
+        {
+            to = person, askedBy = estate.BuilderId, action = "Publish the book.", why = "Make it available.",
+            recommendation = "Publish this edition.", consequence = "The work waits.", kind = "publication",
+            destination = "Book catalog\nDigital editions",
+            content = new[] { new { kind = "text", text = draft, hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(draft)) } },
+        };
+        RecordEnvelope publication = estate.Add("operator-request", estate.BuilderId, JsonSerializer.Serialize(publicationBody), work.Reference);
+        using var runtime = new ServiceConnection(estate.Root);
+        EstateService service = runtime.Service!;
+        service.KeyStores = [new FileKeyStore(service.Session.Home)];
+        using var shell = new ShellViewModel(_ => runtime, new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-operator-act-prefs")))
+        { ActingOverride = person };
         MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell); w.Show(); return w; });
         try
         {
-            await fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken));
-            // The operator's own admitted device on this machine signs the act; no record of an act is unsigned.
-            WriteOutcome device = shell.Api!.DeviceCreate(new(person, "Operator test device", "file"));
-            Assert.True(device.Ok, device.Problem?.Message);
-            Assert.True(shell.Api.DeviceAdmit(new(device.Written!.Id, person, "Admit the test device.")).Ok);
-            string first = Ask(shell, person, "Ship it?", "Ship it now.");
-            string second = Ask(shell, person, "Wait on it?", "Wait.");
+            await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, cancellationToken: TestContext.Current.CancellationToken));
             OperatorActDocument page = Assert.IsType<OperatorActDocument>(await fixture.UiAsync(() => shell.OpenOperatorActAsync(TestContext.Current.CancellationToken)));
             Assert.Same(page, shell.SelectedDocument);
             Assert.Equal(person, page.By);
-            Assert.Equal(["answer:" + first, "answer:" + second], page.Rows.Select(r => r.Item.Id));
-            Assert.Equal(["sign", "wait"], page.Rows[0].Choices);
-            Assert.Contains("Recommendation sha256:", page.Rows[0].Label, StringComparison.Ordinal);
+            Assert.Equal(["answer:" + first.Id, "answer:" + second.Id, "request:" + publication.Id], page.Rows.Select(r => r.Item.Id));
+            OperatorActRow answer = page.Rows[0];
+            Assert.Equal(["sign", "wait"], answer.Choices);
+            Assert.Contains(question, answer.Label, StringComparison.Ordinal);
+            Assert.Contains($"Subject: ask {first.Id} at {first.ComputedHash}", answer.Label, StringComparison.Ordinal);
+            Assert.Contains($"Recommendation {OperatorAnswers.RecommendationHash(first)}: {recommendation}", answer.Label,
+                StringComparison.Ordinal);
+            Assert.Contains("Pinned evidence: " + finding, answer.Label, StringComparison.Ordinal);
+
+            OperatorActRow request = page.Rows[2];
+            Assert.Contains($"Subject: operator-request {publication.Id} at {publication.ComputedHash}", request.Label, StringComparison.Ordinal);
+            Assert.Contains("operator act --link", request.Label, StringComparison.Ordinal);
+            Assert.Contains(@"Intended destination: Book catalog\nDigital editions", request.Label, StringComparison.Ordinal);
+            Assert.Equal(["wait", "dismiss"], request.Choices);
+            Assert.Equal("wait", request.Choice);
             Assert.False(page.CanSign);
             await fixture.Ui(() =>
             {
+                request.Choice = "sign";
+                Assert.Equal("wait", request.Choice);
                 page.Rows[1].Choice = "wait";
-                Assert.Contains("signs 1 and dismisses 0 of 2 ready items", page.Review, StringComparison.Ordinal);
+                Assert.Contains("signs 1 and dismisses 0 of 3 ready items", page.Review, StringComparison.Ordinal);
                 page.Reviewed = true;
                 Assert.True(page.CanSign);
             });
 
+            RecordEnvelope revised = estate.Add("operator-request", estate.BuilderId,
+                JsonSerializer.Serialize(publicationBody with { why = "The publication request now has a different reason." }),
+                publication.Subject, publication.Id);
+            await fixture.UiAsync(() => shell.SignOperatorActAsync(page, TestContext.Current.CancellationToken));
+            Assert.StartsWith("conflict:", page.Note, StringComparison.Ordinal);
+            Assert.Contains("nothing was written", page.Note, StringComparison.Ordinal);
+            Assert.Empty(estate.Load().Current("decision"));
+            Assert.Empty(estate.Load().Current("operator-request-close"));
+            Assert.False(page.Reviewed);
+            Assert.Equal(revised.ComputedHash, page.Rows[2].Item.Subject.Hash);
+            Assert.Equal("wait", page.Rows[2].Choice);
+
+            await fixture.Ui(() =>
+            {
+                page.Rows[1].Choice = "wait";
+                page.Reviewed = true;
+                Assert.True(page.CanSign);
+            });
             await fixture.UiAsync(() => shell.SignOperatorActAsync(page, TestContext.Current.CancellationToken));
 
             Assert.True(page.Note.StartsWith("Act ", StringComparison.Ordinal), page.Note);
-            RecordResponse decision = Assert.Single(shell.Api!.Records("decision"));
-            JsonElement act = decision.Envelope.GetProperty("body").GetProperty("act");
-            Assert.Equal(first, act.GetProperty("ask").GetString());
-            Assert.Equal(["answer:" + second], page.Rows.Select(r => r.Item.Id));
+            EstateModel after = estate.Load();
+            RecordEnvelope decision = Assert.Single(after.Current("decision"));
+            Assert.Equal(first.Id, OperatorAnswers.Of(decision)!.Ask);
+            Assert.Equal(signer.DeviceId, Assert.Single(decision.Signatures).Device);
+            Assert.Empty(after.Current("operator-request-close"));
+            Assert.Equal(["answer:" + second.Id, "request:" + revised.Id], page.Rows.Select(r => r.Item.Id));
             Assert.False(page.Reviewed);
         }
         finally
@@ -453,13 +526,11 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
         Assert.Equal("dismiss", row.Choice);
     }
 
-    private static string Ask(ShellViewModel shell, string person, string question, string recommendation)
-    {
-        WriteOutcome written = shell.Api!.NewRecord(new NewRecordRequest("ask", person,
-            JsonSerializer.SerializeToElement(new { to = person, question, recommendation, consequence = "The work waits.", state = "open" })));
-        Assert.True(written.Ok, written.Problem?.Message);
-        return written.Written!.Id;
-    }
+    private static RecordEnvelope Ask(TestEstate estate, string question, string recommendation, RecordReference? subject = null) =>
+        estate.Add("ask", estate.BuilderId, JsonSerializer.Serialize(new
+        {
+            to = estate.OperatorId, question, recommendation, consequence = "The work waits.", state = "open",
+        }), subject);
 
     private sealed class PushReviewConnection(IEstateConnection runtime, IEstateApi api) : IEstateConnection
     {

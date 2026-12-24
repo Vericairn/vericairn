@@ -362,6 +362,7 @@ internal sealed partial class OperatorActCommand : Command
             foreach (OperatorClosePin basis in item.Basis) output.WriteLine($"  Basis: {P(basis.Id)} at {P(basis.Hash)}");
             foreach (OperatorActReview review in item.Reviews ?? []) output.WriteLine($"  Review {P(review.Id)} at {P(review.Hash)} by {P(review.By)}: {P(review.Outcome)}, {P(review.Independence)}, of {P(review.SubjectHash)}");
             if (item.Recommendation is not null) output.WriteLine($"  Recommendation {P(item.RecommendationHash)}: {P(item.Recommendation)}");
+            foreach (string finding in item.SubjectEvidence ?? []) output.WriteLine($"  Pinned evidence: {P(finding)}");
             if (item.PublicationDestination is string destination)
             {
                 output.WriteLine($"  Requested publication destination: {P(destination)}");

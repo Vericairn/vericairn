@@ -44,17 +44,26 @@ public sealed class SdkOperationsTests
     }
 
     [Fact]
-    public async Task CheckedChangeClientsSendTheSelectedKeyAndPushWorktree()
+    public async Task CheckedChangeClientsSendTheSelectedKeyPushWorktreeAndAuditBaseline()
     {
         string worktree = Path.Combine(Path.GetTempPath(), "linked");
+        string baseline = new('a', 40);
         var calls = new List<string>();
         using var client = Client(async (request, token) =>
         {
-            string action = request.RequestUri!.Segments[^1];
+            Uri address = request.RequestUri!;
+            string action = address.Segments[^1];
             using JsonDocument body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
             Assert.Equal("tools", body.RootElement.GetProperty("repository").GetString());
             Assert.Equal(action == "push", body.RootElement.TryGetProperty("worktree", out JsonElement checkout));
             if (action == "push") Assert.Equal(worktree, checkout.GetString());
+            Assert.Equal(action == "audit", body.RootElement.TryGetProperty("from", out JsonElement from));
+            if (action == "audit")
+            {
+                Assert.Equal(HttpMethod.Post, request.Method);
+                Assert.Equal("/v1/changes/audit", address.AbsolutePath);
+                Assert.Equal(baseline, from.GetString());
+            }
             calls.Add(action);
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -65,7 +74,10 @@ public sealed class SdkOperationsTests
         Assert.True(client.ChangesPush(new("product", "branch", "head", "operator") { Repository = "tools", Worktree = worktree }).Ok);
         Assert.True((await client.ChangesOpenAsync(new("product", "branch", "head", "Title", "Body", "operator") { Repository = "tools" }, token)).Ok);
         Assert.True((await client.ChangesMergeAsync(new("product", "12", "head", "operator") { Repository = "tools" }, token)).Ok);
-        Assert.Equal(["push", "open", "merge"], calls);
+        var audit = new ChangesAuditRequest("product", "operator") { Repository = "tools", From = baseline };
+        Assert.True(client.ChangesAudit(audit).Ok);
+        Assert.True((await client.ChangesAuditAsync(audit, token)).Ok);
+        Assert.Equal(["push", "open", "merge", "audit", "audit"], calls);
     }
 
     [Fact]
@@ -284,7 +296,7 @@ public sealed class SdkOperationsTests
     public void EverySynchronousApiOperationHasATypedCancellableCounterpart()
     {
         MethodInfo[] synchronous = typeof(IEstateApi).GetMethods().Where(m => !m.Name.EndsWith("Async", StringComparison.Ordinal)).ToArray();
-        Assert.Equal(181, synchronous.Length);
+        Assert.Equal(182, synchronous.Length);
         // From 0.9.4 (ID-11) presence leases, each with its default and its cancellable counterpart.
         foreach (string name in new[] { nameof(IEstateApi.PresenceRegister), nameof(IEstateApi.PresenceHeartbeat), nameof(IEstateApi.PresenceRelease), nameof(IEstateApi.Presence) })
         {

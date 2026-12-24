@@ -61,6 +61,28 @@ public sealed class OperatorUnfinishedCommandTests
             Assert.Contains(expected, human.Out, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void FinishingShowsTheRecoveredAuditAndAsk()
+    {
+        using var estate = new TestEstate(3);
+        using EstateService service = EstateService.Open(estate.Root);
+        IEstateApi api = DispatchProxy.Create<IEstateApi, FixedUnfinishedApi>();
+        var runtime = (FixedUnfinishedApi)api;
+        runtime.Target = service;
+        var audit = new RecordWritten("records/operation/2026-11/audit.json", "01M6D638WDQ105MT8421CKRK9G", "sha256:" + new string('a', 64));
+        var ask = new RecordWritten("records/ask/2026-11/ask.json", "01M6D63QHMCEVJEKPQJ9YRYB24", "sha256:" + new string('b', 64));
+        runtime.Disposition = new(ActionIdentity, "completed", "Finished from the recorded merge.", true, "Review the audit.",
+            Change: new("change-merge", "observed-success", "The merge and its audit are recorded.", true, CheckStatus: "passed")
+            {
+                Audit = audit,
+                AuditAsk = ask,
+            });
+        CliHarness.Outcome result = CliHarness.RunWithApi(api, null, "--estate", estate.Root, "operator", "unfinished", "--finish", "--by", estate.OperatorId);
+        Assert.Equal(0, result.Code);
+        Assert.Contains($"Target audit: {audit.Id} at {audit.Hash}", result.Out, StringComparison.Ordinal);
+        Assert.Contains($"Target audit ask: {ask.Id} at {ask.Hash}", result.Out, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("canceled")]
     [InlineData("abandoned")]
@@ -140,6 +162,8 @@ public sealed class OperatorUnfinishedCommandTests
         {
             nameof(IEstateApi.OperatorUnfinished) => Response,
             nameof(IEstateApi.OperatorUnfinishedAsync) => Task.FromResult(Response),
+            nameof(IEstateApi.OperatorFinish) => Disposition,
+            nameof(IEstateApi.OperatorFinishAsync) => Task.FromResult(Disposition),
             nameof(IEstateApi.OperatorAbandonAsync) => Abandon((OperatorAbandonRequest)args![0]!),
             _ => targetMethod.Invoke(Target, args),
         };

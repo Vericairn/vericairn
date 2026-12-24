@@ -899,7 +899,7 @@ public static class EstateLoader
             !WorkOrderRevisions.IsCurrentSubject(model, record.Subject, latest) &&
             !(Updates.VericairnReleaseObservation.Is(record) && target.Type == "estate" && latest.Id == model.CurrentEstate?.Id) &&
             !(target.Type == "product" && PackageRecordRules.PinsReserved(record)) &&
-            !ReleaseType.IsPublicationOf(target, latest) && !(record.Type == "admission" && target.Type == "device"))
+            !ReleaseType.IsPublicationOf(model, target, latest) && !(record.Type == "admission" && target.Type == "device"))
         {
             // A release withdrawn since answers what was said of its earlier revisions, so the withdrawal is named instead.
             if (ReleaseType.IsWithdrawalOf(target, latest))

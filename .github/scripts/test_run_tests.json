@@ -1,0 +1,850 @@
+{
+ "mixed": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "  \u001b[m/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll (net10.0|arm64) \u001b[31mfailed with 1 error(s)\u001b[m \u001b[90m(165ms)\u001b[m",
+    "  \u001b[m/work/artifacts/bin/Vericairn.Beta.Tests/release/Vericairn.Beta.Tests.dll (net10.0|arm64) \u001b[31mfailed with 1 error(s)\u001b[m \u001b[90m(155ms)\u001b[m",
+    "\u001b[m  total: 5",
+    "\u001b[31m  failed: 2",
+    "\u001b[m  succeeded: 2",
+    "  skipped: 1",
+    "  duration: 292ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"1\" skipped=\"1\" time=\"0.064\" total=\"3\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.Mixed(row: \\&quot;café ✓\\&quot;)\" result=\"Pass\" time=\"0.006\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"Mixed\" />",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.Mixed(row: \\&quot;a \\\\\\&quot;quoted\\\\\\&quot; \\\\\\\\ name (12ms)\\&quot;)\" result=\"Fail\" time=\"0.001\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"Mixed\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>It failed once.</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.Mixed(row: \\&quot;skips\\&quot;)\" result=\"Skip\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"Mixed\">",
+     "<reason>from /elsewhere/Vericairn.Other.Tests.dll (net10.0|x64)\nfailed Vericairn.Alpha.Tests.SampleTests.FailsOnce (1ms)\n  The reason ends here.</reason></test></collection></assembly></assemblies>"
+    ],
+    "Vericairn.Beta.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Beta.Tests/release/Vericairn.Beta.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"1\" skipped=\"0\" time=\"0.062\" total=\"2\">",
+     "<collection>",
+     "<test name=\"Vericairn.Beta.Tests.OtherTests.Passes\" result=\"Pass\" time=\"0.004\" type=\"Vericairn.Beta.Tests.OtherTests\" method=\"Passes\" />",
+     "<test name=\"Vericairn.Beta.Tests.OtherTests.FailsOnce\" result=\"Fail\" time=\"0.003\" type=\"Vericairn.Beta.Tests.OtherTests\" method=\"FailsOnce\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>It failed once.</message></failure></test></collection></assembly></assemblies>"
+    ]
+   }
+  },
+  {
+   "exit": 0,
+   "summary": [
+    "\u001b[32mTest run summary: Passed!",
+    "\u001b[m  total: 3",
+    "  failed: 0",
+    "\u001b[32m  succeeded: 2",
+    "\u001b[m  skipped: 1",
+    "  duration: 253ms"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"0\" not-run=\"0\" passed=\"2\" skipped=\"1\" time=\"0.052\" total=\"3\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.Mixed(row: \\&quot;café ✓\\&quot;)\" result=\"Pass\" time=\"0.004\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"Mixed\" />",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.Mixed(row: \\&quot;a \\\\\\&quot;quoted\\\\\\&quot; \\\\\\\\ name (12ms)\\&quot;)\" result=\"Pass\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"Mixed\" />",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.Mixed(row: \\&quot;skips\\&quot;)\" result=\"Skip\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"Mixed\">",
+     "<reason>from /elsewhere/Vericairn.Other.Tests.dll (net10.0|x64)\nfailed Vericairn.Alpha.Tests.SampleTests.FailsOnce (1ms)\n  The reason ends here.</reason></test></collection></assembly></assemblies>"
+    ]
+   }
+  },
+  {
+   "exit": 0,
+   "summary": [
+    "\u001b[32mTest run summary: Passed!",
+    "\u001b[m  total: 1",
+    "  failed: 0",
+    "\u001b[32m  succeeded: 1",
+    "\u001b[m  skipped: 0",
+    "  duration: 237ms"
+   ],
+   "reports": {
+    "Vericairn.Beta.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Beta.Tests/release/Vericairn.Beta.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"0\" not-run=\"0\" passed=\"1\" skipped=\"0\" time=\"0.051\" total=\"1\">",
+     "<collection>",
+     "<test name=\"Vericairn.Beta.Tests.OtherTests.FailsOnce\" result=\"Pass\" time=\"0.004\" type=\"Vericairn.Beta.Tests.OtherTests\" method=\"FailsOnce\" /></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "many": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 6",
+    "\u001b[31m  failed: 6",
+    "\u001b[m  succeeded: 0",
+    "  skipped: 0",
+    "  duration: 264ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"6\" not-run=\"0\" passed=\"0\" skipped=\"0\" time=\"0.062\" total=\"6\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.Many(number: 5)\" result=\"Fail\" time=\"0.005\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"Many\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>Six fail.</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.Many(number: 1)\" result=\"Fail\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"Many\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>Six fail.</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.Many(number: 3)\" result=\"Fail\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"Many\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>Six fail.</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.Many(number: 6)\" result=\"Fail\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"Many\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>Six fail.</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.Many(number: 4)\" result=\"Fail\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"Many\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>Six fail.</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.Many(number: 2)\" result=\"Fail\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"Many\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>Six fail.</message></failure></test></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "timeout": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "  \u001b[m/work/artifacts/bin/Vericairn.Beta.Tests/release/Vericairn.Beta.Tests.dll (net10.0|arm64) \u001b[31mfailed with 1 error(s)\u001b[m \u001b[90m(148ms)\u001b[m",
+    "  \u001b[m/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll (net10.0|arm64) \u001b[31mfailed with 1 error(s)\u001b[m \u001b[90m(365ms)\u001b[m",
+    "\u001b[m  total: 2",
+    "\u001b[31m  failed: 2",
+    "\u001b[m  succeeded: 0",
+    "  skipped: 0",
+    "  duration: 477ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"0\" skipped=\"0\" time=\"0.262\" total=\"1\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.IgnoresItsToken\" result=\"Fail\" time=\"0.204\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"IgnoresItsToken\">",
+     "<failure exception-type=\"Xunit.Sdk.TestTimeoutException\">",
+     "<message>Test execution timed out after 200 milliseconds</message></failure></test></collection></assembly></assemblies>"
+    ],
+    "Vericairn.Beta.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Beta.Tests/release/Vericairn.Beta.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"0\" skipped=\"0\" time=\"0.059\" total=\"1\">",
+     "<collection>",
+     "<test name=\"Vericairn.Beta.Tests.OtherTests.FailsOnce\" result=\"Fail\" time=\"0.005\" type=\"Vericairn.Beta.Tests.OtherTests\" method=\"FailsOnce\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>It failed once.</message></failure></test></collection></assembly></assemblies>"
+    ]
+   }
+  },
+  {
+   "exit": 0,
+   "summary": [
+    "\u001b[32mTest run summary: Passed!",
+    "\u001b[m  total: 1",
+    "  failed: 0",
+    "\u001b[32m  succeeded: 1",
+    "\u001b[m  skipped: 0",
+    "  duration: 248ms"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"0\" not-run=\"0\" passed=\"1\" skipped=\"0\" time=\"0.054\" total=\"1\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.IgnoresItsToken\" result=\"Pass\" time=\"0.007\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"IgnoresItsToken\" /></collection></assembly></assemblies>"
+    ]
+   }
+  },
+  {
+   "exit": 0,
+   "summary": [
+    "\u001b[32mTest run summary: Passed!",
+    "\u001b[m  total: 1",
+    "  failed: 0",
+    "\u001b[32m  succeeded: 1",
+    "\u001b[m  skipped: 0",
+    "  duration: 234ms"
+   ],
+   "reports": {
+    "Vericairn.Beta.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Beta.Tests/release/Vericairn.Beta.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"0\" not-run=\"0\" passed=\"1\" skipped=\"0\" time=\"0.050\" total=\"1\">",
+     "<collection>",
+     "<test name=\"Vericairn.Beta.Tests.OtherTests.FailsOnce\" result=\"Pass\" time=\"0.004\" type=\"Vericairn.Beta.Tests.OtherTests\" method=\"FailsOnce\" /></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "five": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 5",
+    "\u001b[31m  failed: 5",
+    "\u001b[m  succeeded: 0",
+    "  skipped: 0",
+    "  duration: 1s 278ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"5\" not-run=\"0\" passed=\"0\" skipped=\"0\" time=\"1.071\" total=\"5\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 1)\" result=\"Fail\" time=\"0.203\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"FiveTimeOut\">",
+     "<failure exception-type=\"Xunit.Sdk.TestTimeoutException\">",
+     "<message>Test execution timed out after 200 milliseconds</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 2)\" result=\"Fail\" time=\"0.202\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"FiveTimeOut\">",
+     "<failure exception-type=\"Xunit.Sdk.TestTimeoutException\">",
+     "<message>Test execution timed out after 200 milliseconds</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 4)\" result=\"Fail\" time=\"0.202\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"FiveTimeOut\">",
+     "<failure exception-type=\"Xunit.Sdk.TestTimeoutException\">",
+     "<message>Test execution timed out after 200 milliseconds</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 3)\" result=\"Fail\" time=\"0.202\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"FiveTimeOut\">",
+     "<failure exception-type=\"Xunit.Sdk.TestTimeoutException\">",
+     "<message>Test execution timed out after 200 milliseconds</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 5)\" result=\"Fail\" time=\"0.202\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"FiveTimeOut\">",
+     "<failure exception-type=\"Xunit.Sdk.TestTimeoutException\">",
+     "<message>Test execution timed out after 200 milliseconds</message></failure></test></collection></assembly></assemblies>"
+    ]
+   }
+  },
+  {
+   "exit": 0,
+   "summary": [
+    "\u001b[32mTest run summary: Passed!",
+    "\u001b[m  total: 5",
+    "  failed: 0",
+    "\u001b[32m  succeeded: 5",
+    "\u001b[m  skipped: 0",
+    "  duration: 267ms"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"0\" not-run=\"0\" passed=\"5\" skipped=\"0\" time=\"0.058\" total=\"5\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 1)\" result=\"Pass\" time=\"0.007\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"FiveTimeOut\" />",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 2)\" result=\"Pass\" time=\"0\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"FiveTimeOut\" />",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 4)\" result=\"Pass\" time=\"0\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"FiveTimeOut\" />",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 3)\" result=\"Pass\" time=\"0\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"FiveTimeOut\" />",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 5)\" result=\"Pass\" time=\"0\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"FiveTimeOut\" /></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "six": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 6",
+    "\u001b[31m  failed: 6",
+    "\u001b[m  succeeded: 0",
+    "  skipped: 0",
+    "  duration: 1s 273ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"1\" failed=\"5\" not-run=\"0\" passed=\"0\" skipped=\"0\" time=\"1.067\" total=\"5\">",
+     "<errors>",
+     "<error type=\"test-cleanup\" name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 1)\">",
+     "<failure exception-type=\"System.Threading.Tasks.TaskCanceledException\">",
+     "<message>System.Threading.Tasks.TaskCanceledException : A task was canceled.</message></failure></error></errors>",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 1)\" result=\"Fail\" time=\"0.203\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"FiveTimeOut\">",
+     "<failure exception-type=\"Xunit.Sdk.TestTimeoutException\">",
+     "<message>Test execution timed out after 200 milliseconds</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 2)\" result=\"Fail\" time=\"0.202\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"FiveTimeOut\">",
+     "<failure exception-type=\"Xunit.Sdk.TestTimeoutException\">",
+     "<message>Test execution timed out after 200 milliseconds</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 4)\" result=\"Fail\" time=\"0.202\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"FiveTimeOut\">",
+     "<failure exception-type=\"Xunit.Sdk.TestTimeoutException\">",
+     "<message>Test execution timed out after 200 milliseconds</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 3)\" result=\"Fail\" time=\"0.201\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"FiveTimeOut\">",
+     "<failure exception-type=\"Xunit.Sdk.TestTimeoutException\">",
+     "<message>Test execution timed out after 200 milliseconds</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.FiveTimeOut(number: 5)\" result=\"Fail\" time=\"0.201\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"FiveTimeOut\">",
+     "<failure exception-type=\"Xunit.Sdk.TestTimeoutException\">",
+     "<message>Test execution timed out after 200 milliseconds</message></failure></test></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "canceled": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 3",
+    "\u001b[31m  failed: 2",
+    "\u001b[m  succeeded: 1",
+    "  skipped: 0",
+    "  duration: 468ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"1\" failed=\"1\" not-run=\"0\" passed=\"1\" skipped=\"0\" time=\"0.260\" total=\"2\">",
+     "<errors>",
+     "<error type=\"test-cleanup\" name=\"Vericairn.Alpha.Tests.TimeoutTests.WaitsOnItsToken(row: &quot;one \\&quot;row\\&quot;&quot;)\">",
+     "<failure exception-type=\"System.Threading.Tasks.TaskCanceledException\">",
+     "<message>System.Threading.Tasks.TaskCanceledException : A task was canceled.</message></failure></error></errors>",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.WaitsOnItsToken(row: \\&quot;one \\\\\\&quot;row\\\\\\&quot;\\&quot;)\" result=\"Fail\" time=\"0.205\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"WaitsOnItsToken\">",
+     "<failure exception-type=\"Xunit.Sdk.TestTimeoutException\">",
+     "<message>Test execution timed out after 200 milliseconds</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.WaitsOnItsToken(row: \\&quot;two\\&quot;)\" result=\"Pass\" time=\"0\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"WaitsOnItsToken\" /></collection></assembly></assemblies>"
+    ]
+   }
+  },
+  {
+   "exit": 0,
+   "summary": [
+    "\u001b[32mTest run summary: Passed!",
+    "\u001b[m  total: 2",
+    "  failed: 0",
+    "\u001b[32m  succeeded: 2",
+    "\u001b[m  skipped: 0",
+    "  duration: 266ms"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"0\" not-run=\"0\" passed=\"2\" skipped=\"0\" time=\"0.060\" total=\"2\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.WaitsOnItsToken(row: \\&quot;one \\\\\\&quot;row\\\\\\&quot;\\&quot;)\" result=\"Pass\" time=\"0.008\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"WaitsOnItsToken\" />",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.WaitsOnItsToken(row: \\&quot;two\\&quot;)\" result=\"Pass\" time=\"0\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"WaitsOnItsToken\" /></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "canceled-twice": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 3",
+    "\u001b[31m  failed: 2",
+    "\u001b[m  succeeded: 1",
+    "  skipped: 0",
+    "  duration: 461ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"1\" failed=\"1\" not-run=\"0\" passed=\"1\" skipped=\"0\" time=\"0.259\" total=\"2\">",
+     "<errors>",
+     "<error type=\"test-cleanup\" name=\"Vericairn.Alpha.Tests.TimeoutTests.WaitsOnItsToken(row: &quot;one \\&quot;row\\&quot;&quot;)\">",
+     "<failure exception-type=\"System.Threading.Tasks.TaskCanceledException\">",
+     "<message>System.Threading.Tasks.TaskCanceledException : A task was canceled.</message></failure></error></errors>",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.WaitsOnItsToken(row: \\&quot;one \\\\\\&quot;row\\\\\\&quot;\\&quot;)\" result=\"Fail\" time=\"0.204\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"WaitsOnItsToken\">",
+     "<failure exception-type=\"Xunit.Sdk.TestTimeoutException\">",
+     "<message>Test execution timed out after 200 milliseconds</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.WaitsOnItsToken(row: \\&quot;two\\&quot;)\" result=\"Pass\" time=\"0\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"WaitsOnItsToken\" /></collection></assembly></assemblies>"
+    ]
+   }
+  },
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 3",
+    "\u001b[31m  failed: 2",
+    "\u001b[m  succeeded: 1",
+    "  skipped: 0",
+    "  duration: 465ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"1\" failed=\"1\" not-run=\"0\" passed=\"1\" skipped=\"0\" time=\"0.259\" total=\"2\">",
+     "<errors>",
+     "<error type=\"test-cleanup\" name=\"Vericairn.Alpha.Tests.TimeoutTests.WaitsOnItsToken(row: &quot;one \\&quot;row\\&quot;&quot;)\">",
+     "<failure exception-type=\"System.Threading.Tasks.TaskCanceledException\">",
+     "<message>System.Threading.Tasks.TaskCanceledException : A task was canceled.</message></failure></error></errors>",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.WaitsOnItsToken(row: \\&quot;one \\\\\\&quot;row\\\\\\&quot;\\&quot;)\" result=\"Fail\" time=\"0.204\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"WaitsOnItsToken\">",
+     "<failure exception-type=\"Xunit.Sdk.TestTimeoutException\">",
+     "<message>Test execution timed out after 200 milliseconds</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.WaitsOnItsToken(row: \\&quot;two\\&quot;)\" result=\"Pass\" time=\"0\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"WaitsOnItsToken\" /></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "joined": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 1",
+    "\u001b[31m  failed: 1",
+    "\u001b[m  succeeded: 0",
+    "  skipped: 0",
+    "  duration: 472ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"0\" skipped=\"0\" time=\"0.263\" total=\"1\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.ThrowsInsideTheCancellation\" result=\"Fail\" time=\"0.211\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"ThrowsInsideTheCancellation\">",
+     "<failure exception-type=\"System.AggregateException\">",
+     "<message>System.AggregateException : One or more errors occurred. (It stopped\nin lines.) (Test execution timed out after 200 milliseconds)\n---- System.InvalidOperationException : It stopped\nin lines.\n---- Test execution timed out after 200 milliseconds</message></failure></test></collection></assembly></assemblies>"
+    ]
+   }
+  },
+  {
+   "exit": 0,
+   "summary": [
+    "\u001b[32mTest run summary: Passed!",
+    "\u001b[m  total: 1",
+    "  failed: 0",
+    "\u001b[32m  succeeded: 1",
+    "\u001b[m  skipped: 0",
+    "  duration: 269ms"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"0\" not-run=\"0\" passed=\"1\" skipped=\"0\" time=\"0.057\" total=\"1\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.TimeoutTests.ThrowsInsideTheCancellation\" result=\"Pass\" time=\"0.007\" type=\"Vericairn.Alpha.Tests.TimeoutTests\" method=\"ThrowsInsideTheCancellation\" /></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "twice": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 1",
+    "\u001b[31m  failed: 1",
+    "\u001b[m  succeeded: 0",
+    "  skipped: 0",
+    "  duration: 268ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"0\" skipped=\"0\" time=\"0.058\" total=\"1\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.FailsTwice\" result=\"Fail\" time=\"0.004\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"FailsTwice\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>It always fails.</message></failure></test></collection></assembly></assemblies>"
+    ]
+   }
+  },
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 1",
+    "\u001b[31m  failed: 1",
+    "\u001b[m  succeeded: 0",
+    "  skipped: 0",
+    "  duration: 274ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"0\" skipped=\"0\" time=\"0.059\" total=\"1\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.FailsTwice\" result=\"Fail\" time=\"0.005\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"FailsTwice\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>It always fails.</message></failure></test></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "shared": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 2",
+    "\u001b[31m  failed: 1",
+    "\u001b[m  succeeded: 1",
+    "  skipped: 0",
+    "  duration: 271ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"1\" skipped=\"0\" time=\"0.059\" total=\"2\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.SharesItsName(text: \\&quot;This text is long enough that the display name cut\\&quot;···)\" result=\"Pass\" time=\"0.004\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"SharesItsName\" />",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.SharesItsName(text: \\&quot;This text is long enough that the display name cut\\&quot;···)\" result=\"Fail\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"SharesItsName\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>It failed once.</message></failure></test></collection></assembly></assemblies>"
+    ]
+   }
+  },
+  {
+   "exit": 0,
+   "summary": [
+    "\u001b[32mTest run summary: Passed!",
+    "\u001b[m  total: 2",
+    "  failed: 0",
+    "\u001b[32m  succeeded: 2",
+    "\u001b[m  skipped: 0",
+    "  duration: 258ms"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"0\" not-run=\"0\" passed=\"2\" skipped=\"0\" time=\"0.054\" total=\"2\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.SharesItsName(text: \\&quot;This text is long enough that the display name cut\\&quot;···)\" result=\"Pass\" time=\"0.004\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"SharesItsName\" />",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.SharesItsName(text: \\&quot;This text is long enough that the display name cut\\&quot;···)\" result=\"Pass\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"SharesItsName\" /></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "gone": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 2",
+    "\u001b[31m  failed: 1",
+    "\u001b[m  succeeded: 1",
+    "  skipped: 0",
+    "  duration: 262ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"1\" skipped=\"0\" time=\"0.058\" total=\"2\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.LosesItsRow(row: \\&quot;gone\\&quot;)\" result=\"Fail\" time=\"0.005\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"LosesItsRow\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>It failed before its row went away.</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.LosesItsRow(row: \\&quot;kept\\&quot;)\" result=\"Pass\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"LosesItsRow\" /></collection></assembly></assemblies>"
+    ]
+   }
+  },
+  {
+   "exit": 0,
+   "summary": [
+    "\u001b[32mTest run summary: Passed!",
+    "\u001b[m  total: 2",
+    "  failed: 0",
+    "\u001b[32m  succeeded: 2",
+    "\u001b[m  skipped: 0",
+    "  duration: 263ms"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"0\" not-run=\"0\" passed=\"2\" skipped=\"0\" time=\"0.052\" total=\"2\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.LosesItsRow(row: \\&quot;new\\&quot;)\" result=\"Pass\" time=\"0.004\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"LosesItsRow\" />",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.LosesItsRow(row: \\&quot;kept\\&quot;)\" result=\"Pass\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"LosesItsRow\" /></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "skipped": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 2",
+    "\u001b[31m  failed: 1",
+    "\u001b[m  succeeded: 0",
+    "  skipped: 1",
+    "  duration: 274ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"0\" skipped=\"1\" time=\"0.063\" total=\"2\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.SkipsWhenRetried(shell: \\&quot;cmd\\&quot;)\" result=\"Skip\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"SkipsWhenRetried\">",
+     "<reason>cmd.exe exists on Windows only.</reason></test>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.SkipsWhenRetried(shell: \\&quot;sh\\&quot;)\" result=\"Fail\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"SkipsWhenRetried\">",
+     "<failure exception-type=\"Xunit.Sdk.FailException\">",
+     "<message>It failed once.</message></failure></test></collection></assembly></assemblies>"
+    ]
+   }
+  },
+  {
+   "exit": 0,
+   "summary": [
+    "\u001b[31mTest run summary: Zero tests ran",
+    "\u001b[m  total: 2",
+    "  failed: 0",
+    "  succeeded: 0",
+    "\u001b[33m  skipped: 2",
+    "\u001b[m  duration: 258ms"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"0\" not-run=\"0\" passed=\"0\" skipped=\"2\" time=\"0.053\" total=\"2\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.SkipsWhenRetried(shell: \\&quot;cmd\\&quot;)\" result=\"Skip\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"SkipsWhenRetried\">",
+     "<reason>cmd.exe exists on Windows only.</reason></test>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.SkipsWhenRetried(shell: \\&quot;sh\\&quot;)\" result=\"Skip\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"SkipsWhenRetried\">",
+     "<reason>The case skips now.</reason></test></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "sibling": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 2",
+    "\u001b[31m  failed: 1",
+    "\u001b[m  succeeded: 1",
+    "  skipped: 0",
+    "  duration: 265ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"1\" skipped=\"0\" time=\"0.060\" total=\"2\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.SiblingFailsLater(number: 1)\" result=\"Fail\" time=\"0.005\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"SiblingFailsLater\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>One row fails in each run.</message></failure></test>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.SiblingFailsLater(number: 2)\" result=\"Pass\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"SiblingFailsLater\" /></collection></assembly></assemblies>"
+    ]
+   }
+  },
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 2",
+    "\u001b[31m  failed: 1",
+    "\u001b[m  succeeded: 1",
+    "  skipped: 0",
+    "  duration: 266ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"1\" skipped=\"0\" time=\"0.058\" total=\"2\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.SiblingFailsLater(number: 1)\" result=\"Pass\" time=\"0.004\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"SiblingFailsLater\" />",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.SiblingFailsLater(number: 2)\" result=\"Fail\" time=\"0\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"SiblingFailsLater\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>One row fails in each run.</message></failure></test></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "fixture": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "  \u001b[m/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll (net10.0|arm64) \u001b[31mfailed with 2 error(s)\u001b[m \u001b[90m(156ms)\u001b[m",
+    "  \u001b[m/work/artifacts/bin/Vericairn.Beta.Tests/release/Vericairn.Beta.Tests.dll (net10.0|arm64) \u001b[32mpassed\u001b[m \u001b[90m(143ms)\u001b[m",
+    "\u001b[m  total: 4",
+    "\u001b[31m  failed: 2",
+    "\u001b[m  succeeded: 2",
+    "  skipped: 0",
+    "  duration: 264ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"1\" failed=\"1\" not-run=\"0\" passed=\"1\" skipped=\"0\" time=\"0.056\" total=\"2\">",
+     "<errors>",
+     "<error type=\"test-class-cleanup\" name=\"Vericairn.Alpha.Tests.FixtureTests\">",
+     "<failure exception-type=\"Xunit.Sdk.TestPipelineException\">",
+     "<message>Class fixture type 'Vericairn.Alpha.Tests.Fixture' threw in Dispose\n---- System.InvalidOperationException : The fixture threw.</message></failure></error></errors>",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.FailsOnce\" result=\"Fail\" time=\"0.004\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"FailsOnce\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>It failed once.</message></failure></test></collection>",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.FixtureTests.UsesAFixture\" result=\"Pass\" time=\"0.004\" type=\"Vericairn.Alpha.Tests.FixtureTests\" method=\"UsesAFixture\" /></collection></assembly></assemblies>"
+    ],
+    "Vericairn.Beta.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Beta.Tests/release/Vericairn.Beta.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"0\" not-run=\"0\" passed=\"1\" skipped=\"0\" time=\"0.052\" total=\"1\">",
+     "<collection>",
+     "<test name=\"Vericairn.Beta.Tests.OtherTests.Passes\" result=\"Pass\" time=\"0.004\" type=\"Vericairn.Beta.Tests.OtherTests\" method=\"Passes\" /></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "crash": [
+  {
+   "exit": 1,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "  \u001b[m/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll (net10.0|arm64) \u001b[31mfailed with 1 error(s)\u001b[m \u001b[90m(163ms)\u001b[m",
+    "  \u001b[m/work/artifacts/bin/Vericairn.Beta.Tests/release/Vericairn.Beta.Tests.dll (net10.0|arm64) \u001b[31mZero tests ran\u001b[m \u001b[90m(121ms)\u001b[m",
+    "\u001b[31m  error: 1",
+    "\u001b[m",
+    "\u001b[m  total: 1",
+    "\u001b[31m  failed: 1",
+    "\u001b[m  succeeded: 0",
+    "  skipped: 0",
+    "  duration: 286ms",
+    "Test run completed with non-success exit code: 1 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"0\" skipped=\"0\" time=\"0.060\" total=\"1\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.FailsOnce\" result=\"Fail\" time=\"0.005\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"FailsOnce\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>It failed once.</message></failure></test></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "exit": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 1",
+    "\u001b[31m  failed: 1",
+    "\u001b[m  succeeded: 0",
+    "  skipped: 0",
+    "  duration: 933ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {}
+  }
+ ],
+ "nameless": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "  \u001b[m/work/artifacts/bin/Vericairn.Beta.Tests/release/Vericairn.Beta.Tests.dll (net10.0|arm64) \u001b[31mZero tests ran\u001b[m \u001b[90m(119ms)\u001b[m",
+    "  \u001b[m/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll (net10.0|arm64) \u001b[31mfailed with 1 error(s)\u001b[m \u001b[90m(159ms)\u001b[m",
+    "\u001b[31m  error: 1",
+    "\u001b[m",
+    "\u001b[m  total: 1",
+    "\u001b[31m  failed: 1",
+    "\u001b[m  succeeded: 0",
+    "  skipped: 0",
+    "  duration: 278ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"0\" skipped=\"0\" time=\"0.059\" total=\"1\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.SampleTests.FailsOnce\" result=\"Fail\" time=\"0.005\" type=\"Vericairn.Alpha.Tests.SampleTests\" method=\"FailsOnce\">",
+     "<failure exception-type=\"Xunit.Sdk.FalseException\">",
+     "<message>It failed once.</message></failure></test></collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ],
+ "crash-retry": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "\u001b[m  total: 1",
+    "\u001b[31m  failed: 1",
+    "\u001b[m  succeeded: 0",
+    "  skipped: 0",
+    "  duration: 261ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Alpha.Tests/net10.0_arm64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"/work/artifacts/bin/Vericairn.Alpha.Tests/release/Vericairn.Alpha.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"0\" skipped=\"0\" time=\"0.059\" total=\"1\">",
+     "<collection>",
+     "<test name=\"Vericairn.Alpha.Tests.CrashTests.CrashesWhenRetried\" result=\"Fail\" time=\"0.005\" type=\"Vericairn.Alpha.Tests.CrashTests\" method=\"CrashesWhenRetried\">",
+     "<failure exception-type=\"Xunit.Sdk.FailException\">",
+     "<message>It failed once.</message></failure></test></collection></assembly></assemblies>"
+    ]
+   }
+  },
+  {
+   "exit": 134,
+   "summary": [
+    "\u001b[31mTest run summary: Zero tests ran",
+    "\u001b[31m  error: 1",
+    "\u001b[m",
+    "\u001b[m  total: 0",
+    "  failed: 0",
+    "  succeeded: 0",
+    "  skipped: 0",
+    "  duration: 233ms",
+    "Test run completed with non-success exit code: 134 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {}
+  }
+ ],
+ "windows-timeout": [
+  {
+   "exit": 2,
+   "summary": [
+    "\u001b[31mTest run summary: Failed!",
+    "  \u001b[mD:\\a\\vericairn\\vericairn\\artifacts\\bin\\Vericairn.Runtime.Tests\\release\\Vericairn.Runtime.Tests.dll (net10.0|x64) \u001b[32mpassed\u001b[m \u001b[90m(8m 32s 946ms)\u001b[m",
+    "  \u001b[mD:\\a\\vericairn\\vericairn\\artifacts\\bin\\Vericairn.Cli.Tests\\release\\Vericairn.Cli.Tests.dll (net10.0|x64) \u001b[32mpassed\u001b[m \u001b[90m(6m 21s 829ms)\u001b[m",
+    "  \u001b[mD:\\a\\vericairn\\vericairn\\artifacts\\bin\\Vericairn.Remote.Tests\\release\\Vericairn.Remote.Tests.dll (net10.0|x64) \u001b[32mpassed\u001b[m \u001b[90m(3m 04s 814ms)\u001b[m",
+    "  \u001b[mD:\\a\\vericairn\\vericairn\\artifacts\\bin\\Vericairn.Records.Tests\\release\\Vericairn.Records.Tests.dll (net10.0|x64) \u001b[32mpassed\u001b[m \u001b[90m(29s 993ms)\u001b[m",
+    "  \u001b[mD:\\a\\vericairn\\vericairn\\artifacts\\bin\\Vericairn.Workbench.Tests\\release\\Vericairn.Workbench.Tests.dll (net10.0|x64) \u001b[32mpassed\u001b[m \u001b[90m(26s 789ms)\u001b[m",
+    "  \u001b[mD:\\a\\vericairn\\vericairn\\artifacts\\bin\\Vericairn.Daemon.Tests\\release\\Vericairn.Daemon.Tests.dll (net10.0|x64) \u001b[31mfailed with 1 error(s)\u001b[m \u001b[90m(5m 46s 037ms)\u001b[m",
+    "\u001b[m  total: 2113",
+    "\u001b[31m  failed: 1",
+    "\u001b[m  succeeded: 2082",
+    "  skipped: 30",
+    "  duration: 9m 03s 744ms",
+    "Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)"
+   ],
+   "reports": {
+    "Vericairn.Daemon.Tests/net10.0_x64": [
+     "<assemblies schema-version=\"3\">",
+     "<assembly name=\"D:\\a\\vericairn\\vericairn\\artifacts\\bin\\Vericairn.Daemon.Tests\\release\\Vericairn.Daemon.Tests.dll\" target-framework=\".NETCoreApp,Version=v10.0\" errors=\"0\" failed=\"1\" not-run=\"0\" passed=\"191\" skipped=\"1\" time=\"344.822\" total=\"193\">",
+     "<collection>",
+     "<test name=\"Vericairn.Daemon.Tests.ChangesApiTests.RemoteApiWithholdsCheckoutDetailsFromResponsesAndReceipts(overListener: True)\" result=\"Fail\" time=\"120.016\" type=\"Vericairn.Daemon.Tests.ChangesApiTests\" method=\"RemoteApiWithholdsCheckoutDetailsFromResponsesAndReceipts\">",
+     "<failure exception-type=\"Xunit.Sdk.TestTimeoutException\">",
+     "<message>Test execution timed out after 120000 milliseconds</message></failure></test>",
+     "</collection></assembly></assemblies>"
+    ]
+   }
+  }
+ ]
+}

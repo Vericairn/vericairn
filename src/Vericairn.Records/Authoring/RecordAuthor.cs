@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -21,13 +22,21 @@ namespace Vericairn.Records.Authoring;
 /// <param name="At">Authoring time; now when omitted.</param>
 /// <param name="Id">Explicit id; generated when omitted (only the root operator principal needs one).</param>
 /// <param name="Format">The record format to write; the writer of an estate passes the estate's own format, and format 1 is the default.</param>
-public sealed record RecordDraft(string Type, string By, JsonElement Body, RecordReference? Subject = null, string? Supersedes = null, DateTimeOffset? At = null, string? Id = null, long? Format = null);
+public sealed record RecordDraft(string Type, string By, JsonElement Body, RecordReference? Subject = null, string? Supersedes = null, DateTimeOffset? At = null, string? Id = null, long? Format = null)
+{
+    /// <summary>From 0.9.7 (FIX-201): the bytes the record pins that the estate stores with it, and only when the record is stored.</summary>
+    internal ImmutableArray<byte[]> Objects { get; init; } = [];
+}
 
 /// <summary>A record ready to be written.</summary>
 /// <param name="RelativePath">Where it belongs in the estate repository.</param>
 /// <param name="Bytes">Canonical pretty file bytes.</param>
 /// <param name="Envelope">The parsed envelope.</param>
-public sealed record AuthoredRecord(string RelativePath, byte[] Bytes, RecordEnvelope Envelope);
+public sealed record AuthoredRecord(string RelativePath, byte[] Bytes, RecordEnvelope Envelope)
+{
+    /// <summary>From 0.9.7 (FIX-201): the bytes the draft pins, stored with the record.</summary>
+    internal ImmutableArray<byte[]> Objects { get; init; } = [];
+}
 
 /// <summary>Creates records in canonical form with their hash.</summary>
 public static class RecordAuthor
@@ -105,7 +114,7 @@ public static class RecordAuthor
 
         var findings = new FindingList();
         RecordEnvelope parsed = RecordParser.Parse(bytes, "(new record)", findings) ?? throw new InvalidOperationException("The new record is not valid: " + string.Join("; ", findings.Select(f => f.Message)));
-        return new AuthoredRecord(parsed.ExpectedPath, bytes, parsed);
+        return new AuthoredRecord(parsed.ExpectedPath, bytes, parsed) { Objects = draft.Objects };
     }
 
     /// <summary>

@@ -13,6 +13,7 @@ public sealed class ChangesProtocolTests
     [InlineData("open", typeof(ChangesOpenRequest))]
     [InlineData("merge", typeof(ChangesMergeRequest))]
     [InlineData("observe", typeof(ChangesObserveRequest))]
+    [InlineData("audit", typeof(ChangesAuditRequest))]
     public void EachOperationHasAnApiMethodAndAnExplicitSchema(string action, Type request)
     {
         Assert.Contains(("POST", "/v1/changes/" + action), OpenApiDocument.Routes);

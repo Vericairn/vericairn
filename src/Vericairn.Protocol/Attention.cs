@@ -65,6 +65,10 @@ public sealed record AskAttentionPreview(string Question, string Recommendation)
     /// <summary>The subject as it is named for the recipient, when the ask has a subject.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Subject { get; init; }
+
+    /// <summary>Evidence shown from the ask's exact pinned subject.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? SubjectEvidence { get; init; }
 }
 
 /// <summary>One principal's complete current attention, including acknowledged items.</summary>

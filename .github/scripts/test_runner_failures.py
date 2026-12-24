@@ -82,6 +82,28 @@ class VerdictTests(unittest.TestCase):
             with self.subTest(message=message):
                 self.assertFalse(rf["verdict"]([job(1, "build-test (ubuntu-latest, 1)", build_test("Restore (locked)"))], {1: [message]})[0])
 
+    def test_a_windows_test_step_stopped_by_the_watchdog_is_never_retried(self):
+        import contextlib
+        import io
+        from unittest.mock import Mock
+
+        watchdog = runpy.run_path(str(WORKFLOWS / "windows_test_watchdog.py"))
+        process = Mock()
+        process.wait.side_effect = subprocess.TimeoutExpired("test host", 1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            exit_code = watchdog["wait_for_tests"](process, 1, Mock())
+
+        windows_steps = [step(1, "Set up job"), step(2, "Build"),
+                         step(3, "Test with the hosted Visual C++ toolchain", "failure")]
+        jobs = [job(1, "build-test (windows-latest, 1)", windows_steps),
+                job(2, "build-test (windows-latest, 2)", build_test("Restore (locked)"))]
+        for code in (exit_code, watchdog["WATCHDOG_FAILURE_EXIT"]):
+            with self.subTest(code=code):
+                retry, lines = rf["verdict"](
+                    jobs, {1: [f"Process completed with exit code {code}.", LOST], 2: [KILLED]})
+                self.assertFalse(retry)
+                self.assertIn("build-test (windows-latest, 1): not a runner failure", lines)
+
     def test_one_test_failure_beside_runner_failures_retries_nothing(self):
         jobs = [job(1, "build-test (windows-latest, 1)", build_test("Restore (locked)")),
                 job(2, "build-test (windows-latest, 2)", build_test("Test, with a secret service"))]
