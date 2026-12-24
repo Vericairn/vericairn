@@ -50,6 +50,9 @@ public sealed class OperatorRecordGitTests : IDisposable
         Directory.CreateDirectory(hooks);
         File.WriteAllText(configuration, string.Empty);
         Git("init", "--initial-branch=main");
+        // The checks after a commit copy the object store, and Git can repack it in the background from about 100 loose objects.
+        Git("config", "maintenance.auto", "false");
+        Git("config", "gc.auto", "0");
         File.WriteAllText(Path.Combine(root, "readme.txt"), "Initial content.\n");
         Git("add", "readme.txt");
         Git("commit", "-m", "Initial content");
