@@ -17,7 +17,7 @@ internal sealed class ChangesScanCommand : Command
             if (!result.GetValue(history)) result.AddError("Specify --history to scan the remote's advertised history.");
         });
         var product = new Option<string?>("--product") { Description = "Current product record ID when selecting a declaration key." };
-        var repository = new Option<string?>("--repository") { Description = "Repository resource ID, or declaration key when --product is supplied." };
+        var repository = new Option<string?>("--repository") { Description = "Repository resource ID, or declaration key when --product is supplied. A resource that holds only a root commit needs its HTTPS address or GitHub name first." };
         var by = new Option<string>("--by") { Description = "Principal id with repository-write authority in force.", Required = true };
         Options.Add(history);
         Options.Add(product);

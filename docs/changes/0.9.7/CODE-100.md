@@ -23,9 +23,14 @@
 > destination. The addressed operator closes the request with `operator done`
 > after the provider confirms public visibility. `operator act` lists the
 > separate close command. A public registration requires a public host and
-> public visibility in any existing resource for that destination. The write
-> also checks recorded location fields if the private resource's declared
-> provider cannot resolve it. For a host
+> public visibility in any existing repository resource that can name the same
+> repository. The write compares each location field of one record with each
+> field of the other, also if the private resource's declared provider cannot
+> resolve it. If the records share one field and otherwise name different
+> repositories, correct the record that is wrong. A private resource that holds
+> only a root commit refuses a registration with the same root commit until its
+> own HTTPS address or GitHub name is recorded. Two resources that each have a
+> name or an address are never matched by the root commit alone. For a host
 > without a visibility reader, register the repository as private, scan its
 > history and revise the record directly. If the resource records only a root
 > commit, add the HTTPS address or GitHub name and register the clone first.
@@ -38,8 +43,10 @@
 > or the host reports it. When the guard cannot read visibility, it reports
 > that it applied the public hold. The estate's outside-record check still
 > requires either the record or the host to say public. For a guarded push,
-> public visibility in any current resource for the same destination requires
-> a receipt for that public resource.
+> public visibility in any current resource that can name the repository requires
+> a receipt for that public resource. If that resource or the clone's own names a
+> second repository, so that the scan would read the wrong one, the guard refuses
+> the push until the record is corrected.
 >
 > The first guarded or checked push to a repository already public at registration
 > or upgrade needs a passing signed scan of its current advertised refs.
@@ -105,8 +112,10 @@
 > with its product ID or a registered repository resource ID. A revision that
 > makes a repository public or moves a public repository to another destination
 > needs a signed passing scan matching the current advertised refs.
-> A new public registration must agree with the host's visibility and current
-> records for its destination. A repository publication closes through the
+> A new public registration must agree with the host's visibility and with every
+> current repository resource that can name the same repository in any of its
+> location fields, or that holds only the same root commit. A repository
+> publication closes through the
 > existing done route with a live host observation and pins the public revision
 > and hash in `repositoryVisibility`. It appears as held in the ready act
 > response with its separate close command. A checked push observes host

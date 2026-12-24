@@ -252,13 +252,25 @@ without a pack that judges repository publication refuses the revision with
 `change.public-unscanned`.
 
 For a new public registration, the runtime asks the host for its current
-visibility. The host must report public, and every current resource at the same
-destination must already record public visibility. If another resource records
-that destination as nonpublic, the refusal names it. The write also compares
-recorded location fields when a private resource's declared provider cannot
-resolve it. A shared location field can block registration. Moving a public
-record still requires the destination check above. Scan and revise the private
-resource. If the runtime cannot read the host, register the repository as private.
+visibility. The host must report public, and every current repository resource
+that can name the same repository must already record public visibility. The
+write compares each location field of one record with each location field of the
+other. A private resource therefore refuses the registration when only its other
+field names that repository, as after a rename, and also when its declared
+provider is not installed or cannot resolve it. The refusal names the private
+resource and what to do:
+
+| What the two records have in common | What to do |
+| --- | --- |
+| The repository that both locations identify | Correct any other field of the private resource that names another repository. Then scan the resource and revise it to public. |
+| One field, and their locations identify different repositories | Check which record is wrong and correct its location. Only if both are the same repository, write the registration's location into the private resource, then scan it and revise it to public. |
+| A root commit, and the private resource holds nothing else | Write that resource's own HTTPS address or GitHub name into its location, then register the repository again. |
+
+A fork has the root commit of its source, so two resources that each have a name
+or an address are never matched by their root commit alone. A service, storage
+or account recorded at the address does not refuse a registration. A shared
+field never allows a move: a public record still needs the destination check
+above. If the runtime cannot read the host, register the repository as private.
 For a host without a visibility provider, scan the registered repository and
 revise it to public after reviewing the result. An accepted public registration
 is still subject to the
@@ -309,7 +321,8 @@ scan and revise the resource directly.
    commit, add the repository's HTTPS address or GitHub name and register its
    clone before scanning. If a product declares a GitHub repository recorded by
    its address, add the GitHub `owner/name` to the private resource and point
-   the declaration at that revision before scanning. The scan fetches the advertised
+   the declaration at that revision before scanning. The scan's refusal names the
+   field that the declared provider reads. The scan fetches the advertised
    history directly when the registered clone is shallow or partial. If the
    host's repository is shallow, make its history complete before trying again.
 
@@ -318,7 +331,7 @@ scan and revise the resource directly.
 
    | Kind of place | Git command for inspection |
    | --- | --- |
-   | Message, author or header | `git cat-file -p <object-id>` displays the commit or tag object |
+   | Message, author, header or tag name | `git cat-file -p <object-id>` displays the commit or tag object. A merged tag's name and message are in the merge commit's header. |
    | File or folder name | `git ls-tree -rt <object-id>` lists the names in the commit or tree |
    | Ref name | `git for-each-ref --points-at=<object-id> --format='%(refname)'` lists local refs pointing to the object. Compare with the remote's advertised refs. |
    | Content | For a commit, use `git show --no-ext-diff --no-textconv --diff-merges=separate <object-id>`. Use `git cat-file -t <object-id>` to identify other object types, `git ls-tree -r <object-id>` for a tree, and `git cat-file -p <object-id>` for a blob or tag. |
@@ -447,6 +460,16 @@ or upgrade needs a passing signed `change-scan` receipt that matches every ref
 the host currently advertises. The check also applies to an undeclared repository
 and uses the record and host visibility. A missing or stale receipt returns
 `change.public-unscanned` with the scan command for that repository.
+
+The guard treats a repository as public when any current repository resource
+that can name it says so, also when it cannot read the host. It uses the same
+comparison as a [public registration](#make-a-repository-public-097), and asks
+for that resource's own scan. When the scan would read another repository,
+because one of the two records names two repositories, the push is refused with
+`guard.remote` until that record's location is corrected. A public resource with
+only the same root commit needs its own name or address first. Moving a public
+resource to a new location needs a passing scan through a resource registered
+there, such as the private resource of the clone.
 
 A plain guarded push can proceed with a current receipt. When checked dispatch
 records a successful push after registration or upgrade, it observes the remote
