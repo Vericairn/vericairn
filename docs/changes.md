@@ -134,6 +134,54 @@ The secret scan, commit range and message reads, checked push lease, target-push
 refusal, disclosure hold, exact-head merge gate, nonempty required merge checks
 and required authority remain mandatory.
 
+### Revise the product that holds the settings (0.9.7)
+
+`operator record` pushes and merges under the current product revision whose declaration
+names the estate's own repository. From 0.9.7 (FIX-273) it refuses two kinds of record
+before it signs, commits or pushes anything, and leaves the clone as it was:
+
+- Any record, while no merge can pass under that declaration. A list entry requires the
+  status `vericairn/checked-push` by default. The refusal comes when `requiredChecks` does
+  not name it and `hostStatus` is not relaxed. It also comes when the entry has
+  `mergeQueue: required` and `queueChecks` does not name `vericairn-checked-push`.
+- A new revision of that product. The action works under the revision that it would replace.
+
+The way out of both is a product revision that you write and land by hand:
+
+1. If you revise the settings, take the body from `vericairn records show <product-id>` and
+   change the repository's entry in one of these ways:
+   - Add `vericairn/checked-push` to `requiredChecks`. For a target with a merge queue, also
+     set `mergeQueue: required` and name `vericairn-checked-push` in `queueChecks`
+     ([queue job contract](#queue-job-contract)).
+   - Set `hostStatus: none` and `requiresReader: true` in `settings`, and add an item to
+     `relaxations` with the setting, a reason and the id of a decision that the operator
+     recorded earlier. `vericairn records new decision` can write that decision on the same
+     branch.
+2. Sign the revision:
+   `vericairn records new product --supersedes <product-id> --by <operator-id> --body product.json`.
+3. Carry it to the target branch. Which route works depends on the host's rules:
+   - **The host does not require the status.** Commit the record with its generated files on a
+     new branch. Push the branch from the registered clone with `git push`. Merge its pull
+     request on the host, through the host's merge queue if it has one.
+   - **The host requires the status, or the queue job that checks it.** The host blocks that
+     pull request, since only `operator record` sets the status. Commit the record with its
+     generated files on a new branch and stay on it. Render the range from the target's head
+     to that commit and write a passing review of it, as step 2 of
+     [merge-range review](operator-guide.md#exposure-stops-and-merge-range-review) describes.
+     Sign the review with `vericairn --embedded operator record review` in place of
+     `records new review`. The action pushes and merges your commit together with the review.
+     The review needs a device with verified presence, and the revision has to name the status.
+     Without such a device, or to relax `hostStatus`, first take the status out of the host's
+     rules and use the first route.
+4. If the revision added the status, require it in the host's rules for the target before the
+   next `operator record`, or the queue job where the target has a merge queue. Without that rule
+   the action stops at its merge. The same command with `--reconciliation` continues it once the
+   rule is there.
+
+An action that began before such a revision, or before this refusal existed, goes on under the
+settings that it began with. `vericairn operator unfinished` shows it, and it can be
+[ended](operator-actions.md#ending-a-stopped-action-097).
+
 ### Upgrading an existing declaration
 
 Run `estate upgrade --to <version> --check` with the destination release's command
@@ -161,6 +209,12 @@ remains readable as one entry named `default` while the conversion is pending.
 Estate validation requires the operator's signed conversion to follow the request for
 that exact product revision, including when revisions arrive through the estate
 repository.
+
+The conversion keeps the check names, so the converted entry can lack the status
+`vericairn/checked-push`, which a list entry requires by default. Until a further revision
+adds the status or relaxes it, no checked merge can pass under the entry, and
+`operator record` is refused. Sign that revision in the same pull request, after every
+conversion: [Revise the product that holds the settings](#revise-the-product-that-holds-the-settings-097).
 
 If an older command line moved the pin without recording the product inventory,
 earlier product revisions still validate. The estate stays frozen for product writes,

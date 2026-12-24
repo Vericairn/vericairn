@@ -89,10 +89,20 @@ internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy
                 && check.SourceIdentity == CheckedPushStatus.QueueWorkflow))];
     }
 
+    // Refuses what no host can satisfy: a required status that the entry does not name, and, from FIX-273, a declared queue route without the
+    // job that verifies the status there. A direct route does not satisfy such an entry either.
     public void RequireDeclaration(ProductChangeDeclaration declaration)
     {
-        if (RequiresStatus(declaration) && !declaration.RequiredChecks.Contains(CheckedPushStatus.Context, StringComparer.Ordinal))
+        if (!RequiresStatus(declaration)) return;
+        if (!declaration.RequiredChecks.Contains(CheckedPushStatus.Context, StringComparer.Ordinal))
             throw new ProviderRefusedException("The repository requires the checked-push status. Add vericairn/checked-push to the declaration's requiredChecks.");
+        if (declaration.Entry.TryGetProperty("mergeQueue", out JsonElement queue) && queue.ValueEquals("required")) RequireQueueJob(declaration.Entry);
+    }
+
+    private static void RequireQueueJob(JsonElement declaration)
+    {
+        if (!declaration.TryGetProperty("queueChecks", out JsonElement names) || !names.EnumerateArray().Any(name => name.ValueEquals(CheckedPushStatus.QueueCheck)))
+            throw new ProviderRefusedException($"The repository requires the checked-push status in its merge queue. Add {CheckedPushStatus.QueueCheck} to the declaration's queueChecks.");
     }
 
     public IReadOnlyList<ChangeCheck> FilterHeadChecks(ProductChangeDeclaration declaration, string head, IReadOnlyList<ChangeCheck> checks, bool queued) =>
@@ -119,9 +129,7 @@ internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy
                 ? "The declaration requires a merge queue with the checked-push job, but the target rules do not require a queue."
                 : "The declaration requires a merge queue, but the target rules do not require a queue.");
         if (!status) return null;
-        if (queued && (!declaration.TryGetProperty("queueChecks", out JsonElement names)
-            || !names.EnumerateArray().Any(name => name.ValueEquals(CheckedPushStatus.QueueCheck))))
-            throw new ProviderRefusedException($"The repository requires the checked-push status in its merge queue. Add {CheckedPushStatus.QueueCheck} to the declaration's queueChecks.");
+        if (queued) RequireQueueJob(declaration);
         CheckedPushRulesObservation rules = CheckedProvider(configuration.Provider).ObserveCheckedPushRules(configuration.Destination, configuration.Target);
         string context = queued ? CheckedPushStatus.QueueCheck : CheckedPushStatus.Context;
         if (!rules.Complete || rules.MergeQueueRequired != queued || !rules.RequiredChecks.Contains(context, StringComparer.Ordinal))

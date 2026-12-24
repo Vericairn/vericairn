@@ -351,7 +351,7 @@ internal static partial class CheckedChangeUpgrade
         askedBy = migration.By,
         action = "Sign the conversion of the product's checked-change declaration.",
         why = "The installed release supports a list of checked-change declarations. The conversion carries forward each existing check and lets later product revisions use the list.",
-        recommendation = "Copy the pinned product revision's body and replace its changes value with the draft here. Name the repository key and choose its role. Review the resulting body and sign it with the command below. Close this request after the conversion is recorded.",
+        recommendation = "Copy the pinned product revision's body and replace its changes value with the draft here. Name the repository key and choose its role. Review the resulting body and sign it with the command below. A list entry has stricter defaults: where the converted entry does not meet them, sign one more product revision in the same pull request that meets or relaxes them (docs/changes.md#revise-the-product-that-holds-the-settings-097). Close this request after the conversion is recorded.",
         consequence = "Other product revisions wait for the operator's signed conversion. Checked changes continue to use the existing declaration while it waits.",
         kind = "action",
         destination = Destination,

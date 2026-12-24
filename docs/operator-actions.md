@@ -566,6 +566,12 @@ The command selects the unique matching product; `--product <product-id>` resolv
 It refuses a different repository, an unavailable provider or adapter, incomplete history, a detached
 head, an in-progress repository operation, and other working-tree or index changes.
 
+From 0.9.7 (FIX-273) it also refuses, before it signs anything, a record that it could not merge: any
+record while no merge can pass under that declaration, and a new revision of the product that holds the
+declaration. The refusal names the command that writes the product revision and how to land it
+([each step](changes.md#revise-the-product-that-holds-the-settings-097)). It starts no action, so
+`operator unfinished` has nothing to show for it.
+
 After validating your signed record, it stores that record with every member required by the
 estate's declared generated registers, creates `operator/<record-id>` from the pinned head,
 and commits them together. Storing the signed bytes before branch creation lets a branch failure
