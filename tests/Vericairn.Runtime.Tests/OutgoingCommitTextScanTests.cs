@@ -134,6 +134,23 @@ public sealed class OutgoingCommitTextScanTests : IDisposable
         Assert.Equal(head, Git(Remote, "rev-parse", "refs/heads/" + Branch));
     }
 
+    // The guard names the head it judged, so it says what to do about a finding in a message or an author. The range can hold commits
+    // that a plain push already took to the remote branch, and those are never rewritten.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheGuardsRefusalSaysWhatToDoAboutAMessageOrAnAuthor(bool pushed)
+    {
+        string basis = Start();
+        string first = Commit([basis], "First change");
+        if (pushed) Git(Work, "push", "--quiet", "--", Remote, first + ":refs/heads/" + Branch);
+        string head = Commit([first], "Add " + SecretScanConfigurationTests.Token());
+        GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() => Judge(head, pushed ? first : null));
+        Assert.Equal($"Commit `{head}` could not pass the required secret scan. The scan found a possible secret in the covered range. "
+            + "Review its files and each commit's message, author and committer. If the secret is in a message or an author, change that commit before it is pushed."
+            + (pushed ? " If the remote branch already holds the commit, review it with the repository maintainer." : ""), refused.Message);
+    }
+
     [Fact]
     public void FindingsInAFileAndInATextAreCountedTogether()
     {
