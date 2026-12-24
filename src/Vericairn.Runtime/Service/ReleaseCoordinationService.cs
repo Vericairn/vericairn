@@ -581,7 +581,8 @@ internal sealed partial class ReleaseCoordinationService(
                     _ = ensureOutwardExposureRequest(stoppedPrior, destination);
                 return HeldRelease(session.Load(), prior, stoppedPrior, identity, request.By);
             }
-            if (resume is null && dispatchJournal.State(JournalIdentity(identity), prior) == ReleaseClaimState.LaterStep)
+            // A reader from whom records are withheld sees no older copy, only less of this one.
+            if (resume is null && !withheld && dispatchJournal.State(JournalIdentity(identity), prior) == ReleaseClaimState.LaterStep)
                 setup.Add(new("error", "release.claim", identity, OlderRecords(request.Version) + " Next: " + RestoreNewest));
             else if (resume is null && dispatchJournal.IsFenced(JournalIdentity(identity)))
                 setup.Add(new("error", "release.claim", identity, "The runtime has already fenced this provider destination and version for reconciliation. Recover the original intent before dispatch."));
@@ -1272,9 +1273,13 @@ internal sealed partial class ReleaseCoordinationService(
             if (!uncertain.Ok)
                 return ReleaseProblem(identity, "uncertain", uncertain.Problem!);
 
+            RecordEnvelope unreceipted = current;
             current = session.Load().ById[uncertain.Written!.Id];
             status = "uncertain";
             recovered = uncertain.Written;
+            // A saved refusal still proves that this attempt started nothing, unless the provider shows a build that it did not start.
+            if (run is null && release is null) _ = dispatchJournal.TakeOver(JournalIdentity(identity), unreceipted, current);
+            else _ = dispatchJournal.Spend(JournalIdentity(identity), unreceipted, current);
         }
 
         if (waitingForExactProof is not null)

@@ -5,6 +5,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -52,6 +53,43 @@ public sealed partial class ReleaseExposureExitTests
             Assert.NotEqual(stop.Id, recovery.StopOperation);
             Assert.Empty(fixture.Provider.Builds.Dispatches);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnObservationKeepsASavedRefusalUnlessTheProviderShowsABuild(bool startedElsewhere)
+    {
+        using var fixture = new Fixture();
+        ReleaseGateSource.Prepare(fixture.Service, Repository, fixture.Commit);
+        using var signer = new WritePresenceSigner(fixture.Run.Estate, fixture.Service, "desktop", charterPresence: null);
+        fixture.Provider.Builds.NextDispatch = FakeReleaseProvider.DispatchBehavior.RefuseAuthentication;
+        fixture.Provider.AtDispatch = () =>
+        {
+            fixture.Provider.AtDispatch = null;
+            signer.BeforeSign = () => throw new UnauthorizedAccessException("Declined the refusal record signature.");
+        };
+        Assert.False(fixture.Service.ReleaseSubmit(fixture.Submit).Ok);
+        signer.BeforeSign = null;
+        if (startedElsewhere) fixture.Provider.Complete(fixture.Provider.SimulateOutsideDispatch().RunId!);
+
+        ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
+        RecordEnvelope[] signed = [.. fixture.Service.Session.Load().OfType("operation")];
+        RecordEnvelope uncertain = Assert.Single(signed, record => EstateModel.BodyString(record, "status") == "uncertain");
+        if (startedElsewhere)
+        {
+            // The records go back to the uncertain revision. Its attempt started nothing, and still the version has a build.
+            fixture.AssertCandidate(observed);
+            PutBack(fixture, fixture.Service.Session.Load().Records.Where(record => record.AtTime < uncertain.AtTime
+                || string.CompareOrdinal(record.Id, uncertain.Id) <= 0).Select(record => record.Id).ToHashSet(StringComparer.Ordinal));
+        }
+
+        ReleaseResponse canceled = fixture.Service.ReleaseObserve(fixture.Observe with { Cancel = "The provider refused before the handoff." });
+        ReleaseResponse again = fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "The provider login is ready." });
+
+        Assert.True(canceled.Ok != startedElsewhere, canceled.Message);
+        Assert.True(again.Ok != startedElsewhere, again.Message);
+        Assert.Single(fixture.Provider.Builds.Dispatches);
     }
 
     [Theory]
@@ -120,6 +158,24 @@ public sealed partial class ReleaseExposureExitTests
         Assert.False(canceled.Ok);
         Assert.Equal(refusedAttempt, RecordIds(fixture));
         Assert.Single(fixture.Provider.Builds.Dispatches);
+    }
+
+    [Fact]
+    public void AReaderWithoutTheReleasesRecordsIsNotToldThatTheRecordsAreOld()
+    {
+        using var fixture = new Fixture();
+        ReleaseGateSource.Prepare(fixture.Service, Repository, fixture.Commit);
+        Assert.True(fixture.Service.ReleaseSubmit(fixture.Submit).Ok);
+        foreach (RecordEnvelope operation in fixture.Service.Session.Load().OfType("operation"))
+            fixture.Service.Session.Live.SetMeta(ExposureOrigins.SessionWriteKey(operation), "fixture");
+
+        using IDisposable reader = fixture.Service.ForMcpRequest();
+        ReleaseResponse check = fixture.Service.ReleaseCheck(fixture.Submit);
+
+        Assert.False(check.Ok);
+        Assert.Contains("Some estate records were withheld.", check.Message, StringComparison.Ordinal);
+        Assert.Contains(check.Check!.Objections, objection => objection.Code == "release.reconcile");
+        Assert.DoesNotContain("older than this computer's release journal", check.Message, StringComparison.Ordinal);
     }
 
     [Fact]
