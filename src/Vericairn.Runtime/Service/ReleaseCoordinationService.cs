@@ -232,7 +232,7 @@ internal sealed partial class ReleaseCoordinationService(
 
     private static JsonObject BasisReference(ReleasePolicyAssessment assessment, string hash) => new()
     {
-        ["summary"] = $"Release admission basis {assessment.Basis.Digest}, at {assessment.Basis.AsOf} (submission time); exact policy, duty and source evidence.", ["hash"] = hash,
+        ["summary"] = $"{AdmissionBasis}{assessment.Basis.Digest}, at {assessment.Basis.AsOf} (submission time); exact policy, duty and source evidence.", ["hash"] = hash,
     };
 
     private static void AddDocuments(JsonObject body, List<string> compared)
@@ -652,9 +652,11 @@ internal sealed partial class ReleaseCoordinationService(
             first.Objections.AddRange(security);
             if (Retirement(model, request.Product, request.Version) is { } retiredEdition)
                 first.Objections.Add(new("error", "release.retired", identity, RetiredMessage(request.Version, retiredEdition)));
+            Problem? ended = resume is null && current is not null ? EndedVersion(model, current, request.Version, identity, providerId) : null;
             string? identityProblem = IsForeignOperation(model, current, request.Product) ? ForeignOperationMessage
                 : releaseDispatches.Contains(identity) ? "A dispatch is still in progress; observe and reconcile it before any retry." : status switch
             {
+                _ when ended is not null => null,
                 "observed-success" => "This release was already observed as built; a corrective release is a new version.",
                 "not-started" when resume is null => "The intent has no dispatch receipt; its effect is unknown. Observe and reconcile it before any retry.",
                 "dispatched" or "uncertain" => "The operation is unresolved; observe and reconcile it before any retry.",
@@ -666,6 +668,7 @@ internal sealed partial class ReleaseCoordinationService(
                 _ => null,
             };
             if (identityProblem is not null) first.Objections.Add(new("error", "release.identity", identity, identityProblem));
+            else if (ended is not null) first.Objections.Add(new("error", ended.Code, identity, ended.Message));
             else if (resume is null && !setup.Any(objection => objection.Code == "release.claim") && !dispatchJournal.CanClaimOrdinary(JournalIdentity(identity), current))
                 first.Objections.Add(new("error", "release.reconcile", identity, "The runtime cannot prove the original release never reached the provider. Observe and reconcile before any repeat."));
             if (checkOnly)
@@ -1085,7 +1088,7 @@ internal sealed partial class ReleaseCoordinationService(
                 {
                     // One hold, so that no other runtime claims the version between the journal's answer and the signed cancellation.
                     using WorkingTreeLock.Hold? settlement = session.WriteLock is null ? null : session.HoldWriteLock();
-                    if (CancellationRefusal(request.Version, identity, current, status, releaseStop) is { } unproven)
+                    if (CancellationRefusal(session.Load(), request.Version, identity, current, status, releaseStop) is { } unproven)
                         return ReleaseProblem(identity, status, unproven) with { Recovery = recovery };
                     if (status is not ("not-started" or "uncertain" or "known-failure"))
                     {
@@ -1151,22 +1154,18 @@ internal sealed partial class ReleaseCoordinationService(
                 EstateModel model = session.Load();
                 if (!model.IsCurrent(current) || model.ById.GetValueOrDefault(current.Id)?.ComputedHash != current.ComputedHash)
                     return ReleaseProblem(identity, "held", "conflict", "The original release changed during reconciliation. Observe it again.");
-                RecordEnvelope first = model.ById[model.Chain(current)[0]];
-                JsonElement firstTarget = PolicyRecords.Property(first.Body, "target");
-                bool legacy = first.Supersedes is null
-                    && (!needsCommit || PolicyRecords.Property(effectTarget, "releaseCommit").ValueKind == JsonValueKind.Undefined)
+                bool legacy = Origin(model, current, identity) == DispatchOrigin.EarlierVersion
+                    && (!needsCommit || PolicyRecords.Property(effectTarget, IReleaseDispatchRecordFacts.Commit).ValueKind == JsonValueKind.Undefined)
                     && (!needsAuthorities || PolicyRecords.Property(effectTarget, IReleaseDispatchRecordFacts.Authorities).ValueKind == JsonValueKind.Undefined)
-                    && PolicyRecords.Property(firstTarget, "releaseCommit").ValueKind == JsonValueKind.Undefined
-                    && PolicyRecords.Property(firstTarget, IReleaseDispatchRecordFacts.Authorities).ValueKind == JsonValueKind.Undefined
-                    && SignatureChecks.IsAuthentic(model, first)
-                    && !dispatchJournal.HasDispatchClaim(JournalIdentity(identity))
+                    && SignatureChecks.IsAuthentic(model, model.ById[model.Chain(current)[0]])
                     // 0.9.6 could find the finished draft of a submission whose answer was lost. Its signed candidate stands without a run.
                     && (runId is null ? status == "observed-success" && RecordedRelease(model, product, request.Version) is not null
                         : RecordedDispatchRun(model, current, runId) == runId);
                 if (!legacy)
-                    return ReleaseProblem(identity, "held", "release.dispatch-facts", needsCommit
-                        ? "The submitted release commit is missing or unreadable. Reconcile the original release before continuing."
-                        : "The signed release address list is missing or unreadable. Reconcile the original release before continuing.") with { Recovery = recovery };
+                    return ReleaseProblem(identity, "held", EndedVersion(model, current, request.Version, identity, providerId)
+                        ?? new("release.dispatch-facts", needsCommit
+                            ? "The submitted release commit is missing or unreadable. Reconcile the original release before continuing."
+                            : "The signed release address list is missing or unreadable. Reconcile the original release before continuing.", [])) with { Recovery = recovery };
                 if (needsAuthorities) settings = facts.WithLegacyAuthorities(settings);
                 if (needsCommit) pinnedCommit = null;
                 useLegacyReceiptCommit = needsCommit;
@@ -1473,6 +1472,8 @@ internal sealed partial class ReleaseCoordinationService(
             default:
                 if (dispatchJournal.State(JournalIdentity(identity), current) == ReleaseClaimState.LaterStep)
                     return ReleaseProblem(identity, status, "release.claim", OlderRecords(request.Version) + " " + RestoreNewest);
+                if (EndedVersion(session.Load(), current, request.Version, identity, providerId) is { } ended)
+                    return ReleaseProblem(identity, status, ended);
                 return new ReleaseResponse(identity, status, $"{identity}: {status}. Retry with a reconciliation once the cause is settled.", false);
         }
 

@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Store;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Service;
 
@@ -15,8 +21,57 @@ internal sealed partial class ReleaseCoordinationService
 
     private const string RestoreNewest = "Put the newest copy of the records back, then observe the release.";
 
+    // Every release submit signs the basis of its admission in the version's first record, and has since 0.8.0.
+    private const string AdmissionBasis = "Release admission basis ";
+
+    private enum DispatchOrigin
+    {
+        /// <summary>A submission of 0.9.7 or later, by its journal entry or its signed pins.</summary>
+        Current,
+
+        /// <summary>A submission of an earlier version, which signed neither the commit nor the addresses.</summary>
+        EarlierVersion,
+
+        /// <summary>A record written by hand, which no release submit prepared.</summary>
+        ByHand,
+    }
+
+    /// <summary>Who began a version, by what its first record signs. What the journal knows of it is this runtime's own.</summary>
+    private DispatchOrigin Origin(EstateModel model, RecordEnvelope current, string identity)
+    {
+        RecordEnvelope first = model.ById[model.Chain(current)[0]];
+        if (dispatchJournal.State(JournalIdentity(identity), current) != ReleaseClaimState.Unclaimed) return DispatchOrigin.Current;
+        if (!RunExposure.Items(RunExposure.Child(first.Body, "evidence")).Any(item => ContentHash.IsValid(ReleasePin(item, "hash"))
+            && ReleasePin(item, "summary")?.StartsWith(AdmissionBasis, StringComparison.Ordinal) == true)) return DispatchOrigin.ByHand;
+
+        JsonElement target = PolicyRecords.Property(first.Body, "target");
+        return new[] { IReleaseDispatchRecordFacts.Commit, IReleaseDispatchRecordFacts.Authorities, "releaseProductHash", "releaseDestination" }
+            .Any(pin => PolicyRecords.Property(target, pin).ValueKind != JsonValueKind.Undefined) ? DispatchOrigin.Current : DispatchOrigin.EarlierVersion;
+    }
+
+    /// <summary>
+    /// Why a version cannot go on here at all: an earlier version left it without a build to observe. Null when it can. The answer never
+    /// asks to reconcile a version that may never have started.
+    /// </summary>
+    private Problem? EndedVersion(EstateModel model, RecordEnvelope current, string version, string identity, string provider)
+    {
+        var facts = Providers.Release(provider) as IReleaseDispatchRecordFacts;
+        string? status = EstateModel.BodyString(current, "status");
+        JsonElement target = PolicyRecords.Property(current.Body, "target");
+        return Origin(model, current, identity) switch
+        {
+            // Without the provider's facts, record format 3 still shows an earlier version. Before it, another computer's runtime looks the same.
+            DispatchOrigin.EarlierVersion when status != "observed-success" && ReleasePin(target, "run") is null =>
+                new("release.earlier-version", (facts is not null || current.Format >= 3 ? "Vericairn 0.9.6" : "Vericairn 0.9.6, or a runtime on another computer,")
+                    + $" left release {version} {(status == "known-failure" ? "refused" : "without a build number")}. "
+                    + "Vericairn 0.9.7 and later cannot submit this version again, because nothing here proves that no build was started. "
+                    + "Next: use the next version number. Such a release can only be finished in 0.9.6, before the upgrade.", []),
+            _ => null,
+        };
+    }
+
     /// <summary>Why no cancellation may be signed: it says that nothing was started, so it needs the journal's proof of that.</summary>
-    private Problem? CancellationRefusal(string version, string identity, RecordEnvelope current, string status, RecordEnvelope? stop)
+    private Problem? CancellationRefusal(EstateModel model, string version, string identity, RecordEnvelope current, string status, RecordEnvelope? stop)
     {
         string journalIdentity = JournalIdentity(identity);
         ReleaseClaimState state = dispatchJournal.State(journalIdentity, current);
@@ -24,7 +79,7 @@ internal sealed partial class ReleaseCoordinationService
             return new("release.claim", OlderRecords(version) + " " + RestoreNewest, []);
         if (stop is null)
             return state == ReleaseClaimState.NothingStarted ? null
-                : new("release.reconcile", "The runtime has no verified non-dispatch for the original operation. Observe its provider outcome and keep this version held if a run may have started.", []);
+                : EndedVersion(model, current, version, identity, EstateModel.BodyString(current, "provider") ?? "") ?? new("release.reconcile", "The runtime has no verified non-dispatch for the original operation. Observe its provider outcome and keep this version held if a run may have started.", []);
 
         // The operator can also close a stop that this journal knows nothing of. A claim that nothing settled contradicts that.
         return status is "not-started" or "uncertain" or "known-failure" && dispatchJournal.HasOpenClaim(journalIdentity)

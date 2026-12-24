@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Providers.GitHub;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Store;
+using Vericairn.Runtime.Workers;
 using Vericairn.TestSupport;
 
 namespace Vericairn.Runtime.Tests;
@@ -258,6 +261,67 @@ public sealed partial class GitHubProductReleaseProofTests
     }
 
     [Theory]
+    [InlineData(2, "refused", "refused")]
+    [InlineData(3, "refused", "refused")]
+    [InlineData(2, "lost answer", "without a build number")]
+    [InlineData(3, "lost answer", "without a build number")]
+    [InlineData(2, "no answer", "without a build number")]
+    [InlineData(2, "canceled", "without a build number")]
+    public void AVersionThatTheEarlierRuntimeLeftWithoutABuildEndsWithTheUpgrade(int format, string state, string left)
+    {
+        using var fixture = new Fixture(recordFormat: format);
+        RecordEnvelope intent = fixture.StoreHistoricalIntent();
+        if (state == "refused") fixture.Store("operation", ReleaseFlow.AfterRefusal(intent.Body, "HTTP 403"), intent.Id);
+        if (state == "lost answer") fixture.Store("operation", ReleaseFlow.AfterUncertainty(intent.Body, "The answer was lost."), intent.Id);
+        if (state == "canceled") fixture.Store("operation", ReleaseFlow.Canceled(intent.Body, "The operator canceled it."), intent.Id);
+        fixture.Reopen();
+        var before = fixture.RecordPins();
+
+        ReleaseResponse[] answers =
+        [
+            fixture.Service.ReleaseObserve(fixture.Observe),
+            fixture.Service.ReleaseObserve(fixture.Observe with { Cancel = "It never left." }),
+            fixture.Service.ReleaseSubmit(fixture.Submit),
+            fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "The cause is removed." }),
+        ];
+
+        string answer = $"Vericairn 0.9.6 left release 1.0.0 {left}. Vericairn 0.9.7 and later cannot submit this version again, because nothing here "
+            + "proves that no build was started. Next: use the next version number. Such a release can only be finished in 0.9.6, before the upgrade.";
+        Assert.All(answers, given =>
+        {
+            Assert.False(given.Ok);
+            Assert.Contains(answer, given.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("reconcil", given.Message, StringComparison.OrdinalIgnoreCase);
+        });
+        Assert.Equal(before, fixture.RecordPins());
+        Assert.Empty(fixture.Reads);
+        Assert.Equal(0, fixture.Dispatches);
+    }
+
+    [Theory]
+    [InlineData(2, "Vericairn 0.9.6, or a runtime on another computer, left release 1.0.0 refused.")]
+    [InlineData(3, "Vericairn 0.9.6 left release 1.0.0 refused.")]
+    public void AnOldRefusalThroughAProviderWithoutDeclaredFactsEndsWithTheUpgradeToo(int format, string answer)
+    {
+        using var fixture = new Fixture(recordFormat: 3);
+        RecordEnvelope intent = fixture.StoreHistoricalIntent(format);
+        fixture.Store("operation", ReleaseFlow.AfterRefusal(intent.Body, "The login is missing."), intent.Id, format);
+        fixture.Service.Providers.Register(new FakeReleaseProvider());
+        fixture.Reopen();
+        var before = fixture.RecordPins();
+
+        ReleaseResponse[] answers =
+        [
+            fixture.Service.ReleaseObserve(fixture.Observe),
+            fixture.Service.ReleaseObserve(fixture.Observe with { Cancel = "It never left." }),
+            fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "The cause is removed." }),
+        ];
+
+        Assert.All(answers, given => Assert.Contains(answer, given.Message, StringComparison.Ordinal));
+        Assert.Equal(before, fixture.RecordPins());
+    }
+
+    [Theory]
     [InlineData(2)]
     [InlineData(3)]
     public void SubmissionSignsTheDispatchFactsInBothFormats(int format)
@@ -312,12 +376,31 @@ public sealed partial class GitHubProductReleaseProofTests
             return body;
         }
 
+        // `release submit` of every version since 0.8.0 signed the basis of its admission in the first record.
+        public RecordEnvelope StoreHistoricalIntent(int format = 2)
+        {
+            JsonObject body = DispatchIntent(historical: true);
+            var exposure = new RunExposure();
+            exposure.Send("outward effect", ReleaseFlow.DispatchAction);
+            if (format >= 3) body["exposure"] = exposure.OutwardEffect().Document;
+            byte[] basis = Encoding.UTF8.GetBytes("The admission basis of the fixture release.");
+            string hash = ContentHash.Sha256(basis), objects = Path.Combine(Root, EstateLayout.ObjectsDirectory);
+            Directory.CreateDirectory(objects);
+            File.WriteAllBytes(Path.Combine(objects, hash[ContentHash.Prefix.Length..]), basis);
+            body["evidence"]!.AsArray().Add(new JsonObject
+            {
+                ["summary"] = $"Release admission basis {hash}, at 2026-12-10T09:00:00Z (submission time); exact policy, duty and source evidence.",
+                ["hash"] = hash,
+            });
+            return Store("operation", body, format: format);
+        }
+
         // These fixtures carry the signed facts 0.9.6 wrote. The current runtime's writer is deliberately not used for the imported records.
         public RecordEnvelope StoreHistoricalReceipt()
         {
             Run["head_branch"] = "main";
             Run["path"] = $".github/workflows/{Workflow}@main";
-            RecordEnvelope intent = Store("operation", DispatchIntent(historical: true));
+            RecordEnvelope intent = StoreHistoricalIntent();
             var receipt = new DispatchReceipt(ReceiptRun, Run["html_url"]!.GetValue<string>(),
                 $"Workflow {Workflow} dispatched on main; run {ReceiptRun} started.", intent.At);
             return Store("operation", ReleaseFlow.AfterDispatch(intent.Body, receipt), intent.Id);
@@ -326,7 +409,7 @@ public sealed partial class GitHubProductReleaseProofTests
         // 0.9.6 lost the answer to this submission, and later found its finished draft.
         public RecordEnvelope StoreHistoricalLostReceipt()
         {
-            RecordEnvelope intent = Store("operation", DispatchIntent(historical: true));
+            RecordEnvelope intent = StoreHistoricalIntent();
             return Store("operation", ReleaseFlow.AfterUncertainty(intent.Body, "The answer was lost."), intent.Id);
         }
 
@@ -345,10 +428,10 @@ public sealed partial class GitHubProductReleaseProofTests
             return Store("release", body);
         }
 
-        private RecordEnvelope Store(string type, JsonObject body, string? supersedes = null)
+        public RecordEnvelope Store(string type, JsonObject body, string? supersedes = null, int format = 2)
         {
             var draft = new RecordDraft(type, Observe.By, JsonSerializer.SerializeToElement(body), new("product", Submit.Product, null), supersedes,
-                Format: type == "operation" ? 2 : Estate.Estate.RecordFormat);
+                Format: type == "operation" ? format : Estate.Estate.RecordFormat);
             var signer = new StoreSigner(new FileKeyStore(VericairnHome.Path()), Estate.OperatorDevice);
             AuthoredRecord authored = RecordAuthor.Create(draft, [signer]);
             RecordAuthor.Write(Root, authored);
