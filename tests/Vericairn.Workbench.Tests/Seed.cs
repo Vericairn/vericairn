@@ -15,9 +15,11 @@ internal static class Seed
     // Console.Out is process-wide; test classes run in parallel, so every redirection takes this gate.
     private static readonly object ConsoleGate = new();
 
-    public static string Init(string root, string name = "Example Estate")
+    public static string Init(string root, string name = "Example Estate", string profile = "repository-synced")
     {
-        string line = Cli("--estate", root, "--json", "estate", "init", "--name", name, "--slug", "example", "--purpose", "Workbench test.", "--operator-name", "Operator", "--organization", "Example", "--commit", Commit);
+        string line = Cli("--estate", root, "--json", "estate", "init", "--name", name, "--slug", "example",
+            "--purpose", "Workbench test.", "--operator-name", "Operator", "--organization", "Example",
+            "--commit", Commit, "--profile", profile);
         return JsonDocument.Parse(line).RootElement.GetProperty("operator").GetString()!;
     }
 
