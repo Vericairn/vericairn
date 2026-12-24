@@ -21,6 +21,9 @@ public class LaunchProbeTests
     {
         CliHarness.RequireDaemonTransport(tls: false);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        // The launcher asks an address that answers nothing again and again until its startup ends, so this startup has the suite's ceiling.
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        startup.CancelAfter(TestTiming.HangTimeout);
         using var estate = new TestEstate();
         using Process child = StartIdleChild();
         try
@@ -39,9 +42,9 @@ public class LaunchProbeTests
                 string refusal = $"Process {Environment.ProcessId}, not launched daemon {child.Id}, answered the launch's private address";
 
                 LocalPeerException accepting = Assert.Throws<LocalPeerException>(
-                    () => DaemonLifecycle.AcceptsLaunchConnection(launched, launch, cancellationToken));
+                    () => DaemonLifecycle.AcceptsLaunchConnection(launched, launch, startup.Token));
                 Assert.Equal(refusal, accepting.Message);
-                Exception? reading = Record.Exception(() => DaemonLifecycle.ReadLaunchHealth(launched, launch, cancellationToken));
+                Exception? reading = Record.Exception(() => DaemonLifecycle.ReadLaunchHealth(launched, launch, startup.Token));
                 Assert.Equal(refusal, LocalPeerException.Find(reading)?.Message);
 
                 // The launcher's wait reports the refusal at once; it neither retries the address nor times out.
@@ -49,11 +52,17 @@ public class LaunchProbeTests
                 using var error = new StringWriter();
                 var lifecycle = new DaemonLifecycle(new CommandContext(output, error, cancellationToken));
                 var publication = launched with { Address = "ordinary" };
-                string? failure = lifecycle.WaitForLaunch(launch, "ordinary", kind, address, () => publication,
-                    (endpoint, token) => DaemonLifecycle.AcceptsLaunchConnection(endpoint, launch, token),
-                    (endpoint, token) => DaemonLifecycle.ReadLaunchHealth(endpoint, launch, token),
-                    () => null, out var ready, cancellationToken);
+                string? failure = null;
+                (DaemonEndpoint Endpoint, HealthResponse Health)? ready = null;
+                Exception? unfinished = Record.Exception(() =>
+                {
+                    failure = lifecycle.WaitForLaunch(launch, "ordinary", kind, address, () => publication,
+                        (endpoint, token) => DaemonLifecycle.AcceptsLaunchConnection(endpoint, launch, token),
+                        (endpoint, token) => DaemonLifecycle.ReadLaunchHealth(endpoint, launch, token),
+                        () => null, out ready, startup.Token);
+                });
 
+                Assert.True(unfinished is null, $"The launcher's wait gave no refusal. {error}{unfinished?.Message}");
                 Assert.Null(ready);
                 string stage = kind == "pipe" ? "pipe accepting" : "socket accepting";
                 Assert.Equal($"Daemon {child.Id}'s start was refused at the {stage} stage: {refusal}.", failure);
