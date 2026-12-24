@@ -63,6 +63,40 @@ public sealed class GitHubReleaseHostTests
             Assert.Equal(present, provider.ObserveReleasePresence("example/widget", "v1.0.0", new Dictionary<string, string>())?.Draft == true);
     }
 
+    [Theory]
+    [InlineData(true, "Example/widget", "untagged-x250", true)]
+    [InlineData(true, "example/widget", "v1.0.0", true)]
+    [InlineData(true, "example/other", "untagged-x250", false)]
+    [InlineData(true, "example/widget", "untagged-x-250", false)]
+    [InlineData(false, "example/widget", "v1.0.0", true)]
+    [InlineData(false, "example/widget", "untagged-x250", false)]
+    public void ReleaseReadersKeepOnlyValidAddressesForTheSameRepository(bool draft, string addressRepository, string suffix, bool expected)
+    {
+        const string repository = "example/widget";
+        const string tag = "v1.0.0";
+        const string commit = "0123456789abcdef0123456789abcdef01234567";
+        string address = $"https://github.com/{addressRepository}/releases/tag/{suffix}";
+        string release = System.Text.Json.JsonSerializer.Serialize(new { tag_name = tag, draft, html_url = address, target_commitish = commit });
+        var provider = new GitHubReleaseStandIn(http =>
+        {
+            Assert.Equal(HttpMethod.Get, http.Method);
+            return GitHubReleaseStandIn.Path(http) switch
+            {
+                $"repos/{repository}" => GitHubReleaseStandIn.Ok("""{"full_name":"example/widget","permissions":{"push":true}}"""),
+                $"repos/{repository}/releases/tags/{tag}" when !draft => GitHubReleaseStandIn.Ok(release),
+                $"repos/{repository}/releases?per_page=100" => GitHubReleaseStandIn.Ok($"[{release}]"),
+                $"repos/{repository}/git/ref/tags/{tag}" => GitHubReleaseStandIn.Ok(
+                    $$$"""{"ref":"refs/tags/{{{tag}}}","object":{"type":"commit","sha":"{{{commit}}}"}}"""),
+                _ => GitHubReleaseStandIn.Missing(),
+            };
+        }).Provider();
+        Dictionary<string, string> settings = new(StringComparer.Ordinal);
+        string? valid = expected ? address : null;
+
+        Assert.Equal(valid, Assert.IsType<ReleaseObservation>(provider.ObserveRelease(repository, tag, settings)).Url);
+        Assert.Equal(valid, Assert.IsType<ReleaseObservation>(provider.ObserveReleasePresence(repository, tag, settings)).Url);
+    }
+
     [Fact]
     public void AHostQualifiedAliasCannotRedirectTheSingleHostProvider()
     {

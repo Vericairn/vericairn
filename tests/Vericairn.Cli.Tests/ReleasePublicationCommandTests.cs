@@ -57,8 +57,9 @@ public sealed class ReleasePublicationCommandTests
             "--provider", provider.Provider, "--repository", Repository];
         CliHarness.Outcome built = CliHarness.RunWithApi(api, null, ["--json", .. observe]);
         Assert.True(built.Code == 0, built.Out + built.Err);
-        Assert.Equal(Manual, built.Json.GetProperty("publish").GetString());
         RecordEnvelope candidate = api.Session.Load().ById[built.Json.GetProperty("candidate").GetProperty("id").GetString()!];
+        Assert.Equal(JsonValueKind.Null, built.Json.GetProperty("publish").ValueKind);
+        Assert.Contains($"Accept candidate {candidate.Id} at its exact hash", built.Json.GetProperty("message").GetString(), StringComparison.Ordinal);
         if (accept)
         {
             JsonElement body = JsonSerializer.SerializeToElement(new { statement = "Accept the exact build.", basis = Array.Empty<string>(), self = true });
@@ -103,9 +104,13 @@ public sealed class ReleasePublicationCommandTests
         Assert.Equal(before, RecordHashes());
         Assert.Equal(dispatches, provider.Dispatches);
 
-        if (detail is null)
+        if (detail is null && accept)
         {
             AssertShowsCommand(machine, plain);
+        }
+        else if (detail is null)
+        {
+            AssertNeedsAcceptance(machine, plain, candidate.Id);
         }
         else
         {
@@ -128,7 +133,12 @@ public sealed class ReleasePublicationCommandTests
 
             api.Providers.Register(provider);
             provider.CompleteRun(Repository, run, true, Version, files, contents: contents);
-            AssertShowsCommand(CliHarness.RunWithApi(api, null, ["--json", .. observe]), CliHarness.RunWithApi(api, null, observe));
+            CliHarness.Outcome repaired = CliHarness.RunWithApi(api, null, ["--json", .. observe]);
+            CliHarness.Outcome repairedPlain = CliHarness.RunWithApi(api, null, observe);
+            if (accept)
+                AssertShowsCommand(repaired, repairedPlain);
+            else
+                AssertNeedsAcceptance(repaired, repairedPlain, candidate.Id);
             Assert.Equal(before, RecordHashes());
             Assert.Equal(dispatches, provider.Dispatches);
         }
@@ -180,6 +190,17 @@ public sealed class ReleasePublicationCommandTests
         Assert.Equal(0, plain.Code);
         Assert.Equal(command, machine.Json.GetProperty("publish").GetString());
         Assert.Contains(command, CliHarness.Unfold(plain.Out), StringComparison.Ordinal);
+    }
+
+    private static void AssertNeedsAcceptance(CliHarness.Outcome machine, CliHarness.Outcome plain, string candidate)
+    {
+        string instruction = $"Accept candidate {candidate} at its exact hash";
+        Assert.Equal(0, machine.Code);
+        Assert.Equal(0, plain.Code);
+        Assert.Equal(JsonValueKind.Null, machine.Json.GetProperty("publish").ValueKind);
+        Assert.DoesNotContain("gh release edit", CliHarness.Unfold(plain.Out + plain.Err), StringComparison.Ordinal);
+        Assert.Contains(instruction, machine.Json.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains(instruction, CliHarness.Unfold(plain.Out), StringComparison.Ordinal);
     }
 
     private static void AssertShowsCommand(CliHarness.Outcome machine, CliHarness.Outcome plain)

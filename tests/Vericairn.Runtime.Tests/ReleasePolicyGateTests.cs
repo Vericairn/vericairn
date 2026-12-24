@@ -1062,7 +1062,7 @@ public sealed partial class ReleasePolicyGateTests
             // so these cases exercise retry policy and history after the non-dispatch gate.
             using var authority = Api.Session.HoldWriteLock();
             Assert.Equal(0, Provider.Calls);
-            Assert.True(new ReleaseDispatchJournal(Api.Session).RecordOrdinaryRefusal(canceled));
+            Assert.True(new ReleaseDispatchJournal(Api.Session).TakeOver(EstateModel.BodyString(canceled, "identity")!, null, canceled));
             return canceled;
         }
 

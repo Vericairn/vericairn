@@ -17,7 +17,7 @@ using Vericairn.Runtime.Service;
 
 namespace Vericairn.Runtime.Tests;
 
-public sealed class GitHubProductReleaseProofTests
+public sealed partial class GitHubProductReleaseProofTests
 {
     private const string Repository = "example/widget";
     private const string Version = "1.0.0";
@@ -34,11 +34,62 @@ public sealed class GitHubProductReleaseProofTests
     private const string ReceiptRun = "100";
     private const string RepoPath = "repos/" + Repository;
     private const string RunPath = RepoPath + "/actions/runs/" + ReceiptRun;
+    private const string RunUrl = "https://github.com/" + Repository + "/actions/runs/" + ReceiptRun;
     private const string DraftPath = RepoPath + "/releases/250";
+    private const string DraftUrl = "https://github.com/" + Repository + "/releases/tag/untagged-x250";
     private const string ChecksumPath = RepoPath + "/releases/assets/500";
     private static readonly string ArtifactHash = ContentHash.Sha256("Widget archive"u8);
     private static readonly string OtherArtifactHash = ContentHash.Sha256("Widget manual"u8);
     private static readonly string Manifest = ArtifactHash[7..] + "  " + Artifact + "\n" + OtherArtifactHash[7..] + "  " + OtherArtifact + "\n";
+
+    [Fact]
+    public void ADraftAddressIsKeptInSignedEvidenceAndDisplayed()
+    {
+        using var fixture = new Fixture();
+        fixture.Dispatch();
+
+        ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.True(observed.Ok, observed.Message);
+        Assert.Equal(DraftUrl, observed.Url);
+        Assert.Contains(DraftUrl, observed.Message, StringComparison.Ordinal);
+        EstateModel model = fixture.Service.Session.Load();
+        RecordEnvelope operation = model.ById[Assert.IsType<RecordWritten>(observed.Operation).Id];
+        Assert.True(operation.HasSignatures);
+        Assert.Equal(DraftUrl, operation.Body.GetProperty("observed").GetProperty("url").GetString());
+        RecordEnvelope candidate = model.ById[Assert.IsType<RecordWritten>(observed.Candidate).Id];
+        Assert.True(candidate.HasSignatures);
+        Assert.Equal("candidate", EstateModel.BodyString(candidate, "status"));
+        Assert.Contains(candidate.Body.GetProperty("evidence").EnumerateArray(), item =>
+            item.GetProperty("summary").GetString()?.Contains(DraftUrl, StringComparison.Ordinal) == true);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnActiveBuildReportsItsRunAddressBeforeLookingForADraft(bool strictProof)
+    {
+        using var fixture = new Fixture(strictProof: strictProof) { ReleaseListed = false };
+        fixture.Dispatch();
+        fixture.Run["status"] = "in_progress";
+        fixture.Run["conclusion"] = null;
+        var before = fixture.RecordPins();
+        int firstRead = fixture.Reads.Count;
+
+        ReleaseResponse waiting = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.True(waiting.Ok, waiting.Message);
+        Assert.Equal("held", waiting.Status);
+        Assert.Equal($"The release build is in progress at {RunUrl}. Dispatch remains held.", waiting.Message);
+        Assert.Equal(RunUrl, waiting.Url);
+        Assert.Equal(ReceiptRun, waiting.Run);
+        Assert.Null(waiting.Candidate);
+        Assert.Null(waiting.Publish);
+        Assert.NotEmpty(fixture.Reads.Skip(firstRead));
+        Assert.All(fixture.Reads.Skip(firstRead), path => Assert.Equal(RunPath, path));
+        Assert.Equal(before, fixture.RecordPins());
+        Assert.Equal(1, fixture.Dispatches);
+    }
 
     [Theory]
     [InlineData(1, Commit, true)]
@@ -65,7 +116,9 @@ public sealed class GitHubProductReleaseProofTests
         Assert.True(observed.Ok, observed.Message);
         Assert.Equal(ReceiptRun, observed.Run);
         string command = target == "main" && !tagExists ? PublishCommand + " --target " + Commit : PublishCommand;
-        Assert.Equal(command, observed.Publish);
+        Assert.Null(observed.Publish);
+        Assert.Contains("at its exact hash as the operator", observed.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(command, observed.Message, StringComparison.Ordinal);
         var candidate = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(observed.Candidate).Id];
         Assert.Equal(Commit, candidate.Body.GetProperty("commit").GetString());
         JsonElement[] artifacts = candidate.Body.GetProperty("artifacts").EnumerateArray().ToArray();
@@ -114,7 +167,7 @@ public sealed class GitHubProductReleaseProofTests
     [InlineData("no reported digest", "lacks a readable GitHub digest", null)]
     [InlineData("unreadable checksum file", Checksums, null)]
     [InlineData("missing run", "run is missing or unreadable", null)]
-    [InlineData("unfinished", "has not completed", null)]
+    [InlineData("unfinished", "release build is in progress", null)]
     [InlineData("failed rerun", "finished with failure", null)]
     [InlineData("unreadable release listing", "listing", null)]
     [InlineData("no draft", "accepted draft", null)]
@@ -179,7 +232,7 @@ public sealed class GitHubProductReleaseProofTests
     [InlineData("another event", "dispatch")]
     [InlineData("missing attempt", "attempt")]
     [InlineData("missing conclusion", "conclusion")]
-    [InlineData("unfinished", "completed")]
+    [InlineData("unfinished", "in progress")]
     [InlineData("no draft", "draft")]
     [InlineData("two drafts", "draft")]
     [InlineData("published", "draft")]
@@ -282,7 +335,7 @@ public sealed class GitHubProductReleaseProofTests
         Assert.True(observed.Ok, observed.Message + " " + string.Join(" ", observed.Problem?.Findings.Select(finding => finding.Message) ?? []));
         Assert.Equal("observed-success", observed.Status);
         Assert.Equal(ReceiptRun, observed.Run);
-        Assert.Equal(PublishCommand, observed.Publish);
+        Assert.Null(observed.Publish);
         var records = fixture.Service.Session.Load();
         RecordEnvelope success = records.Latest(failure);
         Assert.Equal(Assert.IsType<RecordWritten>(observed.Operation).Id, success.Id);
@@ -296,6 +349,9 @@ public sealed class GitHubProductReleaseProofTests
         Assert.Equal([RunPath], fixture.Reads.Skip(firstRead).Where(IsRunLookup));
         Assert.Contains(ChecksumPath, fixture.Reads.Skip(firstRead));
         Assert.Equal(1, fixture.Dispatches);
+
+        fixture.Accept(candidate);
+        Assert.Equal(PublishCommand, fixture.Service.ReleaseObserve(fixture.Observe).Publish);
     }
 
     [Fact]
@@ -314,7 +370,8 @@ public sealed class GitHubProductReleaseProofTests
         Assert.Equal("held", observed.Status);
         Assert.True(observed.Ok, observed.Message);
         Assert.Equal(ReceiptRun, observed.Run);
-        Assert.Contains("has not completed", observed.Message, StringComparison.Ordinal);
+        Assert.StartsWith($"The release build is in progress at {RunUrl}.", observed.Message, StringComparison.Ordinal);
+        Assert.Equal(RunUrl, observed.Url);
         Assert.Null(observed.Candidate);
         Assert.Null(observed.Publish);
         Assert.Equal(before, fixture.RecordPins());
@@ -386,11 +443,48 @@ public sealed class GitHubProductReleaseProofTests
         Assert.Equal(1, fixture.Dispatches);
     }
 
+    [Fact]
+    public void AMissingWorkflowFileIsAConfirmedRefusalAndTheVersionCanBeSubmittedAgain()
+    {
+        using var fixture = new Fixture();
+        fixture.DispatchRefusal = HttpStatusCode.NotFound;
+
+        ReleaseResponse refused = fixture.Service.ReleaseSubmit(fixture.Submit);
+
+        Assert.Equal("known-failure", refused.Status);
+        Assert.Equal("Nothing was dispatched. GitHub refused the dispatch with HTTP 404, and its list of dispatched runs at commit "
+            + $"{Commit[..12]} shows no run of {Workflow}. Fix the cause, then use release submit with --reconciliation to retry.", refused.Message);
+        Assert.Equal(0, fixture.Dispatches);
+
+        // The run list that cannot be read keeps the next attempt held, and the answer says so.
+        fixture.RunListUnreadable = true;
+        ReleaseResponse held = fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "The workflow file is there now." });
+        Assert.Equal("uncertain", held.Status);
+        Assert.Contains($"its list of dispatched runs at commit {Commit[..12]} could not be read in full", held.Message, StringComparison.Ordinal);
+        Assert.False(fixture.Service.ReleaseObserve(fixture.Observe with { Cancel = "It never left." }).Ok);
+        Assert.False(fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "It never left." }).Ok);
+        Assert.Equal(0, fixture.Dispatches);
+    }
+
+    [Fact]
+    public void ARefusedSubmissionIsRepeatedOnceTheWorkflowIsThere()
+    {
+        using var fixture = new Fixture();
+        fixture.DispatchRefusal = HttpStatusCode.NotFound;
+        Assert.Equal("known-failure", fixture.Service.ReleaseSubmit(fixture.Submit).Status);
+        fixture.DispatchRefusal = null;
+
+        ReleaseResponse dispatched = fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "The workflow file is there now." });
+
+        Assert.True(dispatched.Ok, dispatched.Message);
+        Assert.Equal(1, fixture.Dispatches);
+    }
+
     private static bool IsRunLookup(string path) => path.Contains("/runs", StringComparison.Ordinal);
 
-    public sealed class Fixture : IDisposable
+    public sealed partial class Fixture : IDisposable
     {
-        private RunEstate Estate { get; } = new(recordFormat: 3, keepOperatorKey: true);
+        private RunEstate Estate { get; }
         public EstateService Service => Estate.Service;
         public string Root => Estate.Estate.Root;
         public ReleaseSubmitRequest Submit { get; }
@@ -404,12 +498,16 @@ public sealed class GitHubProductReleaseProofTests
         private bool anotherDraft;
         private bool unreadableReleaseListing;
         private bool runMissing;
+        public bool RedirectChecksum { get; set; }
+        public HttpStatusCode? DispatchRefusal { get; set; }
+        public bool RunListUnreadable { get; set; }
         private string tagCommit = Commit;
         private string? manifest = Manifest;
         private JsonArray Assets => Draft["assets"]!.AsArray();
 
-        public Fixture(bool receipt = true, bool strictProof = false)
+        public Fixture(bool receipt = true, bool strictProof = false, int recordFormat = 3)
         {
+            Estate = new(recordFormat: recordFormat, keepOperatorKey: true);
             Run = JsonSerializer.SerializeToNode(new
             {
                 id = 100, run_attempt = 1, @event = "workflow_dispatch", status = "completed", conclusion = "success",
@@ -420,7 +518,7 @@ public sealed class GitHubProductReleaseProofTests
             Draft = JsonSerializer.SerializeToNode(new
             {
                 id = 250, draft = true, tag_name = Tag, target_commitish = Commit,
-                html_url = $"https://github.com/{Repository}/releases/tag/{Tag}",
+                html_url = DraftUrl,
                 body = "Widget now accepts a configuration file.",
                 assets = new[]
                 {
@@ -492,6 +590,7 @@ public sealed class GitHubProductReleaseProofTests
             DraftTagExists = true;
             Draft["target_commitish"] = target;
             Draft["draft"] = false;
+            Draft["html_url"] = $"https://github.com/{Repository}/releases/tag/{Tag}";
             Draft["published_at"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow);
         }
 
@@ -580,6 +679,7 @@ public sealed class GitHubProductReleaseProofTests
                 using JsonDocument payload = JsonDocument.Parse(http.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
                 Assert.Equal(DispatchRef, payload.RootElement.GetProperty("ref").GetString());
                 Assert.Equal(Version, payload.RootElement.GetProperty("inputs").GetProperty("version").GetString());
+                if (DispatchRefusal is { } refusal) return new(refusal);
                 Dispatches++;
                 return receipt
                     ? GitHubReleaseStandIn.Ok($$"""{"workflow_run_id":{{ReceiptRun}},"html_url":"https://github.com/{{Repository}}/actions/runs/{{ReceiptRun}}"}""")
@@ -600,6 +700,8 @@ public sealed class GitHubProductReleaseProofTests
 
             return path switch
             {
+                RepoPath + "/actions/runs?event=workflow_dispatch&head_sha=" + Commit + "&per_page=100" when !RunListUnreadable =>
+                    GitHubReleaseStandIn.Ok("""{"total_count":0,"workflow_runs":[]}"""),
                 RepoPath => GitHubReleaseStandIn.Ok($$$"""{"full_name":"{{{Repository}}}","permissions":{"push":true}}"""),
                 RunPath when runMissing => GitHubReleaseStandIn.Missing(),
                 RunPath => GitHubReleaseStandIn.Ok(Run.ToJsonString()),
@@ -611,7 +713,8 @@ public sealed class GitHubProductReleaseProofTests
                 RepoPath + "/releases?per_page=100" => GitHubReleaseStandIn.Ok(ReleaseListing()),
                 RepoPath + "/releases/tags/" + Tag when Draft["draft"]!.GetValue<bool>() => GitHubReleaseStandIn.Missing(),
                 RepoPath + "/releases/tags/" + Tag or DraftPath => GitHubReleaseStandIn.Ok(Draft.ToJsonString()),
-                ChecksumPath when manifest is not null => GitHubReleaseStandIn.Ok(manifest),
+                ChecksumPath when RedirectChecksum => GitHubReleaseStandIn.Redirect($"https://{GitHubReleaseProvider.AssetHost}/fixture-checksums"),
+                ChecksumPath or "fixture-checksums" when manifest is not null => GitHubReleaseStandIn.Ok(manifest),
                 _ => GitHubReleaseStandIn.Missing(),
             };
         }

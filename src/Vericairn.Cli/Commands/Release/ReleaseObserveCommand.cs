@@ -12,7 +12,7 @@ namespace Vericairn.Cli;
 internal sealed class ReleaseObserveCommand : Command
 {
     public ReleaseObserveCommand(CommandContext context)
-        : base("observe", "The current operator observes the original release or explicitly resumes an approved stop. Use --check to preview recovery or --withdrawal to observe a draft deletion.")
+        : base("observe", "The current operator observes the original release or explicitly resumes an approved stop. Use --check to preview recovery, --reconcile to check a possible dispatch at a held stop, or --withdrawal to observe a draft deletion.")
     {
         var byOption = new Option<string>("--by") { Description = "Principal id recording the operation (ULID).", Required = true };
         var versionOption = new Option<string>("--version") { Description = "The version to release, for example 0.4.0.", Required = true };
@@ -22,7 +22,7 @@ internal sealed class ReleaseObserveCommand : Command
         var qualifiedOption = new Option<string[]>("--qualified") { Description = "Platform whose qualification is recorded for the candidate; repeatable.", AllowMultipleArgumentsPerToken = true };
         var limitationOption = new Option<string[]>("--limitation") { Description = "A known limitation of the candidate; repeatable.", AllowMultipleArgumentsPerToken = true };
         var signingOption = new Option<string>("--signing") { Description = "Signing state recorded on the candidate.", DefaultValueFactory = _ => "unsigned developer build" };
-        var cancelOption = new Option<string?>("--cancel") { Description = "Settle an intent that was never dispatched, or an outcome reconciled as having had no effect, with this reason." };
+        var cancelOption = new Option<string?>("--cancel") { Description = "Record why an intent with verified non-dispatch is canceled. A possible workflow start remains held for observation." };
         var previewOption = new Option<bool>("--check") { Description = "Show a held release's recovery status without recording or dispatching." };
         var deviceOption = new Option<string?>("--device") { Description = "Addressed operator's admitted device id (ULID), used with --check to read the exact release approval from the local daemon." };
         var resumeOption = new Option<string?>("--resume") { Description = "Exact held operation id. Resume once on the dispatching runtime after current rendered operator approval with verified presence and proof of non-dispatch." };

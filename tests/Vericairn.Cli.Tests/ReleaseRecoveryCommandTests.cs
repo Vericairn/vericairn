@@ -284,7 +284,7 @@ public sealed class ReleaseRecoveryCommandTests
             {
                 "/v1/health" => new HealthResponse(ApiVersion.Current, Version, actor, "fixture", "repository-synced", 3, "now", 1),
                 "/v1/presence/prompts" => new PresencePromptsResponse([], 0, new("unavailable", "No presence stream in this fixture.", [])),
-                "/v1/releases/observe" => Observe(Assert.IsType<ReleaseObserveRequest>(
+                "/v1/releases/recover" or "/v1/releases/observe" => Observe(Assert.IsType<ReleaseObserveRequest>(
                     await request.Content!.ReadFromJsonAsync<ReleaseObserveRequest>(ProtocolJson.Options, cancellationToken))),
                 "/v1/releases/submit" when ProviderRefusal is { } refusal =>
                     new ReleaseResponse("fixture:widget:v" + Version, "known-failure", refusal, false, Problem: new("provider", refusal, [])),

@@ -870,6 +870,8 @@ public sealed record ReleaseObserveRequest(string Version, string? Repository, s
     /// <summary>Fence local resumption and check the original provider when an external dispatch may have occurred.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Reconcile { get; init; }
+
+    internal bool IsRecovery => PreviewRecovery || Resume is not null || Reconcile;
 }
 
 /// <summary>A setting a provider declares.</summary>

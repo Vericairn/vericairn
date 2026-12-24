@@ -72,6 +72,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecordWith,
             (draft, current, checks) => WriteLocked(draft, current, publicationObservation: checks),
             AssessReleasePolicies, SerializeReleaseBasis, RetainReleaseBasis, () => PolicyClock.GetUtcNow(), boundary => ReleaseBoundary?.Invoke(boundary),
+            stage => ReleaseJournalBoundary?.Invoke(stage),
             SecurityReportObjections, () => ReleaseBasisBound, SetPreparedOutwardExposure, EnsureOutwardExposureRequest,
             ReleaseRecoveryOperator, CurrentOutwardStopRequest,
             (model, stopped, by) => CurrentOutwardStopApproval(model, stopped, by), RenderReleaseRecovery, ReleaseBasis);
@@ -3347,6 +3348,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
 
         if (RefuseCheckedChangeRevision(current, draft, permitCheckedChangeInventory) is Problem conversion) return (null, conversion);
+        if (ReleaseDispatchWriteRefusal(draft, current) is string releaseRefusal) return Refused(releaseRefusal);
 
         // From 0.9.2 (MCP-03): under device signing nothing on this machine signs. A record authored without signers is a candidate
         // only, which the store refuses; the one signer allowed is the requesting device's verified signature over its plan.

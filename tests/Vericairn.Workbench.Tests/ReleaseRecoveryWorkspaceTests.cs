@@ -63,7 +63,7 @@ public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
             {
                 Recovery = recovery with { Rendering = JsonSerializer.SerializeToElement(new { workflow = "fixture.yml" }) },
             }, ProtocolJson.Options);
-            byte[]? Respond(string path) => path == "/v1/releases/observe" ? response : null;
+            byte[]? Respond(string path) => path == "/v1/releases/recover" ? response : null;
             using LocalResponder peer = kind == "pipe" ? LocalResponder.OnPipe(address, Respond) : LocalResponder.AtSocket(address, Respond);
 
             await fixture.UiAsync(async () =>
@@ -251,6 +251,86 @@ public sealed class ReleaseRecoveryWorkspaceTests(HeadlessFixture fixture)
         Assert.False(resume.PreviewRecovery);
         Assert.Null(resume.Cancel);
         Assert.Null(resume.Qualified);
+    }
+
+    [Theory]
+    [InlineData(1, "candidate", "conflicting")]
+    [InlineData(1, "published", "conflicting")]
+    [InlineData(2, "candidate", "conflicting")]
+    [InlineData(2, "published", "conflicting")]
+    [InlineData(3, "candidate", "conflicting")]
+    [InlineData(3, "published", "conflicting")]
+    [InlineData(1, "candidate", "earlier")]
+    [InlineData(2, "published", "current")]
+    [InlineData(3, "candidate", "agreeing")]
+    public async Task ReleaseRowsFromAnOlderRuntimeRefuseConflictingBuildEvidence(int format, string releaseStatus, string evidenceForm)
+    {
+        const string version = "0.9.7";
+        const string provider = "fixture-release";
+        const string repository = "example/product";
+        const string identity = $"{provider}:{repository}:v{version}";
+        string product = Ulid.NewUlid().Value;
+        string operationId = Ulid.NewUlid().Value;
+        string releaseId = Ulid.NewUlid().Value;
+        string otherOperationId = Ulid.NewUlid().Value;
+        string hash = "sha256:" + new string('a', 64);
+        string commit = new('b', 40);
+        var current = new { location = $"release-build-operation:{operationId}", hash };
+        var earlier = new { location = $"operation:{operationId}", hash };
+        var conflicting = new { location = $"operation:{otherOperationId}", hash };
+        object[] evidence = evidenceForm switch
+        {
+            "current" => [current],
+            "earlier" => [earlier],
+            "agreeing" => [current, earlier],
+            "conflicting" => [current, conflicting],
+            _ => throw new ArgumentOutOfRangeException(nameof(evidenceForm)),
+        };
+
+        using var estate = new TestEstate(format);
+        using var runtime = new ServiceConnection(estate.Root);
+        IEstateApi api = DispatchProxy.Create<IEstateApi, ReleaseNavigationApi>();
+        var transport = (ReleaseNavigationApi)api;
+        transport.Target = runtime.Api!;
+        transport.Candidate = new("fixture", releaseId, "release", hash, true, JsonSerializer.SerializeToElement(new
+        {
+            format,
+            subject = new { type = "product", id = product },
+            body = new { version, status = releaseStatus, repository, commit, evidence },
+        }));
+        transport.Operations =
+        [
+            new("fixture", operationId, "operation", hash, true, JsonSerializer.SerializeToElement(new
+            {
+                format,
+                subject = new { type = "product", id = product },
+                body = new
+                {
+                    action = "dispatch-release-workflow",
+                    identity,
+                    provider,
+                    status = "observed-success",
+                    target = new { product, repository, version, releaseCommit = commit },
+                },
+            })),
+        ];
+        using var shell = new ShellViewModel(_ => new ReleaseNavigationConnection(runtime, api), new FakeRuntimeManager(),
+            new Preferences(Path.Combine(estate.Root, "preferences"))) { ActingOverride = estate.OperatorId };
+        CancellationToken token = TestContext.Current.CancellationToken;
+        bool disagree = evidenceForm == "conflicting";
+
+        await fixture.UiAsync(async () =>
+        {
+            await shell.OpenEstateAsync(estate.Root, cancellationToken: token);
+            ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(token));
+            DestinationRow row = Assert.Single(page.Destinations);
+
+            Assert.Equal(operationId, row.OperationId);
+            Assert.Null(row.Evidence);
+            Assert.Equal(disagree ? null : releaseId, row.ReleaseId);
+            Assert.Equal(disagree ? null : releaseStatus, row.ReleaseStatus);
+            Assert.Equal(format == 3 && disagree, row.EvidenceUnavailable);
+        });
     }
 
     [Fact]

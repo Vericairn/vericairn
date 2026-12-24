@@ -8,6 +8,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Templates;
 using Vericairn.Records.Tests;
+using Vericairn.TestSupport;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -159,6 +160,7 @@ public class SoftwareReleaseFlowRoutingTests
 
         WorkStep(run, carrier, "docs-set", ("manifest", FlowFixture.Hash('1'), "application/json"), ("notes", FlowFixture.Hash('2'), "text/markdown"));
         WorkStep(run, carrier, "release-commit", ("frozen-index", FlowFixture.Hash('3'), "application/json"));
+        run.Service.Providers.Register(new FakeReleaseProvider());
         RecordWritten intent = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("operation", op, RunEstate.Json($$"""
             {"provider":"github-releases","action":"dispatch-release-workflow","identity":"github-releases:{{Repository}}:v{{Version}}","intent":"Build the release into a draft.","target":{"repository":"{{Repository}}","version":"{{Version}}","product":"{{product.Id}}"},"status":"not-started","evidence":[]}
             """))));

@@ -10,6 +10,7 @@ using System.Text.Json;
 using Avalonia.Threading;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Updates;
 using Vericairn.Sdk;
 
@@ -1279,6 +1280,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             {
                 [] => (true, null),
                 [var release] when ProductSubject(release) == product && Str(Property(release.Envelope, "body"), "repository") == destination
+                    && ReleaseDestinationBinding.BuildEvidence(Property(release.Envelope, "body")).Length <= 1
                     => (true, release),
                 _ => default,
             };
@@ -1288,7 +1290,8 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         RecordResponse? LegacyReleaseFor(string? product, string version, string destination, string? commit) =>
             product is not null && (releaseRecords ?? []).Where(release => ProductSubject(release) == product
                 && Property(release.Envelope, "body") is var body && Str(body, "repository") == destination && Str(body, "version") == version
-                && (commit is null || Str(body, "commit") == commit)).Take(2).ToArray() is [var match] ? match : null;
+                && (commit is null || Str(body, "commit") == commit)).Take(2).ToArray() is [var match]
+            && ReleaseDestinationBinding.BuildEvidence(Property(match.Envelope, "body")).Length <= 1 ? match : null;
 
         bool CouldBeSameProduct(string? other, string product) => EarlierRuntimeEditions.CouldBeSameProduct(products, other, product);
 

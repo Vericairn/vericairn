@@ -381,7 +381,8 @@ public sealed class ReleaseDispatchTests
             {
                 using WorkingTreeLock.Hold held = Service.Session.HoldWriteLock();
                 RecordEnvelope settled = Assert.Single(Service.Session.Load().Current("operation"));
-                Assert.True(new ReleaseDispatchJournal(Service.Session).RecordOrdinaryRefusal(settled));
+                Assert.True(new ReleaseDispatchJournal(Service.Session).TakeOver(
+                    EstateModel.BodyString(settled, "identity")!, null, settled));
             }
         }
 

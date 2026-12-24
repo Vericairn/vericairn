@@ -12,6 +12,7 @@ using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
+using Vericairn.TestSupport;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -44,6 +45,7 @@ public sealed class ReleaseDispatchJournalTests
              "editions":[{"name":"Community","slug":"community","summary":"Free."}],
              "surfaces":[{"name":"CLI","slug":"cli","summary":"Command line."}]}
             """))));
+        original.Providers.Register(new FakeReleaseProvider("fixture-releases"));
         JsonObject intent = ReleaseFlow.IntentBody("fixture-releases", "fixture-destination", new Dictionary<string, string>(),
             "1.0.0", product.Id);
         var exposure = new RunExposure();
@@ -59,7 +61,7 @@ public sealed class ReleaseDispatchJournalTests
 
         var journal = new ReleaseDispatchJournal(original.Session);
         using (original.Session.HoldWriteLock())
-            Assert.True(journal.RecordNeverDispatched(stop));
+            Assert.True(journal.TakeOver(identity, null, stop, hold: true));
         Assert.True(journal.ProvesNeverDispatched(stop, identity));
 
         // Local-only roots can see the same canonical stores. A second root still has no dispatch proof of its own.

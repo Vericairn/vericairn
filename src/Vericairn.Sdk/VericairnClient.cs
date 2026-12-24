@@ -638,7 +638,8 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
     public ReleaseResponse ReleaseSubmit(ReleaseSubmitRequest request) => Post<ReleaseSubmitRequest, ReleaseResponse>("/v1/releases/submit", request)!;
 
     /// <inheritdoc />
-    public ReleaseResponse ReleaseObserve(ReleaseObserveRequest request) => Post<ReleaseObserveRequest, ReleaseResponse>("/v1/releases/observe", request)!;
+    public ReleaseResponse ReleaseObserve(ReleaseObserveRequest request) =>
+        Post<ReleaseObserveRequest, ReleaseResponse>(ReleaseObservationPath(request), request, missingRouteOnNotFound: request is { IsRecovery: true })!;
 
     /// <inheritdoc />
     public ChangeResponse ChangesPush(ChangesPushRequest request) => Post<ChangesPushRequest, ChangeResponse>("/v1/changes/push", request)!;
@@ -757,6 +758,10 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
     // The preview has its own route so an older runtime cannot ignore the flag and dispatch the step.
     private static string GoalStepPath(string goal, GoalStepRequest? request) => GoalPath(goal, request is { Check: true } ? "step/check" : "step");
 
+    // A runtime that predates recovery must refuse the request instead of recording an ordinary observation.
+    private static string ReleaseObservationPath(ReleaseObserveRequest? request) =>
+        request is { IsRecovery: true } ? "/v1/releases/recover" : "/v1/releases/observe";
+
     private static string GoalPath(string goal, string action) => "/v1/goals/" + Uri.EscapeDataString(goal) + "/" + action;
 
     private static string Fingerprint(X509Certificate certificate) => "sha256:" + Convert.ToHexStringLower(SHA256.HashData(certificate.GetRawCertData()));
@@ -787,10 +792,12 @@ public sealed partial class VericairnClient : IEstateApi, IDaemonVersion, IPaire
         return response.Content.ReadFromJsonAsync<T>(ProtocolJson.Options).GetAwaiter().GetResult();
     }
 
-    private TResponse? Post<TRequest, TResponse>(string path, TRequest request)
+    private TResponse? Post<TRequest, TResponse>(string path, TRequest request, bool missingRouteOnNotFound = false)
         where TResponse : class
     {
         using HttpResponseMessage response = http.PostAsJsonAsync(new Uri(path, UriKind.Relative), request, ProtocolJson.Options).GetAwaiter().GetResult();
+        if (missingRouteOnNotFound && response.StatusCode == HttpStatusCode.NotFound)
+            throw MissingOperationAsync(response, CancellationToken.None).GetAwaiter().GetResult();
         if (response.StatusCode is HttpStatusCode.UnprocessableEntity or HttpStatusCode.NotFound or HttpStatusCode.OK or HttpStatusCode.Conflict)
         {
             try
