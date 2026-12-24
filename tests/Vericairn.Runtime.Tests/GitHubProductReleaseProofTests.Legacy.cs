@@ -137,6 +137,29 @@ public sealed partial class GitHubProductReleaseProofTests
     }
 
     [Theory]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    public void ACandidateFromBeforeTheUpgradeThatNamesARunItsOperationLacksIsNotMatched(int format, bool published)
+    {
+        using var fixture = new Fixture(recordFormat: format);
+        // The operation was observed without a run. Another operation's candidate names one.
+        RecordEnvelope candidate = fixture.StoreHistoricalCandidate(fixture.StoreHistoricalLostReceipt(), recordedRun: false, namesRun: true);
+        fixture.Accept(candidate);
+        if (published) fixture.PublishByHand(PublishCommand, Commit);
+        fixture.Reopen();
+        var before = fixture.RecordPins();
+
+        ReleaseResponse refused = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.False(refused.Ok);
+        Assert.Equal("release.publication-identity", refused.Problem?.Code);
+        Assert.Null(refused.Publish);
+        Assert.Equal(before, fixture.RecordPins());
+        Assert.Equal(0, fixture.Dispatches);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void ADraftFromBeforeTheUpgradeStillNeedsItsSuccessfulRun(bool recordedRun)
@@ -658,7 +681,7 @@ public sealed partial class GitHubProductReleaseProofTests
             return Store("operation", ReleaseFlow.AfterUncertainty(intent.Body, "The answer was lost."), intent.Id);
         }
 
-        public RecordEnvelope StoreHistoricalCandidate(RecordEnvelope receipt, bool recordedRun = true)
+        public RecordEnvelope StoreHistoricalCandidate(RecordEnvelope receipt, bool recordedRun = true, bool? namesRun = null)
         {
             string runUrl = Run["html_url"]!.GetValue<string>();
             string draftUrl = Draft["html_url"]!.GetValue<string>();
@@ -667,7 +690,7 @@ public sealed partial class GitHubProductReleaseProofTests
                 [new(Checksums, Manifest.Length, null), new(Artifact, 40, ArtifactHash), new(OtherArtifact, 20, OtherArtifactHash)], receipt.At);
             Store("operation", ReleaseFlow.AfterObservation(receipt.Body, run, draft, Version, ReleaseProfile.None, Checksums), receipt.Id);
             JsonObject body = ReleaseFlow.CandidateBody(Version, Repository, Commit, draft,
-                [.. recordedRun ? new[] { $"Release build run {ReceiptRun} on commit {Commit} succeeded: {runUrl}" } : [],
+                [.. namesRun ?? recordedRun ? new[] { $"Release build run {ReceiptRun} on commit {Commit} succeeded: {runUrl}" } : [],
                     $"Draft release {Tag} observed at {draftUrl} with 3 assets and checksums for every asset."],
                 [], "The provider built the fixture release.", [], ReleaseProfile.None, Checksums, new([1, 2], 2));
             return Store("release", body);
