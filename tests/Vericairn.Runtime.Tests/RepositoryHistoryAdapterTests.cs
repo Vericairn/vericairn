@@ -395,6 +395,102 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         Assert.False(JsonSerializer.Serialize(publication.Problem).Contains(material, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(3_000, 2_000)]
+    [InlineData(20_000, 200)]
+    public void AHistoryChangingOneFilePerCommitInAWideFolderCanBeScanned(int commits, int files)
+    {
+        GitleaksScanner scanner = InstalledScanner();
+        _ = Start();
+        using var history = new MemoryStream();
+        using (var writer = new StreamWriter(history, new UTF8Encoding(false), leaveOpen: true))
+        {
+            writer.Write("blob\nmark :1\ndata 8\nInitial.\n");
+            for (int index = 0; index < commits; index++)
+            {
+                writer.Write("commit refs/heads/wide\ncommitter Fixture <fixture@example.invalid> ");
+                writer.Write((1_790_000_000 + index).ToString(CultureInfo.InvariantCulture));
+                writer.Write(" +0000\ndata 7\nFixture\n");
+                if (index == 0)
+                {
+                    for (int file = 0; file < files; file++)
+                        writer.Write(FormattableString.Invariant($"M 100644 :1 wide/file-{file:D4}.txt\n"));
+                }
+                else
+                {
+                    string content = index.ToString(CultureInfo.InvariantCulture);
+                    writer.Write(FormattableString.Invariant($"M 100644 inline wide/file-{index % files:D4}.txt\ndata {content.Length}\n{content}\n"));
+                }
+                writer.Write('\n');
+            }
+            writer.Write("done\n");
+        }
+        history.Position = 0;
+        using GitHardening hardening = GitHardening.Create();
+        Assert.Equal(0, GitFileSource.Run(GitPushAdapter.Local(Source, hardening, ["fast-import", "--quiet", "--done"]), out _, history));
+        Git(Source, "push", "--", Remote, "refs/heads/wide");
+
+        Stopwatch elapsed = Stopwatch.StartNew();
+        RepositoryHistoryScan scan;
+        try { scan = Adapter().ScanHistory(Clone, Remote, scanner); }
+        finally
+        {
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                FormattableString.Invariant($"History scan ({commits} commits, {files} files): {elapsed.Elapsed.TotalSeconds:F2} s."));
+        }
+
+        Assert.Equal("passed", scan.Secrets.Verdict);
+        Assert.Equal(commits + 1, scan.Commits.Count);
+    }
+
+    [Theory]
+    [InlineData("deleted")]
+    [InlineData("two folders")]
+    [InlineData("restored")]
+    public void ASecretNameIsReportedOnceAtTheFirstCommitThatHoldsItInScanOrder(string history)
+    {
+        string material = SecretScanConfigurationTests.Token();
+        GitleaksScanner scanner = InstalledScanner(material);
+        _ = Start();
+        string filename = material + ".txt";
+        string expected = Add("first", "Original content.\n");
+        if (history == "deleted")
+        {
+            File.WriteAllText(Path.Combine(Source, "first", "other.txt"), "New neighboring file.\n");
+            expected = Record("Change a file beside the historical name");
+        }
+        if (history != "two folders")
+        {
+            File.Delete(Path.Combine(Source, "first", filename));
+            Record("Remove the historical name");
+        }
+        if (history == "two folders") expected = Add("second", "Content in the second folder.\n");
+        if (history == "restored") expected = Add("first", "Content after restoring the name.\n");
+        Git(Source, "push", "--", Remote, "HEAD:refs/heads/historical");
+
+        RepositoryHistoryScan scan = Adapter().ScanHistory(Clone, Remote, scanner);
+
+        Assert.Equal("findings", scan.Secrets.Verdict);
+        Assert.Equal(1, scan.Secrets.FindingCount);
+        Assert.Equal(new HistoryScanFinding(expected, "file name", "github-pat"), Assert.Single(scan.Findings));
+        Assert.False(JsonSerializer.Serialize(scan.Findings).Contains(material, StringComparison.Ordinal));
+
+        string Add(string folder, string content)
+        {
+            string directory = Path.Combine(Source, folder);
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, filename), content);
+            return Record("Add a historical name");
+        }
+
+        string Record(string message)
+        {
+            Git(Source, "add", "-A");
+            Git(Source, "commit", "--quiet", "-m", message);
+            return Git(Source, "rev-parse", "HEAD");
+        }
+    }
+
     [Fact]
     public void MetadataImportKeepsEachFolderBounded()
     {

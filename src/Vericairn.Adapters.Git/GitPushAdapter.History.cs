@@ -191,6 +191,7 @@ public sealed partial class GitPushAdapter
         string[] candidates = HistoryRead(Invoke(control, ["rev-list", "--all"], textRun)).Split('\n', StringSplitOptions.RemoveEmptyEntries);
         var commitIds = new HashSet<string>(StringComparer.Ordinal);
         var treeIds = new HashSet<string>(StringComparer.Ordinal);
+        var names = new HashSet<byte[]>(HistoryNameComparer.Instance).GetAlternateLookup<ReadOnlySpan<byte>>();
         var otherIds = new HashSet<string>(StringComparer.Ordinal);
         var standalone = new Dictionary<string, string>(StringComparer.Ordinal);
         var fields = new List<GitHistorySource>();
@@ -235,10 +236,12 @@ public sealed partial class GitPushAdapter
         Write("\ndone\n");
         input.Position = 0;
         int code = GitFileSource.Run(Local(control, hardening, ["fast-import", "--quiet", "--done"]), out _, input, out bool timedOut);
+        if (timedOut)
+            throw new ProviderRefusedException("Git timed out while importing the advertised metadata for scanning. Check whether temporary storage on the runtime's machine is slow or busy. If the import keeps timing out, report the timeout.");
         if (code != 0)
         {
-            string cause = timedOut ? "timed out" : code < 0 ? "could not run to completion" : $"failed with exit status {code}";
-            throw new ProviderRefusedException($"Git {cause} while importing the advertised metadata for scanning. Run the history scan again.");
+            string cause = code < 0 ? "could not run to completion" : $"failed with exit status {code}";
+            throw new ProviderRefusedException($"Git {cause} while importing the advertised metadata for scanning. Check the Git installation and the runtime's temporary storage before retrying.");
         }
 
         string metadataCommit = HistoryRead(Invoke(control, ["rev-parse", "--verify", MetadataRef])).Trim();
@@ -275,7 +278,11 @@ public sealed partial class GitPushAdapter
                         throw UnreadableObject(tree);
                     ReadOnlySpan<byte> mode = entries[..(nameStart - 1)];
                     bool folder = mode.SequenceEqual("40000"u8) || mode.SequenceEqual("040000"u8);
-                    Blob(new(objectId, folder ? "folder name" : "file name"), entries[nameStart..nameEnd]);
+                    // The first tree entry with these exact bytes supplies the finding's original object and kind.
+                    // Later trees still need their child objects visited, but contribute only names we have not scanned.
+                    ReadOnlySpan<byte> name = entries[nameStart..nameEnd];
+                    if (names.Add(name))
+                        Blob(new(objectId, folder ? "folder name" : "file name"), name);
                     if (folder)
                     {
                         string child = Convert.ToHexStringLower(entries.Slice(nameEnd + 1, idBytes));
@@ -334,6 +341,27 @@ public sealed partial class GitPushAdapter
             if (!Patterns.Commit.IsMatch(root)) throw UnreadableObject(tree);
             standalone.Add(root, tree);
             _ = HistoryRead(Invoke(control, ["update-ref", "refs/vericairn/history-trees/" + tree, root]));
+        }
+    }
+
+    private sealed class HistoryNameComparer : IEqualityComparer<byte[]>, IAlternateEqualityComparer<ReadOnlySpan<byte>, byte[]>
+    {
+        internal static readonly HistoryNameComparer Instance = new();
+
+        // Compare Git's bytes directly. Decoding can map different names to the same string.
+        public byte[] Create(ReadOnlySpan<byte> name) => name.ToArray();
+
+        public bool Equals(ReadOnlySpan<byte> name, byte[] other) => name.SequenceEqual(other);
+
+        public bool Equals(byte[]? name, byte[]? other) => name is null ? other is null : other is not null && name.AsSpan().SequenceEqual(other);
+
+        public int GetHashCode(byte[] name) => GetHashCode(name.AsSpan());
+
+        public int GetHashCode(ReadOnlySpan<byte> name)
+        {
+            var hash = new HashCode();
+            hash.AddBytes(name);
+            return hash.ToHashCode();
         }
     }
 
