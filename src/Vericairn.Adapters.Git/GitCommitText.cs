@@ -9,6 +9,23 @@ namespace Vericairn.Adapters.Git;
 internal sealed record GitCommitText(string Tree, ReadOnlyMemory<byte> Header, ReadOnlyMemory<byte> Message, Encoding MessageEncoding,
     GitIdentityLocation Author, GitIdentityLocation Committer)
 {
+    /// <summary>
+    /// The header without the tree and parent ids that it begins with: the author, the committer and every other line. No person writes
+    /// those ids, and one token rule finds any bare commit id beside its keyword, which an author's name can hold (FIX-168, FIX-250).
+    /// </summary>
+    internal ReadOnlyMemory<byte> HeaderWithoutIds
+    {
+        get
+        {
+            // Read has established the tree line. Only an exact parent line is passed over, so any other line is kept.
+            ReadOnlyMemory<byte> rest = Header[(Header.Span.IndexOf((byte)'\n') + 1)..];
+            while (rest.Span.StartsWith("parent "u8) && rest.Span.IndexOf((byte)'\n') is var end
+                && GitBlobBatch.IsObjectId(Encoding.ASCII.GetString(rest.Span["parent ".Length..end])))
+                rest = rest[(end + 1)..];
+            return rest;
+        }
+    }
+
     internal static GitCommitText? Read(GitBlobBatch source, string commit)
     {
         if (source.ReadCommit(commit) is not { } raw || raw.AsSpan().Contains((byte)0)) return null;

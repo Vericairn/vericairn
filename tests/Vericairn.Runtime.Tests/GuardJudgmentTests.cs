@@ -1331,7 +1331,7 @@ public sealed class GuardJudgmentTests
         $"refs/heads/local {head ?? Head} refs/heads/{branch} {remoteHead ?? Zero}\n";
 
     // The fixture host only serves the widget and tools repositories that its checked changes configure.
-    private sealed class MemoryGuardDestination(ControlledProvider provider) : IGuardDestinationProvider
+    internal sealed class MemoryGuardDestination(ControlledProvider provider) : IGuardDestinationProvider
     {
         private readonly GitHubGuardDestination names = new();
 

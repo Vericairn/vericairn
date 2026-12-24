@@ -782,7 +782,7 @@ public sealed partial class GitPushAdapter : IPushGuardAdapter, IEffectHandoffPr
         }
     }
 
-    private static void PreparePrivateRepository(string control)
+    internal static void PreparePrivateRepository(string control)
     {
         Directory.CreateDirectory(Path.Combine(control, "objects"));
         Directory.CreateDirectory(Path.Combine(control, "refs"));
