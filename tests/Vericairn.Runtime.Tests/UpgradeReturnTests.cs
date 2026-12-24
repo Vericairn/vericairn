@@ -761,6 +761,14 @@ public sealed class UpgradeReturnTests
         UpgradeWithCommittedPin(layout, check);
 
     [Theory]
+    [InlineData("Caf\u00e9", true)]
+    [InlineData("Caf\u00e9", false)]
+    [InlineData("Cafe\u0301", true)]
+    [InlineData("Cafe\u0301", false)]
+    public Task ACommittedPinIsFoundBelowAFolderNameWithAnAccent(string folder, bool check) =>
+        UpgradeWithCommittedPin("nested", check, folder);
+
+    [Theory]
     [InlineData("bad-blob", true)]
     [InlineData("bad-ref", true)]
     [InlineData("shared objects", true)]
@@ -770,14 +778,14 @@ public sealed class UpgradeReturnTests
     public Task AnUnreadableCommittedPinSaysWhyItCouldNotBeRead(string damage, bool check) =>
         UpgradeWithCommittedPin(damage, check);
 
-    private static async Task UpgradeWithCommittedPin(string layout, bool check)
+    private static async Task UpgradeWithCommittedPin(string layout, bool check, string group = "groups")
     {
         TestPrerequisites.RequireGit();
         using var scratch = new TestEstate();
         using var previous = new PublishedReleaseFixture("9.1.0");
         VerifiedRelease oldRelease = await previous.VerifyAsync();
         string repository = Path.Combine(scratch.Root, "repository");
-        string root = layout == "nested" ? Path.Combine(repository, "groups", "one estate") : repository;
+        string root = layout == "nested" ? Path.Combine(repository, group, "one estate") : repository;
         var initialized = EstateInitializer.Initialize(root, new EstateInitialization("Example", "example", "Use a published dependency.",
             "Operator", "Example", null, VerifiedRelease.Repository, PublishedReleaseFixture.Commit) { Release = oldRelease });
         string ordinaryFile = Path.Combine(root, "docs", "ordinary.md");

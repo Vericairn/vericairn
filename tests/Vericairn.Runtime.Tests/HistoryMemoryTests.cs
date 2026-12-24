@@ -115,25 +115,32 @@ public class HistoryMemoryTests
         }
     }
 
-    [Fact]
-    public void TheGitAdapterReadsAnExactEstateRelativeFileFromAnEnclosingRepository()
+    [Theory]
+    [InlineData("outer")]
+    [InlineData("Caf\u00e9")]
+    [InlineData("Cafe\u0301")]
+    public void TheGitAdapterReadsAnExactEstateRelativeFileFromAnEnclosingRepository(string outer)
     {
         TestPrerequisites.RequireGit();
         using var repository = new TestEstate();
         RunEstate.Git(repository.Root, "init", "-q", "-b", "main");
         RunEstate.Git(repository.Root, "config", "core.autocrlf", "false");
-        string relative = "outer/estate space/" + EstateLayout.ManifestPath;
+        RunEstate.Git(repository.Root, "config", "maintenance.auto", "false");
+        string relative = outer + "/estate space/" + EstateLayout.ManifestPath;
         repository.WriteFile(relative, "nested pin\n");
         RunEstate.Git(repository.Root, "add", "-A");
         RunEstate.Git(repository.Root, "commit", "-qm", "Keep both files");
         string commit = RunEstate.Git(repository.Root, "rev-parse", "HEAD");
-        string nested = Path.Combine(repository.Root, "outer", "estate space");
+        string nested = Path.Combine(repository.Root, outer, "estate space");
         byte[] committed = File.ReadAllBytes(Path.Combine(nested, EstateLayout.ManifestPath));
         repository.WriteFile(relative, "changed working pin\n");
 
         var adapter = new GitCommandAdapter();
         Assert.Equal(committed, adapter.FileAtCommit(nested, commit, EstateLayout.ManifestPath));
         Assert.Null(adapter.FileAtCommit(nested, commit, "../../" + EstateLayout.ManifestPath));
+        SourceHeadFiles? head = ((ISourceHeadFiles)adapter).ReadFilesAtHead(nested, [EstateLayout.ManifestPath]);
+        Assert.Equal(commit, head!.Commit);
+        Assert.Equal(committed, head.Files[EstateLayout.ManifestPath]);
     }
 
     [Fact]

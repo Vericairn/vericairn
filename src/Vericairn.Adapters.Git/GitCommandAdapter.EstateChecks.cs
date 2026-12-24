@@ -134,7 +134,7 @@ public sealed partial class GitCommandAdapter : ISourceHeadFiles
         {
             using GitHardening? hardening = GitFileSource.OpenView(root, out _);
             if (hardening is null) return null;
-            string prefix = CommitPathPrefix(hardening.Acquire(root), root);
+            string prefix = CommitPathPrefix(hardening, hardening.Acquire(root).Root, root);
             return GitFileSource.RunIsolated(hardening, root, out byte[] bytes, "cat-file", "blob", commit + ":" + prefix + path) == 0 ? bytes : null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ProviderRefusedException) { return null; }
@@ -153,7 +153,7 @@ public sealed partial class GitCommandAdapter : ISourceHeadFiles
                 ? (administration, common)
                 : throw new ProviderRefusedException("Git could not find the folders that the repository's .git file names.");
         AcquisitionGitView view = hardening.Acquire(root, folders);
-        string prefix = CommitPathPrefix(view, root);
+        string prefix = CommitPathPrefix(hardening, view.Root, root);
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         if (Git(hardening, view.Directory, out string head, "rev-parse", "--verify", "--quiet", "HEAD^{commit}") != 0)
         {
@@ -197,14 +197,11 @@ public sealed partial class GitCommandAdapter : ISourceHeadFiles
     private static bool CommitFilePath(string path) => !path.StartsWith('-') && !path.Contains(':', StringComparison.Ordinal)
         && !path.Contains('\\', StringComparison.Ordinal) && path.Split('/').All(part => part is not ("" or "." or ".."));
 
-    private static string CommitPathPrefix(AcquisitionGitView view, string root)
-    {
-        string prefix = Path.GetRelativePath(view.Root, WorkspacePaths.Canonical(root));
-        if (prefix == ".") return string.Empty;
-        if (Path.IsPathRooted(prefix) || prefix.Split(Path.DirectorySeparatorChar)[0] == "..")
-            throw new ProviderRefusedException("The estate path is outside the repository's working tree.");
-        return prefix.Replace(Path.DirectorySeparatorChar, '/') + "/";
-    }
+    // Git's own spelling of the estate's place, as its trees hold it. The file system can keep an accent in another form.
+    private string CommitPathPrefix(GitHardening hardening, string repository, string root) =>
+        WorkspacePaths.Canonical(root) == repository ? string.Empty
+        : Locate(hardening, repository, root, "--show-prefix") is [{ Length: > 1 } prefix] && prefix.EndsWith('/') ? prefix
+        : throw new ProviderRefusedException("Git could not place the estate in the repository's working tree.");
 
     // rev-parse names places alone. It opens no object, starts no program that the repository names, and writes nothing.
     private string[]? Locate(GitHardening hardening, string repository, string root, params string[] questions)
