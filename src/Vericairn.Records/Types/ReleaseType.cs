@@ -124,9 +124,9 @@ public sealed class ReleaseType : IRecordType
         }
     }
 
-    private static bool HasOperatorAcceptance(EstateModel model, RecordEnvelope candidate) => model.OfType("acceptance").Any(
-        acceptance => acceptance.Subject?.Id == candidate.Id && acceptance.Subject.Hash == candidate.ComputedHash
-            && model.HasRoleAt(acceptance.By, Roles.Operator, acceptance));
+    private static bool HasOperatorAcceptance(EstateModel model, RecordEnvelope candidate, RecordEnvelope publication) =>
+        model.About(candidate.Id, "acceptance").Any(acceptance => acceptance.Subject == candidate.Reference
+            && model.IsCurrentAt(acceptance, publication) && model.HasRoleAt(acceptance.By, Roles.Operator, acceptance));
 
     /// <summary>
     /// True when <paramref name="latest"/>, the latest revision of the release record <paramref name="earlier"/> is a revision of,
@@ -269,9 +269,9 @@ public sealed class ReleaseType : IRecordType
                 return;
             }
 
-            if (!HasOperatorAcceptance(context.Model, candidate))
+            if (!HasOperatorAcceptance(context.Model, candidate, context.Record))
             {
-                context.Error("release.unaccepted", "Publication follows the operator's acceptance of the exact candidate; none is recorded.");
+                context.Error("release.unaccepted", "Publication requires an operator's acceptance of the exact candidate that stood when the publication was recorded.");
             }
             else if ((ReleaseDestinationBinding.BuildEvidence(candidate).Any() || buildPins.Length > 0 || publicationPin)
                 && !IsPublicationOf(context.Model, candidate, context.Record))

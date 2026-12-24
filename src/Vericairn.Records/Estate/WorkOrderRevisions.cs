@@ -63,7 +63,9 @@ internal static class WorkOrderRevisions
     }
 
     private static bool DiffersOnlyInPlacement(RecordEnvelope order, RecordEnvelope previous) =>
-        Placement(order) != Placement(previous) &&
+        Placement(order) != Placement(previous) && SameContent(order, previous);
+
+    internal static bool SameContent(RecordEnvelope order, RecordEnvelope previous) =>
         CanonicalJson.Serialize(order.Body, PlacementKey) == CanonicalJson.Serialize(previous.Body, PlacementKey);
 
     private static string? Placement(RecordEnvelope record) => record.Body.TryGetProperty("placement", out JsonElement placement)

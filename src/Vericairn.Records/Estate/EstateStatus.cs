@@ -116,7 +116,7 @@ public static class EstateStatus
         current is not null && subject?.Id == current.Id && subject?.Hash == current.ComputedHash;
 
     /// <summary>Every result of an attempt on an assignment of one of a work order's revisions, current or not, each once.</summary>
-    private static List<RecordEnvelope> Results(EstateModel model, IReadOnlyList<string> chain) =>
+    internal static List<RecordEnvelope> Results(EstateModel model, IReadOnlyList<string> chain) =>
         [.. chain.SelectMany(id => model.About(id, "assignment"))
             .SelectMany(assignment => model.About(assignment.Id, "attempt"))
             .SelectMany(attempt => model.About(attempt.Id, "result"))
@@ -162,9 +162,9 @@ public static class EstateStatus
             .FirstOrDefault(a => m.HasRoleAt(a.By, Roles.Operator, a)));
     }
 
-    /// <summary>The revision of a work order that stood when a record was recorded: its newest revision recorded no later.</summary>
-    private static RecordEnvelope? StandingAt(EstateModel model, IReadOnlyList<string> chain, RecordEnvelope record) =>
-        chain.Select(id => model.ById[id]).LastOrDefault(r => string.CompareOrdinal(r.At, record.At) <= 0);
+    /// <summary>The work-order revision in the given chain that immediately preceded a record in the declared order.</summary>
+    internal static RecordEnvelope? StandingAt(EstateModel model, IReadOnlyList<string> chain, RecordEnvelope record) =>
+        Newest(chain.Select(id => model.ById.GetValueOrDefault(id)).OfType<RecordEnvelope>().Where(r => GoalRules.Before(r, record)));
 
     private static RecordEnvelope? Newest(IEnumerable<RecordEnvelope> records) =>
         records.OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault();

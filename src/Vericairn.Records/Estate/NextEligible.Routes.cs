@@ -168,7 +168,7 @@ public static partial class NextEligible
     /// </summary>
     private static Route RouteOf(EstateModel model, RecordEnvelope goal, string status, AgentRuns.Ledger ledger, string role, string? reserved, IReadOnlyList<RecordEnvelope> assignments,
         IReadOnlyList<RecordEnvelope> asks, List<AgentRuns.Run> runs, Routing.Machine machine, Func<Routing.Candidate, Routing.Candidate>? admit, (IReadOnlyList<string> Principals, Routing.Source Source)? named = null,
-        bool resultGoesOn = false, IReadOnlyList<string>? sessionExposure = null)
+        bool resultGoesOn = false, IReadOnlyList<string>? sessionExposure = null, (RecordEnvelope Result, RecordEnvelope Review)? returned = null)
     {
         admit ??= candidate => candidate;
         (IReadOnlyList<string> principals, Routing.Source source) = named ?? Routing.Principals(model, goal, role);
@@ -176,7 +176,7 @@ public static partial class NextEligible
         RecordEnvelope? holder = assignments.Count == 0 ? null : assignments[^1];
         IReadOnlyList<string> fence = status == "active" ? [] : status == "closed" ? ["The goal's run is closed: nothing of it is dispatched again."] : [$"The goal is {status}: nothing of it is dispatched until it is active."];
 
-        RecordedHold held = RecordedHoldOf(model, assignments, holder, asks, runs, resultGoesOn);
+        RecordedHold held = RecordedHoldOf(model, assignments, holder, asks, runs, resultGoesOn, returned);
         if (held.Run is AgentRuns.Run running)
         {
             return Held("running", running.Principal, $"run {running.Id} of {Routing.NameOf(model, running.Principal)} is in flight ({running.Status}); a stop is asked with vericairn worker stop", running);
@@ -284,7 +284,7 @@ public static partial class NextEligible
 
     // Recorded holds take precedence in this order. Each uses records alone, so a waiting row can read them without machine routes.
     private static RecordedHold RecordedHoldOf(EstateModel model, IReadOnlyList<RecordEnvelope> assignments, RecordEnvelope? holder,
-        IReadOnlyList<RecordEnvelope> asks, IReadOnlyList<AgentRuns.Run> runs, bool resultGoesOn)
+        IReadOnlyList<RecordEnvelope> asks, IReadOnlyList<AgentRuns.Run> runs, bool resultGoesOn, (RecordEnvelope Result, RecordEnvelope Review)? returned = null)
     {
         // A run in flight holds the step, whichever of its assignments the run carries.
         if (runs.FirstOrDefault(r => r.InFlight && r.Assignment is not null && assignments.Any(a => model.Chain(a).Contains(r.Assignment))) is AgentRuns.Run running)
@@ -298,8 +298,8 @@ public static partial class NextEligible
         }
 
         // From 0.9.4 (GOAL-07) a standing agent's blocked or abandoned result goes on with its assignment.
-        RecordEnvelope? result = holder is null ? null : ResultOfLatestAttempt(model, holder);
-        RecordEnvelope? findings = result is null ? null : Findings(model, result);
+        RecordEnvelope? result = returned?.Result ?? (holder is null ? null : ResultOfLatestAttempt(model, holder));
+        RecordEnvelope? findings = returned?.Review ?? (result is null ? null : Findings(model, result));
         if (result is not null && findings is null && !resultGoesOn)
         {
             return new(PendingReview: result);

@@ -79,6 +79,24 @@ public sealed class ReleasePlanningTests
     }
 
     [Fact]
+    public void MovingAPlanVersionCannotBackdateTheCarriersContentBeforeItsAcceptance()
+    {
+        using var f = new ReleasePlanningFixture();
+        RecordEnvelope accepted = f.Records.Add("acceptance",
+            new() { ["statement"] = "Accept the planned work.", ["basis"] = new JsonArray(), ["self"] = true },
+            subject: f.Source.Reference);
+        f.Api.PolicyClock = new WorkerClock(accepted.AtTime.AddSeconds(-1));
+        string[] before = [.. f.Model.Records.Select(record => record.Id)];
+
+        WorkMovePlanResponse moved = f.Api.WorkMovePlan(f.Source.Id, f.Move with { To = null, ExpectedTarget = null, Version = "1.2.0" });
+
+        Assert.Empty(moved.Written);
+        Problem refusal = Assert.IsType<Problem>(moved.Problem);
+        Assert.Contains(accepted.Id, refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(before, f.Model.Records.Select(record => record.Id));
+    }
+
+    [Fact]
     public void MovingAPlanRequiresTheSameHeldSignerAsIndividualPlacement()
     {
         using var f = new ReleasePlanningFixture();
