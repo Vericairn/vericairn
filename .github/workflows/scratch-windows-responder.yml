@@ -1,0 +1,39 @@
+# A proof for FIX-274, on a branch of its own that is never merged: on Windows, the old stand-in server stops serving after a client that left
+# early, and the new one goes on.
+name: scratch-windows-responder
+on:
+  push:
+    branches: ["work/fix-274-097-windows-proof*"]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Restore (locked)
+        run: dotnet restore --locked-mode
+      - name: Build
+        run: dotnet build --no-restore --configuration Release
+      - name: The new form, 20 times, and the launch probes, 40 times
+        shell: bash
+        run: |
+          for i in $(seq 1 20); do dotnet artifacts/bin/Vericairn.Records.Tests/release/Vericairn.Records.Tests.dll --filter-class "*LocalResponderTests" > new.txt 2>&1 || { cat new.txt; exit 1; }; done; tail -7 new.txt
+          for i in $(seq 1 40); do dotnet artifacts/bin/Vericairn.Cli.Tests/release/Vericairn.Cli.Tests.dll --filter-class "*LaunchProbeTests" > probe.txt 2>&1 || { cat probe.txt; exit 1; }; done; tail -7 probe.txt
+          echo "NEW FORM PASSED 20 AND 40 TIMES"
+      - name: The old form, which stops
+        shell: bash
+        run: |
+          f=tests/Vericairn.Records.Tests/LocalResponder.cs
+          grep -c "exception.HResult == ClientLeftFirst && " $f | grep -qx 1
+          sed -i 's/exception.HResult == ClientLeftFirst \&\& /exception.HResult == ClientLeftFirst \&\& connections < 0 \&\& /' $f
+          git diff --stat
+          dotnet build tests/Vericairn.Records.Tests --no-restore --configuration Release
+          if dotnet artifacts/bin/Vericairn.Records.Tests/release/Vericairn.Records.Tests.dll --filter-class "*LocalResponderTests" --output Detailed > old.txt 2>&1; then cat old.txt; echo "THE OLD FORM PASSED: the cause is not shown"; exit 1; fi
+          tail -40 old.txt; echo "OLD FORM STOPPED, AS EXPECTED"
