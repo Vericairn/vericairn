@@ -11,7 +11,8 @@ namespace Vericairn.Runtime.Service;
 
 /// <summary>
 /// An operator action's push and merge trail (FIX-126): the operation records of its push, opening and merge with every revision, and
-/// the observations and asks that point to them. They are written after the action's commit, so they stay untracked in the clone that
+/// the observations and asks that point to them. The exact asks that the action's looks at its target wrote belong to it too, also where
+/// one recovers the lost ask of an earlier audit. They are written after the action's commit, so they stay untracked in the clone that
 /// ran it; once the action ends its trail is settled, and the next operator action in that clone carries whatever of it is still
 /// untracked into its own commit. Status and the estate check report a clone that holds such a trail, naming the action.
 /// </summary>
@@ -50,6 +51,9 @@ public sealed partial class EstateService
             foreach (RecordEnvelope record in followers)
                 if (IsActionReceipt(record, model.ById[id]) && owned.Add(record.Id)) pending.Enqueue(record.Id);
         }
+        // A recovered ask has another audit as its subject. Only the record that this action wrote is let through, and nothing that follows it.
+        foreach (string id in checkpoint.AuditAsks ?? [])
+            if (model.ById.TryGetValue(id, out RecordEnvelope? ask) && ask.Type == "ask" && ask.By == by) owned.Add(id);
         return owned.Select(id => model.ById[id].ExpectedPath).ToHashSet(StringComparer.Ordinal);
 
         bool IsActionReceipt(RecordEnvelope receipt, RecordEnvelope parent) => receipt.Type switch

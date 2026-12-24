@@ -1460,6 +1460,8 @@ public sealed class ChangesFlowTests
         internal RecordEnvelope Current(string action) => Service.Session.Load().Current("operation").Last(o => EstateModel.BodyString(o, "action") == action);
         internal void IntentExists(string action) => Assert.Contains(Service.Session.Load().OfType("operation"), o => o.Supersedes is null && EstateModel.BodyString(o, "action") == action && EstateModel.BodyString(o, "status") == "not-started");
         internal void Reopen(bool bareRegistry = false) { Service.Dispose(); Service = OpenService(bareRegistry); }
+        // A second process on the same records and host. The caller disposes it.
+        internal EstateService OpenAnother() => OpenService();
         private EstateService OpenService(bool bareRegistry = false)
         {
             var service = EstateService.Open(Estate.Root);

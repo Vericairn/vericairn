@@ -584,6 +584,7 @@ public sealed partial class EstateService
     private ChangeResponse ChangesMerge(ChangesMergeRequest request, string? stoppedOperation, OperatorCommit? operatorCommit = null)
     {
         ArgumentNullException.ThrowIfNull(request);
+        bool callerAudits = operatorCommit is not null;
         using IDisposable counted = SessionAction("changes merge", PresencePlan(request.By, () => MergePresence("pull request " + request.PullRequest)),
             ChangeSession("changes merge", request.Product, request.Repository, request.Head, stoppedOperation, new("change-merge", null, request.PullRequest, null, 3, [("pull-request", 3, true), ("target-run", 3, true)])));
         return ChangeEffect(request.Product, request.Repository, request.By, "change-merge", request.PullRequest, request.Head, request.Reconciliation, claim =>
@@ -626,7 +627,7 @@ public sealed partial class EstateService
                 }
                 return value;
             }, out RecordWritten observed);
-            if (confirmedMergeCommit is not null) return RecordQueuedMerge(claim, confirmedMergeCommit);
+            if (confirmedMergeCommit is not null) return RecordQueuedMerge(claim, confirmedMergeCommit, callerAudits);
             if (pull is null || pull.Number != request.PullRequest || pull.Head != request.Head || pull.Target != claim.Configuration.Target || pull.State != "open")
                 throw new ProviderRefusedException(pinnedToQueue && pull?.State == "merged"
                     ? "The pull request is already merged; observe the original merge with vericairn changes observe --operation " + claim.Written.Id + ", which records the queue's outcome."
@@ -685,7 +686,7 @@ public sealed partial class EstateService
                     throw new ProviderRefusedException("This merge was recorded through the target branch's merge queue, which the branch no longer requires; nothing was merged. Push a new head to merge it directly.");
                 if (queue.State is "queued" or "unmergeable")
                     throw new ProviderRefusedException("The pull request is already in the merge queue, enqueued outside this operation; nothing was requested.");
-                ChangeResponse enqueued = EnqueueChange(claim, pull.Number);
+                ChangeResponse enqueued = EnqueueChange(claim, pull.Number, callerAudits);
                 return warned is null ? enqueued : enqueued with { Message = enqueued.Message + " " + warned };
             }
             PresenceEffectAhead();
@@ -700,7 +701,7 @@ public sealed partial class EstateService
                 throw new ProviderUncertainException("The merge was requested but its exact merge commit on the requested target was not confirmed.");
             claim.Body["target"]!["mergeCommit"] = receipt.MergeCommit;
             FinishChange(claim, "observed-success", "The host confirmed the merge of the pinned head.");
-            ChangeResponse merged = ObserveChangeTarget(claim, receipt.MergeCommit);
+            ChangeResponse merged = ObserveChangeTarget(claim, receipt.MergeCommit, callerAudits);
             return warned is null ? merged : merged with { Message = merged.Message + " " + warned };
         }, stoppedOperation: stoppedOperation, operatorCommit: operatorCommit);
     }
@@ -755,7 +756,7 @@ public sealed partial class EstateService
     /// head, and an observation confirms the pull request's place in the queue before the merge waits there. The queue merges it later;
     /// <see cref="ChangesObserve"/> records the outcome against the same merge.
     /// </summary>
-    private ChangeResponse EnqueueChange(ChangeClaim claim, string number)
+    private ChangeResponse EnqueueChange(ChangeClaim claim, string number, bool callerAudits)
     {
         claim.Body["target"]!["mergeQueue"] = "required";
         string key = OperationKey(EstateServiceValues.Element(claim.Body));
@@ -767,7 +768,7 @@ public sealed partial class EstateService
         ClientOperationActivity.Report("enqueuing the pinned head, within the host's own bound");
         ChangeReceipt receipt = claim.Configuration.Provider.Enqueue(claim.Configuration.Destination, number, claim.Head);
         if (receipt.PullRequest != number) throw new ProviderUncertainException("The enqueue was requested but its pull request was not confirmed.");
-        return ObserveQueuedMerge(claim);
+        return ObserveQueuedMerge(claim, callerAudits);
     }
 
     /// <summary>Whether a merge operation's body records the target branch's merge queue as its route (CODE-71).</summary>
@@ -784,7 +785,7 @@ public sealed partial class EstateService
     /// dates after this attempt's dispatch, the pull request closed or its head moved); anything else, such as an entry gone with no such
     /// removal while the pull request does not yet read merged, stays uncertain and is never retried before it is reconciled.
     /// </summary>
-    private ChangeResponse ObserveQueuedMerge(ChangeClaim claim)
+    private ChangeResponse ObserveQueuedMerge(ChangeClaim claim, bool callerAudits = false)
     {
         string number = claim.Body["target"]!["pullRequest"]!.GetValue<string>();
         MergeQueueObservation? queue = null;
@@ -809,7 +810,7 @@ public sealed partial class EstateService
             return value;
         }, out RecordWritten observation);
         string key = OperationKey(EstateServiceValues.Element(claim.Body));
-        if (mergeCommit is not null) return RecordQueuedMerge(claim, mergeCommit);
+        if (mergeCommit is not null) return RecordQueuedMerge(claim, mergeCommit, callerAudits);
         bool complete = pull is { Complete: true } && pull.Number == number && pull.Target == claim.Configuration.Target && WholeQueue(queue);
         bool open = complete && pull!.State == "open";
         bool atHead = open && pull!.Head == claim.Head && queue!.Head == claim.Head;
@@ -856,7 +857,7 @@ public sealed partial class EstateService
         && pull.Head == head && pull.Target == target && Patterns.Commit.IsMatch(commit) ? commit : null;
 
     // Records the merge queue's merge of the pinned head at its merge commit, then observes that commit's target run (CODE-71).
-    private ChangeResponse RecordQueuedMerge(ChangeClaim claim, string mergeCommit)
+    private ChangeResponse RecordQueuedMerge(ChangeClaim claim, string mergeCommit, bool callerAudits)
     {
         string key = OperationKey(EstateServiceValues.Element(claim.Body));
         ExpectPresence(claim.By, claim.Status is "not-started" or "known-failure" or "canceled"
@@ -871,7 +872,7 @@ public sealed partial class EstateService
         claim.Body["target"]!["mergeCommit"] = mergeCommit;
         FinishChange(claim, "observed-success", "The merge queue merged the pinned head; the target branch moved to the commit its group's run tested.");
         ExpectPresence(claim.By, ObservationPresence(key, "target-run"), "the merge queue merged the change, so the target branch's run at the merge commit is observed");
-        return ObserveChangeTarget(claim, mergeCommit);
+        return ObserveChangeTarget(claim, mergeCommit, callerAudits);
     }
 
     // A confirmed landing carries the trailer approvals of its dispatch. An interrupted retry can also recover the
@@ -1041,7 +1042,7 @@ public sealed partial class EstateService
     public ChangeResponse ChangesObserve(ChangesObserveRequest request) => ObserveChangeOperation(request);
 
     private ChangeResponse ObserveChangeOperation(ChangesObserveRequest request, Action<IReadOnlyList<ChangeCheck>>? judgeOpeningChecks = null,
-        bool targetWaitPoll = false)
+        bool callerAudits = false)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.Resume) return ResumeStoppedChange(request);
@@ -1130,8 +1131,8 @@ public sealed partial class EstateService
             }
             string action = claim.Action;
             if (action == "change-merge" && claim.Status == "observed-success" && claim.Body["target"]!["mergeCommit"] is JsonNode merged)
-                return ObserveChangeTarget(claim, merged.GetValue<string>(), targetWaitPoll);
-            if (action == "change-merge" && QueuedMerge(claim.Body)) return ObserveQueuedMerge(claim);
+                return ObserveChangeTarget(claim, merged.GetValue<string>(), callerAudits);
+            if (action == "change-merge" && QueuedMerge(claim.Body)) return ObserveQueuedMerge(claim, callerAudits);
             bool confirmed;
             Func<bool>? confirmRemoteHead = null;
             RecordWritten observation;
@@ -1215,7 +1216,7 @@ public sealed partial class EstateService
             if (confirmed && action == "change-merge")
             {
                 ExpectPresence(request.By, ObservationPresence(OperationKey(EstateServiceValues.Element(claim.Body)), "target-run"), "the merge is confirmed, so the target branch's run at the merge commit is observed");
-                return ObserveChangeTarget(claim, claim.Body["target"]!["mergeCommit"]!.GetValue<string>());
+                return ObserveChangeTarget(claim, claim.Body["target"]!["mergeCommit"]!.GetValue<string>(), callerAudits);
             }
             if (observeBeforeCancel)
                 return ChangeAnswer(claim, false, confirmed ? "The original effect was confirmed and cannot be canceled."
@@ -1841,7 +1842,7 @@ public sealed partial class EstateService
         finally { observation.InFlight?.Dispose(); }
     }
 
-    private ChangeResponse ObserveChangeTarget(ChangeClaim claim, string commit, bool targetWaitPoll = false)
+    private ChangeResponse ObserveChangeTarget(ChangeClaim claim, string commit, bool callerAudits)
     {
         // A queued merge's commit is the one its group's run tested: that run and the branch's push runs of the commit both count; a
         // commit the queue landed inside a group is judged by the runs of the group's head that landed it (CODE-71).
@@ -1854,7 +1855,7 @@ public sealed partial class EstateService
         {
             ChangeResponse unobserved = ChangeAnswer(claim, false,
                 "The merge is recorded; its target checks could not be observed. Observe this operation again.") with { CheckStatus = "uncertain" };
-            return targetWaitPoll ? WithRecordedMergeAudit(claim, unobserved).Response : WithMergeAudit(claim, unobserved);
+            return callerAudits ? WithRecordedMergeAudit(claim, unobserved).Response : WithMergeAudit(claim, unobserved);
         }
 
         CheckedChangeTargetObservation ReadTarget(ChangeClaim observation)
@@ -1885,8 +1886,8 @@ public sealed partial class EstateService
             : failed ? "The merge is recorded; its target run failed and an operator ask was recorded."
             : "The merge is recorded; its target checks are incomplete or pending. Observe this operation again.")
             with { Observation = recorded, CheckStatus = passed ? "passed" : failed ? "failed" : unknown ? "uncertain" : "pending" };
-        // A waiting command keeps the recorded audit visible at each look, and makes one audit itself when its wait is over.
-        response = targetWaitPoll ? WithRecordedMergeAudit(claim, response).Response : WithMergeAudit(claim, response);
+        // An operator action audits its target itself, once after the merge and once when its wait is over. Its other looks show what is recorded.
+        response = callerAudits ? WithRecordedMergeAudit(claim, response).Response : WithMergeAudit(claim, response);
         RecordWritten? ask = null;
         if (failed)
         {

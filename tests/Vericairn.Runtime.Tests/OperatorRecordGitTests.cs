@@ -688,6 +688,135 @@ public sealed class OperatorRecordGitTests : IDisposable
     }
 
     [Theory]
+    [InlineData("recovered while the action waits")]
+    [InlineData("recovered when the action finishes")]
+    [InlineData("recovered after an interrupted recovery")]
+    [InlineData("written for the action's own audit")]
+    public void AnAskThatAnActionWritesForAnAuditTravelsInItsTrail(string origin)
+    {
+        bool own = origin == "written for the action's own audit";
+        using var estate = new TestEstate(3);
+        (EstateService service, RecordedRemote remote, RecordEnvelope[] milestones) = TwoMilestones(estate);
+        using EstateService owned = service;
+        var host = new HistoryHost(remote.Memory);
+        service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
+        service.Providers.Register(host);
+
+        // An on-demand audit found a gap and could not write its ask. Its records are committed, and the working tree is clean.
+        RecordWritten? onDemand = null;
+        if (!own)
+        {
+            host.Unread = "The oldest page could not be read.";
+            Interrupt(true);
+            ChangeResponse audited = service.ChangesAudit(new(service.Session.Load().Current("product").Single().Id, estate.OperatorId) { From = new string('c', 40) });
+            onDemand = audited.Observation;
+            Assert.NotNull(onDemand);
+            Assert.Null(audited.Ask);
+            Git("add", "--", "records");
+            Git("commit", "-m", "Commit the audit");
+            host.Unread = null;
+        }
+        Assert.Empty(Untracked());
+
+        // The target's checks are pending at the first look and pass at the third, and every look checks the working tree.
+        remote.TargetPending = true;
+        host.PassAt = 3;
+        if (own) host.UnreadAt = 2;
+        bool waits = origin == "recovered while the action waits" || own;
+        Interrupt(!waits);
+        OperatorRecordResponse first = service.OperatorRecord(Accept(estate, milestones[0]) with { WaitSeconds = waits ? 9 : 0 }, TestContext.Current.CancellationToken);
+        if (!waits)
+        {
+            Assert.Equal("pending", first.Change?.CheckStatus);
+            Assert.Empty(service.Session.Load().Current("ask"));
+            host.Pass();
+            if (origin == "recovered after an interrupted recovery")
+            {
+                Assert.False(service.OperatorFinish(new(estate.OperatorId, 0), TestContext.Current.CancellationToken).Ok);
+                Assert.Empty(service.Session.Load().Current("ask"));
+            }
+            Interrupt(false);
+            first = service.OperatorFinish(new(estate.OperatorId, 0), TestContext.Current.CancellationToken);
+        }
+        Assert.True(first.Ok, first.Message + " " + first.NextStep);
+        RecordEnvelope ask = Assert.Single(service.Session.Load().Current("ask"));
+        Assert.Equal(own ? first.Change?.Audit?.Id : onDemand!.Id, ask.Subject?.Id);
+
+        // The trail holds the exact ask, and the check counts it with the action's other records.
+        string[] trail = Untracked();
+        Assert.Contains(ask.ExpectedPath, trail);
+        Assert.Single(trail, path => !path.StartsWith("records/operation/", StringComparison.Ordinal));
+        Assert.Contains($"{trail.Length} records of the push and merge trail of operator action acceptance {first.Record!.Id}",
+            Assert.Single(service.Check().Findings, finding => finding.Code == "operator.trail-uncommitted").Message, StringComparison.Ordinal);
+        Git("checkout", "main");
+        Git("merge", "--no-ff", "--no-edit", first.Branch!);
+        Git("branch", "-D", first.Branch!);
+
+        // Another question about the same earlier audit is not the action's record, and stops the next action like any other change.
+        if (!own)
+        {
+            WriteOutcome other = service.NewRecord(new("ask", estate.OperatorId, JsonSerializer.SerializeToElement(new
+            {
+                to = estate.OperatorId, state = "open", question = "Who read this audit?", recommendation = "Name the reader.", consequence = "Nobody is named.",
+            }), $"operation:{ask.Subject!.Id}:{ask.Subject.Hash}"));
+            Assert.True(other.Ok, other.Problem?.Message);
+            OperatorRecordResponse refused = service.OperatorRecord(Accept(estate, milestones[1]), TestContext.Current.CancellationToken);
+            Assert.False(refused.Ok);
+            Assert.Contains("other changes", refused.Message, StringComparison.Ordinal);
+            Git("add", "--", other.Written!.Path);
+            Git("commit", "-m", "Commit the other question");
+        }
+
+        string main = Git("rev-parse", "HEAD");
+        remote.TargetPending = false;
+        remote.Memory.MergeCommit = new('e', 40);
+        host.Unread = null;
+        OperatorRecordResponse next = service.OperatorRecord(Accept(estate, milestones[1]), TestContext.Current.CancellationToken);
+        Assert.True(next.Ok, next.Message + " " + next.NextStep);
+        Assert.Equal(new[] { next.Record!.Path }.Concat(trail).Order(StringComparer.Ordinal), Git("diff-tree", "--no-commit-id", "--name-only", "-r", main, next.Head!).Split('\n'));
+        Assert.Empty(Untracked().Intersect(trail));
+        Assert.Single(service.Session.Load().Current("ask"), record => record.Id == ask.Id);
+        Assert.Equal(0, service.Validate().Errors);
+
+        void Interrupt(bool asks) => service.BeforeValidatingRecords = !asks ? null : records =>
+        {
+            if (records.Any(record => record.Envelope.Type == "ask")) throw new IOException("Interrupted ask write.");
+        };
+    }
+
+    /// <summary>The memory host with a target history. The target's checks pass, and its history can become unreadable, at chosen looks.</summary>
+    private sealed class HistoryHost(MemoryPullRequestProvider memory) : ITargetHistoryProvider
+    {
+        private int looks;
+        internal string? Unread { get; set; }
+        internal int PassAt { get; set; }
+        internal int UnreadAt { get; set; }
+        internal void Pass() => memory.SetTarget("Example/estate", new("main", memory.MergeCommit, [new("tests", memory.MergeCommit, "completed", "success")]));
+
+        public string Provider => memory.Provider;
+        public ProviderDescriptor Descriptor => memory.Descriptor;
+        public string PushRemote(string destination) => memory.PushRemote(destination);
+        public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body) => memory.Open(destination, branch, target, head, title, body);
+        public PullRequestObservation? Observe(string destination, string numberOrBranch) => memory.Observe(destination, numberOrBranch);
+        public ChangeReceipt Merge(string destination, string number, string head) => memory.Merge(destination, number, head);
+        public MergeQueueObservation ObserveQueue(string destination, string number) => memory.ObserveQueue(destination, number);
+        public TargetObservation ObserveTarget(string destination, string branch, string commit)
+        {
+            looks++;
+            if (looks == PassAt) Pass();
+            if (looks == UnreadAt) Unread = "The newest page could not be read.";
+            return memory.ObserveTarget(destination, branch, commit);
+        }
+        public string? ObserveVisibility(string destination) => "private";
+        public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through = null, CancellationToken cancellationToken = default)
+        {
+            string head = through ?? new string('d', 40);
+            return Unread is { } reason ? new(head, [new(head, false)], Complete: false, Reason: reason) { CommitHistoryRead = false }
+                : new(head, head == baseline ? [] : [new(head, false, baseline)]) { CommitHistoryRead = true };
+        }
+    }
+
+    [Theory]
     [InlineData(false, "committed", "canceled")]
     [InlineData(true, "opened", "abandoned")]
     public void EndingAnUnfinishedActionKeepsItsBranchAndReceiptsAndLetsTheNextActionRun(bool opened, string stage, string disposition)

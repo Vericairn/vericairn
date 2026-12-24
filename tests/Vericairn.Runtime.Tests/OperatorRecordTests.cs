@@ -1446,9 +1446,9 @@ public sealed class OperatorRecordTests
         Assert.Equal(recorded.Reference, ask.Subject);
         Assert.Equal(ask.Id, recovered.Change?.AuditAsk?.Id);
         Assert.Contains(Next, EstateModel.BodyString(ask, "question")!, StringComparison.Ordinal);
-        // With a stored receipt, both finish attempts use its exact findings. Without one, each attempt reads
-        // before requesting signatures so it can decide whether an existing gap already covers the result.
-        Assert.Equal(interruptAsk ? 1 : 3, auditReads);
+        // Each attempt reads the history once before it requests signatures for a receipt. The attempt that could not record a lost ask
+        // stopped before its read, and the one that did record it reads too, because a stored receipt does not say when it read.
+        Assert.Equal(interruptAsk ? 2 : 3, auditReads);
         Assert.Empty(f.Events.Skip(events));
         Assert.Equal((1, 1, 2), (f.Local.Commits, f.Remote.Pushes, f.Remote.Memory.Effects));
         Assert.Null(f.Service.OperatorUnfinished().Action);
@@ -2067,6 +2067,8 @@ public sealed class OperatorRecordTests
 
         internal OperatorRecordResponse Run(string? reconciliation = null) => Service.OperatorRecord(Request with { Reconciliation = reconciliation }, TestContext.Current.CancellationToken);
         internal void Reopen() { Service.Dispose(); Service = Open(); }
+        // A second process on the same records and host. The caller disposes it.
+        internal EstateService OpenAnother() => Open();
         private EstateService Open()
         {
             EstateService service = EstateService.Open(Estate.Root);
