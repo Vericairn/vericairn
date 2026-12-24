@@ -78,6 +78,37 @@ public sealed class GitHubTargetWorkflowTests
         if (!expectedComplete) Assert.Contains("queue workflow could not be read", result.Reason, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(ProcessOutcome.TimedOut, true)]
+    [InlineData(ProcessOutcome.Canceled, false)]
+    public void ATreeQueryThatReachesItsOwnTimeLimitIsFollowedBySingleTrees(object ending, bool goesOn)
+    {
+        var host = new Host("mode") { GraphOutcome = (ProcessOutcome)ending };
+
+        TargetHistoryObservation result = host.Observe();
+
+        // Only a stop by the caller or the audit's own limit ends the reading. The query itself is not asked again.
+        Assert.Equal(1, host.GraphCalls);
+        Assert.Equal([First, Second, Head], result.Commits.Select(commit => commit.Commit));
+        Assert.Equal(goesOn, result.Complete);
+        Assert.Equal(goesOn, result.Commits[0].QueueWorkflowChanged);
+        string[] trees = goesOn ? [OldRoot, NewRoot, OldGitHub, NewGitHub, OldFolder, NewFolder] : [];
+        Assert.Equal(trees, host.TreeCalls.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void ASingleTreeThatReachesItsOwnTimeLimitLeavesTheOthersRead()
+    {
+        var host = new Host("mode") { GraphOutcome = ProcessOutcome.TimedOut, RestTimesOut = true };
+
+        TargetHistoryObservation result = host.Observe();
+
+        Assert.False(result.Complete);
+        Assert.Equal([First, Second, Head], result.Commits.Select(commit => commit.Commit));
+        Assert.Single(host.TreeCalls, tree => tree == NewFolder);
+        Assert.Contains("queue workflow could not be read", result.Reason, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ATruncatedPinnedTreeIsARefusalAndIsNotRequestedAgain()
     {
@@ -102,6 +133,8 @@ public sealed class GitHubTargetWorkflowTests
         private readonly Dictionary<string, Entry[]> trees;
 
         public bool GraphUnavailable { get; init; }
+        public ProcessOutcome GraphOutcome { get; init; } = ProcessOutcome.Exited;
+        public bool RestTimesOut { get; init; }
         public string? GraphAmbiguity { get; init; }
         public int RestFailures { get; init; }
         public bool RestTruncated { get; init; }
@@ -181,6 +214,7 @@ public sealed class GitHubTargetWorkflowTests
             Assert.Contains("owner=Example", info.ArgumentList);
             Assert.Contains("name=workflows", info.ArgumentList);
             Assert.Contains("--jq", info.ArgumentList);
+            if (GraphOutcome != ProcessOutcome.Exited) return new(GraphOutcome, true, null, string.Empty, string.Empty);
             if (GraphUnavailable) return Reply(new { data = new { repository = (object?)null } });
 
             const string aliasDelimiter = ":object(expression:\"";
@@ -224,6 +258,7 @@ public sealed class GitHubTargetWorkflowTests
         private ProcessResult Tree(string sha)
         {
             TreeCalls.Add(sha);
+            if (RestTimesOut && sha == NewFolder) return new(ProcessOutcome.TimedOut, true, null, string.Empty, string.Empty);
             if (sha == NewFolder && TreeCalls.Count(tree => tree == sha) <= RestFailures)
                 return new(ProcessOutcome.Exited, true, 1, string.Empty, string.Empty);
 

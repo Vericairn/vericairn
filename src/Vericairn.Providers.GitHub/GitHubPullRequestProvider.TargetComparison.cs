@@ -15,8 +15,20 @@ public sealed partial class GitHubPullRequestProvider
         + "(try (.commits | if type == \"array\" then map(try [.sha, .commit.tree.sha, "
         + "(.parents | if type == \"array\" then map(.sha) else null end)] catch null) else null end) catch null)] | @json";
 
+    /// <summary>The new commits that one way of asking gave, and what it showed about the history before them.</summary>
     private sealed record TargetComparison(Dictionary<string, PinnedHistoryCommit> Commits, string? MergeBase, int? Count,
-        bool Complete, bool Retryable);
+        bool Complete, bool Retryable)
+    {
+        /// <summary>Commits that the baseline is known to hold already.</summary>
+        public HashSet<string> Prior { get; init; } = MergeBase is null ? new HashSet<string>(StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal) { MergeBase };
+
+        /// <summary>The host did not give the whole answer, as opposed to an answer that contradicts itself.</summary>
+        public bool Unanswered { get; init; }
+
+        /// <summary>The branch does not contain the baseline.</summary>
+        public bool BaselineAbsent { get; init; }
+    }
 
     private (TargetComparison Comparison, TargetWalk Walk, bool Stopped) ReadTargetComparison(string destination, string baseline,
         string tip, string endpoint, PinnedHistoryCommit? branchCommit, CancellationToken cancellationToken)
@@ -135,15 +147,22 @@ public sealed partial class GitHubPullRequestProvider
         bool changed = totalChanged || mergeBaseChanged;
         bool succeeded = result.Outcome == ProcessOutcome.Exited && result.ExitCode == 0;
         bool complete = succeeded && !stopped && valid && !changed && expected == commits.Count;
-        bool retryable = !stopped && (RetryableTargetHistoryRequest(result)
+        // The two histories share no commit. That is an answer, and asking again would give the same one.
+        bool unrelated = !succeeded && NoCommonAncestor(result);
+        bool retryable = !stopped && !unrelated && (RetryableTargetHistoryRequest(result)
             || succeeded && (changed || valid && expected is int total && commits.Count < total));
+        bool unanswered = !stopped && (unrelated || retryable || result.Outcome == ProcessOutcome.TimedOut);
 
         // The live ref can independently supply its tip when the newest page does not arrive.
         // A distinct merge base proves the tip is outside the baseline's ancestry.
         if (!complete && !listed.Contains(tip) && mergeBase is not null && mergeBase != tip && branchCommit is not null)
             commits.Add(tip, branchCommit);
-        return new(commits, mergeBase, totalChanged ? null : expected, complete, retryable);
+        return new(commits, mergeBase, totalChanged ? null : expected, complete, retryable) { Unanswered = unanswered, BaselineAbsent = unrelated };
     }
+
+    private static bool NoCommonAncestor(ProcessResult result) => result.Outcome == ProcessOutcome.Exited
+        && (result.StandardError.Contains("No common ancestor", StringComparison.OrdinalIgnoreCase)
+            || result.StandardOutput.Contains("No common ancestor", StringComparison.OrdinalIgnoreCase));
 
     private static PinnedHistoryCommit? ParseComparisonCommit(JsonElement row, string? sha)
     {
@@ -189,7 +208,10 @@ public sealed partial class GitHubPullRequestProvider
     private static string? ExactComparisonId(JsonElement value) =>
         value.ValueKind == JsonValueKind.String && value.GetString() is { Length: 40 } id && Patterns.Commit.IsMatch(id) ? id : null;
 
-    private JsonDocument ReadTargetHistoryJson(CancellationToken cancellationToken, params string[] arguments)
+    private JsonDocument ReadTargetHistoryJson(CancellationToken cancellationToken, params string[] arguments) =>
+        TargetHistoryJson(InvokeTargetHistory(cancellationToken, arguments));
+
+    private ProcessResult InvokeTargetHistory(CancellationToken cancellationToken, params string[] arguments)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ProcessResult result = Invoke(arguments, cancellationToken);
@@ -200,15 +222,21 @@ public sealed partial class GitHubPullRequestProvider
             result = Invoke(arguments, cancellationToken);
             if (TargetHistoryStopped(result, cancellationToken)) throw new OperationCanceledException(cancellationToken);
         }
+        return result;
+    }
 
+    private static JsonDocument TargetHistoryJson(ProcessResult result)
+    {
         if (result.Outcome != ProcessOutcome.Exited || result.ExitCode != 0)
             throw new ProviderRefusedException("GitHub could not be observed completely; check gh installation, login and repository access.");
         try { return JsonDocument.Parse(result.StandardOutput); }
         catch (JsonException) { throw new ProviderRefusedException("GitHub returned an unreadable observation."); }
     }
 
+    // Only the caller and the audit's own limit stop the reading. A request that reaches the limit of one call is not asked again,
+    // and the reading goes on in another way where it has one.
     private static bool TargetHistoryStopped(ProcessResult result, CancellationToken cancellationToken) =>
-        cancellationToken.IsCancellationRequested || result.Outcome is ProcessOutcome.Canceled or ProcessOutcome.TimedOut;
+        cancellationToken.IsCancellationRequested || result.Outcome == ProcessOutcome.Canceled;
 
     private static bool RetryableTargetHistoryRequest(ProcessResult result) =>
         result.Outcome is ProcessOutcome.NotStarted or ProcessOutcome.Failed

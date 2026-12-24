@@ -169,7 +169,7 @@ public sealed partial class GitHubTargetHistoryTests
     }
 
     [Fact]
-    public void RepeatedPartialReadsReuseTheAskUntilTheHostsCountChanges()
+    public void RepeatedPartialReadsReuseTheAskWhenOnlyTheHostsCountChanges()
     {
         HistoryNode basis = Node(1);
         HistoryNode missing = Node(2, basis.Sha);
@@ -191,14 +191,15 @@ public sealed partial class GitHubTargetHistoryTests
         ChangeResponse initial = fixture.Service.ChangesAudit(request);
         ChangeResponse same = fixture.Service.ChangesAudit(request);
         total = 3;
-        ChangeResponse longer = fixture.Service.ChangesAudit(request);
+        ChangeResponse counted = fixture.Service.ChangesAudit(request);
 
         Assert.Equal("uncertain", initial.Status);
         Assert.Equal(initial.Observation, same.Observation);
         Assert.Equal(initial.Ask, same.Ask);
-        Assert.NotEqual(same.Observation, longer.Observation);
-        Assert.NotEqual(same.Ask, longer.Ask);
-        Assert.Equal(2, fixture.Service.Session.Load().Current("ask").Count());
+        Assert.Equal(same.Observation, counted.Observation);
+        Assert.Equal(same.Ask, counted.Ask);
+        Assert.Contains("reported 2 commits", Question(fixture, counted), StringComparison.Ordinal);
+        Assert.Single(fixture.Service.Session.Load().Current("ask"));
         Assert.Equal(6, requests.Count(route => route == comparison));
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
@@ -336,7 +337,7 @@ public sealed partial class GitHubTargetHistoryTests
     }
 
     [Fact]
-    public void ATimeoutKeepsReceivedPagesAndDoesNotStartAnotherRequest()
+    public void AComparisonThatReachesItsOwnTimeLimitKeepsReceivedPagesAndIsNotAskedAgain()
     {
         HistoryNode basis = Node(1);
         HistoryNode missing = Node(2, basis.Sha);
@@ -351,7 +352,9 @@ public sealed partial class GitHubTargetHistoryTests
         TargetHistoryObservation observed = host.ObserveTargetHistory(Repository, "main", basis.Sha,
             cancellationToken: TestContext.Current.CancellationToken);
 
-        Assert.Equal([BranchRoute, comparison], requests);
+        // The two minutes are the limit of one call and not of the audit, so the branch's own list is asked instead.
+        Assert.Equal([BranchRoute, comparison, ListRoute(tip.Sha, 1), ListRoute(tip.Sha, 1)], requests.Take(4));
+        Assert.Single(requests, route => route == comparison);
         Assert.False(observed.Complete);
         Assert.Equal(tip.Sha, Assert.Single(observed.Commits).Commit);
         Assert.Contains("reported 2 commits", observed.Reason, StringComparison.Ordinal);
@@ -494,7 +497,8 @@ public sealed partial class GitHubTargetHistoryTests
     }
 
     private static GitHubPullRequestProvider PagedHost(IReadOnlyList<HistoryNode> nodes, string tip, List<string> requests,
-        Func<string, ProcessStartInfo, ProcessResult?>? response = null, string? mergeBase = null, TimeSpan retryDelay = default)
+        Func<string, ProcessStartInfo, ProcessResult?>? response = null, string? mergeBase = null, TimeSpan retryDelay = default,
+        bool commitList = false)
     {
         var commits = nodes.ToDictionary(node => node.Sha, StringComparer.Ordinal);
         return new(info =>
@@ -504,6 +508,8 @@ public sealed partial class GitHubTargetHistoryTests
             if (response?.Invoke(route, info) is { } replacement) return replacement;
             if (route == BranchRoute) return Reply(new { name = "main", commit = new { sha = tip } });
             if (route == "graphql") return Reply(new { data = new { repository = (object?)null } });
+            // A host that answers neither the comparison nor the list, unless the test asks for the list.
+            if (route.StartsWith(CommitList, StringComparison.Ordinal)) return commitList ? ListNodes(nodes, route) : Unavailable;
             if (route.StartsWith(Route + "/compare/", StringComparison.Ordinal))
             {
                 string[] bounds = route[(Route.Length + "/compare/".Length)..].Split("...", StringSplitOptions.None);

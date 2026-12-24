@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.Globalization;
 using System.Text.Json;
 using Vericairn.Packs.Software;
 using Vericairn.Records.Types;
@@ -39,6 +38,7 @@ public sealed partial class GitHubPullRequestProvider
 
         const string canceled = "The target history read was canceled.";
         const string endpointUnreadable = "The exact target history endpoint could not be read.";
+        const string baselineAbsent = "The audit baseline is absent from the target's first-parent history.";
         const string selectedMissing = "The selected landing was not found between the live target head and the audit baseline.";
         string tip;
         PinnedHistoryCommit? branchCommit;
@@ -55,11 +55,11 @@ public sealed partial class GitHubPullRequestProvider
         }
         catch (OperationCanceledException)
         {
-            return new(null, [], false, WithComparisonCount(canceled, null)) { CommitHistoryRead = false };
+            return new(null, [], false, SoftwareTargetHistory.WithHostCount(canceled, null)) { CommitHistoryRead = false };
         }
         catch (Exception exception) when (IncompleteCheckedPushRead(exception))
         {
-            return new(null, [], false, WithComparisonCount(endpointUnreadable, null)) { CommitHistoryRead = false };
+            return new(null, [], false, SoftwareTargetHistory.WithHostCount(endpointUnreadable, null)) { CommitHistoryRead = false };
         }
 
         string endpoint = through ?? tip;
@@ -71,37 +71,43 @@ public sealed partial class GitHubPullRequestProvider
 
         (TargetComparison comparison, TargetWalk walk, bool stopped) =
             ReadTargetComparison(destination, baseline, tip, endpoint, branchCommit, cancellationToken);
+        if (comparison.Unanswered && !stopped)
+            (comparison, walk, stopped) = ReadCommitList(destination, baseline, tip, endpoint, branchCommit, comparison, walk, cancellationToken);
 
+        // The comparison runs to the branch's tip. Later pushes make its total grow, so it counts the audited range only when that ends there.
+        int? count = endpoint == tip ? comparison.Count : null;
         string? reason = null;
         if (stopped)
-            reason = WithComparisonCount(canceled, comparison.Count);
+            reason = SoftwareTargetHistory.WithHostCount(canceled, count);
         else if (walk.Cycle)
-            reason = WithComparisonCount("The host reported a cycle in the target's first-parent history.", comparison.Count);
+            reason = SoftwareTargetHistory.WithHostCount("The host reported a cycle in the target's first-parent history.", count);
         else if (!comparison.Complete || !walk.ReachedEveryCommit)
-            reason = WithComparisonCount("The target's pinned newly reachable range could not be read completely.", comparison.Count);
+            reason = SoftwareTargetHistory.WithHostCount((comparison.BaselineAbsent ? baselineAbsent + " " : "")
+                + "The target's pinned newly reachable range could not be read completely.", count);
         else if (walk.Head is null)
             reason = selectedMissing;
         else if (walk.BaselineMissing)
         {
-            reason = "The audit baseline is absent from the target's first-parent history.";
+            reason = baselineAbsent;
             if (walk.NoCommonFirstParent) reason += " A common first parent with the baseline could not be established.";
         }
 
         bool readCommitHistory = !stopped && comparison.Complete && walk.ReachedEveryCommit && walk.Head is not null;
         CancellationToken workflowStop = stopped ? new CancellationToken(true) : cancellationToken;
         List<TargetHistoryCommit> commits = CompareTargetWorkflows(destination, walk.NewestFirst, workflowStop, out bool workflowsComplete);
-        if (!workflowsComplete)
-            reason ??= WithComparisonCount("The queue workflow could not be read at every pinned target commit.", comparison.Count);
-        return new(walk.Head, commits, Complete: reason is null, Reason: reason, BaselineMissing: walk.BaselineMissing)
+        if (!workflowsComplete && reason is null)
+        {
+            const string workflowUnread = "The queue workflow could not be read at every pinned target commit.";
+            // Every commit of the range was read here, so a missing total leaves nothing unknown.
+            reason = count is null ? workflowUnread : SoftwareTargetHistory.WithHostCount(workflowUnread, count);
+        }
+        return new(walk.Head, commits, Complete: reason is null, Reason: reason,
+            BaselineMissing: walk.BaselineMissing || comparison.BaselineAbsent && walk.Head is not null)
         {
             AdditionalCommits = walk.Additions,
             CommitHistoryRead = readCommitHistory,
         };
     }
-
-    private static string WithComparisonCount(string gap, int? count) => count is int total
-        ? string.Create(CultureInfo.InvariantCulture, $"{gap} The host reported {total} commits for the comparison.")
-        : $"{gap} The host's commit count is not known.";
 
     private sealed record PinnedHistoryCommit(string Sha, string Tree, string[] Parents)
     {
@@ -131,14 +137,18 @@ public sealed partial class GitHubPullRequestProvider
             cursor = commit.FirstParent;
         }
 
-        bool provedPrior = cursor is null || cursor == baseline || cursor == comparison.MergeBase;
+        // A walk that reached the baseline has it as the merge base. A list for another base can leave out commits of this range.
+        bool otherBase = cursor == baseline && comparison.MergeBase is { } mergeBase && mergeBase != baseline;
+        if (otherBase) comparison = comparison with { Complete = false, Prior = new HashSet<string>(StringComparer.Ordinal) };
+
+        bool provedPrior = cursor is null || cursor == baseline || comparison.Prior.Contains(cursor);
         // The comparison excludes the baseline's ancestry. An unlisted parent is a known boundary
-        // only after all pages were read, or when it is the exact baseline or the host's merge base.
+        // only after all pages were read, or when the host's answer shows that the baseline already held it.
         bool boundaryKnown = provedPrior || comparison.Complete;
         Dictionary<string, TargetHistoryAddition> additions = cycle ? []
             : AttributeTargetAdditions(comparison, newestFirst, firstParents, baseline, boundaryKnown);
-        bool reachedEveryCommit = !cycle && newestFirst.Count + additions.Count == comparison.Commits.Count
-            && (newestFirst.Count != 0 || tip == comparison.MergeBase);
+        bool reachedEveryCommit = !cycle && !otherBase && newestFirst.Count + additions.Count == comparison.Commits.Count
+            && (newestFirst.Count != 0 || comparison.Prior.Contains(tip));
         if (comparison.Complete && !reachedEveryCommit && !cycle)
         {
             comparison = comparison with { Complete = false };
@@ -167,7 +177,7 @@ public sealed partial class GitHubPullRequestProvider
             var pending = new Stack<string>(landing.Parents.Skip(1));
             while (pending.TryPop(out string? sha))
             {
-                if (sha == baseline || sha == comparison.MergeBase || firstParents.Contains(sha) || additions.ContainsKey(sha)) continue;
+                if (sha == baseline || comparison.Prior.Contains(sha) || firstParents.Contains(sha) || additions.ContainsKey(sha)) continue;
                 if (!comparison.Commits.TryGetValue(sha, out PinnedHistoryCommit? commit))
                 {
                     // A missing path could already contain commits found under a later landing.

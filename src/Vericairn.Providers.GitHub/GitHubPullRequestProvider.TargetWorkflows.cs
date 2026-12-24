@@ -104,8 +104,9 @@ public sealed partial class GitHubPullRequestProvider
         string[] trees = rootTrees.Distinct(StringComparer.Ordinal).ToArray();
         foreach (string pathPart in QueueWorkflowPath)
         {
+            // A query that reaches the limit of one call would do so again. The single trees take its place.
             foreach (string[] batch in trees.Where(tree => !graphTrees.ContainsKey(tree)).Chunk(WorkflowTreeBatchSize))
-                ReadWorkflowTreeBatch(destination, batch, graphTrees, cancellationToken);
+                if (!ReadWorkflowTreeBatch(destination, batch, graphTrees, cancellationToken)) return;
 
             // Missing or mistyped directories end the path, as they do in the REST walk.
             // An unresolved tree and its descendants remain eligible for that walk.
@@ -114,7 +115,7 @@ public sealed partial class GitHubPullRequestProvider
         }
     }
 
-    private void ReadWorkflowTreeBatch(string destination, string[] trees, Dictionary<string, JsonElement> graphTrees,
+    private bool ReadWorkflowTreeBatch(string destination, string[] trees, Dictionary<string, JsonElement> graphTrees,
         CancellationToken cancellationToken)
     {
         foreach (string tree in trees) graphTrees.Add(tree, default);
@@ -124,16 +125,18 @@ public sealed partial class GitHubPullRequestProvider
         string query = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){" + fields + "}}";
         try
         {
-            using JsonDocument document = ReadTargetHistoryJson(cancellationToken,
+            ProcessResult result = InvokeTargetHistory(cancellationToken,
                 "api", "graphql", "-f", "query=" + query, "-f", "owner=" + parts[0], "-f", "name=" + parts[1],
                 "--jq", WorkflowTreeFilter);
+            if (result.Outcome == ProcessOutcome.TimedOut) return false;
+            using JsonDocument document = TargetHistoryJson(result);
             JsonElement response = document.RootElement;
             if (response.TryGetProperty("errors", out JsonElement errors) && errors.ValueKind != JsonValueKind.Null
                 && (errors.ValueKind != JsonValueKind.Array || errors.GetArrayLength() != 0))
-                return;
+                return true;
 
             JsonElement repository = response.GetProperty("data").GetProperty("repository");
-            if (repository.ValueKind != JsonValueKind.Object) return;
+            if (repository.ValueKind != JsonValueKind.Object) return true;
             for (int index = 0; index < trees.Length; index++)
             {
                 string tree = trees[index];
@@ -147,6 +150,7 @@ public sealed partial class GitHubPullRequestProvider
         {
             // The pinned REST reads below can still establish the workflow even if GraphQL could not.
         }
+        return true;
     }
 
     private static bool GraphTreeEntry(Dictionary<string, JsonElement> graphTrees, string tree, string path, out TreeEntry? entry)

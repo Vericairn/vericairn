@@ -428,6 +428,13 @@ public sealed partial class GitHubTargetHistoryTests
                 Assert.Contains(".parents", info.ArgumentList[4], StringComparison.Ordinal);
                 Assert.Equal(HostArguments, info.ArgumentList.Skip(5));
             }
+            else if (route.StartsWith(CommitList, StringComparison.Ordinal))
+            {
+                Assert.Equal(new[] { "api", route, "--jq" }, info.ArgumentList.Take(3));
+                Assert.Contains(".commit.tree.sha", info.ArgumentList[3], StringComparison.Ordinal);
+                Assert.Contains(".parents", info.ArgumentList[3], StringComparison.Ordinal);
+                Assert.Equal(HostArguments, info.ArgumentList.Skip(4));
+            }
             else
             {
                 Assert.Equal(new[] { "api", route, "--hostname", "github.com" }, info.ArgumentList);
@@ -476,6 +483,7 @@ public sealed partial class GitHubTargetHistoryTests
         _ when route == TreeRoute(NewGitHub) => Tree(NewGitHub, "workflows", "tree", NewWorkflows),
         _ when route == TreeRoute(OldWorkflows) => Tree(OldWorkflows, "vericairn-checked-push.yml", "blob", OldWorkflow),
         _ when route == TreeRoute(NewWorkflows) => Tree(NewWorkflows, "vericairn-checked-push.yml", "blob", NewWorkflow),
+        _ when route.StartsWith(CommitList, StringComparison.Ordinal) => Unavailable,
         _ => throw new ArgumentException("Unexpected provider request."),
     };
 

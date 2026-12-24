@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.RegularExpressions;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 
@@ -30,6 +31,24 @@ internal sealed partial class SoftwareTargetHistory
         ["complete", "attention", "historyAttention", "gap", "retentionGap", "omittedHistory", "omittedAdditions"];
     private static readonly string[] OutcomeFacts = [.. GapFacts, "unmatched"];
 
+    // The host's total is for the person who reads a gap. It can be known at one look and unknown at the next while the gap stays the
+    // same, so the comparison leaves it out.
+    internal static string WithHostCount(string gap, int? count) => count is int total
+        ? FormattableString.Invariant($"{gap} The host reported {total} commits for the comparison.")
+        : $"{gap} The host's commit count is not known.";
+
+    [GeneratedRegex(@" The host(?:'s commit count is not known| reported [0-9]+ commits for the comparison)\.")]
+    private static partial Regex HostCount();
+
+    private static string? WithoutHostCount(string? text) => text is null ? null : HostCount().Replace(text, "");
+
+    private static HashSet<string> WithoutHostCount(IEnumerable<string> findings) =>
+        findings.Select(finding => WithoutHostCount(finding)!).ToHashSet(StringComparer.Ordinal);
+
+    private static bool SameFacts(string[] names, RecordEnvelope receipt, ChangeAuditRead read) => names.All(name =>
+        name == "gap" ? WithoutHostCount(Fact(receipt, name)) == WithoutHostCount(read.Facts.GetValueOrDefault(name))
+            : Fact(receipt, name) == read.Facts.GetValueOrDefault(name));
+
     /// <summary>The declared requirements of the host that its observed target rules do not meet, each as its own finding.</summary>
     internal static IReadOnlyList<string> RulesDrift(string? declaredQueue, bool queueRequired, bool pushStatusRequired, bool queueCheckRequired)
     {
@@ -43,8 +62,7 @@ internal sealed partial class SoftwareTargetHistory
     }
 
     internal override bool SameOutcome(RecordEnvelope receipt, ChangeAuditRead read) =>
-        OutcomeFacts.All(name => Fact(receipt, name) == read.Facts.GetValueOrDefault(name))
-        && Findings(receipt).ToHashSet(StringComparer.Ordinal).SetEquals(read.Findings);
+        SameFacts(OutcomeFacts, receipt, read) && WithoutHostCount(Findings(receipt)).SetEquals(WithoutHostCount(read.Findings));
 
     /// <remarks>
     /// The latest receipts of the same start and endpoint must have the same gap, and the receipt returned names every finding of the
@@ -64,14 +82,14 @@ internal sealed partial class SoftwareTargetHistory
             RecordEnvelope receipt = receipts[index];
             if (Fact(receipt, "baseline") != range.Baseline || Endpoint(receipt) != endpoint || !valid(receipt)) continue;
             if (!SameGap(receipt, read)) return null;
-            if (!Findings(receipt).ToHashSet(StringComparer.Ordinal).IsSupersetOf(read.Findings)) continue;
+            if (!WithoutHostCount(Findings(receipt)).IsSupersetOf(WithoutHostCount(read.Findings))) continue;
             return ClosedSince(model, range.Baseline, endpoint, read, receipts[..index], receipts[(index + 1)..]) ? null : receipt;
         }
         return null;
     }
 
     private static bool SameGap(RecordEnvelope receipt, ChangeAuditRead read) =>
-        GapFacts.All(name => Fact(receipt, name) == read.Facts.GetValueOrDefault(name))
+        SameFacts(GapFacts, receipt, read)
         && VisibilityFinding(Findings(receipt)) == VisibilityFinding(read.Findings)
         && Drifts(Findings(receipt)).SequenceEqual(Drifts(read.Findings), StringComparer.Ordinal);
 
