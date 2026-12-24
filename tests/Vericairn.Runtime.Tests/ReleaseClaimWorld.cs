@@ -304,7 +304,7 @@ internal sealed class ReleaseClaimWorld : IDisposable
         return [.. model.OfType("operation").Where(record => EstateModel.BodyString(record, "action") == ReleaseFlow.DispatchAction).Select(record => Release(model, record))];
     }
 
-    private void Expose() => fixture.PrepareRelease(Service, exposed: Exposed, clean: () => !changed);
+    private void Expose() => fixture.PrepareRelease(Service, Exposed, () => new(!changed, "main", fixture.Commit));
 
     /// <summary>The newest dispatch operation with this status.</summary>
     public RecordEnvelope Operation(string status) => Service.Session.Load().Current("operation").Last(record => EstateModel.BodyString(record, "action") == ReleaseFlow.DispatchAction

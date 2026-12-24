@@ -230,6 +230,13 @@ internal sealed partial class ReleaseCoordinationService(
         return (assessment, objections.Distinct().ToList(), compared, basis.LongLength);
     }
 
+    // The approved release names a product revision that is no longer the current one, and nothing else stands against it.
+    private static bool OnlyTheProduct(List<FindingDto> objections) =>
+        objections.Count > 0 && objections.All(objection => objection.Code is "release.product" or "release.expected");
+
+    private static Problem ProductRevised(List<FindingDto> objections) => new("release.product",
+        "The product was revised after the approval, so the approved release is no longer this one. Nothing was started. Review and approve the release again with the product's current revision.", [.. objections]);
+
     private static JsonObject BasisReference(ReleasePolicyAssessment assessment, string hash) => new()
     {
         ["summary"] = $"{AdmissionBasis}{assessment.Basis.Digest}, at {assessment.Basis.AsOf} (submission time); exact policy, duty and source evidence.", ["hash"] = hash,
@@ -486,10 +493,13 @@ internal sealed partial class ReleaseCoordinationService(
         JsonElement previousBody;
         ReleasePolicyAssessment admitted;
 
+        // Every record the submission signs with presence is announced before the first prompt (FIX-124).
+        bool withPresence = !checkOnly && recordAccess.SignsWithPresence(prepared, request.By);
         // The stop goes on from the record whose proof shows that nothing was started, or from none when the version has no claim yet.
         ReleaseResponse WriteStop(EstateModel model, JsonObject intent, RecordEnvelope original, RecordEnvelope? proven,
-            Problem? replacementReason = null, RecordEnvelope? retiredStop = null)
+            Problem? replacementReason = null, RecordEnvelope? retiredStop = null, RecordEnvelope? revised = null)
         {
+            RecordReference subject = revised?.Reference ?? effectSubject;
             JsonObject stop = intent.DeepClone().AsObject();
             string stopIdentity = ReleaseStopIdentity(identity, model, original);
             if (replacementReason is not null) stopIdentity += ":" + original.Id;
@@ -497,7 +507,7 @@ internal sealed partial class ReleaseCoordinationService(
             stop["identity"] = stopIdentity;
             stop["target"]!["priorReleaseIntent"] = model.Chain(original)[0];
             if (releaseCommit is not null) stop["target"]!["releaseCommit"] = releaseCommit;
-            Problem? exposure = SetReleaseExposure(model, request.By, stop, effectSubject, null, descriptor, destination, releaseCommit, releaseCheck);
+            Problem? exposure = SetReleaseExposure(model, request.By, stop, subject, null, descriptor, destination, releaseCommit, releaseCheck);
             if (replacementReason is not null && exposure is null && stop["exposure"] is JsonObject facts)
             {
                 facts["verdict"] = "stop";
@@ -508,11 +518,12 @@ internal sealed partial class ReleaseCoordinationService(
                 return ReleaseProblem(identity, "not-started", exposure ?? new("refused", "The exposure changed before its stop was recorded. Review the original release operation before retrying.", []));
             if (replacementReason is not null)
             {
-                var replacementBasis = Admission(model, request, releaseCommit, descriptor, destination, stop, original.Id, releaseCheck, probe: false, requireSource: true);
+                ReleaseSubmitRequest replaced = revised is null ? request : request with { Product = revised.Id, Expected = revised.ComputedHash };
+                var replacementBasis = Admission(model, replaced, releaseCommit, descriptor, destination, stop, original.Id, releaseCheck, probe: false, requireSource: true);
                 Retain(replacementBasis.Assessment, replacementBasis.Compared, stop, [], basisEvidence);
             }
 
-            WriteOutcome written = recordAccess.WriteLocked(new("operation", request.By, Element(stop), effectSubject, At: now()), model);
+            WriteOutcome written = recordAccess.WriteLocked(new("operation", request.By, Element(stop), subject, At: now()), model);
             if (!written.Ok) return ReleaseProblem(identity, "not-started", written.Problem!);
             EstateModel stored = session.Load();
             RecordEnvelope operation = stored.ById[written.Written!.Id];
@@ -522,38 +533,95 @@ internal sealed partial class ReleaseCoordinationService(
             return HeldRelease(stored, stored.Latest(original), operation, identity, request.By, replacementReason ?? stopped);
         }
 
-        JsonObject ReplacementIntent(JsonObject source)
+        JsonObject ReplacementIntent(JsonObject source, RecordEnvelope? revised = null)
         {
-            JsonObject intent = ReleaseFlow.IntentBody(providerId, destination, settings, request.Version, request.Product);
+            // The held settings stay as they were reviewed. A revised product can only add what they do not name.
+            IReadOnlyDictionary<string, string> held = revised is null ? settings : ReleaseProfile.FromProductBody(revised.Body).Settings(descriptor, providerId, requested);
+            JsonObject intent = ReleaseFlow.IntentBody(providerId, destination, held, request.Version, revised?.Id ?? request.Product);
             JsonObject target = intent["target"]!.AsObject();
             AddReleaseMetadata(target, request);
-            target["releaseProductHash"] = request.Expected;
+            target["releaseProductHash"] = revised?.ComputedHash ?? request.Expected;
             if (releaseCommit is not null) target["releaseCommit"] = releaseCommit;
             target["releaseDestination"] = destination;
             intent["evidence"] = source["evidence"]!.DeepClone();
             return intent;
         }
 
+        // The product's current revision when the held release names an earlier one: another subject, which needs an approval of its own.
+        RecordEnvelope? RevisedProduct(EstateModel model) => resume is not null && product is not null && model.ById.TryGetValue(product.Id, out RecordEnvelope? pinned)
+            && model.Latest(pinned) is { } latest && latest.Id != pinned.Id ? latest : null;
+
         ReleaseResponse ReplaceRefusedResume(EstateModel model, RecordEnvelope attempt, ResumeRelease approval, Problem refusal)
         {
-            JsonObject canceled = ReleaseFlow.Canceled(attempt.Body, refusal.Message);
-            WriteOutcome disposition = recordAccess.WriteLocked(new("operation", request.By, Element(canceled),
-                effectSubject, attempt.Id, now()), model);
-            if (!disposition.Ok)
-                return ReleaseProblem(identity, "held", disposition.Problem! with
-                {
-                    Message = refusal.Message + $" The refusal was saved locally. Use release observe --resume {approval.Stop.Id} to record the refusal and prepare a fresh approval.",
-                });
-            EstateModel stored = session.Load();
-            RecordEnvelope recorded = stored.ById[disposition.Written!.Id];
-            if (!dispatchJournal.TakeOver(JournalIdentity(identity), attempt, recorded))
-                return ReleaseProblem(identity, "held", "release.claim", refusal.Message + " The runtime could not retire the old approval. Reconcile the original identity.");
-            return WriteStop(stored, ReplacementIntent(JsonNode.Parse(attempt.Body.GetRawText())!.AsObject()), recorded, recorded,
-                replacementReason: refusal);
+            // A process can end between the cancellation and the stop that replaces it. The cancellation then stands already.
+            RecordEnvelope recorded = attempt;
+            if (EstateModel.BodyString(attempt, "status") != "canceled")
+            {
+                JsonObject canceled = ReleaseFlow.Canceled(attempt.Body, refusal.Message);
+                WriteOutcome disposition = recordAccess.WriteLocked(new("operation", request.By, Element(canceled),
+                    attempt.Subject ?? effectSubject, attempt.Id, now()), model);
+                if (!disposition.Ok)
+                    return ReleaseProblem(identity, "held", disposition.Problem! with
+                    {
+                        Message = refusal.Message + $" The refusal was saved locally. Use release observe --resume {approval.Stop.Id} to record the refusal and prepare a fresh approval.",
+                    });
+                model = session.Load();
+                recorded = model.ById[disposition.Written!.Id];
+                if (!dispatchJournal.TakeOver(JournalIdentity(identity), attempt, recorded))
+                    return ReleaseProblem(identity, "held", "release.claim", refusal.Message + " The runtime could not retire the old approval. Reconcile the original identity.");
+            }
+            RecordEnvelope? revised = RevisedProduct(model);
+            return WriteStop(model, ReplacementIntent(JsonNode.Parse(attempt.Body.GetRawText())!.AsObject(), revised), recorded, recorded,
+                replacementReason: refusal, revised: revised);
         }
 
-        // Every record the submission signs with presence is announced before the first prompt (FIX-124).
-        bool withPresence = !checkOnly && recordAccess.SignsWithPresence(prepared, request.By);
+        // What follows when an approved resumption is refused before its claim. This runtime then knows that nothing was started.
+        ReleaseResponse RefusedBeforeClaim(ResumeRelease approval, ReleaseResponse refusal, WriteOutcome? recorded)
+        {
+            EstateModel model = session.Load();
+            RecordEnvelope latest = model.Latest(claimRevision);
+            Problem problem = refusal.Problem! with { Findings = [.. refusal.Problem!.Findings.Concat(recorded?.Problem?.Findings ?? []).Distinct()] };
+            refusal = refusal with
+            {
+                Operation = recorded?.Written, Problem = problem,
+                Message = refusal.Message + (recorded is { Ok: false } ? " The refusal could not be recorded. " + recorded.Problem!.Message : string.Empty),
+            };
+            return StillHeld(model, latest, approval.Stop, identity) ? StaysHeld(refusal, model, latest, approval.Stop, request.By)
+                : refusal with
+                {
+                    Message = refusal.Message + " Another command claimed or canceled this release meanwhile. Observe the release.",
+                    Recovery = Recovery(model, latest, approval.Stop, identity, request.By),
+                };
+        }
+
+        // Ends an approval whose subject or evidence changed before anything was claimed, and holds the release again for a fresh one.
+        ReleaseResponse RetireApproval(EstateModel model, RecordEnvelope current, ResumeRelease approval, JsonObject source, Problem reason)
+        {
+            if (withPresence)
+                Presence.Revise([ReleaseOperation(request.Version, "canceled"), ReleaseOperation(request.Version, "not-started")],
+                    "the approved release changed and requires a fresh release hold");
+            // A canceled intent is settled. If it was to claim this stop, it is the disposition itself. Otherwise the stop has a line of its
+            // own, which ends there and leaves the canonical disposition and its signed pins in place.
+            bool settled = EstateModel.BodyString(current, "status") == "canceled";
+            bool ownLine = settled && !ResumedStop(current, approval.Stop);
+            RecordEnvelope disposition = current;
+            if (!settled || ownLine)
+            {
+                RecordEnvelope abandoned = ownLine ? approval.Stop : current;
+                JsonObject canceled = ReleaseFlow.Canceled(abandoned.Body, reason.Message);
+                WriteOutcome refusal = recordAccess.WriteLocked(new("operation", request.By, Element(canceled), abandoned.Subject, abandoned.Id, now()), model);
+                if (!refusal.Ok)
+                    return ReleaseProblem(identity, "held", refusal.Problem! with { Message = reason.Message + " " + refusal.Problem!.Message });
+                model = session.Load();
+                disposition = model.ById[refusal.Written!.Id];
+            }
+            if (!dispatchJournal.TakeOver(JournalIdentity(identity), approval.Stop, disposition))
+                return ReleaseProblem(identity, "held", "release.claim", "The runtime could not retire this exact release approval. Reconcile the original identity.");
+            RecordEnvelope? revised = RevisedProduct(model);
+            return WriteStop(model, ReplacementIntent(source, revised), ownLine ? current : disposition, disposition,
+                replacementReason: reason, retiredStop: ownLine ? disposition : null, revised: revised);
+        }
+
         // From 0.9.4 (ID-16) the same submission composes its presence session's list: the release gate's checkpoint and the release build's
         // records, by kind. A submission whose ref is no commit lists no release build, and its signatures keep one check each.
         using IDisposable? counted = checkOnly ? null : Presence.Action("release submit " + request.Version, withPresence ? SubmitPresence(prepared, request.Version) : null,
@@ -576,8 +644,9 @@ internal sealed partial class ReleaseCoordinationService(
             if (prior is not null) identity = EstateModel.BodyString(prior, "identity")!;
             if (resume is null && prior is not null && StoppedRelease(beforeCheckpoint, prior, identity) is { } stoppedPrior && !checkOnly)
             {
+                CompleteStop(prior, stoppedPrior, identity);
                 if (isRecoveryOperator(beforeCheckpoint, request.By, false)
-                    && !OperatorRequestType.StopRequestRoots(beforeCheckpoint, stoppedPrior).Any())
+                    && !OperatorRequestType.StopRequestRoots(session.Load(), stoppedPrior).Any())
                     _ = ensureOutwardExposureRequest(stoppedPrior, destination);
                 return HeldRelease(session.Load(), prior, stoppedPrior, identity, request.By);
             }
@@ -592,11 +661,12 @@ internal sealed partial class ReleaseCoordinationService(
                 && stopApproval(beforeCheckpoint, resume.Stop, request.By)?.Reference == resume.Approval.Reference
                 && !releaseDispatches.Contains(identity))
             {
+                bool recorded = EstateModel.BodyString(prior, "status") == "canceled";
                 if (withPresence)
-                    Presence.Revise([ReleaseOperation(request.Version, "canceled"), ReleaseOperation(request.Version, "not-started")],
+                    Presence.Revise([.. recorded ? Array.Empty<PresenceSignature>() : [ReleaseOperation(request.Version, "canceled")], ReleaseOperation(request.Version, "not-started")],
                         "recording the verified refusal and preparing a fresh review");
-                return ReplaceRefusedResume(beforeCheckpoint, prior, resume,
-                    new("provider", "Nothing was dispatched. The dispatch refusal was verified by this runtime.", []));
+                return ReplaceRefusedResume(beforeCheckpoint, prior, resume, recorded && RevisedProduct(beforeCheckpoint) is not null ? ProductRevised([])
+                    : new("provider", "Nothing was dispatched. The dispatch refusal was verified by this runtime.", []));
             }
 
             // The release gate (design/release-procedure.md § 7): in an estate that has adopted history checkpoints, a checkpoint with
@@ -633,9 +703,7 @@ internal sealed partial class ReleaseCoordinationService(
             }
 
             if (resume is not null && (current is null || StoppedRelease(model, current, identity)?.Reference != resume.Stop.Reference
-                || model.Latest(resume.Stop).Id != resume.Stop.Id || ReleasePin(current.Body.GetProperty("target"), "releaseStop") == resume.Stop.Id
-                || !SameReleasePins(intentBody, resume.Stop)
-                || !dispatchJournal.CanResume(resume.Stop, JournalIdentity(identity))))
+                || !SameReleasePins(intentBody, resume.Stop) || !StillHeld(model, current, resume.Stop, identity)))
                 return ReleaseProblem(identity, "held", "release.resume", "The exact release pins or its verified pre-dispatch state changed. Reconcile the recorded intent.");
             if (resume is not null)
             {
@@ -660,7 +728,7 @@ internal sealed partial class ReleaseCoordinationService(
                 _ when ended is not null => null,
                 "observed-success" => "This release was already observed as built; a corrective release is a new version.",
                 "not-started" when resume is null => "The intent has no dispatch receipt; its effect is unknown. Observe and reconcile it before any retry.",
-                "dispatched" or "uncertain" => "The operation is unresolved; observe and reconcile it before any retry.",
+                "dispatched" or "uncertain" when resume is null => "The operation is unresolved; observe and reconcile it before any retry.",
                 // The recorded observation says why the attempt failed, for example each file its draft's checksum file names and the
                 // draft does not attach (FIX-140), so the check names what the reconciliation settles.
                 "known-failure" or "canceled" when resume is null && string.IsNullOrWhiteSpace(request.Reconciliation) => "Retry only with a reconciliation stating how the earlier attempt was settled under this identity."
@@ -685,12 +753,16 @@ internal sealed partial class ReleaseCoordinationService(
                 if (withheld) checkedResponse = checkedResponse with { Message = checkedResponse.Message + " Some estate records were withheld." };
                 return checkedResponse with { Check = new(releaseCommit, request.Expected, request.ClientBuild, EstateService.Version, first.BasisBytes, objections) };
             }
+            if (OnlyTheProduct(first.Objections) && RevisedProduct(model) is not null)
+                return RetireApproval(session.Load(), current!, resume!, claimBody, ProductRevised(first.Objections));
             if (first.Objections.Count > 0) return GateRefusal(identity, status is "not-started" ? "uncertain" : status ?? "not-started", first.Assessment, first.Objections, releaseCheck);
             boundary("prepared");
             EstateModel freshModel = session.Read();
             if (Retirement(freshModel, request.Product, request.Version) is { } changedEdition)
                 return RetiredRelease(identity, request.Version, changedEdition);
             var fresh = Admission(freshModel, request, releaseCommit, descriptor, destination, claimBody, current?.Id, releaseCheck, requireSource: resume is not null);
+            if (OnlyTheProduct(fresh.Objections) && RevisedProduct(freshModel) is not null)
+                return RetireApproval(session.Load(), current!, resume!, claimBody, ProductRevised(fresh.Objections));
             if (fresh.Objections.Count > 0) return GateRefusal(identity, "not-started", fresh.Assessment, fresh.Objections, releaseCheck);
             admitted = fresh.Assessment;
             Retain(first.Assessment, first.Compared, claimBody, excluded, basisEvidence);
@@ -701,27 +773,9 @@ internal sealed partial class ReleaseCoordinationService(
             if (resume is not null)
             {
                 exposure = CheckReleaseApproval(claimModel, resume, request.By, claimBody, product!, descriptor, destination, releaseCommit, releaseCheck)
-                    ?? CheckCarriedReleaseEvidence(resume, fresh.Assessment, fresh.Compared);
+                    ?? CheckCarriedReleaseEvidence(claimModel, resume, fresh.Assessment, fresh.Compared);
                 if (exposure is { Code: "release.evidence" })
-                {
-                    if (withPresence)
-                        Presence.Revise([ReleaseOperation(request.Version, "canceled"), ReleaseOperation(request.Version, "not-started")],
-                            "the approved evidence changed and requires a fresh release hold");
-                    // A prior pre-handoff disposition already canceled the canonical intent. Retire its replacement
-                    // stop on that stop's own chain while leaving the canonical disposition and its signed pins in place.
-                    bool alreadyCanceled = status == "canceled";
-                    RecordEnvelope abandoned = alreadyCanceled ? resume.Stop : current!;
-                    JsonObject canceled = ReleaseFlow.Canceled(abandoned.Body, exposure.Message);
-                    WriteOutcome refusal = recordAccess.WriteLocked(new("operation", request.By, Element(canceled), abandoned.Subject, abandoned.Id, now()), claimModel);
-                    if (!refusal.Ok)
-                        return ReleaseProblem(identity, "held", refusal.Problem! with { Message = exposure.Message + " " + refusal.Problem!.Message });
-                    EstateModel stored = session.Load();
-                    RecordEnvelope disposition = stored.ById[refusal.Written!.Id];
-                    if (!dispatchJournal.TakeOver(JournalIdentity(identity), resume.Stop, disposition))
-                        return ReleaseProblem(identity, "held", "release.claim", "The runtime could not retire this exact release approval. Reconcile the original identity.");
-                    return WriteStop(stored, ReplacementIntent(claimBody), alreadyCanceled ? current! : disposition, disposition,
-                        replacementReason: exposure, retiredStop: alreadyCanceled ? disposition : null);
-                }
+                    return RetireApproval(claimModel, current!, resume, claimBody, exposure);
                 if (exposure is not null) return HeldRelease(claimModel, current!, resume.Stop, identity, request.By, exposure);
             }
             bool stopped = exposure is not null && claimBody["exposure"]?["verdict"]?.GetValue<string>() == "stop";
@@ -805,22 +859,32 @@ internal sealed partial class ReleaseCoordinationService(
                 Problem? exposure = resume is null
                     ? SetReleaseExposure(currentModel, request.By, checkedBody, effectSubject, currentModel.ById[previousId], descriptor, destination, releaseCommit, releaseCheck)
                     : CheckReleaseApproval(currentModel, resume, request.By, checkedBody, product!, descriptor, destination, releaseCommit, releaseCheck)
-                        ?? CheckCarriedReleaseEvidence(resume, fresh.Assessment, fresh.Compared);
-                bool needsReplacement = resume is not null && exposure?.Code is "release.approval" or "release.exposure" or "release.evidence";
+                        ?? CheckCarriedReleaseEvidence(currentModel, resume, fresh.Assessment, fresh.Compared);
+                // Another objection can be corrected, and with it evidence that changed only because of it. The next resumption compares again.
+                bool productRevised = OnlyTheProduct(fresh.Objections) && RevisedProduct(currentModel) is not null;
+                bool needsReplacement = resume is not null && (exposure?.Code is "release.approval" or "release.exposure"
+                    || (exposure is null || exposure.Code == "release.evidence") && (productRevised || exposure is not null && fresh.Objections.Count == 0));
                 bool heldForExposure = needsReplacement || exposure?.Code is "operation.exposure" or "operation.exposure-unknown";
+                Problem? replacementReason = productRevised ? ProductRevised(fresh.Objections) : exposure;
                 if (exposure is not null) fresh.Objections.Add(new("error", exposure.Code, identity, exposure.Message));
                 if (!admitted.HasSameInputsAndFindings(fresh.Assessment, [claimRevision]) && !fresh.Objections.Any(f => ReleaseBasisRetention.SizeCodes.Contains(f.Code)))
                     Retain(fresh.Assessment, fresh.Compared, checkedBody, excluded, basisEvidence);
                 admitted = fresh.Assessment;
                 if (fresh.Objections.Count > 0)
                 {
-                    JsonObject canceled = ReleaseFlow.Canceled(Element(checkedBody), NoProviderCalled + string.Join(" | ", fresh.Objections.Select(f => f.Message)));
+                    // The approved stop stays when its release can be resumed again. Its intent is then a refused attempt, which the operator can
+                    // still cancel. Every other intent is canceled here.
+                    bool staysHeld = resume is not null && !needsReplacement;
+                    string reason = NoProviderCalled + string.Join(" | ", fresh.Objections.Select(f => f.Message));
+                    string outcome = staysHeld ? "known-failure" : "canceled";
+                    JsonObject canceled = staysHeld ? ReleaseFlow.AfterRefusal(Element(checkedBody), reason) : ReleaseFlow.Canceled(Element(checkedBody), reason);
                     // A cancellation that no device here may sign is never announced: nothing more is asked.
                     if (withPresence)
-                        Presence.Revise(cannotSign ? [] : [ReleaseOperation(request.Version, "canceled"), .. heldForExposure
+                        Presence.Revise(cannotSign ? [] : [ReleaseOperation(request.Version, outcome), .. heldForExposure
                             ? new[] { ReleaseOperation(request.Version, "not-started") } : []], cannotSign
                             ? "the admission changed before dispatch and no device here may sign the intent's cancellation"
-                            : "the admission changed before dispatch, so the intent is canceled instead");
+                            : staysHeld ? "the admission changed before dispatch, so the refusal is recorded and the release stays held"
+                                : "the admission changed before dispatch, so the intent is canceled instead");
                     WriteOutcome settled = cannotSign
                         ? WriteOutcome.Fail(new("refused", signerRefusal ?? "No admitted held signer that signed the intent remains to record cancellation.", []))
                         : recordAccess.WriteLocked(new("operation", request.By, Element(canceled), new("product", request.Product, null), previousId, now()), currentModel);
@@ -831,8 +895,9 @@ internal sealed partial class ReleaseCoordinationService(
                         RecordEnvelope rejected = stored.ById[settled.Written!.Id];
                         if (needsReplacement && dispatchJournal.TakeOver(JournalIdentity(identity), resume!.Stop, rejected))
                         {
-                            Problem reason = exposure! with { Findings = fresh.Objections };
-                            return WriteStop(stored, ReplacementIntent(checkedBody), rejected, rejected, replacementReason: reason)
+                            RecordEnvelope? revised = RevisedProduct(stored);
+                            return WriteStop(stored, ReplacementIntent(checkedBody, revised), rejected, rejected,
+                                    replacementReason: replacementReason! with { Findings = fresh.Objections }, revised: revised)
                                 with { Policies = admitted.View, BasisEvidence = basisEvidence };
                         }
                         if (heldForExposure && !needsReplacement)
@@ -841,6 +906,8 @@ internal sealed partial class ReleaseCoordinationService(
                         if (resume is null && !heldForExposure)
                             _ = dispatchJournal.TakeOver(JournalIdentity(identity), prior, rejected);
                     }
+                    if (staysHeld)
+                        return RefusedBeforeClaim(resume!, GateRefusal(identity, "held", admitted, fresh.Objections, releaseCheck), settled) with { BasisEvidence = basisEvidence };
                     ReleaseResponse refusal = GateRefusal(identity, settled.Ok ? "canceled" : "not-started", admitted, fresh.Objections, releaseCheck);
                     Problem problem = refusal.Problem!;
                     if (settled.Problem is { } settlement)
@@ -873,7 +940,9 @@ internal sealed partial class ReleaseCoordinationService(
                 if (resume is not null)
                 {
                     if (!dispatchJournal.Claim(JournalIdentity(identity), resume.Stop))
-                        return ReleaseProblem(identity, "held", "release.claim", "The runtime could not durably reserve this release once. Reconcile the original identity.");
+                        return dispatchJournal.CanResume(resume.Stop, JournalIdentity(identity))
+                            ? RefusedBeforeClaim(resume, ReleaseProblem(identity, "held", "release.claim", "The runtime could not store the claim of this release, so the provider was not called."), null)
+                            : ReleaseProblem(identity, "held", "release.claim", "The runtime could not durably reserve this release once. Reconcile the original identity.");
                 }
                 else
                 {
@@ -1061,6 +1130,19 @@ internal sealed partial class ReleaseCoordinationService(
                 ended = EndedVersion(model, current, request.Version, identity, providerId);
                 if (ended is not null && !(request.Reconcile && Providers.Release(providerId) is { } listed and not IReleaseDispatchRecordFacts))
                     return ReleaseProblem(identity, "held", ended);
+                if (ended is null && Incomplete(model, current, releaseStop, identity) && isRecoveryOperator(model, request.By, true))
+                {
+                    try
+                    {
+                        using WorkingTreeLock.Hold? completion = session.WriteLock is null ? null : session.HoldWriteLock();
+                        CompleteStop(current, releaseStop, identity);
+                        model = session.Load();
+                    }
+                    catch (WorkingTreeLockException conflict)
+                    {
+                        return ReleaseProblem(identity, "held", "conflict", conflict.Message);
+                    }
+                }
                 recovery = ended is null ? Recovery(model, current, releaseStop, identity, request.By) : null;
                 recoveredCandidate = RecordedRecoveredRelease(model, current, releaseStop);
                 if (request.Reconcile && recovery?.Evidence == VerifiedNonDispatch)
@@ -1099,6 +1181,12 @@ internal sealed partial class ReleaseCoordinationService(
                     using WorkingTreeLock.Hold? settlement = session.WriteLock is null ? null : session.HoldWriteLock();
                     if (CancellationRefusal(session.Load(), request.Version, identity, current, status, releaseStop) is { } unproven)
                         return ReleaseProblem(identity, status, unproven) with { Recovery = recovery };
+                    // The intent that was to claim the stop is canceled already, and the hold ends without another record.
+                    if (status == "canceled" && releaseStop is not null
+                        && (RefusedResume(current, releaseStop) || StillHeld(session.Load(), current, releaseStop, identity))
+                        && dispatchJournal.Spend(JournalIdentity(identity), current, current, releaseStop))
+                        return new ReleaseResponse(identity, "canceled", $"{identity}: canceled. Its last resumption was already canceled before the provider was called, and nothing can resume it now.",
+                            true, OperationPin(current));
                     if (status is not ("not-started" or "uncertain" or "known-failure"))
                     {
                         return ReleaseProblem(identity, status, "refused", $"An operation that is {status} is not canceled; cancellation requires an intent with verified non-dispatch.");

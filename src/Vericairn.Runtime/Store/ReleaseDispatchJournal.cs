@@ -28,7 +28,8 @@ namespace Vericairn.Runtime.Store;
 /// What each one permits. A version without any claim can be submitted. A standing proof permits one next step from its own record: the
 /// record of the refusal, a cancellation, a stop for approval, or one more claim. An unsettled claim permits nothing, and no record is
 /// signed that says nothing was started. A fence permits no claim. An entry that cannot be read counts as an unsettled claim. An attempt
-/// that resumes a stop has no proof of its own: until its claim is entered the stop's still stands, and a cancellation can use it.
+/// that resumes a stop has no proof of its own: until its claim is entered the stop's still stands. A cancellation can use it, and so can
+/// the next resumption of the same stop, when the last check before the handoff refused the attempt or the process ended before its claim.
 /// </para>
 /// <para>
 /// What uses a proof up. The step that goes on from it takes it over, in the same transaction that gives the next record its own. The
@@ -123,6 +124,10 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
     /// home's or another computer's, and nothing here says what became of it.
     /// </summary>
     internal bool Knows(RecordEnvelope stop) => Judge(DatabasePath, read => read(Held, stop.Id) == stop.ComputedHash, false);
+
+    /// <summary>Whether a cancellation of the release used up this stop's proof, or that of the attempt it canceled.</summary>
+    internal bool EndedBy(RecordEnvelope stop, RecordEnvelope cancellation) => Judge(DatabasePath, read =>
+        new[] { stop.Id, cancellation.Supersedes }.OfType<string>().Any(record => read(TakenOver, record) == cancellation.ComputedHash), false);
 
     /// <summary>Whether nothing was started for the version, as far as this stop's own proof and every later claim show.</summary>
     internal bool ProvesNeverDispatched(RecordEnvelope stop, string identity) => Judge(DatabasePath, read =>

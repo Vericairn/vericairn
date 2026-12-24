@@ -99,6 +99,8 @@ public sealed class ReleaseClaimHomesTests
     [InlineData("hcsf")]
     [InlineData("ebes")]
     [InlineData("hes")]
+    [InlineData("ems")]
+    [InlineData("eas")]
     public void ASecondHomeWithAnyCopyAndEveryCommandAndInterruptionKeepsTheRule(string chain)
     {
         using var world = new World(secondHome: true);

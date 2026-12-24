@@ -19,12 +19,14 @@ public sealed class ReleaseClaimRuleTests
 {
     /// <summary>
     /// The chains, one step a letter. A submission, or the resumption of a held one, is refused before the handoff (b) or by the host with
-    /// no run found (h), loses its answer (l), or starts the build (s). A submission is held for approval (e), or canceled before its
-    /// handoff because admission changed (a). A cancellation (c) and the observation of the finished build (f) are steps of their own.
+    /// no run found (h), loses its answer (l), or starts the build (s). A submission is held for approval (e). The last check before the
+    /// handoff can refuse either: because the product was revised (a), or because a registered clone was changed for a while (m). A
+    /// cancellation (c) and the observation of the finished build (f) are steps of their own.
     /// </summary>
     public static TheoryData<string> Chains() => new(
         "bs", "hs", "bcs", "hcsf", "bhbs", "abs", "acs", "bl", "hsf",
-        "es", "ebs", "ehs", "ebhs", "bes", "hebsf", "bebl", "ec", "ebc");
+        "es", "ebs", "ehs", "ebhs", "bes", "hebsf", "bebl", "ec", "ebc",
+        "ems", "eas", "emc", "eac", "emhs", "hemas", "aeml");
 
     [Theory]
     // Without any claim, a copy without the version's records starts it.
@@ -46,6 +48,14 @@ public sealed class ReleaseClaimRuleTests
     [InlineData("e", 1, true)]
     [InlineData("eb", 1, false)]
     [InlineData("eb", 2, true)]
+    // A resumption that the last check refused leaves the proof on its stop, or moves it to the stop for the revised product.
+    [InlineData("em", 1, true)]
+    [InlineData("em", 2, true)]
+    [InlineData("emb", 2, false)]
+    [InlineData("emb", 3, true)]
+    [InlineData("ea", 1, false)]
+    [InlineData("ea", 2, true)]
+    [InlineData("emc", 2, false)]
     // The cancellation of a stop takes the proof and leaves none.
     [InlineData("ec", 1, false)]
     [InlineData("ec", 2, false)]
@@ -130,6 +140,9 @@ public sealed class ReleaseClaimRuleTests
     [InlineData("hebsf")]
     [InlineData("bebl")]
     [InlineData("ebc")]
+    [InlineData("ems")]
+    [InlineData("hemas")]
+    [InlineData("eac")]
     public void AChainInterruptedAtAnyOfItsStepsKeepsTheRule(string chain)
     {
         using var world = new World();
@@ -162,6 +175,7 @@ public sealed class ReleaseClaimRuleTests
     [InlineData("eb")]
     [InlineData("ea")]
     [InlineData("bebc")]
+    [InlineData("ema")]
     public void TwoCopiesThatEachWentOnKeepTheRule(string chain)
     {
         // Nothing was started yet, so the first copy put back can start the one build. Every other copy is then put back in its turn.
