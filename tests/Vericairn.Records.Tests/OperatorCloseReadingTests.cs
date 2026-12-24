@@ -4,6 +4,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 
 namespace Vericairn.Records.Tests;
@@ -52,6 +53,62 @@ public sealed class OperatorCloseReadingTests
         Assert.True(waiting.Eligible);
     }
 
+    [Theory]
+    [InlineData(0, false, "accepted")]
+    [InlineData(0, true, "accepted (earlier revision)")]
+    [InlineData(1, true, "accepted (earlier revision)")]
+    [InlineData(-1, true, "accepted")]
+    public void AClosingReadsTheWorkOrderRevisionThatPrecedesItInRecordOrder(int seconds, bool reviseAfterClosing, string expected)
+    {
+        using var f = new PolicyFixture();
+        RecordEnvelope order = Order(f, "WORK-1");
+        RecordEnvelope dependent = f.Add("work-order", Body("WORK-2", after: order.Id));
+        RecordEnvelope attempt = f.BeginAttempt(order: order);
+        RecordEnvelope result = f.Add("result", PolicyFixture.ResultBody(), builder: true, subject: attempt.Reference);
+        RecordEnvelope review = f.Review(result);
+        DateTimeOffset closingTime = f.Estate.Clock.AddSeconds(2);
+        RecordEnvelope? revised = reviseAfterClosing ? null : Revise();
+        f.Estate.SetClock(closingTime.AddSeconds(-1));
+        RecordEnvelope closing = AcceptResult(f, result, review);
+        revised ??= Revise();
+
+        Assert.Equal(closingTime.AddSeconds(seconds), revised.AtTime);
+        Assert.Equal(seconds > 0 || seconds == 0 && reviseAfterClosing, GoalRules.Before(closing, revised));
+        f.AssertValid();
+        EstateModel model = f.Estate.Load();
+        Assert.Equal((expected, closing.Id), (Status(model, revised), EstateStatus.StatusRecord(model, revised)!.Id));
+        bool accepted = expected == "accepted";
+        Assert.Equal(accepted, Assert.Single(NextEligible.Derive(model), item => item.Order.Id == dependent.Id).Eligible);
+        Assert.Equal(accepted ? "met" : "not-met", GoalPredicates.EvaluatePredicate(model, Predicate("WORK-1", "accepted")).Value);
+
+        RecordEnvelope Revise()
+        {
+            JsonObject changed = PolicyFixture.Body(order);
+            changed["scope"] = new JsonArray("fixture", "additional work");
+            f.Estate.SetClock(closingTime.AddSeconds(seconds - 1));
+            return f.Add("work-order", changed, supersedes: order.Id);
+        }
+    }
+
+    [Fact]
+    public void AClosingUsesTheLastDeclaredRevisionWhenSameSecondPredecessorIdsAreReversed()
+    {
+        using var f = new PolicyFixture();
+        string earlierId = Ulid.NewUlid(f.Estate.Clock).Value;
+        RecordEnvelope order = Order(f, "WORK-1");
+        JsonObject changed = PolicyFixture.Body(order);
+        changed["scope"] = new JsonArray("fixture", "additional work");
+        f.Estate.SetClock(order.AtTime.AddSeconds(-1));
+        RecordEnvelope revised = f.Add("work-order", changed, supersedes: order.Id, id: earlierId);
+        (_, RecordEnvelope closing) = Close(f, order);
+        Assert.Equal(order.At, revised.At);
+        Assert.True(GoalRules.Before(revised, order));
+        f.AssertValid();
+
+        EstateModel model = f.Estate.Load();
+        Assert.Equal(("accepted (earlier revision)", closing.Id), (Status(model, revised), EstateStatus.StatusRecord(model, revised)!.Id));
+    }
+
     [Fact]
     public void APlacementChangeKeepsTheClosingAndAContentChangeLeavesItAtAnEarlierRevision()
     {
@@ -60,7 +117,10 @@ public sealed class OperatorCloseReadingTests
         (_, RecordEnvelope closing) = Close(f, order);
         JsonObject moved = PolicyFixture.Body(order);
         moved["placement"] = new JsonObject { ["kind"] = "backlog", ["key"] = "next" };
+        f.Estate.SetClock(closing.AtTime.AddSeconds(-1));
         RecordEnvelope placed = f.Add("work-order", moved, supersedes: order.Id);
+        Assert.Equal(closing.At, placed.At);
+        Assert.True(GoalRules.Before(closing, placed));
         EstateModel model = f.Estate.Load();
         Assert.Equal(("accepted", closing.Id), (Status(model, placed), EstateStatus.StatusRecord(model, placed)!.Id));
 
@@ -133,6 +193,15 @@ public sealed class OperatorCloseReadingTests
         RecordEnvelope accepted = f.Add("acceptance", new JsonObject { ["statement"] = "Accept the milestone.", ["basis"] = new JsonArray(), ["self"] = false }, subject: milestone.Reference);
         model = f.Estate.Load();
         Assert.Equal(("accepted", accepted.Id), (Status(model, milestone), EstateStatus.StatusRecord(model, milestone)!.Id));
+
+        JsonObject changed = PolicyFixture.Body(milestone);
+        changed["scope"] = new JsonArray("fixture", "additional work");
+        f.Estate.SetClock(accepted.AtTime.AddSeconds(-1));
+        RecordEnvelope revised = f.Add("work-order", changed, supersedes: milestone.Id);
+        Assert.Equal(accepted.At, revised.At);
+        Assert.True(GoalRules.Before(accepted, revised));
+        model = f.Estate.Load();
+        Assert.Equal(("accepted (earlier revision)", accepted.Id), (Status(model, revised), EstateStatus.StatusRecord(model, revised)!.Id));
     }
 
     private static string Status(EstateModel model, RecordEnvelope order) => EstateStatus.WorkItems(model).Single(w => w.Id == model.Latest(order).Id).Status;
@@ -159,12 +228,14 @@ public sealed class OperatorCloseReadingTests
         RecordEnvelope attempt = f.BeginAttempt(order: order);
         RecordEnvelope result = f.Add("result", PolicyFixture.ResultBody(), builder: true, subject: attempt.Reference);
         RecordEnvelope review = f.Review(result);
-        RecordEnvelope closing = f.Add("acceptance", new JsonObject
+        return (result, AcceptResult(f, result, review));
+    }
+
+    private static RecordEnvelope AcceptResult(PolicyFixture f, RecordEnvelope result, RecordEnvelope review) =>
+        f.Add("acceptance", new JsonObject
         {
             ["statement"] = "Closed with operator close after inspecting the exact result and passing reviews.", ["basis"] = new JsonArray(review.Id), ["self"] = false,
         }, subject: result.Reference);
-        return (result, closing);
-    }
 
     private static JsonElement Predicate(string key, string state, int? max = null)
     {
