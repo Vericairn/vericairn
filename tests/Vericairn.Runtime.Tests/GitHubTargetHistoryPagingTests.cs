@@ -360,8 +360,10 @@ public sealed partial class GitHubTargetHistoryTests
         Assert.Contains("reported 2 commits", observed.Reason, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void EstateSizeRangeUsesTwentySixPagesAndBatchesEachWorkflowTreeLevel()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EstateSizeRangeUsesTwentySixPagesAndBatchesEachWorkflowTreeLevel(bool comparisonAnswered)
     {
         const int landings = 1116;
         const int sideCommits = 1404;
@@ -389,6 +391,7 @@ public sealed partial class GitHubTargetHistoryTests
             if (route == "graphql") return SharedWorkflowTreeBatch(info);
             if (route == CompareRoute(basis.Sha, tip.Sha))
             {
+                if (!comparisonAnswered) return Unavailable;
                 ProcessResult result = CompareNodes(nodes, basis.Sha, tip.Sha, basis.Sha, LegacyComparison(info));
                 comparisonPages += result.StandardOutput.Count(character => character == '\n') + 1;
                 return result;
@@ -397,7 +400,7 @@ public sealed partial class GitHubTargetHistoryTests
                 && route != TreeRoute(OldGitHub) && route != TreeRoute(OldWorkflows))
                 return Tree(route[^40..], ".github", "tree", OldGitHub);
             return null;
-        });
+        }, commitList: true);
 
         TargetHistoryObservation observed = provider.ObserveTargetHistory(Repository, "main", basis.Sha,
             cancellationToken: TestContext.Current.CancellationToken);
@@ -405,8 +408,11 @@ public sealed partial class GitHubTargetHistoryTests
         Assert.True(observed.Complete, observed.Reason);
         Assert.Equal(landings, observed.Commits.Count);
         Assert.Equal(sideCommits, observed.AdditionalCommits.Count);
-        Assert.Equal(26, comparisonPages);
-        Assert.Single(requests, route => route == CompareRoute(basis.Sha, tip.Sha));
+        Assert.Equal(comparisonAnswered ? 26 : 0, comparisonPages);
+        Assert.Equal(comparisonAnswered ? 1 : 2, requests.Count(route => route == CompareRoute(basis.Sha, tip.Sha)));
+        Assert.Equal(comparisonAnswered ? 0 : 26, requests.Count(route => route.StartsWith(CommitList, StringComparison.Ordinal)));
+        // One branch, the comparison's pages or its two failures and the list's pages, 14 queries and one boundary commit.
+        Assert.Equal(comparisonAnswered ? 42 : 44, requests.Count + Math.Max(0, comparisonPages - 1));
         Assert.Equal(14, requests.Count(route => route == "graphql"));
         Assert.Equal([CommitRoute(basis.Sha)], requests.Where(route => route.Contains("/git/commits/", StringComparison.Ordinal)));
         Assert.DoesNotContain(requests, route => route.Contains("/git/trees/", StringComparison.Ordinal));
