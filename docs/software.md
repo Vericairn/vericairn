@@ -416,8 +416,10 @@ command that exceeds a limit fails without using partial output. Timeout or canc
 owned process group on POSIX or Job Object on Windows, including descendants retaining output pipes
 behind an exited parent. Cleanup waits at most one additional second and keeps native ownership for
 later cleanup if exit cannot be confirmed. For 0.9.7 requests, a failed login lookup before dispatch is
-a refusal. An interruption after the workflow request may have been sent leaves the release outcome
-uncertain and requires observing and reconciling the original dispatch.
+a refusal. GitHub HTTP 401, 403, 404 or 422 also counts as a refusal when a successful read of the
+workflow's runs for the release ref finds no run. Fix the cause before submitting the same version
+again. If a run exists or the list cannot be read, keep the original identity held. An interruption or
+other response after a possible handoff also keeps it held for observation and reconciliation.
 On POSIX, this uses the worker's exclusive child-ownership rule: run the runtime under an init process,
 not as PID 1, and without ignored SIGCHLD or automatic child reaping; an unsupported host is refused
 before launching a command.
@@ -511,8 +513,9 @@ The release as intent, then observed effect:
 2. `vericairn release observe --version X --by <id> [--product <id>] [--provider <id> --repository <destination>] [--qualified rid]... [--limitation text]... [--signing ...]`
    finds the operation (by provider and destination, by product and version, or by a destination one
    current operation alone matches) and observes the run and the draft through the provider that
-   operation records, never another. While the run is in progress or the draft is incomplete by the
-   product's profile, no candidate is recorded and what is missing is printed.
+   operation records. While the build runs, the answer gives its state and the run address. When completed
+   build evidence or its draft is incomplete, the answer says what is missing. Both outcomes leave the
+   candidate pending. The candidate evidence and observation preserve the hosted draft address.
    The runtime judges hosted evidence before recording uncertainty for an ordinary intent without a receipt.
    A provider route refusal leaves the original intent in place. When the run succeeded and the
    draft is complete, the runtime checks living documents again before recording success or a candidate:
@@ -533,11 +536,17 @@ The release as intent, then observed effect:
    name its checksum file lists (`ReleaseObservation.ChecksumNames`); one written before 0.9.4 reports none, and membership is then not
    judged. For an ordinary intent, `--cancel <reason>` records its disposition when the runtime has verified
    non-dispatch.
+
+   A release begun before 0.9.7 can use the provider's built-in addresses and the commit of its exact
+   recorded run when its first signed operation has neither an address list nor a release commit and the
+   local dispatch journal has no later dispatch for that identity. New first records carry their
+   provider's required facts, and subsequent revisions preserve those facts. For a record received
+   through a restore, import, or join, the runtime cannot know more than its signed facts.
 3. The operator accepts the exact candidate (`vericairn records new acceptance --by <operator id> --subject release:<id>:<hash> --body <file>`,
    whose body states `statement`, `basis` and `self`). Run `vericairn release observe` again immediately before publishing.
    The runtime repeats the original dispatch's draft proof and compares the proven tag, commit, and recorded
-   artifact names, hashes, and byte sizes with the candidate. A missing, changed, or unreadable draft yields
-   no publish command. If you restore the accepted draft at its recorded destination, observe it again. To release
+   artifact names, hashes, and byte sizes with the candidate. The command appears when the operator's
+   acceptance of that exact candidate still stands and that comparison succeeds. If you restore the accepted draft at its recorded destination, observe it again. To release
    a different build, follow the corrective release procedure with a new version.
 
    The GitHub proof requires the draft's checksum manifest to list exactly the recorded artifacts. The candidate
@@ -548,8 +557,9 @@ The release as intent, then observed effect:
    Publish by hand using the command from that observation. Vericairn's comparison covers the draft at observation
    time. The draft can change between observation and publication.
 
-   While a check is still finishing in Workbench, asking for another check does nothing. The release page and the
-   line at the bottom of the window keep the answer of the first check. The line refers to the publish command under
+   While a check is still finishing in Workbench, asking for another check does nothing. The release page keeps
+   its answer. In Workbench, the footer can show the estate summary during refresh, and the first answer returns
+   when refresh finishes. The footer refers to the publish command under
    Publish by hand. It shows the command itself when the page listed no destination at the time of the check, and in
    an estate on record format 1 or 2. Observe again after the check has finished, and use the command that the
    release page shows.
@@ -565,6 +575,14 @@ The release as intent, then observed effect:
    observation follows redirects in a format-3 estate, it signs a separate release observation pinned to the
    exact publication with the sanitized hops. A signing key that requires presence prompts separately for the
    observation.
+
+   If checked observation cannot finish the release, reconcile the original provider identity and hold for
+   the operator's own release-specific decision. For an existing verified run, the operator writes the
+   successful operation revision and records the candidate with the exact run, draft and artifact hashes,
+   then accepts that candidate by its exact ID and hash. Run the candidate checks under OPS-61 before the
+   operator publishes by hand and records the published revision. Use checked observation if it can verify
+   the publication. This fallback uses the original run. A separate decision may authorize an out-of-band
+   first dispatch only after verified non-dispatch and fencing the previous dispatch path.
 
    From 0.9.7 (FIX-210), when an enabled flow step reserves `publish` for this release, the holder records
    publication even if the step is still waiting on earlier work. The current operator holds that act, and
