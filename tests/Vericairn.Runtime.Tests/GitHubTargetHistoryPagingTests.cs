@@ -410,9 +410,10 @@ public sealed partial class GitHubTargetHistoryTests
         Assert.Equal(sideCommits, observed.AdditionalCommits.Count);
         Assert.Equal(comparisonAnswered ? 26 : 0, comparisonPages);
         Assert.Equal(comparisonAnswered ? 1 : 2, requests.Count(route => route == CompareRoute(basis.Sha, tip.Sha)));
-        Assert.Equal(comparisonAnswered ? 0 : 26, requests.Count(route => route.StartsWith(CommitList, StringComparison.Ordinal)));
+        // The start is on the branch's last page. Until then every four pages are followed by one of the start's own list, which ends at its first.
+        Assert.Equal(comparisonAnswered ? 0 : 27, requests.Count(route => route.StartsWith(CommitList, StringComparison.Ordinal)));
         // One branch, the comparison's pages or its two failures and the list's pages, 14 queries and one boundary commit.
-        Assert.Equal(comparisonAnswered ? 42 : 44, requests.Count + Math.Max(0, comparisonPages - 1));
+        Assert.Equal(comparisonAnswered ? 42 : 45, requests.Count + Math.Max(0, comparisonPages - 1));
         Assert.Equal(14, requests.Count(route => route == "graphql"));
         Assert.Equal([CommitRoute(basis.Sha)], requests.Where(route => route.Contains("/git/commits/", StringComparison.Ordinal)));
         Assert.DoesNotContain(requests, route => route.Contains("/git/trees/", StringComparison.Ordinal));

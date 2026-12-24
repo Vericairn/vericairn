@@ -23,7 +23,7 @@ public sealed partial class GitHubPullRequestProvider
         public HashSet<string> Prior { get; init; } = MergeBase is null ? new HashSet<string>(StringComparer.Ordinal)
             : new HashSet<string>(StringComparer.Ordinal) { MergeBase };
 
-        /// <summary>The host did not give the whole answer, as opposed to an answer that contradicts itself.</summary>
+        /// <summary>The host did not give the whole answer, or a part of it is unreadable, as opposed to an answer that contradicts itself.</summary>
         public bool Unanswered { get; init; }
 
         /// <summary>The branch does not contain the baseline.</summary>
@@ -69,6 +69,7 @@ public sealed partial class GitHubPullRequestProvider
     {
         int? expected = null;
         bool valid = true;
+        bool contradicts = false;
         bool totalChanged = false;
         var commits = new Dictionary<string, PinnedHistoryCommit>(StringComparer.Ordinal);
         var listed = new HashSet<string>(StringComparer.Ordinal);
@@ -116,6 +117,7 @@ public sealed partial class GitHubPullRequestProvider
                     if (commit is null || commit.Sha == baseline)
                     {
                         valid = false;
+                        contradicts |= commit is not null;
                         continue;
                     }
                     commits.Add(commit.Sha, commit);
@@ -136,12 +138,14 @@ public sealed partial class GitHubPullRequestProvider
             commits.Remove(announced);
             mergeBase = null;
             valid = false;
+            contradicts = true;
         }
         if (branchCommit is not null && commits.TryGetValue(tip, out PinnedHistoryCommit? comparedTip)
             && !SameCommit(branchCommit, comparedTip))
         {
             commits.Remove(tip);
             valid = false;
+            contradicts = true;
         }
 
         bool changed = totalChanged || mergeBaseChanged;
@@ -151,7 +155,8 @@ public sealed partial class GitHubPullRequestProvider
         bool unrelated = !succeeded && NoCommonAncestor(result);
         bool retryable = !stopped && !unrelated && (RetryableTargetHistoryRequest(result)
             || succeeded && (changed || valid && expected is int total && commits.Count < total));
-        bool unanswered = !stopped && (unrelated || retryable || result.Outcome == ProcessOutcome.TimedOut);
+        bool unanswered = !stopped && (unrelated || retryable || result.Outcome is ProcessOutcome.TimedOut or ProcessOutcome.OutputLimitExceeded
+            || !contradicts && (!valid || expected is null));
 
         // The live ref can independently supply its tip when the newest page does not arrive.
         // A distinct merge base proves the tip is outside the baseline's ancestry.

@@ -960,13 +960,17 @@ and relevant host-rule drift, with each declared requirement that the host
 does not meet. Findings result in one ask pinned to the exact audit.
 
 The GitHub provider reads the range from the host's comparison and retries a
-failed history request once unless the read is stopped. When the host does
-not answer the comparison, the provider reads the branch's own list of
-commits instead, up to 10,000 of them. If the commit history read still
-cannot finish, the audit names the landings it read and the side commits it
-can place with certainty. The finding gives the host's total commit count for
-the audited range when available and says when the count is unknown. The count
-is for the reader and does not make an unchanged gap ask again.
+failed history request once unless the read is stopped. When the host does not
+answer the comparison, or a part of its answer is unreadable, the provider
+reads the branch's own list of commits instead. It also reads the starting
+commit's own list, which shows where a rewritten branch left it. The two lists
+together are read up to 10,000 commits. If the commit history read still cannot
+finish, the audit names the landings it read and the side commits it can place
+with certainty. A branch that left the starting commit so far back that the
+lists end before they meet can then have landings named that were there before.
+The finding gives the host's total commit count for the audited range when
+available and says when the count is unknown. The count is for the reader and
+does not make an unchanged gap ask again.
 
 A repeat that finds the same gap for the same target, starting commit, and
 endpoint returns the existing receipt and ask, even after the ask is answered
@@ -1010,14 +1014,17 @@ The audit detects discrepancies after landing. A rewrite or a push from an
 older copy can leave the starting commit off the target's first-parent line.
 The audit reports the continuity gap and names the newly reachable commits it
 can place. Its findings about the queue job's workflow cover those commits
-only. A rewrite can also put a commit that the earlier history already held
-on the first-parent line, with a workflow change that an earlier merge had
-left out. The audit does not name that change. After a rewrite, read
-`.github/workflows/vericairn-checked-push.yml` at the target's tip and
-compare it with the same file at the last commit that was audited. When the
-two histories share no commit, every commit on the branch is new, and the
-audit names them all. In 0.9.7 the gap keeps coverage open. Closing that gap
-is planned for 0.9.8.
+only. A rewrite can also put a commit that the earlier history already held on
+the first-parent line, with a workflow change that an earlier merge had left
+out. The audit does not name that change. After a rewrite, read
+`.github/workflows/vericairn-checked-push.yml` at the target's tip and compare
+it with the same file at the last commit that was audited. When the two
+histories share no commit, every commit on the branch is new. The audit names
+them all within two limits: the 10,000 commits of the lists, and about 4,200
+commits in one signed record. It says when it reached one of them. When the
+list cannot be read either, it names the branch's tip and says that the rest is
+unread. In 0.9.7 the gap keeps coverage open. Closing that gap is planned for
+0.9.8.
 
 ### Required merge queues (0.9.3)
 

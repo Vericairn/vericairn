@@ -19,52 +19,88 @@ public sealed partial class GitHubPullRequestProvider
     /// Reads the range from the host's list of the branch's own commits, newest first, when the comparison was not answered. The list
     /// carries the same facts. It ends when everything after the baseline is placed, at the end of the history, or at the bound.
     /// </summary>
+    /// <remarks>
+    /// The baseline's own list shows where a rewritten branch left it. Its pages are read after every four of the branch's until the branch
+    /// comes to the baseline, so a long branch need not be listed to its first commit. A page with few rows, or with none, is no end: a
+    /// history was read whole when every parent of its commits is listed. Only then can the baseline be called absent from it.
+    /// </remarks>
     private (TargetComparison Comparison, TargetWalk Walk, bool Stopped) ReadCommitList(string destination, string baseline, string tip,
         string endpoint, PinnedHistoryCommit? branchCommit, TargetComparison unanswered, TargetWalk placed, CancellationToken cancellationToken)
     {
         var listed = new Dictionary<string, PinnedHistoryCommit>(StringComparer.Ordinal);
         bool unrelated = unanswered.BaselineAbsent;
-        bool absent = unrelated;
-        bool stopped = false;
-        int pages = 0;
-        TargetComparison range = unanswered;
-        if (ReadPages(tip) && !unrelated && !listed.ContainsKey(baseline))
+        HashSet<string> prior = unrelated ? new(StringComparer.Ordinal) : new(StringComparer.Ordinal) { baseline };
+        // Without a common commit everything on the branch is new, also its tip, which the branch's own answer already gave.
+        if (unrelated && branchCommit is not null) listed.Add(tip, branchCommit);
+        bool reached = false, branchWhole = false, baselineEnded = unrelated, stopped = false;
+        int branchPages = 0, baselinePages = 0;
+        TargetComparison range = NewlyListed(listed, prior, tip);
+        while (!range.Complete && branchPages + baselinePages < CommitListPages)
         {
-            // The whole branch was listed without the baseline. The baseline's own list shows where the two lines part.
-            absent = true;
-            ReadPages(baseline);
+            bool ofBaseline = !baselineEnded && (branchWhole || !reached && baselinePages < branchPages / 4);
+            if (branchWhole && !ofBaseline) break;
+            List<PinnedHistoryCommit> rows;
+            try
+            {
+                rows = ReadCommitPage(destination, ofBaseline ? baseline : tip, ofBaseline ? ++baselinePages : ++branchPages, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                stopped = true;
+                break;
+            }
+            catch (Exception exception) when (IncompleteCheckedPushRead(exception))
+            {
+                if (!ofBaseline) break;
+                baselineEnded = true;
+                continue;
+            }
+
+            if (branchCommit is not null && rows.Find(row => row.Sha == tip) is { } row && !SameCommit(branchCommit, row)) break;
+            foreach (PinnedHistoryCommit commit in rows) listed.TryAdd(commit.Sha, commit);
+            if (ofBaseline)
+            {
+                prior.UnionWith(rows.Select(commit => commit.Sha));
+                baselineEnded = rows.Count == 0 || WholeHistory(listed, baseline) is not null;
+            }
+            else
+            {
+                branchWhole = WholeHistory(listed, tip) is not null;
+                if (rows.Count == 0 && !branchWhole) break;
+                reached |= rows.Exists(commit => commit.Sha == baseline || commit.Parents.Contains(baseline, StringComparer.Ordinal));
+                if (reached && unrelated)
+                {
+                    // The branch holds the baseline, whatever the host said about a common commit.
+                    unrelated = false;
+                    prior.Add(baseline);
+                }
+            }
+            range = NewlyListed(listed, prior, tip);
         }
+
+        bool absent = unrelated || WholeHistory(listed, tip) is { } history && !history.Contains(baseline);
         if (listed.Count == 0) return (unanswered with { BaselineAbsent = absent }, placed, stopped);
 
-        range = NewlyListed(listed, baseline, tip, unrelated) with { Count = unanswered.Count, BaselineAbsent = absent };
+        range = range with { Count = unanswered.Count, BaselineAbsent = absent };
         TargetWalk walk = WalkTargetHistory(range, baseline, tip, endpoint);
         // Both ways keep only what they can prove. Prefer the one that placed more when neither finished.
         bool finished = range.Complete && walk.ReachedEveryCommit;
         return finished || walk.NewestFirst.Count + walk.Additions.Count >= placed.NewestFirst.Count + placed.Additions.Count
             ? (range, walk, stopped) : (unanswered with { BaselineAbsent = absent }, placed, stopped);
+    }
 
-        // Whether the list came to the end of the history of the commit that it starts from.
-        bool ReadPages(string from)
+    // The commit and all its ancestors, or null when one of them is not listed.
+    private static HashSet<string>? WholeHistory(Dictionary<string, PinnedHistoryCommit> listed, string from)
+    {
+        var history = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<string>([from]);
+        while (pending.TryPop(out string? sha))
         {
-            for (int page = 1; pages < CommitListPages; page++)
-            {
-                pages++;
-                List<PinnedHistoryCommit> rows;
-                try { rows = ReadCommitPage(destination, from, page, cancellationToken); }
-                catch (OperationCanceledException)
-                {
-                    stopped = true;
-                    return false;
-                }
-                catch (Exception exception) when (IncompleteCheckedPushRead(exception)) { return false; }
-
-                if (branchCommit is not null && rows.Find(row => row.Sha == tip) is { } row && !SameCommit(branchCommit, row)) return false;
-                foreach (PinnedHistoryCommit commit in rows) listed.TryAdd(commit.Sha, commit);
-                if (rows.Count < CommitListPageSize) return true;
-                if (NewlyListed(listed, baseline, tip, unrelated).Complete) return false;
-            }
-            return false;
+            if (!history.Add(sha)) continue;
+            if (!listed.TryGetValue(sha, out PinnedHistoryCommit? commit)) return null;
+            foreach (string parent in commit.Parents) pending.Push(parent);
         }
+        return history;
     }
 
     private List<PinnedHistoryCommit> ReadCommitPage(string destination, string from, int page, CancellationToken cancellationToken)
@@ -79,15 +115,14 @@ public sealed partial class GitHubPullRequestProvider
         return rows;
     }
 
-    // The list says nothing about the baseline. The branch's own line is kept down to the first commit that the baseline holds. A commit
-    // beside it counts as new only when it is certain that the baseline does not hold it: the baseline's ancestry, as far as it is
-    // listed, does not meet the commit, and each end of that ancestry lies in the commit's own past.
-    private static TargetComparison NewlyListed(Dictionary<string, PinnedHistoryCommit> listed, string baseline, string tip, bool unrelated)
+    // The branch's list says nothing about what the baseline holds. The branch's own line is kept down to the first commit that the
+    // baseline holds. A commit beside it counts as new only when it is certain that the baseline does not hold it: the baseline's
+    // ancestry, as far as it is listed, does not meet the commit, and each end of that ancestry lies in the commit's own past.
+    private static TargetComparison NewlyListed(Dictionary<string, PinnedHistoryCommit> listed, HashSet<string> prior, string tip)
     {
         var held = new HashSet<string>(StringComparer.Ordinal);
         var ends = new List<string>();
-        var pending = new Stack<string>();
-        if (!unrelated) pending.Push(baseline);
+        var pending = new Stack<string>(prior);
         while (pending.TryPop(out string? sha))
         {
             if (!held.Add(sha)) continue;
