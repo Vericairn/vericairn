@@ -162,7 +162,7 @@ public sealed class ProviderProcessTests
             Assert.Equal(1, handedOff);
             return failure switch
             {
-                "HTTP error" => new HttpResponseMessage(HttpStatusCode.Forbidden) { Content = new StringContent(marker) },
+                "HTTP error" => new HttpResponseMessage(HttpStatusCode.BadGateway) { Content = new StringContent(marker) },
                 "transport error" => throw new HttpRequestException(marker),
                 "deadline" => throw new OperationCanceledException(marker),
                 _ => GitHubReleaseStandIn.Redirect($"https://elsewhere.invalid/dispatch?signature={marker}"),
