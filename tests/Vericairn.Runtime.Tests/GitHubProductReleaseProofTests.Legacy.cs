@@ -351,6 +351,96 @@ public sealed partial class GitHubProductReleaseProofTests
         Assert.Equal(0, fixture.Dispatches);
     }
 
+    // 0.9.6 stored a stop only in record format 3. In format 2 it refused the submission and wrote nothing, or canceled the intent that
+    // its last check held, which is the last row.
+    public static TheoryData<int, string, string> EarlierHolds() => new()
+    {
+        { 3, "open", HeldAndUnsent }, { 3, "answered", HeldAndUnsent }, { 3, "canceled", HeldAndUnsent }, { 3, "answered and canceled", HeldAndUnsent },
+        { 3, "at the last check", HeldAndUnsent },
+        { 3, "after a refusal", "Vericairn 0.9.6 left release 1.0.0 refused and held its next submission for review. " + NotProven },
+        { 3, "after a lost answer", "Vericairn 0.9.6 left release 1.0.0 without a build number and held its next submission for review. " + NotProven },
+        { 2, "at the last check", "Vericairn 0.9.6 left release 1.0.0 without a build number. " + NotProven + " Such a release can only be finished in 0.9.6, before the upgrade." },
+    };
+
+    private const string HeldAndUnsent = "Vericairn 0.9.6 held release 1.0.0 for review and sent nothing. Vericairn 0.9.7 and later cannot submit this version. Next: use the next version number.";
+    private const string NotProven = "Vericairn 0.9.7 and later cannot submit this version again, because nothing here proves that no build was started. Next: use the next version number.";
+
+    [Theory]
+    [MemberData(nameof(EarlierHolds))]
+    public void AReleaseThatTheEarlierRuntimeHeldForReviewEndsWithTheUpgrade(int format, string state, string answer)
+    {
+        using var fixture = new Fixture(recordFormat: format);
+        RecordEnvelope held = fixture.StoreHistoricalHold(state);
+        fixture.Reopen();
+        var before = fixture.RecordPins();
+
+        ReleaseResponse[] answers =
+        [
+            fixture.Service.ReleaseSubmit(fixture.Submit),
+            fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "The notes are reviewed." }),
+            fixture.Service.ReleaseCheck(fixture.Submit),
+            fixture.Service.ReleaseObserve(fixture.Observe),
+            fixture.Service.ReleaseObserve(fixture.Observe with { Cancel = "It never left." }),
+            .. format < 3 ? [] : new[]
+            {
+                fixture.Service.ReleaseObserve(fixture.Observe with { PreviewRecovery = true }),
+                fixture.Service.ReleaseObserve(fixture.Observe with { Resume = held.Id }),
+                fixture.Service.ReleaseObserve(fixture.Observe with { Reconcile = true }),
+            },
+        ];
+
+        Assert.All(answers, given =>
+        {
+            Assert.False(given.Ok);
+            Assert.Contains(answer, given.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("reconcil", given.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Null(given.Recovery);
+        });
+        Assert.Equal(before, fixture.RecordPins());
+        Assert.Empty(fixture.Reads);
+        Assert.Equal(0, fixture.Dispatches);
+    }
+
+    [Fact]
+    public void AnEarlierHoldAtAProviderWithoutDeclaredFactsGetsTheSameAnswer()
+    {
+        using var fixture = new Fixture();
+        RecordEnvelope held = fixture.StoreHistoricalHold("answered");
+        fixture.Service.Providers.Register(new FakeReleaseProvider());
+        fixture.Reopen();
+        var before = fixture.RecordPins();
+
+        ReleaseResponse[] answers =
+        [
+            fixture.Service.ReleaseSubmit(fixture.Submit),
+            fixture.Service.ReleaseObserve(fixture.Observe),
+            fixture.Service.ReleaseObserve(fixture.Observe with { Resume = held.Id }),
+            fixture.Service.ReleaseObserve(fixture.Observe with { PreviewRecovery = true }),
+            fixture.Service.ReleaseObserve(fixture.Observe with { Cancel = "It never left." }),
+            // The operator can still have the provider asked for a build that somebody started by hand. It shows none here.
+            fixture.Service.ReleaseObserve(fixture.Observe with { Reconcile = true }),
+        ];
+
+        Assert.All(answers, given => Assert.Equal((false, HeldAndUnsent, (ReleaseRecovery?)null), (given.Ok, given.Message, given.Recovery)));
+        Assert.Equal(before, fixture.RecordPins());
+    }
+
+    [Fact]
+    public void AStopOfThisRuntimeKeepsItsAnswers()
+    {
+        using var fixture = new ReleaseExposureExitTests.Fixture();
+        RecordEnvelope stop = fixture.Stop();
+
+        ReleaseResponse submitted = fixture.Service.ReleaseSubmit(fixture.Submit);
+        ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
+        ReleaseResponse canceled = fixture.Service.ReleaseObserve(fixture.Observe with { Cancel = "The release waits." });
+
+        Assert.All([submitted, observed], held => Assert.Equal((stop.Id, "verified-non-dispatch", "review"),
+            (held.Recovery?.StopOperation, held.Recovery?.Evidence, held.Recovery?.NextAction)));
+        Assert.True(canceled.Ok, canceled.Message);
+        Assert.Equal("The stopped release was canceled. Its disposition supplies no dispatch authority.", fixture.Service.ReleaseSubmit(fixture.Submit).Message);
+    }
+
     [Theory]
     [InlineData(2, "Vericairn 0.9.6, or a runtime on another computer, left release 1.0.0 refused.")]
     [InlineData(3, "Vericairn 0.9.6 left release 1.0.0 refused.")]
@@ -472,7 +562,9 @@ public sealed partial class GitHubProductReleaseProofTests
         }
 
         // `release submit` of every version since 0.8.0 signed the basis of its admission in the first record.
-        public RecordEnvelope StoreHistoricalIntent(int format = 2)
+        public RecordEnvelope StoreHistoricalIntent(int format = 2) => Store("operation", HistoricalIntent(format), format: format);
+
+        private JsonObject HistoricalIntent(int format)
         {
             JsonObject body = DispatchIntent(historical: true);
             var exposure = new RunExposure();
@@ -487,7 +579,58 @@ public sealed partial class GitHubProductReleaseProofTests
                 ["summary"] = $"Release admission basis {hash}, at 2026-12-10T09:00:00Z (submission time); exact policy, duty and source evidence.",
                 ["hash"] = hash,
             });
-            return Store("operation", body, format: format);
+            return body;
+        }
+
+        // What 0.9.6 stored when a submission carried outside text or private material. It never called the provider for a stop.
+        public RecordEnvelope StoreHistoricalHold(string state)
+        {
+            const string lastCheck = "Admission changed before dispatch; no provider was called. The outward effect holds private material and reads outside text. "
+                + "It waits for a person to review the exact operation.";
+            RecordEnvelope? earlier = null;
+            if (state.StartsWith("at ", StringComparison.Ordinal) || state.StartsWith("after ", StringComparison.Ordinal))
+            {
+                earlier = StoreHistoricalIntent(Estate.Estate.RecordFormat >= 3 ? 3 : 2);
+                JsonObject outcome = state switch
+                {
+                    "at the last check" => ReleaseFlow.Canceled(earlier.Body, lastCheck),
+                    "after a refusal" => ReleaseFlow.AfterRefusal(earlier.Body, "HTTP 403"),
+                    _ => ReleaseFlow.Canceled(earlier.Body, "The answer was lost."),
+                };
+                RecordEnvelope settled = Store("operation", outcome, earlier.Id, Estate.Estate.RecordFormat >= 3 ? 3 : 2);
+                if (Estate.Estate.RecordFormat < 3) return settled;
+            }
+
+            JsonObject body = HistoricalIntent(3);
+            var exposure = new RunExposure();
+            exposure.Hold("carried record", "ask:fixture");
+            exposure.Read("carried record", "ask:fixture");
+            exposure.Send("outward effect", ReleaseFlow.DispatchAction);
+            body["exposure"] = exposure.OutwardEffect().Document;
+            Assert.Equal("stop", body["exposure"]!["verdict"]!.GetValue<string>());
+            if (earlier is not null)
+            {
+                body["identity"] = $"{body["identity"]!.GetValue<string>()}:exposure:{earlier.Id}";
+                body["target"]!["priorReleaseIntent"] = earlier.Id;
+                body["target"]!["commit"] = Commit;
+                body["evidence"] = new JsonArray();
+            }
+
+            RecordEnvelope stop = Store("operation", body, format: 3);
+            string text = $"Review {ReleaseFlow.DispatchAction} at {stop.Reference}.";
+            RecordEnvelope request = Store("operator-request", JsonSerializer.SerializeToNode(new
+            {
+                to = Observe.By, askedBy = Observe.By, action = $"Review the stopped {ReleaseFlow.DispatchAction} effect",
+                why = "The outward effect holds private material and reads outside text. It waits for a person to review the exact operation.",
+                recommendation = "Inspect the exact operation and its exposure facts before deciding how to proceed.",
+                consequence = "The outward effect waits for a person.", kind = "action", destination = Repository,
+                content = new[] { new { kind = "text", hash = ContentHash.Sha256(Encoding.UTF8.GetBytes(text)), text } },
+            })!.AsObject(), format: 3, subject: stop.Reference);
+            if (state.StartsWith("answered", StringComparison.Ordinal))
+                Store("operator-request-close", new JsonObject { ["outcome"] = "done" }, format: 3, subject: request.Reference);
+            if (state.EndsWith("canceled", StringComparison.Ordinal))
+                Store("operation", ReleaseFlow.Canceled(stop.Body, "The operator canceled the held release."), stop.Id, 3);
+            return stop;
         }
 
         public RecordEnvelope StoreReceipt()
@@ -530,9 +673,9 @@ public sealed partial class GitHubProductReleaseProofTests
             return Store("release", body);
         }
 
-        public RecordEnvelope Store(string type, JsonObject body, string? supersedes = null, int format = 2)
+        public RecordEnvelope Store(string type, JsonObject body, string? supersedes = null, int format = 2, RecordReference? subject = null)
         {
-            var draft = new RecordDraft(type, Observe.By, JsonSerializer.SerializeToElement(body), new("product", Submit.Product, null), supersedes,
+            var draft = new RecordDraft(type, Observe.By, JsonSerializer.SerializeToElement(body), subject ?? new("product", Submit.Product, null), supersedes,
                 Format: type == "operation" ? format : Estate.Estate.RecordFormat);
             var signer = new StoreSigner(new FileKeyStore(VericairnHome.Path()), Estate.OperatorDevice);
             AuthoredRecord authored = RecordAuthor.Create(draft, [signer]);

@@ -21,6 +21,9 @@ internal sealed partial class ReleaseCoordinationService
 
     private const string RestoreNewest = "Put the newest copy of the records back, then observe the release.";
 
+    // How every version since 0.8.0 begins the reason of an intent that its last check canceled before the provider was called.
+    private const string NoProviderCalled = "Admission changed before dispatch; no provider was called. ";
+
     // Every release submit signs the basis of its admission in the version's first record, and has since 0.8.0.
     private const string AdmissionBasis = "Release admission basis ";
 
@@ -64,14 +67,31 @@ internal sealed partial class ReleaseCoordinationService
                 && facts.ValidAuthorities(ReleasePin(target, IReleaseDispatchRecordFacts.Authorities))) => new("release.dispatch-facts",
                 $"Release {version} was recorded by hand, without the signed {IReleaseDispatchRecordFacts.Commit} and {IReleaseDispatchRecordFacts.Authorities} that '{provider}' needs, "
                 + "so this provider neither submits nor observes it. Next: record the outcome by hand in the same operation, or use the next version number.", []),
-            // Without the provider's facts, record format 3 still shows an earlier version. Before it, another computer's runtime looks the same.
             DispatchOrigin.EarlierVersion when status != "observed-success" && ReleasePin(target, "run") is null =>
-                new("release.earlier-version", (facts is not null || current.Format >= 3 ? "Vericairn 0.9.6" : "Vericairn 0.9.6, or a runtime on another computer,")
-                    + $" left release {version} {(status == "known-failure" ? "refused" : "without a build number")}. "
-                    + "Vericairn 0.9.7 and later cannot submit this version again, because nothing here proves that no build was started. "
-                    + "Next: use the next version number. Such a release can only be finished in 0.9.6, before the upgrade.", []),
+                new("release.earlier-version", EarlierVersionLeft(model, current, version, identity, named: facts is not null || current.Format >= 3), []),
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// What 0.9.6 left of a version, and what follows here. A release that it held for review and never sent is told apart from one that
+    /// it may have sent. It submits neither a held release again nor one of these after the upgrade.
+    /// </summary>
+    private static string EarlierVersionLeft(EstateModel model, RecordEnvelope current, string version, string identity, bool named)
+    {
+        const string next = "Next: use the next version number.";
+        bool held = StoppedRelease(model, current, identity) is not null;
+        RecordEnvelope[] revisions = [.. model.Chain(current).Select(id => model.ById[id])];
+        // The release itself is the stop, or its one intent was canceled when the last check before the provider call held it.
+        if (held && (OutwardExposure.IsStop(revisions[0]) || revisions is [_, { } settled] && EstateModel.BodyString(settled, "status") == "canceled"
+            && EstateModel.BodyString(settled, "reconciliation")?.StartsWith(NoProviderCalled, StringComparison.Ordinal) == true))
+            return $"Vericairn 0.9.6 held release {version} for review and sent nothing. Vericairn 0.9.7 and later cannot submit this version. {next}";
+
+        // Without the provider's facts, record format 3 still shows an earlier version. Before it, another computer's runtime looks the same.
+        return (named ? "Vericairn 0.9.6" : "Vericairn 0.9.6, or a runtime on another computer,")
+            + $" left release {version} {(EstateModel.BodyString(current, "status") == "known-failure" ? "refused" : "without a build number")}{(held ? " and held its next submission for review" : "")}. "
+            + $"Vericairn 0.9.7 and later cannot submit this version again, because nothing here proves that no build was started. {next}"
+            + (held ? "" : " Such a release can only be finished in 0.9.6, before the upgrade.");
     }
 
     /// <summary>

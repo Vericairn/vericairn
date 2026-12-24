@@ -814,7 +814,7 @@ internal sealed partial class ReleaseCoordinationService(
                 admitted = fresh.Assessment;
                 if (fresh.Objections.Count > 0)
                 {
-                    JsonObject canceled = ReleaseFlow.Canceled(Element(checkedBody), "Admission changed before dispatch; no provider was called. " + string.Join(" | ", fresh.Objections.Select(f => f.Message)));
+                    JsonObject canceled = ReleaseFlow.Canceled(Element(checkedBody), NoProviderCalled + string.Join(" | ", fresh.Objections.Select(f => f.Message)));
                     // A cancellation that no device here may sign is never announced: nothing more is asked.
                     if (withPresence)
                         Presence.Revise(cannotSign ? [] : [ReleaseOperation(request.Version, "canceled"), .. heldForExposure
@@ -1007,6 +1007,7 @@ internal sealed partial class ReleaseCoordinationService(
         RecordWritten? recovered = null;
         RecordEnvelope? releaseStop;
         ReleaseRecovery? recovery = null;
+        Problem? ended = null;
         RecordEnvelope? recoveredCandidate = null;
         // Every record the observation signs with presence is announced before the first prompt, once the path is known (FIX-124). From
         // 0.9.4 (ID-16) it composes its presence session's list: the release build's revisions and the release record, by kind.
@@ -1055,9 +1056,14 @@ internal sealed partial class ReleaseCoordinationService(
             {
                 if (!isRecoveryOperator(model, request.By, request.Cancel is not null || request.Reconcile))
                     return ReleaseProblem(identity, "held", "refused", "The release recovery is available to the addressed human operator.");
-                recovery = Recovery(model, current, releaseStop, identity, request.By);
+                // A stop of an earlier version comes first: nothing here can approve, resume, cancel or reconcile it. Only a build that somebody
+                // started by hand can still be looked for, at a provider that needs no signed facts for it.
+                ended = EndedVersion(model, current, request.Version, identity, providerId);
+                if (ended is not null && !(request.Reconcile && Providers.Release(providerId) is { } listed and not IReleaseDispatchRecordFacts))
+                    return ReleaseProblem(identity, "held", ended);
+                recovery = ended is null ? Recovery(model, current, releaseStop, identity, request.By) : null;
                 recoveredCandidate = RecordedRecoveredRelease(model, current, releaseStop);
-                if (request.Reconcile && recovery.Evidence == VerifiedNonDispatch)
+                if (request.Reconcile && recovery?.Evidence == VerifiedNonDispatch)
                 {
                     try
                     {
@@ -1073,7 +1079,7 @@ internal sealed partial class ReleaseCoordinationService(
                         return ReleaseProblem(identity, "held", "conflict", conflict.Message);
                     }
                 }
-                if (request.Cancel is null && !request.Reconcile && recovery.Evidence is VerifiedNonDispatch or "canceled")
+                if (request.Cancel is null && !request.Reconcile && recovery?.Evidence is VerifiedNonDispatch or "canceled")
                     return HeldRelease(model, current, releaseStop, identity, request.By);
                 // A stop that replaced an earlier intent has a line of its own. While nobody resumed it, the cancellation is the stop's.
                 if (request.Cancel is not null && releaseStop.Id != current.Id && model.Latest(releaseStop).Id == releaseStop.Id
@@ -1286,6 +1292,8 @@ internal sealed partial class ReleaseCoordinationService(
             else _ = dispatchJournal.Spend(JournalIdentity(identity), unreceipted, current);
         }
 
+        if (waitingForExactProof is not null && ended is not null)
+            return ReleaseProblem(identity, "held", ended);
         if (waitingForExactProof is not null)
             return failedRunId is not null ? HeldFailedRun(waitingForExactProof, waitingRunUrl)
                 : new(identity, "held", waitingForExactProof + " Dispatch remains held.", true,
@@ -1481,8 +1489,8 @@ internal sealed partial class ReleaseCoordinationService(
             default:
                 if (dispatchJournal.State(JournalIdentity(identity), current) == ReleaseClaimState.LaterStep)
                     return ReleaseProblem(identity, status, "release.claim", OlderRecords(request.Version) + " " + RestoreNewest);
-                if (EndedVersion(session.Load(), current, request.Version, identity, providerId) is { } ended)
-                    return ReleaseProblem(identity, status, ended);
+                if (EndedVersion(session.Load(), current, request.Version, identity, providerId) is { } over)
+                    return ReleaseProblem(identity, status, over);
                 return new ReleaseResponse(identity, status, $"{identity}: {status}. Retry with a reconciliation once the cause is settled.", false);
         }
 

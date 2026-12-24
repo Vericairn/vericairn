@@ -178,6 +178,9 @@ internal sealed partial class ReleaseCoordinationService
     {
         if (!isRecoveryOperator(model, by, false))
             return ReleaseProblem(identity, "held", "refused", "A release recovery decision is available to the addressed operator.");
+        // An earlier version's stop has one answer. It is neither reviewed, resumed nor reconciled here.
+        if (EndedVersion(model, current, ReleasePin(stopped.Body.GetProperty("target"), "version") ?? "", identity, EstateModel.BodyString(current, "provider") ?? "") is { } ended)
+            return ReleaseProblem(identity, "held", ended);
         ReleaseRecovery view = Recovery(model, current, stopped, identity, by);
         if (preview && view.NextAction == "review" && view.Request is { } request && model.ById.TryGetValue(request, out RecordEnvelope? exactRequest))
         {
