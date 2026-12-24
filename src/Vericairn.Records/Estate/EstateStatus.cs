@@ -24,13 +24,15 @@ public static class EstateStatus
     public sealed record WorkItem(string Key, string Kind, string Title, string Status, string Id);
 
     /// <summary>Derives the status of every current work order.</summary>
-    public static IReadOnlyList<WorkItem> WorkItems(EstateModel model)
+    public static IReadOnlyList<WorkItem> WorkItems(EstateModel model) => WorkItems(model, legacyCutoff: false);
+
+    internal static IReadOnlyList<WorkItem> WorkItems(EstateModel model, bool legacyCutoff)
     {
         ArgumentNullException.ThrowIfNull(model);
         var items = new List<WorkItem>();
         foreach (RecordEnvelope order in model.Current("work-order"))
         {
-            (string status, _) = Reading(model, order);
+            (string status, _) = Reading(model, order, legacyCutoff);
             items.Add(new WorkItem(EstateModel.BodyString(order, "key") ?? "?", EstateModel.BodyString(order, "kind") ?? "?", EstateModel.BodyString(order, "title") ?? "?", status, order.Id));
         }
 
@@ -39,7 +41,7 @@ public static class EstateStatus
 
     /// <summary>
     /// The record a work order's derived status rests on: the acceptance that makes it accepted, else the acceptance that leaves it
-    /// accepted at an earlier revision, else its latest work-status, else none, and the work order is planned (<see cref="WorkItems"/>).
+    /// accepted at an earlier revision, else its latest work-status, else none, and the work order is planned (<see cref="WorkItems(EstateModel)"/>).
     /// </summary>
     public static RecordEnvelope? StatusRecord(EstateModel model, RecordEnvelope order)
     {
@@ -48,7 +50,7 @@ public static class EstateStatus
         return Reading(model, order).Basis;
     }
 
-    /// <summary>A work order's derived status, as <see cref="WorkItems"/> gives it, for one work order's current revision.</summary>
+    /// <summary>A work order's derived status, as <see cref="WorkItems(EstateModel)"/> gives it, for one work order's current revision.</summary>
     internal static string StatusOf(EstateModel model, RecordEnvelope order) => Reading(model, order).Status;
 
     /// <summary>The acceptance that settles the current work order, including an accepted current result or a placement-only move.</summary>
@@ -65,7 +67,7 @@ public static class EstateStatus
     /// of its revisions. A milestone is accepted only by an acceptance of the milestone itself, the operator's own judgment of it. From
     /// 0.9.4 (FIX-141) only current acceptances count: one superseded by another, which may name another subject, accepts nothing.
     /// </summary>
-    private static (string Status, RecordEnvelope? Basis) Reading(EstateModel model, RecordEnvelope order)
+    private static (string Status, RecordEnvelope? Basis) Reading(EstateModel model, RecordEnvelope order, bool legacyCutoff = false)
     {
         IReadOnlyList<string> chain = model.Chain(order);
         RecordEnvelope? direct = Newest(chain.SelectMany(id => model.About(id, "acceptance")).Where(model.IsCurrent));
@@ -77,7 +79,10 @@ public static class EstateStatus
         var (results, current) = ResultAcceptanceSubjects(model, order, chain);
         RecordEnvelope? closing = current is null ? null
             : Newest(model.About(current.Id, "acceptance").Where(a => model.IsCurrent(a) && IsCurrentResultSubject(a.Subject, current)
-                && StandingAt(model, chain, a) is { } standing && WorkOrderRevisions.IsCurrentSubject(model, standing.Reference, order)));
+                && (legacyCutoff
+                    ? chain.Select(id => model.ById[id]).LastOrDefault(r => string.CompareOrdinal(r.At, a.At) <= 0)
+                    : StandingAt(model, chain, a)) is { } standing
+                && WorkOrderRevisions.IsCurrentSubject(model, standing.Reference, order)));
         if (closing is not null)
         {
             return ("accepted", closing);
@@ -116,7 +121,7 @@ public static class EstateStatus
         current is not null && subject?.Id == current.Id && subject?.Hash == current.ComputedHash;
 
     /// <summary>Every result of an attempt on an assignment of one of a work order's revisions, current or not, each once.</summary>
-    private static List<RecordEnvelope> Results(EstateModel model, IReadOnlyList<string> chain) =>
+    internal static List<RecordEnvelope> Results(EstateModel model, IReadOnlyList<string> chain) =>
         [.. chain.SelectMany(id => model.About(id, "assignment"))
             .SelectMany(assignment => model.About(assignment.Id, "attempt"))
             .SelectMany(attempt => model.About(attempt.Id, "result"))
@@ -162,9 +167,9 @@ public static class EstateStatus
             .FirstOrDefault(a => m.HasRoleAt(a.By, Roles.Operator, a)));
     }
 
-    /// <summary>The revision of a work order that stood when a record was recorded: its newest revision recorded no later.</summary>
-    private static RecordEnvelope? StandingAt(EstateModel model, IReadOnlyList<string> chain, RecordEnvelope record) =>
-        chain.Select(id => model.ById[id]).LastOrDefault(r => string.CompareOrdinal(r.At, record.At) <= 0);
+    /// <summary>The work-order revision in the given chain that immediately preceded a record in the declared order.</summary>
+    internal static RecordEnvelope? StandingAt(EstateModel model, IReadOnlyList<string> chain, RecordEnvelope record) =>
+        Newest(chain.Select(id => model.ById.GetValueOrDefault(id)).OfType<RecordEnvelope>().Where(r => GoalRules.Before(r, record)));
 
     private static RecordEnvelope? Newest(IEnumerable<RecordEnvelope> records) =>
         records.OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault();

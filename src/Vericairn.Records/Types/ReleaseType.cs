@@ -124,8 +124,8 @@ public sealed class ReleaseType : IRecordType
         }
     }
 
-    private static bool HasOperatorAcceptance(EstateModel model, RecordEnvelope candidate) => model.OfType("acceptance").Any(
-        acceptance => acceptance.Subject?.Id == candidate.Id && acceptance.Subject.Hash == candidate.ComputedHash
+    private static IEnumerable<RecordEnvelope> OperatorAcceptances(EstateModel model, RecordEnvelope candidate) =>
+        model.About(candidate.Id, "acceptance").Where(acceptance => acceptance.Subject?.Hash == candidate.ComputedHash
             && model.HasRoleAt(acceptance.By, Roles.Operator, acceptance));
 
     /// <summary>
@@ -269,11 +269,30 @@ public sealed class ReleaseType : IRecordType
                 return;
             }
 
-            if (!HasOperatorAcceptance(context.Model, candidate))
+            bool accepted = OperatorAcceptances(context.Model, candidate)
+                .Any(acceptance => acceptance.Subject == candidate.Reference && context.Model.IsCurrentAt(acceptance, context.Record));
+            if (!accepted)
             {
-                context.Error("release.unaccepted", "Publication follows the operator's acceptance of the exact candidate; none is recorded.");
+                bool stored = !context.CheckingBody && !context.Model.IsProposed(context.Record)
+                    && context.Find(context.Record.Id)?.Reference == context.Record.Reference;
+                if (stored && OperatorAcceptances(context.Model, candidate).FirstOrDefault() is { } formerAcceptance)
+                {
+                    accepted = true;
+                    context.Findings.Info("release.acceptance-history", context.Location,
+                        $"Stored publication keeps its admission through operator acceptance {formerAcceptance.Id} of the exact candidate. The publication falls outside the period when an operator acceptance of this candidate stood in record order.");
+                }
+                else if (stored)
+                {
+                    context.Error("release.unaccepted", "Publication follows the operator's acceptance of the exact candidate; none is recorded.");
+                }
+                else
+                {
+                    context.Error("release.unaccepted", "Publication requires an operator's acceptance of the exact candidate that stood when the publication was recorded.");
+                }
             }
-            else if ((ReleaseDestinationBinding.BuildEvidence(candidate).Any() || buildPins.Length > 0 || publicationPin)
+
+            if (accepted
+                && (ReleaseDestinationBinding.BuildEvidence(candidate).Any() || buildPins.Length > 0 || publicationPin)
                 && !IsPublicationOf(context.Model, candidate, context.Record))
             {
                 context.BodyError("release.build-operation", "Publication keeps the accepted candidate, its exact build operation and the retained publication observation.");

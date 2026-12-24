@@ -179,6 +179,42 @@ public class OperatorActionsTests
     }
 
     [Fact]
+    public void AReplacedMilestoneResultAcceptanceReturnsToTheOperator()
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        (_, RecordEnvelope first) = Worked(estate, "M-1", "milestone");
+        (_, RecordEnvelope second) = Worked(estate, "M-2", "milestone");
+        const string acceptance = """{"statement":"Result accepted.","basis":[],"self":false}""";
+        RecordEnvelope replaced = estate.Add("acceptance", estate.OperatorId, acceptance, first.Reference);
+        Assert.Equal(second.Id, Id(Assert.Single(Items(Valid(estate)))));
+        estate.Add("acceptance", estate.OperatorId, acceptance, second.Reference, supersedes: replaced.Id);
+
+        JsonObject item = Assert.Single(Items(Valid(estate)));
+        Assert.Equal("milestone-result-acceptance", Kind(item));
+        Assert.Equal(first.Id, Id(item));
+        AssertPin(item, first);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReleaseActionsUseOnlyAcceptancesThatStillStand(bool separate)
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        RecordEnvelope product = Product(estate);
+        RecordEnvelope first = estate.Add("release", estate.OperatorId, ReleaseBody("1.0.0", Commit('a'), "candidate"), product.Reference);
+        RecordEnvelope second = estate.Add("release", estate.OperatorId, ReleaseBody("2.0.0", Commit('b'), "candidate"), product.Reference);
+        RecordEnvelope? standing = separate ? Accept(estate, first) : null;
+        RecordEnvelope replaced = Accept(estate, first);
+        estate.Add("acceptance", estate.OperatorId, replaced.Body.GetRawText(), second.Reference, supersedes: replaced.Id);
+
+        JsonObject item = Assert.Single(Items(Valid(estate)), item => Id(item) == first.Id);
+        Assert.Equal(separate ? "reserved-action" : "release-acceptance", Kind(item));
+        Assert.DoesNotContain(replaced.Id, item["references"]!.ToJsonString(), StringComparison.Ordinal);
+        if (standing is not null) Assert.Contains(standing.Id, item["references"]!.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void GoalAcceptanceRequiresTheCurrentEvaluationAndNamesItsExactBasis()
     {
         using var estate = new TestEstate(recordFormat: 2);
