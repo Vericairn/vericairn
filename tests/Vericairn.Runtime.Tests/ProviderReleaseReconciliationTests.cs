@@ -42,6 +42,37 @@ public sealed class ProviderReleaseReconciliationTests
         Assert.True(evidence.Draft.Draft);
         Assert.Equal([Archive], evidence.Draft.ChecksumNames);
         Assert.Equal(ArchiveHash, evidence.Draft.Assets.Single(asset => asset.Name == Archive).Hash);
+        Assert.Equal($"https://github.com/{Repository}/releases/tag/untagged-x250", evidence.Draft.Url);
+    }
+
+    [Theory]
+    [InlineData("23:34:53.518", "23:34:53.523")]
+    [InlineData("01:37:40.935", "01:37:40.940")]
+    [InlineData("18:24:36.868", "18:24:36.979")]
+    [InlineData("20:49:28.993", "20:49:29.081")]
+    public void TheStrictProofCountsChecksumsInTheStepsLastSecond(string checksumTime, string followingTime)
+    {
+        var hosted = Hosted();
+        JsonObject jobs = JsonNode.Parse(hosted[Jobs])!.AsObject();
+        JsonNode step = jobs["jobs"]![0]!["steps"]![0]!;
+        string stepSecond = $"2026-12-14T{checksumTime[..8]}Z";
+        step["started_at"] = stepSecond;
+        step["completed_at"] = stepSecond;
+        hosted[Jobs] = jobs.ToJsonString();
+        hosted[Log] = $"2026-12-14T{checksumTime}Z {ManifestText}2026-12-14T{followingTime}Z ##[group]Next step\n";
+
+        ReleaseDispatchObservation evidence = Assert.IsType<ReleaseDispatchObservation>(Provider(hosted).ObserveDispatch(Request()));
+
+        Assert.Equal([Archive], evidence.Draft.ChecksumNames);
+    }
+
+    [Fact]
+    public void TheStrictProofIgnoresAChecksumInTheNextSecond()
+    {
+        var hosted = Hosted();
+        hosted[Log] += $"2026-12-14T19:31:28.0000000Z {ManifestText}";
+
+        Assert.NotNull(Provider(hosted).ObserveDispatch(Request()));
     }
 
     [Theory]

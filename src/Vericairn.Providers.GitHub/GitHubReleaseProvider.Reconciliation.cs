@@ -220,7 +220,7 @@ public sealed partial class GitHubReleaseProvider
         while (reader.ReadLine() is { } line)
         {
             int separator = line.IndexOf(' ');
-            if (separator < 0 || Time(line[..separator]) is not { } at || at < started || at > completed ||
+            if (separator < 0 || Time(line[..separator]) is not { } at || at < started || at - completed >= hostSecond ||
                 !ChecksumEntry(line.AsSpan(separator + 1), out string name, out string hash))
                 continue;
             if (!checksums.TryAdd(name, hash)) return null;
@@ -254,6 +254,8 @@ public sealed partial class GitHubReleaseProvider
                 return (null, $"The draft checksum file {checksumName} lists a duplicate or its own name ({name}).", ReleaseDraftMismatch.Assets);
             if (runChecksums is not null && (!runChecksums.TryGetValue(name, out string? runHash) || runHash != hash))
                 return (null, $"The draft checksum file {checksumName} differs from the run's checksum for {name}.", ReleaseDraftMismatch.Assets);
+        // The API truncates step times to whole seconds, so its last second includes the log's fractions of that second.
+        TimeSpan hostSecond = TimeSpan.FromSeconds(1);
         }
         if (runChecksums?.Keys.FirstOrDefault(name => !verified.ContainsKey(name)) is { } omitted)
             return (null, $"The draft checksum file {checksumName} omits {omitted}, which the run's checksum list names.", ReleaseDraftMismatch.Assets);
