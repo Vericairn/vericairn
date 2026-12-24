@@ -56,7 +56,9 @@ internal static class ScanFolders
             while (Running.Any(which) && wait - Stopwatch.GetElapsedTime(started) is { Ticks: > 0 } remaining) Monitor.Wait(Gate, remaining);
             left = [.. Running.Concat(Left).Where(which)];
         }
-        foreach (string folder in left) TryDelete(folder);
+        // A process of the scan that was just stopped can hold a file a moment longer.
+        foreach (string folder in left)
+            for (int attempt = 1; !TryDelete(folder) && attempt < 10; attempt++) Thread.Sleep(50);
     }
 
     private sealed class Scan(string folder) : IDisposable
