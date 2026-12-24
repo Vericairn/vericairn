@@ -14,7 +14,6 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
-using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Adapters.Git;
 
@@ -150,6 +149,7 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
         // of the scan runs (FIX-160, ScanFolder).
         string temporary = Path.Combine(Path.GetTempPath(), "vericairn-scan-" + Guid.NewGuid().ToString("N"));
         string number = "unknown";
+        using IDisposable running = ScanFolders.Begin(temporary);
         using GitHardening hardening = Harden();
         try
         {
@@ -201,10 +201,8 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
         { return new("gitleaks", number, evidence, "incomplete", null); }
         finally
         {
-            // Git writes its objects read-only, which Windows deletes only after the attribute is cleared.
-            try { WorkspaceCleanup.Delete(temporary); }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            { /* The temporary reports have no finding text. */ }
+            // What cannot be deleted yet is deleted when the process exits. The reports in it have no finding text.
+            ScanFolders.TryDelete(temporary);
         }
     }
 

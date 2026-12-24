@@ -268,6 +268,34 @@ public sealed class OutgoingCommitTextScanTests : IDisposable
         Assert.Equal(before, Files(Work));
     }
 
+    // A command whose judgment was canceled stops waiting for its scan, and its process exits. The exit waits for the scan to end, and
+    // deletes the folder of one that does not end in time or that could not delete it.
+    [Theory]
+    [InlineData("the scan ends")]
+    [InlineData("the scan does not end")]
+    [InlineData("the scan could not delete it")]
+    public async Task AnExitingProcessLeavesNoFolderOfAScan(string end)
+    {
+        string folder = Path.Combine(root, "scan");
+        IDisposable running = ScanFolders.Begin(folder);
+        Directory.CreateDirectory(folder);
+        string text = Path.Combine(folder, "history-text");
+        await File.WriteAllTextAsync(text, "A message.\n", TestContext.Current.CancellationToken);
+        File.SetAttributes(text, FileAttributes.ReadOnly);
+        if (end == "the scan could not delete it") running.Dispose();
+        TimeSpan wait = end == "the scan does not end" ? TimeSpan.FromMilliseconds(50) : TestTiming.HangTimeout;
+        Task exit = Task.Run(() => ScanFolders.EndAll(own => own == folder, wait), TestContext.Current.CancellationToken);
+        if (end == "the scan ends")
+        {
+            Assert.False(exit.IsCompleted);
+            Assert.True(ScanFolders.TryDelete(folder));
+            running.Dispose();
+        }
+        await exit.WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+        Assert.False(Directory.Exists(folder));
+        running.Dispose();
+    }
+
     // The push takes effect and its answer is lost. The observation settles it, and the next push continues from it.
     [Fact]
     public void APushThatContinuesOneWithAnUncertainOutcomeReadsTheTextsOfItsOwnCommits()
