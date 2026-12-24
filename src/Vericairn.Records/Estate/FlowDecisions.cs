@@ -753,7 +753,8 @@ public static partial class FlowDecisions
     /// with them, as the write boundary reads it when the decision is written, each state read as it is then. A rule naming an input an
     /// earlier step's output carries is not evaluated again: only the run's position binds it. Null when it holds.
     /// </summary>
-    private static string? Unsound(EstateModel model, FlowDefinition flow, FlowStep step, Recorded decision, bool states)
+    private static string? Unsound(EstateModel model, FlowDefinition flow, FlowStep step, Recorded decision, bool states,
+        bool legacyWorkOrderCutoff = false)
     {
         if (Evaluated(model, flow, step, decision) is not { } evaluated)
         {
@@ -767,7 +768,7 @@ public static partial class FlowDecisions
         foreach ((int number, List<JsonElement> predicates) in evaluated.Rules)
         {
             List<JsonElement> read = states ? predicates : predicates.Where(p => TJson.Text(p, "state") is null).ToList();
-            List<GoalPredicates.Verdict> verdicts = read.Select(p => GoalPredicates.EvaluatePredicate(model, p, evaluated.AsOf, within)).ToList();
+            List<GoalPredicates.Verdict> verdicts = read.Select(p => GoalPredicates.EvaluatePredicate(model, p, evaluated.AsOf, within, legacyWorkOrderCutoff)).ToList();
             bool met = verdicts.All(v => v.Value == "met");
             string which = number.ToString(CultureInfo.InvariantCulture);
             if (number != named && met && read.Count == predicates.Count)
@@ -813,7 +814,16 @@ public static partial class FlowDecisions
             List<RecordEnvelope> omitted = evaluated.Rules.SelectMany(r => r.Predicates).SelectMany(p => GoalPredicates.Candidates(then, p, evaluated.AsOf))
                 .Where(r => !named.Contains(r.Id)).DistinctBy(r => r.Id)
                 .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).ToList();
-            return new Written(omitted, Unsound(then, flow, step, decision, states: true));
+            string? state = Unsound(then, flow, step, decision, states: true);
+            // A stored observation can carry a decision admitted under the earlier work-order cutoff. A new observation
+            // must pass the declared record order. The pinned evidence and the other decision checks still apply.
+            if (state is not null && model.ById.GetValueOrDefault(decision.Record.Id)?.Reference == decision.Record.Reference
+                && !model.IsProposed(decision.Record) && Unsound(then, flow, step, decision, states: true, legacyWorkOrderCutoff: true) is null)
+            {
+                state = null;
+            }
+
+            return new Written(omitted, state);
         });
 
     /// <summary>

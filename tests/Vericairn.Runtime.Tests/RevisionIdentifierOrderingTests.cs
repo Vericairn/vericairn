@@ -62,6 +62,33 @@ public sealed class RevisionIdentifierOrderingTests
         }
     }
 
+    [Fact]
+    public void AStatedTimeBeforeThePredecessorStillCannotBackdateContentPastAcceptance()
+    {
+        using var f = new OperatorCloseFixture();
+        OperatorCloseFixture.StepRecords work = f.Add("WORK-1");
+        f.Estate.SetClock(f.Estate.Load().Records.Max(record => record.AtTime).AddSeconds(3));
+        var signer = new StoreSigner(new FileKeyStore(f.Api.Session.Home), f.Device!);
+        RecordEnvelope acceptance = f.Estate.Add("acceptance", f.Estate.OperatorId,
+            """{"statement":"Accept the inspected result.","basis":[],"self":false}""", work.Result.Reference, signer: signer);
+        RecordEnvelope predecessor = f.Estate.Add("work-order", f.Estate.OperatorId, work.Order.Body.GetRawText(),
+            supersedes: work.Order.Id, signer: signer);
+        string statedAt = RecordParser.FormatTimestamp(acceptance.AtTime.AddSeconds(-1));
+        JsonObject body = PolicyFixture.Body(predecessor);
+        body["scope"] = new JsonArray("fixture work", "additional work");
+        string[] before = [.. f.Api.Session.Load().Records.Select(record => record.Id)];
+
+        WriteOutcome revised = f.Api.NewRecord(new("work-order", f.Estate.OperatorId, PolicyFixture.Element(body),
+            Supersedes: predecessor.Id, At: statedAt));
+
+        Assert.False(revised.Ok);
+        FindingDto refusal = Assert.Single(Assert.IsType<Problem>(revised.Problem).Findings);
+        Assert.Equal("work-order.revision-before-acceptance", refusal.Code);
+        Assert.Contains(statedAt, refusal.Message, StringComparison.Ordinal);
+        Assert.Contains(acceptance.Id, refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(before, f.Api.Session.Load().Records.Select(record => record.Id));
+    }
+
     [Theory]
     [InlineData("milestone", "milestone", false, true)]
     [InlineData("milestone", "milestone", true, false)]

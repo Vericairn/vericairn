@@ -527,11 +527,15 @@ public static class GoalRules
     /// <summary>
     /// The first valid acceptance of the exact goal revision that still stands, judged just before a record when one is given.
     /// </summary>
-    public static RecordEnvelope? Achievement(EstateModel model, RecordEnvelope goal, RecordEnvelope? before = null)
+    public static RecordEnvelope? Achievement(EstateModel model, RecordEnvelope goal, RecordEnvelope? before = null) =>
+        Achievement(model, goal, before, requireStandingAcceptance: true);
+
+    private static RecordEnvelope? Achievement(EstateModel model, RecordEnvelope goal, RecordEnvelope? before, bool requireStandingAcceptance)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
-        return Ordered(model.About(goal.Id, "acceptance").Where(a => a.Subject?.Hash == goal.ComputedHash && model.IsCurrentAt(a, before)))
+        return Ordered(model.About(goal.Id, "acceptance").Where(a => a.Subject?.Hash == goal.ComputedHash
+            && (requireStandingAcceptance ? model.IsCurrentAt(a, before) : before is null || Before(a, before))))
             .FirstOrDefault(a => AcceptanceRefusals(model, goal, a.By, Basis(a), a).Count == 0);
     }
 
@@ -539,9 +543,12 @@ public static class GoalRules
     /// The goal's status: achieved while a valid acceptance stands, otherwise the latest status of its exact revision,
     /// and proposed before any; a revision starts again from proposed. Judged from the records before a record when one is given.
     /// </summary>
-    public static string Status(EstateModel model, RecordEnvelope goal, RecordEnvelope? before = null)
+    public static string Status(EstateModel model, RecordEnvelope goal, RecordEnvelope? before = null) =>
+        Status(model, goal, before, requireStandingAcceptance: true);
+
+    internal static string Status(EstateModel model, RecordEnvelope goal, RecordEnvelope? before, bool requireStandingAcceptance)
     {
-        if (Achievement(model, goal, before) is not null)
+        if (Achievement(model, goal, before, requireStandingAcceptance) is not null)
         {
             return "achieved";
         }
