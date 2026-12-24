@@ -35,8 +35,8 @@ namespace Vericairn.Runtime.Store;
 /// whatever copy of the records it stands.
 /// </para>
 /// <para>
-/// Another copy of the estate on this computer, in a folder of its own, has a journal of its own. The first of them that claims a version
-/// keeps it, which the others find beside their journals. There they have no proof and permit nothing.
+/// Another copy of the estate on this computer, in a folder of its own, has a journal of its own. A copy that claims a version keeps it
+/// from the others until the claim is settled. They find that beside their journals, and until then the version permits nothing there.
 /// </para>
 /// <para>
 /// So a claim is entered only when the one before it is settled, and only the latest claim can be a build. <see cref="Stands"/> is this
@@ -66,8 +66,9 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
     private const string TakenOver = "taken-over";
     private const string NoClaim = "none";
 
-    // The entry of a version that all copies of the estate on this computer share: the copy whose claims it has.
+    // The entry of a version that all copies of the estate on this computer share: the copy whose claim is not settled.
     private const string ClaimingCopy = "claiming-copy";
+    private const string NoCopy = "none";
 
     // Earlier builds of 0.9.7 entered claims under these names. They do not say which claim a proof settled, so nothing settles them.
     private static readonly string[] EarlierClaims = ["ordinary", "claimed", "resumed-dispatch"];
@@ -135,7 +136,7 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
             && write(SettledClaim, version, claim.ComputedHash, true)
             && write(Refused, attempt.Id, attempt.ComputedHash, false)
             && write(Settles, attempt.Id, claim.ComputedHash, false);
-    });
+    }) && ReleaseForOtherCopies(Key(identity));
 
     /// <summary>
     /// Moves a proof to the record that goes on from it: a refusal's own record, a cancellation, or a stop held for approval, which
@@ -174,12 +175,20 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
     private bool Open(Entry read, string version) => EarlierClaimed(read, version) || ClaimedByAnotherCopy(version)
         || read(LatestClaim, version) is { } claim && read(SettledClaim, version) != claim;
 
-    // The entry is made before the claim itself, so that two copies never both claim a version.
+    // The entry is made before the claim itself and freed after its proof, so that two copies never both have an unsettled claim.
     private bool KeepForThisCopy(string version) => Commit(SharedPath, (read, write) =>
-        read(ClaimingCopy, version) is { } copy ? copy == Key(Root) : write(ClaimingCopy, version, Key(Root), false));
+        !IsAnotherCopy(read(ClaimingCopy, version)) && write(ClaimingCopy, version, Key(Root), true));
 
-    private bool ClaimedByAnotherCopy(string version) =>
-        Judge(SharedPath, read => read(ClaimingCopy, version) is { } copy && copy != Key(Root), true);
+    // The proof stands also when this entry cannot be freed. The other copies are then held for longer than they need to be.
+    private bool ReleaseForOtherCopies(string version)
+    {
+        _ = Commit(SharedPath, (read, write) => read(ClaimingCopy, version) == Key(Root) && write(ClaimingCopy, version, NoCopy, true));
+        return true;
+    }
+
+    private bool ClaimedByAnotherCopy(string version) => Judge(SharedPath, read => IsAnotherCopy(read(ClaimingCopy, version)), true);
+
+    private bool IsAnotherCopy(string? copy) => copy is not null && copy != NoCopy && copy != Key(Root);
 
     private bool Fenced(Entry read, string version) => read(Fence, version) is not null || MarkerExists(Fence, version);
 

@@ -217,13 +217,7 @@ public sealed partial class ReleaseExposureExitTests
         }
 
         // An older clone or a restored folder beside this one. The build starts here first.
-        string folder = Path.Combine(fixture.Run.Scratch, "another-copy");
-        foreach (string file in Directory.EnumerateFiles(fixture.Service.Root, "*", SearchOption.AllDirectories))
-        {
-            string to = Path.Combine(folder, Path.GetRelativePath(fixture.Service.Root, file));
-            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-            File.Copy(file, to);
-        }
+        string folder = CopyEstate(fixture);
         RecordEnvelope product = fixture.Service.Session.Load().Latest(fixture.Product);
         ReleaseSubmitRequest submit = fixture.Submit with { Product = product.Id, Expected = product.ComputedHash, Reconciliation = "Nothing was sent." };
         if (moment == "a held stop")
@@ -246,6 +240,41 @@ public sealed partial class ReleaseExposureExitTests
         Assert.False(canceled.Ok);
         Assert.Single(fixture.Provider.Builds.Dispatches);
         Assert.Equal(before, other.Session.Load().Records.Select(record => record.Reference));
+    }
+
+    [Fact]
+    public void AnotherCopyOfTheEstateCanSubmitOnceARefusalIsSettledAndThenHoldsTheFirst()
+    {
+        using var fixture = new Fixture();
+        ReleaseGateSource.Prepare(fixture.Service, Repository, fixture.Commit);
+        string folder = CopyEstate(fixture);
+        fixture.Provider.Builds.NextDispatch = FakeReleaseProvider.DispatchBehavior.RefuseAuthentication;
+        Assert.Equal("known-failure", fixture.Service.ReleaseSubmit(fixture.Submit).Status);
+
+        using EstateService other = EstateService.Open(folder);
+        other.Providers = fixture.Service.Providers;
+        ReleaseResponse submitted = other.ReleaseSubmit(fixture.Submit);
+        Assert.True(submitted.Ok, submitted.Message);
+
+        // The refusal's own proof stands here. The build that the other copy started ends it.
+        ReleaseResponse canceled = fixture.Service.ReleaseObserve(fixture.Observe with { Cancel = "It never left." });
+        ReleaseResponse again = fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "The provider login is ready." });
+        Assert.False(canceled.Ok);
+        Assert.Equal("release.claim", canceled.Problem?.Code);
+        Assert.False(again.Ok);
+        Assert.Single(fixture.Provider.Builds.Dispatches);
+    }
+
+    private static string CopyEstate(Fixture fixture)
+    {
+        string folder = Path.Combine(fixture.Run.Scratch, "another-copy");
+        foreach (string file in Directory.EnumerateFiles(fixture.Service.Root, "*", SearchOption.AllDirectories))
+        {
+            string to = Path.Combine(folder, Path.GetRelativePath(fixture.Service.Root, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            File.Copy(file, to);
+        }
+        return folder;
     }
 
     private static HashSet<string> RecordIds(Fixture fixture) =>
