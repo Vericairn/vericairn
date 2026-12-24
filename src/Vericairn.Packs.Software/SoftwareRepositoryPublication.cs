@@ -152,8 +152,7 @@ internal static class SoftwareRepositoryPublication
         try { destination = runtime.RepositoryHistoryDestination(model, repository); }
         catch (ProviderRefusedException)
         {
-            JsonElement location = RepositoryLocation(repository);
-            string remedy = Text(location, "rootCommit") is not null && Text(location, "github") is null && Text(location, "url") is null
+            string remedy = RecordedLocations.HoldsOnlyRootCommit(RepositoryLocation(repository))
                 ? " Register the repository as private with its HTTPS address or GitHub repository name, and register its clone. " + ScanAndRevise
                 : registerPrivate;
             return new(ChangeVisibility.UnavailableCode,
@@ -192,6 +191,10 @@ internal static class SoftwareRepositoryPublication
             JsonElement location = RepositoryLocation(resource);
             if (RecordedLocations.Matches(providers, location, proposed) is []) continue;
 
+            if (RecordedLocations.HoldsOnlyRootCommit(location))
+                return Refused("is recorded as nonpublic and holds only a root commit, which this registration shares. "
+                    + "A fork has the root commit of its source, so the records do not show whether both are the same repository. "
+                    + "Write that resource's own HTTPS address or GitHub repository name into its location, then register this repository again.");
             return Refused("already records this destination as nonpublic. "
                 + (HasGitHubAddressWithoutName(resource) && PublicationDestination(runtime, model, resource) is null
                     ? DeclaredAddressRemedy : "Scan its history and revise that resource to public."));

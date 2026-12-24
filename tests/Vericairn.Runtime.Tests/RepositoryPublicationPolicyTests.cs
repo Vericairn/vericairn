@@ -113,12 +113,13 @@ public sealed class RepositoryPublicationPolicyTests
 
         WriteOutcome registration = Register(fixture, Location(publicFields), "public");
 
-        // A root commit by itself supplies no remote destination. A shared root also does not identify a fork's host.
+        // A root commit by itself supplies no remote destination for a registration. A private record that holds nothing else
+        // refuses a registration with the same root commit, because it cannot show that it is another repository.
         if (publicFields == "root")
         {
             Assert.Equal("change.visibility-unavailable", registration.Problem?.Code);
         }
-        else if (privateFields == "root")
+        else if (privateFields == "root" && !publicFields.Contains("root", StringComparison.Ordinal))
         {
             Assert.True(registration.Ok, registration.Problem?.Message);
         }
@@ -126,6 +127,7 @@ public sealed class RepositoryPublicationPolicyTests
         {
             Assert.Equal("change.visibility-mismatch", registration.Problem?.Code);
             Assert.Contains(existing.Written.Id, registration.Problem!.Message, StringComparison.Ordinal);
+            Assert.Equal(privateFields == "root", registration.Problem.Message.Contains("holds only a root commit", StringComparison.Ordinal));
         }
 
         static JsonObject Location(string fields)
@@ -170,14 +172,14 @@ public sealed class RepositoryPublicationPolicyTests
             ("name and address", ["refused", "refused", "refused", "refused", "refused", "no destination", "accepted"]),
             ("name, other address", ["refused", "refused", "refused", "refused", "refused", "no destination", "accepted"]),
             ("other name, address", ["refused", "refused", "refused", "refused", "refused", "no destination", "accepted"]),
-            ("root commit", ["accepted", "accepted", "accepted", "accepted", "accepted", "no destination", "accepted"]),
+            ("root commit", ["location", "location", "location", "location", "location", "no destination", "location"]),
             ("elsewhere", ["accepted", "accepted", "accepted", "accepted", "accepted", "no destination", "accepted"]),
         ];
         TheoryData<string, string, bool, string> pairs = new();
         foreach ((string record, string[] answers) in rows)
         foreach ((string registration, string answer) in registrations.Zip(answers))
         foreach (bool sameRoot in new[] { true, false })
-            pairs.Add(record, registration, sameRoot, answer);
+            pairs.Add(record, registration, sameRoot, !sameRoot && answer == "location" ? "accepted" : answer);
         return pairs;
     }
 
@@ -206,6 +208,7 @@ public sealed class RepositoryPublicationPolicyTests
         string? advice = answer switch
         {
             "refused" => "as nonpublic",
+            "location" => "Write that resource's own HTTPS address or GitHub repository name",
             _ => null,
         };
         if (advice is not null)
@@ -237,6 +240,47 @@ public sealed class RepositoryPublicationPolicyTests
     }
 
     private static readonly string Root = new('a', 40);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APrivateRecordWithOnlyARootCommitRefusesUntilItHasItsOwnLocation(bool fork)
+    {
+        const string name = "Example/shared";
+        using var fixture = new ChangesFlowTests.Fixture();
+        SoftwareGuardDestinations.Register(fixture.Service.Providers);
+        RegisterGitHubHost(fixture.Service.Providers, name, "PUBLIC");
+        WriteOutcome kept = Register(fixture, "rootCommit", Root, "private");
+        Assert.True(kept.Ok, kept.Problem?.Message);
+        JsonObject proposed = new() { ["github"] = name, ["rootCommit"] = Root };
+
+        WriteOutcome refused = Register(fixture, proposed.DeepClone().AsObject(), "public");
+
+        string id = kept.Written!.Id;
+        Assert.Equal("change.visibility-mismatch", refused.Problem?.Code);
+        Assert.Equal($"Resource {id} is recorded as nonpublic and holds only a root commit, which this registration shares. "
+            + "A fork has the root commit of its source, so the records do not show whether both are the same repository. "
+            + "Write that resource's own HTTPS address or GitHub repository name into its location, then register this repository again.",
+            refused.Problem!.Message);
+
+        WriteOutcome located = Repoint(fixture, id, fork
+            ? new JsonObject { ["url"] = "https://git.example.invalid/team/source.git", ["rootCommit"] = Root }
+            : new JsonObject { ["url"] = "https://github.com/example/shared", ["rootCommit"] = Root });
+        Assert.True(located.Ok, located.Problem?.Message);
+        WriteOutcome registration = Register(fixture, proposed, "public");
+
+        if (fork)
+        {
+            Assert.True(registration.Ok, registration.Problem?.Message);
+            return;
+        }
+        Assert.Equal("change.visibility-mismatch", registration.Problem?.Code);
+        Assert.Equal($"Resource {located.Written!.Id} already records this destination as nonpublic. "
+            + "Scan its history and revise that resource to public.", registration.Problem!.Message);
+        RecordEnvelope scanned = Scan(fixture, located.Written.Id, "https://github.com/example/shared");
+        WriteOutcome published = Publish(fixture.Service, fixture.Estate.OperatorId, scanned);
+        Assert.True(published.Ok, published.Problem?.Message);
+    }
 
     private static string DeclareRepository(ChangesFlowTests.Fixture fixture, string product, string repository, string provider)
     {

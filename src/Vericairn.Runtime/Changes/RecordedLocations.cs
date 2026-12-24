@@ -21,15 +21,20 @@ internal static class RecordedLocations
     /// <summary>Compares each field of one location with each field of the other through the installed providers' own comparison.</summary>
     internal static IReadOnlyList<Match> Matches(IReadOnlyList<IGuardDestinationProvider> providers, JsonElement first, JsonElement second)
     {
-        // A fork has the root commit of its source, so a root commit alone does not match two records.
+        // A fork has the root commit of its source, so a root commit says nothing about two records that each have a location.
+        // Beside a record that holds nothing else, it cannot be ruled out.
+        bool compareRoots = HoldsOnlyRootCommit(first) || HoldsOnlyRootCommit(second);
         (string Name, JsonElement Location)[] left = Fields(first);
         (string Name, JsonElement Location)[] right = Fields(second);
         return [.. from one in left
                    from other in right
-                   where (one.Name != RootCommit || other.Name != RootCommit)
+                   where (compareRoots || one.Name != RootCommit || other.Name != RootCommit)
                        && providers.Any(provider => provider.LocationsMatch(one.Location, other.Location))
                    select new Match(one.Name, other.Name)];
     }
+
+    /// <summary>Whether the location records the repository's first commit and no name or address.</summary>
+    internal static bool HoldsOnlyRootCommit(JsonElement location) => Fields(location) is [{ Name: RootCommit }];
 
     // Each field stands alone, so that a provider which reads one field first still compares the others.
     private static (string Name, JsonElement Location)[] Fields(JsonElement location) => location.ValueKind != JsonValueKind.Object ? []
