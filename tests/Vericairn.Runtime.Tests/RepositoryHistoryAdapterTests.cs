@@ -445,6 +445,71 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         Assert.False(JsonSerializer.Serialize(publication.Problem).Contains(material, StringComparison.Ordinal));
     }
 
+    // Only the leaked branch holds the finding. While it exists the scan cannot pass, so the guard cannot let its deletion go first.
+    [Theory]
+    [InlineData("secret")]
+    [InlineData("held work order")]
+    public void ALeakedBranchIsDeletedAtTheHostBeforeTheScanThatLetsTheNextPushOut(string finding)
+    {
+        const string heldKey = "FIX-90";
+        string material = finding == "secret" ? SecretScanConfigurationTests.Token() : heldKey;
+        ISecretScanner scanner = finding == "secret" ? InstalledScanner(material) : new PassingScanner();
+        string basis = Start();
+        string leaked = finding == "secret"
+            ? Publish(basis, "refs/heads/leaked", "Add fixture content", "credential = " + material + "\n")
+            : Publish(basis, "refs/heads/leaked", "Implements " + material);
+        using var fixture = new ChangesFlowTests.Fixture(visibility: "public", clone: Clone);
+        fixture.Provider.Remote = Remote;
+        fixture.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        fixture.Service.Providers.PushAdapter = Adapter();
+        fixture.Service.Providers.SecretScanner = scanner;
+        fixture.Estate.AdmitFileSigner();
+        fixture.Estate.Add("work-order", fixture.Estate.OperatorId, $$"""
+            {"key":"{{heldKey}}","kind":"ordinary","title":"Widget cache","intent":"Review a private widget cache change.",
+             "scope":["Widget cache release"],"exitQuestion":"Is the release ready?","inputs":[],"deliverables":["The change"],"disclosure":"held"}
+            """);
+        Git(Clone, "checkout", "--quiet", "-b", "topic");
+        File.WriteAllText(Path.Combine(Clone, "topic.txt"), "Reviewed content.\n");
+        Git(Clone, "add", "--", "topic.txt");
+        Git(Clone, "commit", "--quiet", "-m", "Add reviewed content");
+        string head = Git(Clone, "rev-parse", "HEAD");
+        string none = new('0', 40);
+        string deletion = $"(delete) {none} refs/heads/leaked {leaked}\n";
+        string next = $"refs/heads/topic {head} refs/heads/topic {none}\n";
+
+        ChangeResponse found = Scan();
+        Assert.False(found.Ok);
+        Assert.Equal(leaked, Assert.Single(found.HistoryFindings!).ObjectId);
+        string required = "A passing whole-history scan receipt matching the repository's current advertised refs is required. ";
+        string scanAgain = $"vericairn changes scan --history --repository default --product {fixture.Product} --by {fixture.Estate.OperatorId}. "
+            + "In 0.9.7 each guarded push needs a new scan for this repository until it can record a checked push.";
+        Assert.Equal(required + "The scan reads every ref that exists, including each branch or tag that this push would delete. "
+            + "Delete it at the host, then run " + scanAgain, Refused(deletion));
+        Assert.Equal(required + "Run " + scanAgain, Refused(next));
+        Assert.Equal(required + "Run " + scanAgain, Refused(deletion + next));
+
+        // The person deletes the branch on the host's own page. Nothing passes through the clone.
+        Git(Remote, "update-ref", "-d", "refs/heads/leaked", leaked);
+        ChangeResponse passed = Scan();
+        Assert.True(passed.Ok, passed.Message);
+
+        Assert.Empty(Judge(next));
+        Git(Clone, "push", "--quiet", "--", Remote, "refs/heads/topic");
+        Assert.Equal(head, Git(Remote, "rev-parse", "refs/heads/topic"));
+
+        ChangeResponse Scan() => fixture.Service.ChangesScan(new(fixture.Product, fixture.Estate.OperatorId));
+
+        IReadOnlyList<string> Judge(string updates) => GuardJudgmentTests.Judge(fixture, updates, remote: Remote, directory: Clone);
+
+        string Refused(string updates)
+        {
+            GuardRefusedException refusal = Assert.Throws<GuardRefusedException>(() => Judge(updates));
+            Assert.Equal("change.public-unscanned", refusal.Code);
+            Assert.Equal(leaked, Git(Remote, "rev-parse", "refs/heads/leaked"));
+            return refusal.Message;
+        }
+    }
+
     [Theory]
     [InlineData(3_000, 2_000)]
     [InlineData(20_000, 200)]
@@ -712,7 +777,8 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         info.Environment["VERICAIRN_HISTORY_FIXTURE"] = "1";
         Configure(info);
         if (identity is { } field) info.Environment[field.Name] = field.Value;
-        foreach (string setting in new[] { "user.name=Test", "user.email=test@example.invalid", "commit.gpgsign=false", "tag.gpgSign=false", "core.autocrlf=false" })
+        foreach (string setting in new[] { "user.name=Test", "user.email=test@example.invalid", "commit.gpgsign=false", "tag.gpgSign=false", "core.autocrlf=false",
+            "maintenance.auto=false", "gc.auto=0" })
         {
             info.ArgumentList.Add("-c");
             info.ArgumentList.Add(setting);
@@ -733,6 +799,13 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
     public void Dispose()
     {
         if (Directory.Exists(root)) WorkspaceCleanup.Delete(root);
+    }
+
+    private sealed class PassingScanner : ISecretScanner, IHistorySecretScanner
+    {
+        public SecretScan Scan(string directory, PushPlan plan) => new("test-scanner", "1.0", plan.Range, "passed", 0);
+
+        public SecretScan ScanHistory(string directory, string refsDigest) => new("test-scanner", "1.0", refsDigest, "passed", 0);
     }
 
     private sealed class HistoryScanner(Action<string, string> inspect) : ISecretScanner, IHistorySecretScanner

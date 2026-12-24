@@ -48,6 +48,7 @@ public sealed partial class EstateService
         GuardRules rules = Providers.CheckedChangeGuardRules?.Invoke(repositorySettings) ?? GuardRules.Default;
         adapter.RequireSupportedUpdates(updates, rules);
         if (updates.Count == 0) return [];
+        bool onlyDeletes = updates.All(update => update.Head is null);
         string target = declaration?.Entry.Target ?? adapter.ObserveDefaultTarget(directory, remote);
         string destination = declaration?.Destination.DeclarationKey ?? expected.Address;
         string coverageRepository = declaration?.Repository.Id ?? resource.Id;
@@ -84,7 +85,7 @@ public sealed partial class EstateService
         if (visibility.Mismatch is { } mismatch)
         {
             Problem? required = FirstPublicPushProblem(model, historyRepository, provider.Provider, historyDestination, historySelection,
-                remote, out _, guarded: true, hostPublic: true);
+                remote, out _, guarded: true, hostPublic: true, onlyDeletes);
             throw new GuardRefusedException(mismatch.Code, required is null ? mismatch.Message : mismatch.Message + " " + required.Message);
         }
         bool applyPublicHold = recordedPublic || usesHostVisibility && visibility.ApplyPublicHold;
@@ -166,7 +167,7 @@ public sealed partial class EstateService
         }
         cancellationToken.ThrowIfCancellationRequested();
         if (FirstPublicPushProblem(model, historyRepository, provider.Provider, historyDestination, historySelection, remote,
-                out _, guarded: true, hostPublic: visibility.Host == RepositoryVisibility.Public) is { } historyProblem)
+                out _, guarded: true, hostPublic: visibility.Host == RepositoryVisibility.Public, onlyDeletes) is { } historyProblem)
             throw new GuardRefusedException(historyProblem.Code, historyProblem.Message);
         cancellationToken.ThrowIfCancellationRequested();
         if (warnings.Count != 0)

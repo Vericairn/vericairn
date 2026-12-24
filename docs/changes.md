@@ -459,7 +459,9 @@ The first guarded or checked push to a repository already public at registration
 or upgrade needs a passing signed `change-scan` receipt that matches every ref
 the host currently advertises. The check also applies to an undeclared repository
 and uses the record and host visibility. A missing or stale receipt returns
-`change.public-unscanned` with the scan command for that repository.
+`change.public-unscanned` with the scan command for that repository. A guarded
+push that only deletes a branch needs the receipt too, and its refusal says to
+[delete the branch at the host first](#the-pre-push-guard-097).
 
 The guard treats a repository as public when any current repository resource
 that can name it says so, also when it cannot read the host. It uses the same
@@ -955,7 +957,8 @@ and the original resource revision before updating the hook or inventory.
 The hook reads the estate and the push's remote and ref updates. It protects the
 declared target or, for an undeclared repository, the remote's default branch.
 By default it refuses tags and non-fast-forward branch updates. Deleting a
-branch other than the target is allowed. The guard uses the checked push's
+branch other than the target is allowed, subject to the history scan described
+below. The guard uses the checked push's
 coverage, commit-message checks, secret scanner and disclosure hold. An approved
 branch exemption can permit a confirmed non-fast-forward update. An approved tag
 setting allows lightweight tags pointing directly to commits and tag deletions.
@@ -964,6 +967,13 @@ commit range, including a tag on a commit the target already holds. The scanner
 covers commit ranges, so publishing an annotated tag or a tag that
 points to another object is refused. Ref updates outside branches and tags are
 always refused.
+
+While a public repository still needs its
+[first-push receipt](#first-push-to-an-already-public-repository-097), a push
+that only deletes a branch is refused with `change.public-unscanned`. The scan
+reads the refs that exist, including the one to be deleted. Delete that branch
+at the host, then scan again. This clears a finding that only that branch holds.
+If the finding stays, another ref still holds it, such as a pull request's.
 
 When the guard is declared off, its fast-forward and message policy judgments
 are off. The required remote, target, range, complete message read, secret scan
