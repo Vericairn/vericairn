@@ -228,9 +228,33 @@ public sealed partial class GitHubProductReleaseProofTests
             JsonSerializer.SerializeToElement(retry), fixture.ReleaseSubject, prior.Id));
 
         Assert.False(revised.Ok);
-        Assert.Contains("release submit", revised.Problem!.Message, StringComparison.Ordinal);
+        Assert.Contains($"does not state {removed}, which an earlier record of this release signed", revised.Problem!.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("release submit", revised.Problem.Message, StringComparison.Ordinal);
         Assert.Equal(before, fixture.RecordPins());
         Assert.Equal(0, fixture.Dispatches);
+
+        // Every other setting can change, with whichever provider is installed.
+        retry = ReleaseFlow.RetryIntent(prior.Body, fixture.DispatchIntent(), "The fixture confirmed no run began.");
+        retry["target"]!.AsObject().Remove("checksums");
+        WriteOutcome changed = fixture.Service.NewRecord(new("operation", fixture.Observe.By,
+            JsonSerializer.SerializeToElement(retry), fixture.ReleaseSubject, prior.Id));
+        Assert.True(changed.Ok, changed.Problem?.Message);
+    }
+
+    [Fact]
+    public void ARevisionWithoutEitherFactIsToldBoth()
+    {
+        using var fixture = new Fixture();
+        RecordWritten initial = RunEstate.Ok(fixture.Service.NewRecord(new("operation", fixture.Observe.By,
+            JsonSerializer.SerializeToElement(fixture.DispatchIntent()), fixture.ReleaseSubject)));
+        RecordEnvelope intent = fixture.Service.Session.Load().ById[initial.Id];
+
+        WriteOutcome revised = fixture.Service.NewRecord(new("operation", fixture.Observe.By,
+            JsonSerializer.SerializeToElement(ReleaseFlow.AfterUncertainty(JsonSerializer.SerializeToElement(fixture.DispatchIntent(historical: true)), "The outcome is not known.")),
+            fixture.ReleaseSubject, intent.Id));
+
+        Assert.Equal("This revision does not state releaseCommit and release-authorities, which an earlier record of this release signed. "
+            + "Keep every signed fact in the revision's target.", revised.Problem?.Message);
     }
 
     [Theory]

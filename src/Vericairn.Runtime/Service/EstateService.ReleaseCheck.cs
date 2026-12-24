@@ -40,44 +40,39 @@ public sealed partial class EstateService
         return (refusal is null ? signer?.DeviceId : null, refusal);
     }
 
-    // New writes use the installed provider's declaration. This rule never judges stored records.
+    // The two facts that fence what a provider reads after a dispatch, by their names in the operation's target. An installed provider that
+    // declares them needs both in a first record. A revision never takes away one that an earlier record of its chain signed, whichever
+    // provider is installed now; every other setting can change with a retry. This rule judges new writes only, never stored records.
     private string? ReleaseDispatchWriteRefusal(RecordDraft draft, EstateModel model)
     {
         if (draft.Type != "operation" || PolicyRecords.Text(draft.Body, "action") != ReleaseFlow.DispatchAction
             || PolicyRecords.Text(draft.Body, "provider") is not { } provider)
             return null;
 
-        IReleaseProvider? registered = Providers.Release(provider);
         RecordEnvelope? predecessor = draft.Supersedes is { } id ? model.ById.GetValueOrDefault(id) : null;
         bool first = predecessor?.Type != "operation"
             || EstateModel.BodyString(predecessor, "provider") != provider
             || EstateModel.BodyString(predecessor, "action") != ReleaseFlow.DispatchAction
             || EstateModel.BodyString(predecessor, "identity") != PolicyRecords.Text(draft.Body, "identity");
-        if (registered is null && first)
+        if (first && Providers.Release(provider) is null)
             return $"Install release provider '{provider}' and use release submit to record its dispatch facts.";
-
-        var facts = registered as IReleaseDispatchRecordFacts;
+        var facts = Providers.Release(provider) as IReleaseDispatchRecordFacts;
         JsonElement target = PolicyRecords.Property(draft.Body, "target");
-        JsonElement[] priorTargets = first ? []
+        JsonElement[] earlier = first ? []
             : [.. model.Chain(predecessor!).Select(record => PolicyRecords.Property(model.ById[record].Body, "target"))];
-        string? commit = PolicyRecords.Text(target, "releaseCommit");
-        if ((first && facts is not null || priorTargets.Any(previous => HasFact(previous, "releaseCommit")))
-            && !(facts?.ValidCommit(commit) ?? !string.IsNullOrWhiteSpace(commit)))
-            return "A release dispatch needs its exact releaseCommit. Use release submit to prepare and record it.";
-        if (facts is not null)
-            return (first || priorTargets.Any(previous => HasFact(previous, facts.AuthoritiesSetting)))
-                && !facts.ValidAuthorities(PolicyRecords.Text(target, facts.AuthoritiesSetting))
-                ? $"A release dispatch needs its signed {facts.AuthoritiesSetting} list. Use release submit to prepare and record it." : null;
+        string[] missing = [.. new[] { IReleaseDispatchRecordFacts.Commit, IReleaseDispatchRecordFacts.Authorities }
+            .Where(name => (first ? facts is not null : earlier.Any(previous => PolicyRecords.Property(previous, name).ValueKind != JsonValueKind.Undefined))
+                && !States(name))];
+        if (missing.Length == 0) return null;
 
-        // A missing or substituted provider cannot identify a signed address list. Keep the prior
-        // settings even on a retry, when the ordinary revision rule permits changing the target.
-        string? missing = priorTargets.Where(previous => previous.ValueKind == JsonValueKind.Object)
-            .SelectMany(ReleaseCoordinationService.ReleaseSettings)
-            .Where(setting => !string.IsNullOrWhiteSpace(setting.Value) && string.IsNullOrWhiteSpace(PolicyRecords.Text(target, setting.Key)))
-            .Select(setting => setting.Key).FirstOrDefault();
-        return missing is null ? null : $"A release revision keeps its signed {missing} setting. Use release submit to prepare and record the next dispatch.";
+        string names = string.Join(" and ", missing);
+        return first
+            ? $"A release dispatch through '{provider}' needs its signed {names}. Use release submit to prepare and record it."
+            : $"This revision does not state {names}, which an earlier record of this release signed. Keep every signed fact in the revision's target.";
 
-        static bool HasFact(JsonElement target, string name) => PolicyRecords.Property(target, name).ValueKind != JsonValueKind.Undefined;
+        // Without the provider that declared a fact, only its presence can be judged.
+        bool States(string name) => PolicyRecords.Text(target, name) is { } value && !string.IsNullOrWhiteSpace(value)
+            && (facts is null || (name == IReleaseDispatchRecordFacts.Commit ? facts.ValidCommit(value) : facts.ValidAuthorities(value)));
     }
 
     // The proposal exists only in memory. Signature availability is checked without invoking Sign or presence.

@@ -122,6 +122,22 @@ public sealed partial class ReleaseExposureExitTests
         Assert.Single(fixture.Provider.Builds.Dispatches);
     }
 
+    [Fact]
+    public void ARefusedReleaseIsSubmittedAgainWithoutASettingItWasOnceGiven()
+    {
+        using var fixture = new Fixture();
+        ReleaseGateSource.Prepare(fixture.Service, Repository, fixture.Commit);
+        fixture.Provider.Builds.NextDispatch = FakeReleaseProvider.DispatchBehavior.RefuseAuthentication;
+        var optional = new Dictionary<string, string> { ["proof-profile"] = "trial" };
+        Assert.Equal("known-failure", fixture.Service.ReleaseSubmit(fixture.Submit with { Settings = optional }).Status);
+
+        ReleaseResponse retried = fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "The setting is left out." });
+
+        Assert.True(retried.Ok, retried.Message);
+        DispatchRequest effect = Assert.Single(fixture.Provider.Builds.Dispatches);
+        Assert.False(effect.Settings.ContainsKey("proof-profile"));
+    }
+
     private static HashSet<string> RecordIds(Fixture fixture) =>
         fixture.Service.Session.Load().Records.Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
 

@@ -1145,7 +1145,7 @@ internal sealed partial class ReleaseCoordinationService(
         if (provider is IReleaseDispatchRecordFacts facts)
         {
             bool needsCommit = !facts.ValidCommit(pinnedCommit);
-            bool needsAuthorities = string.IsNullOrWhiteSpace(recordedSettings.GetValueOrDefault(facts.AuthoritiesSetting));
+            bool needsAuthorities = string.IsNullOrWhiteSpace(recordedSettings.GetValueOrDefault(IReleaseDispatchRecordFacts.Authorities));
             if (needsCommit || needsAuthorities)
             {
                 EstateModel model = session.Load();
@@ -1155,9 +1155,9 @@ internal sealed partial class ReleaseCoordinationService(
                 JsonElement firstTarget = PolicyRecords.Property(first.Body, "target");
                 bool legacy = first.Supersedes is null
                     && (!needsCommit || PolicyRecords.Property(effectTarget, "releaseCommit").ValueKind == JsonValueKind.Undefined)
-                    && (!needsAuthorities || PolicyRecords.Property(effectTarget, facts.AuthoritiesSetting).ValueKind == JsonValueKind.Undefined)
+                    && (!needsAuthorities || PolicyRecords.Property(effectTarget, IReleaseDispatchRecordFacts.Authorities).ValueKind == JsonValueKind.Undefined)
                     && PolicyRecords.Property(firstTarget, "releaseCommit").ValueKind == JsonValueKind.Undefined
-                    && PolicyRecords.Property(firstTarget, facts.AuthoritiesSetting).ValueKind == JsonValueKind.Undefined
+                    && PolicyRecords.Property(firstTarget, IReleaseDispatchRecordFacts.Authorities).ValueKind == JsonValueKind.Undefined
                     && SignatureChecks.IsAuthentic(model, first)
                     && !dispatchJournal.HasDispatchClaim(JournalIdentity(identity))
                     // 0.9.6 could find the finished draft of a submission whose answer was lost. Its signed candidate stands without a run.

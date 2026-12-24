@@ -99,10 +99,15 @@ internal interface IReleaseDispatchProof
     ReleaseDispatchEvidence ObserveReconciliationProof(DispatchRequest request, string? recordedRunId);
 }
 
-// These facts fence provider reads after dispatch. The provider owns the revision syntax, the address setting and its old built-in values.
+// These facts fence provider reads after dispatch. Their names are the same for every provider that declares them, so that a record keeps
+// them where that provider is not installed. The provider owns the revision syntax, the list's values and its old built-in list.
 internal interface IReleaseDispatchRecordFacts
 {
-    string AuthoritiesSetting { get; }
+    /// <summary>The target field with the exact revision submitted.</summary>
+    const string Commit = "releaseCommit";
+
+    /// <summary>The target field with the list of addresses that the release is read from.</summary>
+    const string Authorities = "release-authorities";
 
     bool ValidCommit(string? declared);
 

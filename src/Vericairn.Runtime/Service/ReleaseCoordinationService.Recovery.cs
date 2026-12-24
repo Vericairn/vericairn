@@ -245,8 +245,8 @@ internal sealed partial class ReleaseCoordinationService
             if (ReleasePin(target, "releaseCommit") is not { } commit || ReleasePin(target, "releaseProductHash") is not { } productHash
                 || ReleasePin(target, "product") is not { } product)
                 return ReleaseProblem(identity, "held", "release.resume", "The exact prepared product and release commit are unavailable. Reconcile this release, then use release submit to prepare an intent if no run was dispatched.");
-            if (Providers.Release(EstateModel.BodyString(stopped, "provider") ?? "") is IReleaseDispatchRecordFacts facts
-                && string.IsNullOrWhiteSpace(ReleasePin(target, facts.AuthoritiesSetting)))
+            if (Providers.Release(EstateModel.BodyString(stopped, "provider") ?? "") is IReleaseDispatchRecordFacts
+                && string.IsNullOrWhiteSpace(ReleasePin(target, IReleaseDispatchRecordFacts.Authorities)))
                 return ReleaseProblem(identity, "held", "release.resume", "This stop lacks the signed release address list. Reconcile this release, then use release submit to prepare an intent if no run was dispatched.");
             resume = new(stopped, approved);
             submission = new(product, request.Version, null, request.By, Provider: EstateModel.BodyString(stopped, "provider"),

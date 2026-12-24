@@ -14,7 +14,7 @@ namespace Vericairn.Providers.GitHub;
 
 public sealed partial class GitHubReleaseProvider
 {
-    internal const string AuthoritiesSetting = "release-authorities";
+    internal const string AuthoritiesSetting = IReleaseDispatchRecordFacts.Authorities;
     internal const string ApiHost = "api.github.com";
     internal const string AssetHost = "release-assets.githubusercontent.com";
     internal const string LogHost = "results-receiver.actions.githubusercontent.com";
