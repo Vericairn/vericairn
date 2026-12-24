@@ -389,6 +389,84 @@ public sealed class GuardJudgmentTests
         }
     }
 
+    [Theory]
+    [InlineData("PUBLIC", true)]
+    [InlineData(null, true)]
+    [InlineData(null, false)]
+    public void AnUndeclaredPublicRecordRequiresItsOwnReceiptAlongsideAPrivateHookAndDeclaration(
+        string? hostVisibility, bool hasVisibilityReader)
+    {
+        using var f = new Fixture();
+        f.Estate.AdmitFileSigner();
+        const string destination = "Example/edition";
+        const string address = "https://github.com/" + destination + ".git";
+        const string publicAddress = "https://github.com/example/edition";
+        RepositoryPublicationPolicyTests.RegisterGitHubHost(f.Service.Providers, destination, "PUBLIC");
+        string publicRepository = Register("Published edition", new { url = publicAddress }, "public");
+        string hookRepository = Register("Hook edition", new { url = address }, "private");
+        string declaredRepository = Register("Declared edition", new { github = destination }, "private");
+        JsonObject entry = f.Entry("code");
+        entry["provider"] = "github-pull-requests";
+        entry["repository"] = declaredRepository;
+        f.Declare(f.Product, entry);
+        f.Reopen();
+        SoftwareGuardDestinations.Register(f.Service.Providers);
+        var reads = new List<string[]>();
+        if (hasVisibilityReader)
+            RepositoryPublicationPolicyTests.RegisterGitHubHost(f.Service.Providers, destination, hostVisibility, reads);
+        else
+            Assert.Null(f.Service.Providers.PullRequests("github-pull-requests"));
+
+        f.Adapter.HistorySnapshot = new(AdvertisedRefs, new("scanner", "1.2.3", AdvertisedRefs, "passed", 0), []);
+        f.Adapter.ObservedHistory = AdvertisedRefs;
+
+        Assert.Empty(f.Estate.Load().Current("operation"));
+        RefuseWithoutPublicReceipt();
+
+        Scan(hookRepository);
+        RefuseWithoutPublicReceipt();
+
+        Scan(publicRepository);
+        Assert.Equal(publicAddress, f.Adapter.HistoryScans.Last());
+        IReadOnlyList<string> notices = Judge(f, Update("work/change"), hookRepository, address);
+        if (hostVisibility is null)
+            Assert.Contains("public disclosure hold was applied", Assert.Single(notices), StringComparison.Ordinal);
+        else
+            Assert.Empty(notices);
+        Assert.Equal(address, Assert.Single(f.Adapter.HistoryObservations));
+        Assert.Equal(hasVisibilityReader ? 3 : 0, reads.Count);
+        Assert.All(reads, read => Assert.Contains("github.com/" + destination, read));
+        Assert.Equal(0, f.Adapter.Pushes);
+
+        void RefuseWithoutPublicReceipt()
+        {
+            GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() =>
+                Judge(f, Update("work/change"), hookRepository, address));
+            Assert.Equal("change.public-unscanned", refused.Code);
+            Assert.Contains($"--repository {publicRepository} --by {f.Estate.OperatorId}", refused.Message, StringComparison.Ordinal);
+            Assert.Empty(f.Adapter.HistoryObservations);
+        }
+
+        void Scan(string repository)
+        {
+            ChangeResponse scan = f.Service.ChangesScan(new(null, f.Estate.OperatorId, repository));
+            Assert.True(scan.Ok, scan.Message);
+            Assert.Equal(repository, f.Estate.Load().ById[scan.Operation!.Id].Subject!.Id);
+        }
+
+        string Register(string name, object location, string visibility)
+        {
+            WriteOutcome written = f.Service.NewRecord(new("resource", f.Estate.OperatorId, JsonSerializer.SerializeToElement(new
+            {
+                kind = "repository", name, role = "Source", location, visibility,
+            })));
+            Assert.True(written.Ok, written.Problem?.Message);
+            string id = written.Written!.Id;
+            RepositoryClones.Register(f.Estate.Estate.Id, id, f.Estate.Root);
+            return id;
+        }
+    }
+
     [Fact]
     public void AnAlreadyPublicGitHubGuardStillRequiresAReceiptWithoutTheVisibilityProvider()
     {
