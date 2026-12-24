@@ -75,6 +75,7 @@ public sealed class TestHomeTests
                 typeof(SoftwareFlowTests),
                 typeof(UpgradeReturnCollisionTests),
                 typeof(UpgradeReturnInstructionsTests),
+                typeof(UpgradeReturnRepeatTests),
             ],
             // These measure the cost of search or status in isolation.
             ["search-performance"] = [typeof(SearchPerformanceTests)],

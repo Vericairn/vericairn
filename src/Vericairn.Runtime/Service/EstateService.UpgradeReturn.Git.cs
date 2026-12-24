@@ -87,9 +87,10 @@ public sealed partial class EstateService
             G read-tree "$stagedTree" && G add -A && G write-tree
         ) || exit
         original= savedTree= savedIndex=
-        refs=$(G for-each-ref --format='%(HEAD) %(refname)' "$savedRef") || exit
-        if printf '%s\n' "$refs" | grep -Fx -- "* $savedRef" >/dev/null; then
-            printf '%s\n' "Switch back to the original branch before returning. The saved branch $savedBranch must stay in place." >&2
+        refs=$(G for-each-ref --format='%(HEAD) %(refname)' "$savedRef" "$savedRef-[0-9]*") || exit
+        checkedOut=$(printf '%s\n' "$refs" | sed -n 's/^[*] refs\/heads\///p')
+        if test -n "$checkedOut"; then
+            printf '%s\n' "Switch back to the original branch before returning. The saved branch $checkedOut must stay in place." >&2
             exit 1
         fi
         if printf '%s\n' "$refs" | grep -Fx -- "  $savedRef" >/dev/null; then
@@ -135,7 +136,13 @@ public sealed partial class EstateService
         entries "$original" > "$scratch/original" && entries "$savedTree" > "$scratch/saved" &&
         entries "$savedIndex" > "$scratch/saved-index" && entries "$stagedTree" > "$scratch/staged" &&
         entries "$workingTree" > "$scratch/working" && G ls-files --others --ignored --exclude-standard > "$scratch/ignored" || exit
-        for list in put-back remove-committed remove-staged remove-working; do : > "$scratch/$list" || exit; done
+        # Each later branch holds what was committed between an interrupted run and its repeat.
+        number=2
+        while printf '%s\n' "$refs" | grep -Fx -- "  $savedRef-$number" >/dev/null; do
+            entries "$savedRef-$number" || exit
+            number=$((number + 1))
+        done > "$scratch/later" || exit
+        for list in put-back remove-committed remove-staged remove-working since; do : > "$scratch/$list" || exit; done
         check=0
         RETURN_GIT_SCRATCH="$scratch" awk -v retry="$savedTree" -v stagedSaved="$savedIndex" '
             BEGIN {
@@ -146,9 +153,12 @@ public sealed partial class EstateService
             function selected(p) {
                 return p in names || p ~ /^(records|estate)(\/|$)/
             }
+            function kept(p, value) {
+                return value==entry["before",p] || value==entry["original",p] || value==entry["saved",p] ||
+                    (stagedSaved!="" && value==entry["saved-index",p]) || (p,value) in later
+            }
             function known(p, value) {
-                return value==entry["before",p] || value==entry["head",p] || value==entry["original",p] ||
-                    value==entry["saved",p] || (stagedSaved!="" && value==entry["saved-index",p])
+                return value==entry["head",p] || kept(p, value)
             }
             function conflict(slot, p, part) {
                 if ((slot,p) in descendant) return descendant[slot,p]
@@ -180,6 +190,7 @@ public sealed partial class EstateService
                     bad=1
                     next
                 }
+                if (slot=="later") { later[path,substr($0,1,tab-1)]=1; next }
                 paths[path]=1
                 entry[slot,path]=substr($0,1,tab-1)
             }
@@ -192,10 +203,11 @@ public sealed partial class EstateService
                             other=conflict(current[i],p)
                             if (other!="") refuseCollision(p,other,current[i])
                         }
-                        if (p in ignored) { print p; exit 3 }
+                        if (p in ignored) unsaved=p
                         print p >> (dir "/put-back")
                     }
-                    if (retry!="" && (!known(p,entry["staged",p] "") || !known(p,entry["working",p] ""))) { print p; exit 3 }
+                    if (retry!="" && entry["head",p]!="" && !kept(p,entry["head",p])) { print p >> (dir "/since"); since=1 }
+                    if (retry!="" && (!known(p,entry["staged",p] "") || !known(p,entry["working",p] ""))) unsaved=p
                     # Each list to remove names only files that its tree holds, so no Git path reaches the ordinary files of a folder.
                     if (entry["before",p]=="") {
                         if (entry["head",p]!="") print p >> (dir "/remove-committed")
@@ -203,9 +215,11 @@ public sealed partial class EstateService
                         if (entry["working",p]!="") print p >> (dir "/remove-working")
                     }
                 }
+                if (since) exit 5
+                if (unsaved!="") { print unsaved; exit 3 }
             }
         ' "$scratch/names" slot=before "$scratch/before" slot=head "$scratch/head" slot=original "$scratch/original" \
-          slot=saved "$scratch/saved" slot=saved-index "$scratch/saved-index" slot=staged "$scratch/staged" \
+          slot=saved "$scratch/saved" slot=saved-index "$scratch/saved-index" slot=later "$scratch/later" slot=staged "$scratch/staged" \
           slot=working "$scratch/working" slot=ignored "$scratch/ignored" > "$scratch/refused" || check=$?
         case "$check" in
             0) ;;
@@ -218,6 +232,13 @@ public sealed partial class EstateService
                printf '%s\n' 'If the saved branch has no such path, remove the copied-aside file from the working tree and index before retrying.' >&2
                exit 1 ;;
             4) cat "$scratch/refused" >&2; exit 1 ;;
+            5) {
+                   printf '%s\n' "These records and other estate files were committed after an interrupted run saved the estate on ${savedBranch}:"
+                   sort "$scratch/since"
+                   printf '%s\n' 'Nothing changed. Save them on a second branch with this command, then run the steps again:'
+                   printf '%s branch -- %s %s\n' "$returnGit" "$savedBranch-$number" "$head"
+               } >&2
+               exit 1 ;;
             *) exit 1 ;;
         esac
         {{ShellReturnPathGuard}}
@@ -236,6 +257,10 @@ public sealed partial class EstateService
             G branch -- "$savedBranch" "$snapshot" || exit
         fi
         printf 'Saved Git branch: %s\n' "$savedBranch"
+        while test "$number" -gt 2; do
+            number=$((number - 1))
+            printf 'Saved Git branch: %s\n' "$savedBranch-$number"
+        done
         """;
 
     private static string PrepareWindowsGitReturn => $$"""
@@ -263,9 +288,9 @@ public sealed partial class EstateService
             if ($null -ne $oldIndex) { $env:GIT_INDEX_FILE = $oldIndex }
         }
         $original = $savedTree = $savedIndex = $null
-        $refs = @(G for-each-ref '--format=%(HEAD) %(refname)' $savedRef)
-        if ($refs -ccontains "* $savedRef") {
-            throw "Switch back to the original branch before returning. The saved branch $savedBranch must stay in place."
+        $refs = @(G for-each-ref '--format=%(HEAD) %(refname)' $savedRef "$savedRef-[0-9]*")
+        foreach ($ref in $refs) {
+            if ($ref.StartsWith('* ')) { throw "Switch back to the original branch before returning. The saved branch $($ref.Substring(13)) must stay in place." }
         }
         if ($refs -ccontains "  $savedRef") {
             if ((G log -1 --format=%s $savedRef) -cne 'The estate as it stood before the return') {
@@ -329,6 +354,13 @@ public sealed partial class EstateService
         $savedIndexEntries = Entries $savedIndex
         $stageEntries = Entries $stagedTree
         $workEntries = Entries $workingTree
+        # Each later branch holds what was committed between an interrupted run and its repeat.
+        $laterEntries = [Collections.Generic.List[object]]::new()
+        $number = 2
+        while ($refs -ccontains "  $savedRef-$number") {
+            $laterEntries.Add((Entries "$savedRef-$number"))
+            $number++
+        }
         $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($map in $beforeEntries, $headEntries, $originalEntries, $savedEntries, $savedIndexEntries, $stageEntries, $workEntries) {
             foreach ($path in $map.Keys) {
@@ -373,6 +405,22 @@ public sealed partial class EstateService
                 if ($beforeEntries.ContainsKey($path)) { CheckCollision $path $current[$i] $parents $moves[$i] }
             }
         }
+        if ($savedTree) {
+            $kept = @($beforeEntries, $originalEntries, $savedEntries) + $laterEntries
+            if ($savedIndex) { $kept += $savedIndexEntries }
+            $since = [Collections.Generic.List[string]]::new()
+            foreach ($path in $paths) {
+                if ($headEntries[$path] -and $headEntries[$path] -cnotin @(foreach ($map in $kept) { $map[$path] })) { $since.Add($path) }
+            }
+            if ($since.Count) {
+                Write-Output "These records and other estate files were committed after an interrupted run saved the estate on ${savedBranch}:"
+                $since.Sort([StringComparer]::Ordinal)
+                Write-Output $since
+                Write-Output 'Nothing changed. Save them on a second branch with this command, then run the steps again:'
+                Write-Output ($returnGit + " branch '--' $savedBranch-$number $head")
+                throw 'Estate files were committed after the interrupted run. Save them with the command above before you repeat the steps.'
+            }
+        }
         {{WindowsReturnPathGuard}}
         # Each list to remove names only files that its tree holds, so no Git path reaches the ordinary files of a folder.
         $putBack = [Collections.Generic.List[string]]::new()
@@ -383,8 +431,7 @@ public sealed partial class EstateService
             if ($beforeEntries.ContainsKey($path) -and $ignored.ContainsKey($path)) { Unsaved $path }
             if ($beforeEntries.ContainsKey($path) -or $workEntries.ContainsKey($path)) { GuardReturnPath $path }
             if ($savedTree) {
-                $known = @($beforeEntries[$path], $headEntries[$path], $originalEntries[$path], $savedEntries[$path])
-                if ($savedIndex) { $known += $savedIndexEntries[$path] }
+                $known = @($headEntries[$path]) + @(foreach ($map in $kept) { $map[$path] })
                 if ($stageEntries[$path] -cnotin $known -or $workEntries[$path] -cnotin $known) { Unsaved $path }
             }
             if ($beforeEntries.ContainsKey($path)) { $putBack.Add($path); continue }
@@ -408,6 +455,7 @@ public sealed partial class EstateService
             G branch '--' $savedBranch $snapshot
         }
         Write-Output "Saved Git branch: $savedBranch"
+        while (--$number -gt 1) { Write-Output "Saved Git branch: $savedBranch-$number" }
         """;
 
     // Restoring from an empty tree removes the listed files alone. The temporary index of the working tree lets Git remove
@@ -522,8 +570,7 @@ public sealed partial class EstateService
                 }
                 $point = Read-Host 'Restore point directory'
                 $id = Split-Path $point -Leaf
-                $savedBranch = "vericairn-after-upgrade-$id"
-                $savedRef = "refs/heads/$savedBranch"
+                $savedRef = "refs/heads/vericairn-after-upgrade-$id"
                 $mark = "Returned from restore point $id"
                 $returned = G log --format='%H %s' --fixed-strings "--grep=$mark" HEAD |
                     Where-Object { ($_ -split ' ', 2)[1] -ceq $mark } | Select-Object -First 1
@@ -541,26 +588,33 @@ public sealed partial class EstateService
                         [void]$eligible.Add($name)
                     }
                 }
-                $selected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-                foreach ($name in (G diff --relative --name-only --no-renames --diff-filter=A $returned $savedRef '--' records)) {
-                    if ($eligible.Contains($name)) { [void]$selected.Add($name) }
-                    else { Write-Output "Left on $savedBranch. To recover by name: $name" }
-                }
-                if ($selected.Count) {
-                    $pages = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                $estateRoot = Join-Path (G rev-parse --show-toplevel) "$(G rev-parse --show-prefix)."
+                {{WindowsReturnPathGuard}}
+                $savedRefs = @(G for-each-ref '--format=%(refname)' $savedRef "$savedRef-[0-9]*")
+                if (!$savedRefs.Count) { throw 'The saved Git branch of this restore point is missing.' }
+                $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                $restores = [Collections.Generic.List[object]]::new()
+                foreach ($savedRef in $savedRefs) {
+                    $savedBranch = $savedRef.Substring('refs/heads/'.Length)
+                    $selected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                    foreach ($name in (G diff --relative --name-only --no-renames --diff-filter=A $returned $savedRef '--' records)) {
+                        if (!$seen.Add($name)) { continue }
+                        if ($eligible.Contains($name)) { [void]$selected.Add($name) }
+                        else { Write-Output "Left on $savedBranch. To recover by name: $name" }
+                    }
+                    if (!$selected.Count) { continue }
+                    $registers = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
                     foreach ($name in (G grep -l -I -E {{RegisterHeaderArguments(windows)}} $savedRef '--' docs/registers)) {
-                        [void]$pages.Add($name)
+                        [void]$registers.Add($name)
                     }
                     $paths = [Collections.Generic.List[string]]::new()
                     $paths.AddRange($selected)
                     foreach ($line in (G grep -I -e '^Source: \[' $savedRef '--' docs/registers)) {
                         if ($line -cmatch '^(?<page>.*):Source: \[.*\]\(\.\./\.\./\.\./\.\./(?<record>records/[^)]+)\) at sha256:[0-9a-f]+\.$' -and
-                            $pages.Contains($Matches.page) -and $selected.Contains($Matches.record)) {
+                            $registers.Contains($Matches.page) -and $selected.Contains($Matches.record)) {
                             $paths.Add($Matches.page.Substring($savedRef.Length + 1))
                         }
                     }
-                    $estateRoot = Join-Path (G rev-parse --show-toplevel) "$(G rev-parse --show-prefix)."
-                    {{WindowsReturnPathGuard}}
                     foreach ($name in $paths) {
                         if ($name -match '[:\\"\x00-\x1f\x7f]') { throw "Cannot recover path automatically: $name. Recover it manually from $savedBranch." }
                         foreach ($part in $name.Split('/')) {
@@ -575,10 +629,14 @@ public sealed partial class EstateService
                         if (G status --porcelain --ignored --untracked-files=all '--' $name) { throw "Copy changes to $name aside before restoring it." }
                         if (G diff --name-only $returned HEAD '--' $name) { throw "The returned path $name has since changed. Recover it manually from $savedBranch." }
                     }
+                    $restores.Add(@($savedRef, $paths))
+                }
+                # Every selected path is checked before the first is restored.
+                foreach ($restore in $restores) {
                     $list = Join-Path $point ("return-siblings." + [Guid]::NewGuid())
                     try {
-                        [IO.File]::WriteAllLines($list, $paths, [Text.UTF8Encoding]::new($false))
-                        G restore "--source=$savedRef" --staged --worktree "--pathspec-from-file=$list"
+                        [IO.File]::WriteAllLines($list, $restore[1], [Text.UTF8Encoding]::new($false))
+                        G restore "--source=$($restore[0])" --staged --worktree "--pathspec-from-file=$list"
                     } finally {
                         Remove-Item -LiteralPath $list -ErrorAction SilentlyContinue
                     }
@@ -593,15 +651,15 @@ public sealed partial class EstateService
                     IFS= read -r point
                     point="${point%/}"
                     id="${point##*/}"
-                    savedBranch="vericairn-after-upgrade-$id"
-                    savedRef="refs/heads/$savedBranch"
+                    savedRef="refs/heads/vericairn-after-upgrade-$id"
                     mark="Returned from restore point $id"
                     commits=$(G log --format='%H %s' --fixed-strings --grep="$mark" HEAD)
                     returned=$(printf '%s\n' "$commits" | awk -v mark="$mark" 'substr($0,index($0," ")+1)==mark {print $1; exit}')
                     if test -z "$returned"; then printf '%s\n' 'Run the return before recovering records.' >&2; exit 1; fi
                     scratch=$(mktemp -d "$point/return-siblings.XXXXXXXX")
                     trap 'rm -r -- "$scratch"' EXIT
-                    G diff --relative --name-only --no-renames --diff-filter=A "$returned" "$savedRef" -- records > "$scratch/missing"
+                    G for-each-ref --format='%(refname)' "$savedRef" "$savedRef-[0-9]*" > "$scratch/refs"
+                    if ! test -s "$scratch/refs"; then printf '%s\n' 'The saved Git branch of this restore point is missing.' >&2; exit 1; fi
                     printf '%s\n' 'Sibling branch tip, or Enter to list the saved records:'
                     IFS= read -r tip
                     : > "$scratch/eligible"
@@ -614,51 +672,64 @@ public sealed partial class EstateService
                         G merge-base --is-ancestor "$fork" "$tip"
                         G diff --relative --name-only --no-renames --diff-filter=A "$fork" "$tip" -- records > "$scratch/eligible"
                     fi
-                    : > "$scratch/selected"
-                    RETURN_RECOVERY_LIST="$scratch/selected" awk -v branch="$savedBranch" '
-                        FILENAME==ARGV[1] {eligible[$0]=1; next}
-                        $0 in eligible {print > ENVIRON["RETURN_RECOVERY_LIST"]; next}
-                        {print "Left on " branch ". To recover by name: " $0}
-                    ' "$scratch/eligible" "$scratch/missing"
-                    if ! test -s "$scratch/selected"; then exit 0; fi
-                    G grep -l -I -E {{RegisterHeaderArguments(windows)}} "$savedRef" -- docs/registers > "$scratch/generated" || test "$?" -eq 1
-                    G grep -I -e '^Source: \[' "$savedRef" -- docs/registers > "$scratch/sources" || test "$?" -eq 1
-                    cp "$scratch/selected" "$scratch/paths"
-                    awk '
-                        FILENAME==ARGV[1] {selected[$0]=1; next}
-                        FILENAME==ARGV[2] {generated[$0]=1; next}
-                        {
-                            start=index($0, ":Source: [")
-                            path=substr($0,1,start-1)
-                            if (!(path in generated)) next
-                            source=substr($0,start+1)
-                            if (!sub(/^.*\]\(\.\.\/\.\.\/\.\.\/\.\.\//,"",source) ||
-                                !sub(/\) at sha256:[0-9a-f]+\.$/,"",source)) next
-                            if (source in selected && !seen[path]++) print substr(path,index(path,":")+1)
-                        }
-                    ' "$scratch/selected" "$scratch/generated" "$scratch/sources" >> "$scratch/paths"
                     repositoryRoot=$(G rev-parse --show-toplevel)
                     prefix=$(G rev-parse --show-prefix)
                     estateRoot="$repositoryRoot/$prefix."
                     {{ShellReturnPathGuard}}
                     tab=$(printf '\t')
-                    while IFS= read -r name; do
-                        case "/$name/" in
-                            *//*|*/./*|*/../*|*/.[gG][iI][tT]/*|*'\'*|*:*|*/\"*|*[.\ ]/*)
-                                printf 'Cannot recover path automatically: %s. Recover it manually from %s.\n' "$name" "$savedBranch" >&2; exit 1 ;;
-                        esac
-                        GuardReturnPath "$name"
-                        entry=$(G ls-tree -r "$savedRef" -- "$name")
-                        case "$entry" in
-                            '100644 blob '*"$tab$name"|'100755 blob '*"$tab$name") ;;
-                            *) printf 'The saved path %s is not a regular file. Recover it manually from %s.\n' "$name" "$savedBranch" >&2; exit 1 ;;
-                        esac
-                        changes=$(G status --porcelain --ignored --untracked-files=all -- "$name")
-                        if test -n "$changes"; then printf 'Copy changes to %s aside before restoring it.\n' "$name" >&2; exit 1; fi
-                        changed=$(G diff --name-only "$returned" HEAD -- "$name")
-                        if test -n "$changed"; then printf 'The returned path %s has since changed. Recover it manually from %s.\n' "$name" "$savedBranch" >&2; exit 1; fi
-                    done < "$scratch/paths"
-                    G restore --source="$savedRef" --staged --worktree --pathspec-from-file="$scratch/paths"
+                    : > "$scratch/seen"
+                    while IFS= read -r savedRef; do
+                        savedBranch="${savedRef#refs/heads/}"
+                        G diff --relative --name-only --no-renames --diff-filter=A "$returned" "$savedRef" -- records > "$scratch/left"
+                        : > "$scratch/selected"
+                        RETURN_RECOVERY="$scratch" awk -v branch="$savedBranch" '
+                            FILENAME==ARGV[1] {seen[$0]=1; next}
+                            FILENAME==ARGV[2] {eligible[$0]=1; next}
+                            $0 in seen {next}
+                            {print >> (ENVIRON["RETURN_RECOVERY"] "/seen")}
+                            $0 in eligible {print >> (ENVIRON["RETURN_RECOVERY"] "/selected"); next}
+                            {print "Left on " branch ". To recover by name: " $0}
+                        ' "$scratch/seen" "$scratch/eligible" "$scratch/left"
+                        paths="$scratch/$savedBranch"
+                        cp "$scratch/selected" "$paths"
+                        if ! test -s "$paths"; then continue; fi
+                        G grep -l -I -E {{RegisterHeaderArguments(windows)}} "$savedRef" -- docs/registers > "$scratch/generated" || test "$?" -eq 1
+                        G grep -I -e '^Source: \[' "$savedRef" -- docs/registers > "$scratch/sources" || test "$?" -eq 1
+                        awk '
+                            FILENAME==ARGV[1] {selected[$0]=1; next}
+                            FILENAME==ARGV[2] {generated[$0]=1; next}
+                            {
+                                start=index($0, ":Source: [")
+                                path=substr($0,1,start-1)
+                                if (!(path in generated)) next
+                                source=substr($0,start+1)
+                                if (!sub(/^.*\]\(\.\.\/\.\.\/\.\.\/\.\.\//,"",source) ||
+                                    !sub(/\) at sha256:[0-9a-f]+\.$/,"",source)) next
+                                if (source in selected && !seen[path]++) print substr(path,index(path,":")+1)
+                            }
+                        ' "$scratch/selected" "$scratch/generated" "$scratch/sources" >> "$paths"
+                        while IFS= read -r name; do
+                            case "/$name/" in
+                                *//*|*/./*|*/../*|*/.[gG][iI][tT]/*|*'\'*|*:*|*/\"*|*[.\ ]/*)
+                                    printf 'Cannot recover path automatically: %s. Recover it manually from %s.\n' "$name" "$savedBranch" >&2; exit 1 ;;
+                            esac
+                            GuardReturnPath "$name"
+                            entry=$(G ls-tree -r "$savedRef" -- "$name")
+                            case "$entry" in
+                                '100644 blob '*"$tab$name"|'100755 blob '*"$tab$name") ;;
+                                *) printf 'The saved path %s is not a regular file. Recover it manually from %s.\n' "$name" "$savedBranch" >&2; exit 1 ;;
+                            esac
+                            changes=$(G status --porcelain --ignored --untracked-files=all -- "$name")
+                            if test -n "$changes"; then printf 'Copy changes to %s aside before restoring it.\n' "$name" >&2; exit 1; fi
+                            changed=$(G diff --name-only "$returned" HEAD -- "$name")
+                            if test -n "$changed"; then printf 'The returned path %s has since changed. Recover it manually from %s.\n' "$name" "$savedBranch" >&2; exit 1; fi
+                        done < "$paths"
+                    done < "$scratch/refs"
+                    # Every selected path is checked before the first is restored.
+                    while IFS= read -r savedRef; do
+                        paths="$scratch/${savedRef#refs/heads/}"
+                        if test -s "$paths"; then G restore --source="$savedRef" --staged --worktree --pathspec-from-file="$paths"; fi
+                    done < "$scratch/refs"
                 )
                 """;
 
