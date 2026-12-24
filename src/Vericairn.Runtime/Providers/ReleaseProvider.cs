@@ -99,10 +99,12 @@ internal interface IReleaseDispatchProof
     ReleaseDispatchEvidence ObserveReconciliationProof(DispatchRequest request, string? recordedRunId);
 }
 
-// These facts fence provider reads after dispatch. The provider owns the setting and its old built-in values.
+// These facts fence provider reads after dispatch. The provider owns the revision syntax, the address setting and its old built-in values.
 internal interface IReleaseDispatchRecordFacts
 {
     string AuthoritiesSetting { get; }
+
+    bool ValidCommit(string? declared);
 
     bool ValidAuthorities(string? declared);
 

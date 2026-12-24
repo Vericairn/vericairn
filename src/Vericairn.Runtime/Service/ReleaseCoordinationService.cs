@@ -1134,7 +1134,7 @@ internal sealed partial class ReleaseCoordinationService(
         bool useLegacyReceiptCommit = false;
         if (provider is IReleaseDispatchRecordFacts facts)
         {
-            bool needsCommit = pinnedCommit is null || !Patterns.Commit.IsMatch(pinnedCommit);
+            bool needsCommit = !facts.ValidCommit(pinnedCommit);
             bool needsAuthorities = string.IsNullOrWhiteSpace(recordedSettings.GetValueOrDefault(facts.AuthoritiesSetting));
             if (needsCommit || needsAuthorities)
             {
@@ -1203,7 +1203,7 @@ internal sealed partial class ReleaseCoordinationService(
                 if (evidence is null || evidence.FailedRun is not null)
                     return FailedOrdinaryRun(identity, ReleasePin(failedRun, "summary"), failedRunId, ReleasePin(failedRun, "url"),
                         observeAgain: evidence is not null);
-                if (evidence.Proof is { } proof && proof.Run.RunId == failedRunId && ExactRecoveredDraft(original, proof)
+                if (evidence.Proof is { } proof && proof.Run.RunId == failedRunId && ExactRecoveredDraft(provider, original, proof)
                     && ReleaseFlow.CanObserveCandidate(proof.Run, proof.Draft, request.Version, profile, checksums))
                 {
                     run = proof.Run;
@@ -1631,7 +1631,7 @@ internal sealed partial class ReleaseCoordinationService(
                 evidence = new(Proof: new(receiptRun, receiptDraft));
         }
 
-        if (evidence?.Proof is not { } proof || !ExactRecoveredDraft(original, proof) || runId is not null && runId != proof.Run.RunId)
+        if (evidence?.Proof is not { } proof || !ExactRecoveredDraft(provider, original, proof) || runId is not null && runId != proof.Run.RunId)
             return new(Pending: evidence?.Pending ?? "The original provider has not proved the exact run and draft.", Mismatch: evidence?.Mismatch)
                 { RunUrl = evidence?.RunUrl };
 

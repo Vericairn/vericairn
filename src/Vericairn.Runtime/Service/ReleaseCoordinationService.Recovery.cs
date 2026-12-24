@@ -325,8 +325,9 @@ internal sealed partial class ReleaseCoordinationService
         return null;
     }
 
-    private static bool ExactRecoveredDraft(DispatchRequest request, ReleaseDispatchObservation proof) =>
-        (proof.Run.HeadSha == request.ExpectedCommit || request.UseLegacyReceiptCommit && Patterns.Commit.IsMatch(proof.Run.HeadSha))
+    private static bool ExactRecoveredDraft(IReleaseProvider provider, DispatchRequest request, ReleaseDispatchObservation proof) =>
+        (proof.Run.HeadSha == request.ExpectedCommit || request.UseLegacyReceiptCommit
+            && provider is IReleaseDispatchRecordFacts facts && facts.ValidCommit(proof.Run.HeadSha))
         && proof.Draft.TargetCommit == proof.Run.HeadSha
         && proof.Run.Status == "completed" && proof.Run.Conclusion == "success"
         && proof.Draft.Draft && proof.Draft.Tag == ReleaseFlow.Tag(request.Inputs["version"])

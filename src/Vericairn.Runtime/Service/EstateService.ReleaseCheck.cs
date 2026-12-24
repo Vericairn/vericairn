@@ -9,7 +9,6 @@ using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
-using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Store;
@@ -60,8 +59,9 @@ public sealed partial class EstateService
         JsonElement target = PolicyRecords.Property(draft.Body, "target");
         JsonElement[] priorTargets = first ? []
             : [.. model.Chain(predecessor!).Select(record => PolicyRecords.Property(model.ById[record].Body, "target"))];
+        string? commit = PolicyRecords.Text(target, "releaseCommit");
         if ((first && facts is not null || priorTargets.Any(previous => HasFact(previous, "releaseCommit")))
-            && (PolicyRecords.Text(target, "releaseCommit") is not { } commit || !Patterns.Commit.IsMatch(commit)))
+            && !(facts?.ValidCommit(commit) ?? !string.IsNullOrWhiteSpace(commit)))
             return "A release dispatch needs its exact releaseCommit. Use release submit to prepare and record it.";
         if (facts is not null)
             return (first || priorTargets.Any(previous => HasFact(previous, facts.AuthoritiesSetting)))

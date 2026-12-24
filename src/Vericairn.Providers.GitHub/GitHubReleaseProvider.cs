@@ -82,6 +82,8 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
 
     string IReleaseDispatchRecordFacts.AuthoritiesSetting => AuthoritiesSetting;
 
+    bool IReleaseDispatchRecordFacts.ValidCommit(string? declared) => declared is not null && Patterns.Commit.IsMatch(declared);
+
     bool IReleaseDispatchRecordFacts.ValidAuthorities(string? declared) => ParseAuthorities(declared) is not null;
 
     IReadOnlyDictionary<string, string> IReleaseDispatchRecordFacts.WithLegacyAuthorities(IReadOnlyDictionary<string, string> settings) =>
