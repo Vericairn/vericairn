@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using static Vericairn.Records.Tests.GoalEvaluationTests;
@@ -120,6 +121,36 @@ public class GoalAcceptanceTests
         Assert.DoesNotContain(findings, f => f.Location == accepted.ExpectedPath);
         Assert.Equal("achieved", GoalRules.Status(model, work.Goal));
         Assert.Equal(accepted.Id, GoalRules.Achievement(model, work.Goal)?.Id);
+    }
+
+    [Theory]
+    [InlineData("active")]
+    [InlineData("paused")]
+    public void ReplacingAGoalsAcceptanceRestoresItsRecordedStatus(string recordedStatus)
+    {
+        using var estate = new TestEstate(recordFormat: 2);
+        Work work = Work.Write(estate);
+        estate.Add("goal-status", estate.OperatorId, Status("active"), work.Goal.Reference);
+        if (recordedStatus == "paused") estate.Add("goal-status", estate.OperatorId, Status("paused"), work.Goal.Reference);
+        estate.Add("acceptance", estate.OperatorId, Accept([]), work.Result.Reference);
+        RecordEnvelope evaluation = estate.Add("review", work.Reviewer.Id, Evaluation("pass", Met(work.Result), Met(work.Result)), work.Goal.Reference);
+        RecordEnvelope accepted = estate.Add("acceptance", estate.OperatorId, Accept([evaluation.Id], self: true), work.Goal.Reference);
+        RecordEnvelope anotherOrder = estate.Add("work-order", estate.OperatorId, Order("W-2", ""));
+        using JsonDocument dependent = JsonDocument.Parse($$"""{"type":"acceptance","subject":"{{work.Goal.Id}}","subjectHash":"{{work.Goal.ComputedHash}}"}""");
+        EstateModel before = estate.Load();
+        Assert.Equal("achieved", GoalRules.Status(before, work.Goal));
+        Assert.Equal("met", GoalPredicates.EvaluatePredicate(before, dependent.RootElement).Value);
+
+        estate.Add("acceptance", estate.OperatorId, Accept([], self: true), anotherOrder.Reference, supersedes: accepted.Id);
+        EstateModel model = estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+        Assert.Equal(accepted.ComputedHash, model.ById[accepted.Id].ComputedHash);
+        Assert.Equal(accepted.Id, GoalRules.Achievement(model, work.Goal, anotherOrder)?.Id);
+        Assert.Equal("achieved", GoalRules.Status(model, work.Goal, anotherOrder));
+        Assert.Equal("not-met", GoalPredicates.EvaluatePredicate(model, dependent.RootElement).Value);
+        Assert.Equal("accepted", EstateStatus.WorkItems(model).Single(w => w.Id == work.Order.Id).Status);
+        Assert.Equal(recordedStatus, GoalRules.Status(model, work.Goal));
+        Assert.Null(GoalRules.Achievement(model, work.Goal));
     }
 
     [Fact]

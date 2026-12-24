@@ -143,7 +143,8 @@ public sealed partial class EstateService
             // From 0.9.4 (FIX-141) an acceptance of the work order's current revision recorded after its current result accepts that result
             // too, as acceptances were given before they named a result's exact hash, so it is not offered for signing again.
             if (!results.TryGetValue(order.Id, out RecordEnvelope? result) || (held is null && EstateModel.BodyString(result, "outcome") != "completed")
-                || model.OfType("acceptance").Any(a => a.Subject == result.Reference) || EstateStatus.RevisionAcceptance(model, result) is not null) continue;
+                || model.About(result.Id, "acceptance").Any(a => a.Subject == result.Reference && model.IsCurrent(a))
+                || EstateStatus.RevisionAcceptance(model, result) is not null) continue;
             string key = EstateModel.BodyString(order, "key")!;
             bool incomplete = EstateModel.BodyString(result, "outcome") != "completed";
 

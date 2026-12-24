@@ -77,7 +77,10 @@ public static partial class NextEligible
                 .OrderBy(a => a.At, StringComparer.Ordinal).ThenBy(a => a.Id, StringComparer.Ordinal).ToList();
             // A due occurrence whose latest result is blocked or abandoned goes on with the assignment that holds it.
             bool goesOn = occurrence.Result is RecordEnvelope latest && EstateModel.BodyString(latest, "outcome") is "blocked" or "abandoned";
-            Route route = RouteOf(model, current, status, ledger, step.Role, step.Reserved ?? Routing.ReservedAction(step.Role), assignments, asks, runs, machine, candidate => AdmitStandingRole(step.Role, holder, candidate), resultGoesOn: goesOn);
+            (RecordEnvelope Result, RecordEnvelope Review)? returned = occurrence is { Result: { } result, ReturningReview: { } review }
+                ? (result, review) : null;
+            Route route = RouteOf(model, current, status, ledger, step.Role, step.Reserved ?? Routing.ReservedAction(step.Role),
+                assignments, asks, runs, machine, candidate => AdmitStandingRole(step.Role, holder, candidate), resultGoesOn: goesOn, returned: returned);
             routes.Add(new OccurrenceRoute(occurrence, route));
         }
 
