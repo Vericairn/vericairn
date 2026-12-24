@@ -11,7 +11,6 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
-using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Workers;
@@ -2117,8 +2116,8 @@ public sealed class OperatorRecordTests
         internal RemoteAdapter(Fixture fixture)
         { this.fixture = fixture; Memory.SetTarget("Example/widget", new("main", Merged, Checks(Merged))); }
         public string Provider => Memory.Provider;
-        internal ICheckedChangeCheckPolicy? Policy { get; set; } = CheckedPushPolicy.Instance;
-        ICheckedChangeCheckPolicy? IPullRequestProvider.CheckedChangePolicy => Policy;
+        internal Changes.ICheckedChangeCheckPolicy? Policy { get; set; } = CheckedPushPolicy.Instance;
+        Changes.ICheckedChangeCheckPolicy? IPullRequestProvider.CheckedChangePolicy => Policy;
         public ProviderDescriptor Descriptor => ReadTargetHistory is null ? Memory.Descriptor : Memory.Descriptor with
         {
             Operations = [.. Memory.Descriptor.Operations, "observe-target-history"],
