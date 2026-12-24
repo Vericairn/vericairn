@@ -62,6 +62,34 @@ public interface IEstateConnection : IDisposable
         Task.FromResult<(LaunchReconnect, StatusResponse?)>((LaunchReconnect.Unavailable, null));
 }
 
+// Drafts and unknown sends belong to the physical checkout and the store that discovery selected.
+internal sealed record LocalDraftTarget(string? Checkout, string? Store, object? Unconfirmed)
+{
+    internal static LocalDraftTarget Capture(string root, string? publication)
+    {
+        string? checkout = DirectoryIdentity(root);
+        string? store = publication is null ? null : DirectoryIdentity(Path.GetDirectoryName(publication)!);
+        return new(checkout, store, checkout is null || store is null ? new object() : null);
+    }
+
+    internal bool MayBeSame(LocalDraftTarget other) =>
+        (Checkout is null || other.Checkout is null || Checkout == other.Checkout)
+        && (Store is null || other.Store is null || Store == other.Store);
+
+    private static string? DirectoryIdentity(string path)
+    {
+        try
+        {
+            using var directory = RegularFileHandle.OpenRoot(path);
+            return directory.Identity;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+}
+
 /// <summary>The production connection: discovers the daemon's endpoint file and connects to its local socket.</summary>
 public sealed class DaemonConnection : IEstateConnection
 {
@@ -72,7 +100,8 @@ public sealed class DaemonConnection : IEstateConnection
     private DaemonLaunchProcess? clientLaunch;
     // A launch confirmed from its health, held until its first status read.
     private ConfirmedLaunch? confirmed;
-    private readonly Func<string, DaemonEndpoint?> discover;
+    private readonly Func<string, DaemonEndpoint?>? discover;
+    private LocalDraftTarget? draftTarget;
     private readonly Func<DaemonEndpoint, DaemonLaunchProcess?, VericairnClient> connect;
 
     // The daemon's endpoint publication is a small JSON document; nothing it holds comes near this size.
@@ -85,7 +114,7 @@ public sealed class DaemonConnection : IEstateConnection
 
     // The production publication read with another transport.
     internal DaemonConnection(string root, Func<DaemonEndpoint, DaemonLaunchProcess?, VericairnClient> connect)
-        : this(root, ReadPublication, connect)
+        : this(root, null, connect)
     {
     }
 
@@ -94,7 +123,7 @@ public sealed class DaemonConnection : IEstateConnection
     {
     }
 
-    internal DaemonConnection(string root, Func<string, DaemonEndpoint?> discover,
+    internal DaemonConnection(string root, Func<string, DaemonEndpoint?>? discover,
         Func<DaemonEndpoint, DaemonLaunchProcess?, VericairnClient> connect)
     {
         Root = root;
@@ -107,18 +136,17 @@ public sealed class DaemonConnection : IEstateConnection
     /// name: only a regular file is opened, an entry of any other kind or a link is refused without blocking, and at most
     /// <see cref="PublicationLimit"/> bytes are read. A refusal names the publication and why, and the connection shows it.
     /// </summary>
-    internal static DaemonEndpoint? ReadPublication(string root)
-    {
-        string file;
-        try
-        {
-            file = DaemonDiscovery.EndpointFilePath(root);
-        }
-        catch (InvalidOperationException)
-        {
-            return null;
-        }
+    internal static DaemonEndpoint? ReadPublication(string root) =>
+        PublicationPath(root) is string publication ? ReadPublicationFile(publication) : null;
 
+    internal static string? PublicationPath(string root)
+    {
+        try { return DaemonDiscovery.EndpointFilePath(root); }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    private static DaemonEndpoint? ReadPublicationFile(string file)
+    {
         FileStream stream;
         try
         {
@@ -166,6 +194,9 @@ public sealed class DaemonConnection : IEstateConnection
 
     /// <inheritdoc />
     public string Root { get; }
+
+    // The first accepted discovery establishes this connection's target. Refresh can replace the client or fail.
+    internal LocalDraftTarget DraftTarget => draftTarget ??= LocalDraftTarget.Capture(Root, null);
 
     /// <inheritdoc />
     public IEstateApi? Api => client;
@@ -244,7 +275,9 @@ public sealed class DaemonConnection : IEstateConnection
             process = launch is { } expected ? OpenLaunch(expected) : null;
             if (launch.HasValue && process is null) return RefuseLaunchReceipt();
 
-            DaemonEndpoint? endpoint = discover(Root);
+            string? publication = PublicationPath(Root);
+            DaemonEndpoint? endpoint = discover is { } read ? read(Root)
+                : publication is null ? null : ReadPublicationFile(publication);
             if (endpoint is null)
             {
                 Where = "no daemon answers for this estate";
@@ -298,10 +331,11 @@ public sealed class DaemonConnection : IEstateConnection
                 {
                     // The launch is confirmed. No view is accepted until its first status read, after the launch window, finishes
                     // and the same launch is still live and published (ReadLaunchStatusAsync).
-                    confirmed = new ConfirmedLaunch(probe, process, endpoint);
+                    confirmed = new ConfirmedLaunch(probe, process, endpoint, publication);
                 }
                 else
                 {
+                    draftTarget ??= LocalDraftTarget.Capture(Root, publication);
                     client = probe;
                 }
 
@@ -337,7 +371,7 @@ public sealed class DaemonConnection : IEstateConnection
             if (ReadLaunch(launch.Process.Receipt.InstanceId) != launch.Process.Receipt) return RefuseLaunchReceipt();
 
             DaemonEndpoint endpoint = launch.Endpoint;
-            if (launch.Process.IsAlive && discover(Root) is { } published && published.ProcessId == endpoint.ProcessId
+            if (launch.Process.IsAlive && (discover is { } read ? read(Root) : ReadPublication(Root)) is { } published && published.ProcessId == endpoint.ProcessId
                 && published.StartedAt == endpoint.StartedAt && published.Kind == endpoint.Kind && published.Address == endpoint.Address)
                 return LaunchReconnect.Connected;
 
@@ -354,6 +388,7 @@ public sealed class DaemonConnection : IEstateConnection
 
     private void Accept(ConfirmedLaunch launch)
     {
+        draftTarget ??= LocalDraftTarget.Capture(Root, launch.Publication);
         client = launch.Client;
         clientLaunch = launch.Process;
     }
@@ -395,7 +430,8 @@ public sealed class DaemonConnection : IEstateConnection
 
     // A launch confirmed from its health: the client of its launch address, the launched process that client checks every stream
     // against, and the endpoint publication it was confirmed at.
-    private sealed record ConfirmedLaunch(VericairnClient Client, DaemonLaunchProcess Process, DaemonEndpoint Endpoint) : IDisposable
+    private sealed record ConfirmedLaunch(VericairnClient Client, DaemonLaunchProcess Process, DaemonEndpoint Endpoint,
+        string? Publication) : IDisposable
     {
         public void Dispose()
         {

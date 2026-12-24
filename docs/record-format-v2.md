@@ -254,14 +254,16 @@ and `harness-qualification` ([exact installed harness admission](#harness-qualif
 
 ## What holds a work order
 
-Release notes and the progress report omit superseded results. They list a current result in their release window as
+For a published release, the progress report and release notes list the results that stood when publication was
+recorded. Draft release notes list the results that stand when the notes are rendered. A listed result appears as
 accepted work when a current acceptance pins the result's exact hash or the current revision and hash of its work
 order, following the attempt and assignment. The latter includes results written by another principal, without
 creating an acceptance of those results or changing who may accept them. Acceptance of an earlier work-order revision
 does not count for its current revision. From 0.7.2, accepted results are grouped by work order, with one entry naming
 the latest accepted current result in the window, ordered by recorded time and then identifier. Earlier results remain
 reachable through `vericairn work observe <key>`. Later unaccepted results and results of other unaccepted work remain
-listed as recorded, not yet accepted. Frozen documentation sets are unchanged.
+listed as recorded, not yet accepted. A published release's rows also keep an acceptance that stood at publication and
+name the work-order revision it covered. Frozen documentation sets are unchanged.
 
 A work order's `after` and `blockedBy` order the work, and the next eligible work is derived from them (the estate's
 `design/goals.md` § 7): the planned work orders that nothing holds. A work order it starts after (`after`, by any

@@ -42,6 +42,11 @@ public static class SoftwareFlows
     /// <summary>The upgrade flow as shipped.</summary>
     public static TemplateDefinition UpgradeFlow => Definitions.Single(d => d.Id == Upgrade);
 
+    // Both shipped release flow versions use this provider. Extensions keep the declaring step's pin.
+    internal static string? PublicationProvider(FlowStep step) =>
+        step.Key == "publish" && step.DeclaredIn.Id == Release && Definitions.Any(flow => flow.Id == Release
+            && flow.Version == step.DeclaredIn.Version && flow.Hash == step.DeclaredIn.Hash) ? "github-releases" : null;
+
     private static TemplateDefinition[] Read()
     {
         TemplateDefinition upgrade = Parse(UpgradeContent);

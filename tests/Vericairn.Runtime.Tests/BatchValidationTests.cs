@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Reflection;
+using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
@@ -17,6 +18,60 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed class BatchValidationTests
 {
+    [Fact]
+    public void ABackdatedPlacementInABatchKeepsItsAcceptance()
+    {
+        using var f = new OperatorCloseFixture();
+        OperatorCloseFixture.StepRecords work = f.Add("FIRST");
+        string author = f.Estate.OperatorId;
+        var signer = new StoreSigner(new FileKeyStore(f.Api.Session.Home), f.Device!);
+        f.Estate.SetClock(f.Estate.Load().Records.Max(record => record.AtTime).AddSeconds(3));
+        RecordEnvelope accepted = f.Estate.Add("acceptance", author,
+            """{"statement":"Accept the work order.","basis":[],"self":true}""", work.Order.Reference, signer: signer);
+        JsonObject placement = PolicyFixture.Body(work.Order);
+        placement["placement"] = new JsonObject { ["kind"] = "backlog", ["key"] = "next" };
+        AuthoredRecord moved = RecordAuthor.Create(new("work-order", author, PolicyFixture.Element(placement),
+            Supersedes: work.Order.Id, At: accepted.AtTime.AddSeconds(-1), Format: 3), signer);
+
+        var stored = Store(f.Api, moved);
+
+        Assert.Null(stored.Problem);
+        Assert.Equal(moved.Envelope.Id, Assert.Single(stored.Written).Id);
+        EstateModel model = f.Estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+        Assert.Equal("accepted", EstateStatus.StatusOf(model, moved.Envelope));
+    }
+
+    [Fact]
+    public void ABackdatedContentRevisionCannotEnterInABatchAfterItsAcceptanceWasReplaced()
+    {
+        using var f = new OperatorCloseFixture();
+        OperatorCloseFixture.StepRecords first = f.Add("FIRST");
+        OperatorCloseFixture.StepRecords second = f.Add("SECOND");
+        string author = f.Estate.OperatorId;
+        var signer = new StoreSigner(new FileKeyStore(f.Api.Session.Home), f.Device!);
+        f.Estate.SetClock(f.Estate.Load().Records.Max(record => record.AtTime).AddSeconds(3));
+        const string acceptanceBody = """{"statement":"Accept the work order.","basis":[],"self":true}""";
+        RecordEnvelope accepted = f.Estate.Add("acceptance", author, acceptanceBody, first.Order.Reference, signer: signer);
+        f.Estate.Add("acceptance", author, acceptanceBody, second.Order.Reference, supersedes: accepted.Id, signer: signer);
+        EstateModel before = f.Estate.Load();
+        Assert.False(before.IsCurrent(accepted));
+        Assert.False(before.Findings.HasErrors, string.Join("\n", before.Findings));
+        var revisionBody = PolicyFixture.Body(first.Order);
+        revisionBody["title"] = "Expand the first work order";
+        AuthoredRecord revision = RecordAuthor.Create(new("work-order", author, PolicyFixture.Element(revisionBody),
+            Supersedes: first.Order.Id, At: accepted.AtTime.AddSeconds(-1), Format: 3), signer);
+        AuthoredRecord person = RecordAuthor.Create(new("principal", author,
+            RunEstate.Json("""{"kind":"human","name":"Another reviewer","roles":["contributor"]}"""), At: f.Estate.Clock.AddSeconds(1), Format: 3), signer);
+
+        Problem refusal = Refusal(f.Api, person, revision);
+
+        FindingDto finding = Assert.Single(refusal.Findings, finding => finding.Code == "work-order.revision-before-acceptance");
+        Assert.Equal(revision.RelativePath, finding.Location);
+        Assert.Contains(accepted.Id, finding.Message, StringComparison.Ordinal);
+        Assert.Equal(before.Records.Select(record => record.Id), f.Estate.Load().Records.Select(record => record.Id));
+    }
+
     [Fact]
     public void OneInvalidRecordDoesNotSkipIndependentSiblingChecks()
     {
@@ -112,12 +167,17 @@ public sealed class BatchValidationTests
 
     internal static Problem Refusal(EstateService service, params AuthoredRecord[] records)
     {
+        var result = Store(service, records);
+        Assert.Empty(result.Written);
+        return Assert.IsType<Problem>(result.Problem);
+    }
+
+    private static (IReadOnlyList<RecordWritten> Written, Problem? Problem) Store(EstateService service, params AuthoredRecord[] records)
+    {
         var access = (EstateRecordAccess)typeof(EstateService).GetField("recordAccess", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(service)!;
         lock (access.Gate)
         {
-            var result = access.StoreTogetherLocked(records, "Validate the proposed records before writing.", null);
-            Assert.Empty(result.Written);
-            return Assert.IsType<Problem>(result.Problem);
+            return access.StoreTogetherLocked(records, "Validate the proposed records before writing.", null);
         }
     }
 }

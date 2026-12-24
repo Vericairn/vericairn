@@ -24,11 +24,14 @@ public sealed class LocalResponder : IDisposable
     private readonly Task serving;
     private int connections;
 
-    private LocalResponder(Func<string, byte[]?> respond, Socket? listener, NamedPipeServerStream? pipe, string? pipeName)
+    // What a wait for a client throws on Windows when that client has connected and closed already: ERROR_NO_DATA, the pipe is being closed.
+    private const int ClientLeftFirst = unchecked((int)0x800700E8);
+
+    private LocalResponder(Func<string, byte[]?> respond, Socket? listener, NamedPipeServerStream? pipe, string? pipeName, Action? beforeWait = null)
     {
         this.respond = respond;
         this.listener = listener;
-        serving = listener is not null ? ServeSocketAsync(listener) : ServePipeAsync(pipe!, pipeName!);
+        serving = listener is not null ? ServeSocketAsync(listener) : ServePipeAsync(pipe!, pipeName!, beforeWait);
     }
 
     /// <summary>The request paths read, in order, without their query.</summary>
@@ -72,9 +75,12 @@ public sealed class LocalResponder : IDisposable
         }
     }
 
-    /// <summary>Listens on a named pipe, created before this returns so a client finds the name at once.</summary>
-    public static LocalResponder OnPipe(string name, Func<string, byte[]?> respond) =>
-        new(respond, null, CreatePipe(name), name);
+    /// <summary>
+    /// Listens on a named pipe, created before this returns so a client finds the name at once. A test can act between the creation of
+    /// each pipe and the wait for its client, the moment in which a client can come and leave unseen.
+    /// </summary>
+    public static LocalResponder OnPipe(string name, Func<string, byte[]?> respond, Action? beforeWait = null) =>
+        new(respond, null, CreatePipe(name), name, beforeWait);
 
     private static NamedPipeServerStream CreatePipe(string name) =>
         new(name, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
@@ -92,18 +98,26 @@ public sealed class LocalResponder : IDisposable
         }
     }
 
-    private async Task ServePipeAsync(NamedPipeServerStream first, string name)
+    private async Task ServePipeAsync(NamedPipeServerStream first, string name, Action? beforeWait)
     {
         NamedPipeServerStream? pipe = first;
         while (pipe is not null)
         {
+            beforeWait?.Invoke();
+            bool connected = true;
             try { await pipe.WaitForConnectionAsync(stop.Token); }
+            catch (IOException exception) when (exception.HResult == ClientLeftFirst && !stop.IsCancellationRequested)
+            {
+                // The client connected and closed before this wait began. It was a connection that sent nothing, and the next client is served.
+                await pipe.DisposeAsync();
+                connected = false;
+            }
             catch (Exception exception) when (exception is OperationCanceledException or ObjectDisposedException or IOException)
             {
                 await pipe.DisposeAsync();
                 return;
             }
-            answering.Add(AnswerAsync(pipe));
+            if (connected) answering.Add(AnswerAsync(pipe));
             Interlocked.Increment(ref connections);
             try { pipe = stop.IsCancellationRequested ? null : CreatePipe(name); }
             catch (IOException) { pipe = null; }

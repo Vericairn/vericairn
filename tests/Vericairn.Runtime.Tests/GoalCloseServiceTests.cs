@@ -96,6 +96,45 @@ public class GoalCloseServiceTests
         Assert.Equal(0, run.Service.Check().Errors);
     }
 
+    [Fact]
+    public void ReplacingTheAcceptanceLeavesTheRunClosedAndTheGoalCanBeAcceptedAgain()
+    {
+        using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
+        string op = run.Estate.OperatorId;
+        string goal = FlowStepRoutingTests.Run(run);
+        RecordWritten marker = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("work-order", op, RunEstate.Json("""{"key":"PUBLISHED","kind":"ordinary","title":"Published","intent":"Stand in for the publication.","scope":["marker"],"exitQuestion":"Is it published?","inputs":[],"deliverables":["the release"]}"""))));
+        RunEstate.Ok(run.Service.GoalEvaluate(goal, new GoalEvaluateRequest(run.Estate.BuilderId, "Read the marker.")));
+        RecordWritten accepted = RunEstate.Ok(run.Service.GoalAccept(goal, new GoalAcceptRequest(op, "Accepted on the evaluation.")
+        {
+            Reason = "The release went out without the song.",
+            StepReasons = [new GoalStepReason("draft", "There was no draft.")],
+        }));
+        JsonElement achieved = run.Service.Goal(goal)!.Json;
+        Assert.Equal("achieved", achieved.GetProperty("status").GetString());
+        JsonElement closedFlow = achieved.GetProperty("flow");
+
+        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("acceptance", op,
+            RunEstate.Json("""{"statement":"I meant to accept the marker.","basis":[],"self":true}"""),
+            $"work-order:{marker.Id}:{marker.Hash}", Supersedes: accepted.Id)));
+        JsonElement shown = run.Service.Goal(goal)!.Json;
+        Assert.Equal("closed", shown.GetProperty("status").GetString());
+        JsonElement flow = shown.GetProperty("flow");
+        Assert.Equal(closedFlow.GetProperty("closed").GetRawText(), flow.GetProperty("closed").GetRawText());
+        JsonElement draft = Assert.Single(flow.GetProperty("steps").EnumerateArray(), s => s.GetProperty("key").GetString() == "draft");
+        Assert.Equal("unsettled", draft.GetProperty("state").GetString());
+        Assert.Contains("There was no draft.", draft.GetProperty("reasons")[0].GetString(), StringComparison.Ordinal);
+        GoalStepResponse dispatch = run.Service.GoalStep(goal, new GoalStepRequest(op));
+        Assert.False(dispatch.Ok);
+        Assert.Contains("is closed", dispatch.Message, StringComparison.Ordinal);
+
+        RecordWritten acceptedAgain = RunEstate.Ok(run.Service.GoalAccept(goal, new GoalAcceptRequest(op, "The goal is accepted again.")));
+        EstateModel model = run.Estate.Load();
+        Assert.Equal(accepted.Hash, model.ById[accepted.Id].ComputedHash);
+        Assert.Equal(acceptedAgain.Id, GoalRules.Achievement(model, model.ById[goal])?.Id);
+        Assert.Single(model.OfType("goal-status"), s => EstateModel.BodyString(s, "status") == "closed");
+        Assert.Equal(0, run.Service.Check().Errors);
+    }
+
     private static void Refused(WriteOutcome outcome, string diagnostic)
     {
         Assert.False(outcome.Ok);

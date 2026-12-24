@@ -99,6 +99,24 @@ class GateTests(unittest.TestCase):
                 results, plan = full_gate()
                 self.assertPasses(event, needs(results, plan))
 
+    def test_the_windows_watchdog_can_fail_the_full_gate_and_still_upload_its_dump(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        build = workflow.split("  build-test:\n", 1)[1].split("\n  dotnet-11:", 1)[0]
+        self.assertIn("\n    timeout-minutes: 60\n", build)
+        windows = build.split("      - name: Test with the hosted Visual C++ toolchain\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("./.github/workflows/test-windows.ps1 --share", windows)
+        self.assertNotIn("continue-on-error", windows)
+        upload = build.split("      - name: Keep the test reports\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("if: ${{ !cancelled() }}", upload)
+        self.assertIn("retention-days: 14", upload)
+        self.assertIn("path: artifacts/test-reports\n", upload)
+        watchdog = runpy.run_path(str(WORKFLOW.with_name("windows_test_watchdog.py")))
+        self.assertEqual(Path("artifacts/test-reports/windows-hangs"), watchdog["DUMP_DIRECTORY"])
+        results, plan = full_gate()
+        results["build-test"] = "failure"
+        output = self.assertFails("merge_group", needs(results, plan))
+        self.assertIn("build-test: failure", output)
+
     def test_the_plan_the_repository_writes_passes_its_own_shard_plan(self):
         shard_plan = json.loads((ROOT / ".github" / "test-shards.json").read_text(encoding="utf-8"))
         decided = ci_plan["plan"]("merge_group", [], ci_plan["shares"](ROOT))

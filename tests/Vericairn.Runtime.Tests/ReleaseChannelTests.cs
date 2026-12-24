@@ -61,8 +61,12 @@ public class ReleaseChannelTests
         f.Provider.Publish("Example/widget", "v1.1.0");
         ReleaseResponse published = f.Api.ReleaseObserve(observe);
         Assert.True(published.Ok, published.Message);
-        RecordEnvelope publication = f.Api.Session.Load().ById[published.Release!.Id];
-        Assert.True(Vericairn.Records.Types.ReleaseType.IsPublicationOf(recorded, publication));
+        EstateModel publishedModel = f.Api.Session.Load();
+        RecordEnvelope publication = publishedModel.ById[published.Release!.Id];
+        Assert.Equal(recorded.Id, publication.Supersedes);
+        string acceptancePath = publishedModel.ById[accepted.Written!.Id].ExpectedPath;
+        Assert.DoesNotContain(publishedModel.Findings, finding => finding.Location == acceptancePath
+            && finding.Code is "acceptance.unresolved" or "record.subject-stale");
         Assert.Equal(channel, EstateModel.BodyString(publication, "channel"));
         Assert.Equal(0, f.Api.Validate().Errors);
     }

@@ -124,7 +124,7 @@ public sealed partial class EstateService
         var findings = new FindingList();
         foreach (Finding finding in model.Findings.Where(finding => !McpWithheldLocation(withheldPaths, finding.Location)))
             findings.Add(finding);
-        var view = new EstateModel(model.Root, records, byId, model.SupersededBy, findings)
+        var view = new EstateModel(model.Root, records, byId, model.Supersession, findings)
         {
             Manifest = model.Manifest,
             ObjectReader = model.ObjectReader,
@@ -138,7 +138,7 @@ public sealed partial class EstateService
         };
         HashSet<string> unreadable = records.Where(record => !model.Counts(record))
             .Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
-        view.ApplyCounting(model.Trust, unreadable, model.SupersededBy);
+        view.ApplyCounting(model.Trust, unreadable, model.Supersession);
         mcpRequest.Value!.ReadView = view;
         mcpRequest.Value!.WithheldPaths = withheldPaths;
         return view;

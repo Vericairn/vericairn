@@ -26,6 +26,63 @@ public class SoftwareFlowTests
     private const string Root = "fedcba9876543210fedcba9876543210fedcba98";
 
     [Theory]
+    [InlineData("github-releases", true)]
+    [InlineData("other-releases", false)]
+    public void TheReservedPublicationCommandMatchesTheAcceptedCandidatesProvider(string candidateProvider, bool commandAvailable)
+    {
+        const string repository = ReleaseFlowFixture.Repository;
+        const string version = ReleaseFlowFixture.Version;
+        using var flow = new ReleaseFlowFixture();
+        flow.Accept(flow.First);
+        flow.Accept(flow.Second);
+        flow.GuidesChecked();
+        flow.WorkStep("docs-set", ("manifest", ReleaseFlowFixture.Hash('1'), "application/json"), ("notes", ReleaseFlowFixture.Hash('2'), "text/markdown"));
+        flow.WorkStep("release-commit", ("frozen-index", ReleaseFlowFixture.Hash('3'), "application/json"));
+        _ = flow.Estate.AdmitFileSigner(issuer: flow.Records.OperatorSigner);
+
+        using var service = EstateService.Open(flow.Estate.Root);
+        service.Providers = new ProviderRegistry();
+        string by = flow.Estate.OperatorId;
+        var github = new FakeReleaseProvider();
+        var other = new FakeReleaseProvider("other-releases");
+        service.Providers.Register(github);
+        service.Providers.Register(other);
+        ReleaseGateSource.Prepare(service, repository, Commit);
+        foreach (FakeReleaseProvider provider in new[] { github, other })
+        {
+            ReleaseResponse dispatched = service.ReleaseSubmit(new ReleaseSubmitRequest(flow.Product.Id, version, repository, by,
+                Provider: provider.Provider, Commit: Commit, Expected: flow.Product.ComputedHash) { ClientBuild = EstateService.Version });
+            Assert.True(dispatched.Ok, dispatched.Message);
+            provider.CompleteRun(repository, Assert.IsType<string>(dispatched.Run), true, version, [$"{provider.Provider}.zip"]);
+        }
+
+        ReleaseResponse observed = service.ReleaseObserve(new(version, repository, by, Product: flow.Product.Id, Provider: candidateProvider));
+        Assert.True(observed.Ok, observed.Message);
+        RecordWritten written = Assert.IsType<RecordWritten>(observed.Candidate);
+        var model = flow.Estate.Load();
+        flow.Estate.SetClock(model.Records.Max(r => r.AtTime));
+        RecordEnvelope candidate = model.ById[written.Id];
+        flow.ReleaseReview(candidate);
+        flow.Accept(candidate);
+
+        Assert.Equal(candidate.Id, Assert.Single(service.Releases()).Id);
+        Assert.All(new[] { github, other }, provider => Assert.True(provider.ObserveRelease(repository, "v" + version,
+            new Dictionary<string, string>(StringComparer.Ordinal))!.Draft));
+        FlowPosition.StepInstance publish = flow.Step("publish");
+        if (commandAvailable)
+        {
+            Assert.Contains($"gh release edit v{version} -R {repository}", publish.Command, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Null(publish.Command);
+            Assert.Equal("blocked", publish.State);
+            Assert.Contains(publish.Reasons, reason => reason.Contains(github.Provider, StringComparison.Ordinal));
+        }
+        flow.AssertValid();
+    }
+
+    [Theory]
     [InlineData("https://github.com/Example/widget.git", "Example/widget")]
     [InlineData("https://github.com/Example/widget", "Example/widget")]
     [InlineData("git@github.com:Example/widget.git", "Example/widget")]

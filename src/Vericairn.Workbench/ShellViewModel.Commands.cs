@@ -13,9 +13,11 @@ public sealed partial class ShellViewModel
 {
     private CancellationTokenSource? currentRequest;
     private bool isBusy;
+    private bool actingRefreshPending;
     private string requestState = "idle";
     private ClientFailure? lastFailure;
     private readonly List<string> uncertainOutcomes = [];
+    private readonly Dictionary<(object? Target, string Kind, string Identity), ClientFailure> uncertainDrafts = [];
 
     /// <summary>Whether an application command is waiting for the runtime. Editing and cancellation remain available.</summary>
     public bool IsBusy { get => isBusy; private set { if (Set(ref isBusy, value)) { RefreshCommand.NotifyCanExecuteChanged(); CancelCommand.NotifyCanExecuteChanged(); } } }
@@ -25,6 +27,11 @@ public sealed partial class ShellViewModel
 
     /// <summary>The last interrupted observation, retaining its cause and whether an effect is uncertain.</summary>
     public ClientFailure? LastFailure { get => lastFailure; private set => Set(ref lastFailure, value); }
+
+    private string progressPollFailure = string.Empty;
+
+    /// <summary>The most recent failed progress poll's explanation beside the retained refusal.</summary>
+    public string ProgressPollFailure { get => progressPollFailure; private set => Set(ref progressPollFailure, value); }
 
     /// <summary>Persistent uncertainty from this session. A successful read never silently clears an unknown effect.</summary>
     public string UncertaintyNotice => string.Join("\n", uncertainOutcomes);
@@ -51,17 +58,23 @@ public sealed partial class ShellViewModel
         Log($"unexpected {exception.GetType().Name}: {exception.Message}");
     }
 
+    /// <summary>The failures a command catches and names in the status; any other error leaves the command.</summary>
+    private static bool StopsCommand(Exception exception) =>
+        exception is OperationCanceledException or TimeoutException or HttpRequestException or IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or ArgumentException;
+
     private Task<bool> RunCommandAsync(string label, Func<CancellationToken, Task> action, CancellationToken cancellationToken = default) =>
         RunCommandAsync(label, action, null, cancellationToken);
 
     /// <summary>A command whose own handler also sees a failure the command caught, after the status names it.</summary>
-    private Task<bool> RunCommandAsync(string label, Func<CancellationToken, Task> action, Action<ClientFailure>? stopped, CancellationToken cancellationToken) =>
-        RunCommandAsync<bool>(label, async token => { await action(token).ConfigureAwait(true); return true; }, stopped, cancellationToken);
+    private Task<bool> RunCommandAsync(string label, Func<CancellationToken, Task> action, Action<ClientFailure>? stopped,
+        CancellationToken cancellationToken, bool publishStatus = true) =>
+        RunCommandAsync<bool>(label, async token => { await action(token).ConfigureAwait(true); return true; }, stopped, cancellationToken, publishStatus);
 
     private Task<T?> RunCommandAsync<T>(string label, Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken = default) =>
         RunCommandAsync<T>(label, action, null, cancellationToken);
 
-    private Task<T?> RunCommandAsync<T>(string label, Func<CancellationToken, Task<T>> action, Action<ClientFailure>? stopped, CancellationToken cancellationToken)
+    private Task<T?> RunCommandAsync<T>(string label, Func<CancellationToken, Task<T>> action, Action<ClientFailure>? stopped,
+        CancellationToken cancellationToken, bool publishStatus = true)
     {
         if (IsBusy) return Task.FromResult<T?>(default);
         var source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -69,7 +82,7 @@ public sealed partial class ShellViewModel
         IsBusy = true;
         RequestState = "busy";
         LastFailure = null;
-        Status = label + "…";
+        if (publishStatus) Status = label + "…";
         Task<T?> pending = ExecuteAsync();
         PendingOperation = pending;
         return pending;
@@ -81,7 +94,7 @@ public sealed partial class ShellViewModel
                 source.Token.ThrowIfCancellationRequested();
                 return await action(source.Token).ConfigureAwait(true);
             }
-            catch (Exception exception) when (exception is OperationCanceledException or TimeoutException or HttpRequestException or IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or ArgumentException)
+            catch (Exception exception) when (StopsCommand(exception))
             {
                 ClientFailure failure = ClientFailure.FromException(exception) ?? new("unavailable", "The runtime did not answer: " + exception.Message, false, 1);
                 LastFailure = failure;
@@ -92,7 +105,7 @@ public sealed partial class ShellViewModel
                     Raise(nameof(RuntimeLabel));
                 }
                 RequestState = failure.Code;
-                Status = failure.Message;
+                if (publishStatus) Status = failure.Message;
                 stopped?.Invoke(failure);
                 Freshness = "cached";
                 foreach (HandoffDocument page in Documents.OfType<HandoffDocument>()) page.Unavailable();
@@ -108,6 +121,17 @@ public sealed partial class ShellViewModel
             }
             finally
             {
+                while (actingRefreshPending)
+                {
+                    actingRefreshPending = false;
+                    // Renew the acting line even when the command's own read was canceled.
+                    try { await DescribeActingAsync(CancellationToken.None).ConfigureAwait(true); }
+                    catch (Exception exception) when (ReviewWorkspace.IsReadFailure(exception))
+                    {
+                        Log("Read acting principal: " + (ClientFailure.FromException(exception)?.Message ?? exception.Message));
+                    }
+                }
+
                 currentRequest = null;
                 source.Dispose();
                 if (RequestState == "busy") RequestState = "idle";
@@ -121,13 +145,15 @@ public sealed partial class ShellViewModel
 
     private Task<bool> SelectRegionAsync(Region region) => RunCommandAsync("Open " + region.Name, token => ShowRegionAsync(region, token));
 
-    private Task<bool> RefreshActingAsync() => RunCommandAsync("Read acting principal", async token =>
+    private Task<bool> RefreshActingAsync() => RunCommandAsync("Read acting principal", ReadActingAsync);
+
+    private async Task ReadActingAsync(CancellationToken token)
     {
         await DescribeActingAsync(token).ConfigureAwait(true);
         await RefreshCommunicationAsync(token).ConfigureAwait(true);
         foreach (HandoffDocument page in Documents.OfType<HandoffDocument>())
             await page.ReadRemoteHandoffsAsync(token).ConfigureAwait(true);
-    });
+    }
 
     private Task<bool> RefreshCommunicationCommandAsync() => RunCommandAsync("Read communication settings", token => RefreshCommunicationAsync(token));
 
@@ -190,8 +216,24 @@ public sealed partial class ShellViewModel
     /// <summary>Refresh Progress through a cancellable application command.</summary>
     public Task RefreshProgressAsync() => RefreshProgressAsync(CancellationToken.None);
 
-    /// <summary>Refresh Progress with caller cancellation.</summary>
-    public Task RefreshProgressAsync(CancellationToken cancellationToken) => RunCommandAsync("Refresh Progress", token => RefreshProgressCoreAsync(token), cancellationToken);
+    /// <summary>Refresh Progress with caller cancellation while an existing refusal retains its notice and focus.</summary>
+    public Task RefreshProgressAsync(CancellationToken cancellationToken) =>
+        RunCommandAsync("Refresh Progress", async token =>
+        {
+            try
+            {
+                await RefreshProgressCoreAsync(token).ConfigureAwait(true);
+            }
+            catch (Exception exception) when (!StopsCommand(exception))
+            {
+                // An error the command does not catch ends the poll too, and an earlier poll's reason must not outlive it.
+                ProgressPollFailure = string.Empty;
+                throw;
+            }
+        }, failure =>
+        {
+            if (StatusIsRefusal) ProgressPollFailure = "Progress refresh stopped. " + failure.Message;
+        }, cancellationToken, publishStatus: !StatusIsRefusal);
 
     /// <summary>Open Handoff through a cancellable application command.</summary>
     public Task<HandoffDocument?> OpenHandoffAsync() => OpenHandoffAsync(CancellationToken.None);
@@ -254,7 +296,8 @@ public sealed partial class ShellViewModel
     public Task<CommunicationDocument?> OpenCommunicationAsync(CancellationToken cancellationToken) => RunCommandAsync("Open Communication", token => OpenCommunicationCoreAsync(token), cancellationToken);
 
     private Task DocumentCommandAsync(Document? page, string label, Func<CancellationToken, Task> action, bool refresh = true,
-        bool submission = false, bool signs = false, CancellationToken cancellationToken = default)
+        bool submission = false, bool signs = false, bool followPresence = true, Func<bool>? refreshWhenWritten = null,
+        CancellationToken cancellationToken = default)
     {
         if (page is null) return Task.CompletedTask;
         return RunCommandAsync(label, async token =>
@@ -266,15 +309,23 @@ public sealed partial class ShellViewModel
                 Status = unresolved.Message;
                 return;
             }
-            try { await WithPresenceAsync(submission || signs ? Api : null, action, token).ConfigureAwait(true); }
+            try
+            {
+                if (followPresence) await WithPresenceAsync(submission || signs ? Api : null, action, token).ConfigureAwait(true);
+                else await action(token).ConfigureAwait(true);
+            }
             catch (Exception exception) when (ClientFailure.FromException(exception) is ClientFailure)
             {
                 ClientFailure failure = ClientFailure.FromException(exception)!;
-                if (failure.OutcomeUnknown) page.UncertainEffect = failure;
+                if (failure.OutcomeUnknown)
+                {
+                    page.UncertainEffect = failure;
+                    if (page.IsBoundDraft) uncertainDrafts[DraftIdentity(page)] = failure;
+                }
                 switch (page)
                 {
-                    case AssignmentComposer composer: composer.Status = failure.Message; break;
-                    case ReviewWorkspace review: review.Status = failure.Message; break;
+                    case AssignmentComposer composer: composer.ShowNotice(composer.UncertainEffect is not null ? composer.UncertainNotice : failure.Message); break;
+                    case ReviewWorkspace review: review.ShowNotice(review.UncertainEffect is not null ? review.UncertainNotice : failure.Message); break;
                     case ReleaseWorkspace release: release.Status = failure.Message; break;
                     case LivingDocumentsWorkspace document: document.Status = failure.Message; break;
                     case CommunicationDocument communicationPage: communicationPage.Note = failure.Message; break;
@@ -294,7 +345,9 @@ public sealed partial class ShellViewModel
                 _ => string.Empty,
             };
             Status = outcome;
-            if (refresh) await RefreshCoreAsync(cancellationToken: token).ConfigureAwait(true);
+            // The assignment and review tabs keep their receipt or refusal in view.
+            if (refresh && (refreshWhenWritten?.Invoke() ?? true))
+                await RefreshCoreAsync(showRegion: refreshWhenWritten is null, cancellationToken: token).ConfigureAwait(true);
             Status = outcome;
         }, cancellationToken);
     }
@@ -315,7 +368,8 @@ public sealed partial class ShellViewModel
     /// From 0.9.4 (CODE-80) a presence session's list is shown from its terms with the runtime's descriptions labeled as its own, the
     /// fingerprint its check's dialog shows is computed here and shown in the status, and so is each signature under the session.
     /// </summary>
-    private async Task WithPresenceAsync(IEstateApi? api, Func<CancellationToken, Task> action, CancellationToken token)
+    private async Task WithPresenceAsync(IEstateApi? api, Func<CancellationToken, Task> action, CancellationToken token,
+        Func<CancellationToken, Task<bool>>? preflight = null)
     {
         long? start = null;
         if (api is not null)
@@ -332,6 +386,7 @@ public sealed partial class ShellViewModel
         }
 
         PresencePrompt = string.Empty;
+        if (preflight is not null && !await preflight(token).ConfigureAwait(true)) return;
         if (start is not long position)
         {
             await action(token).ConfigureAwait(true);
@@ -341,10 +396,12 @@ public sealed partial class ShellViewModel
         long cursor = position;
         var reader = new PresenceNoticeReader();
         using var following = CancellationTokenSource.CreateLinkedTokenSource(token);
+        // A review's preflight ends with the review list. Dispatch before the first presence poll.
+        Task? dispatched = preflight is not null ? action(token) : null;
         Task follow = FollowAsync(following.Token);
         try
         {
-            await action(token).ConfigureAwait(true);
+            await (dispatched ?? action(token)).ConfigureAwait(true);
         }
         finally
         {
@@ -391,24 +448,108 @@ public sealed partial class ShellViewModel
     }
 
     /// <summary>Sends an assignment and refreshes the views, preserving the composer's result.</summary>
-    public Task SubmitAssignmentAsync(AssignmentComposer? page, CancellationToken cancellationToken = default) =>
-        DocumentCommandAsync(page, "Send assignment for " + page?.WorkOrderKey, token => page!.SubmitAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, submission: true);
+    public Task SubmitAssignmentAsync(AssignmentComposer? page, CancellationToken cancellationToken = default)
+    {
+        if (page is null || IsBusy || (page.UncertainEffect is null && !page.CanSubmit)) return Task.CompletedTask;
+        IEstateApi? api = Api;
+        string? author = page.OpenedPrincipal;
+        AssignmentComposer.Submission submission = page.Capture(author);
+        string? lastReceipt = page.WrittenId;
+        IEstateConnection? target = page.OpenedConnection;
+        string? refusal = null;
+        return DocumentCommandAsync(page, "Send assignment for " + page.WorkOrderKey, async token =>
+        {
+            if (Matches()) await WithPresenceAsync(api, t => Matches() ? page.SendAsync(api!, submission, t) : Task.CompletedTask,
+                token).ConfigureAwait(true);
+            if (refusal is not null) ShowShellRefusal(refusal);
+        }, submission: true, followPresence: false, refreshWhenWritten: () => lastReceipt != page.WrittenId, cancellationToken: cancellationToken);
+
+        bool Matches()
+        {
+            refusal = DraftMismatch(page, target, api, author);
+            if (refusal is null) return true;
+            page.ShowNotice(refusal);
+            return false;
+        }
+    }
 
     /// <summary>Sends a review after rechecking its pinned subject.</summary>
     public Task SubmitReviewAsync(ReviewWorkspace? page, CancellationToken cancellationToken = default) =>
-        DocumentCommandAsync(page, "Send review", token => page!.SubmitReviewAsync(AvailableApi, token), cancellationToken: cancellationToken, submission: true);
+        SubmitReviewDraftAsync(page, "review", cancellationToken);
 
     /// <summary>Sends an acceptance after rechecking its pinned subject.</summary>
     public Task SubmitAcceptanceAsync(ReviewWorkspace? page, CancellationToken cancellationToken = default) =>
-        DocumentCommandAsync(page, "Send acceptance", token => page!.SubmitAcceptanceAsync(AvailableApi, token), cancellationToken: cancellationToken, submission: true);
+        SubmitReviewDraftAsync(page, "acceptance", cancellationToken);
+
+    private Task SubmitReviewDraftAsync(ReviewWorkspace? page, string type, CancellationToken cancellationToken)
+    {
+        if (page is null || IsBusy || (page.UncertainEffect is null && !page.CanSend(type))) return Task.CompletedTask;
+        IEstateApi? api = Api;
+        ReviewWorkspace.Submission? submission = api is null ? null : page.Capture(api, type);
+        string? lastReceipt = page.WrittenId;
+        string? mismatch = null;
+        return DocumentCommandAsync(page, "Send " + type, async token =>
+        {
+            if (Matches())
+                await WithPresenceAsync(api, t => Matches() ? page.SendAsync(submission!, t) : Task.CompletedTask,
+                    token, t => page.CheckSubmissionAsync(submission!, t)).ConfigureAwait(true);
+            if (mismatch is not null)
+            {
+                page.ShowNotice(mismatch);
+                ShowShellRefusal(mismatch);
+            }
+        }, submission: true, followPresence: false, refreshWhenWritten: () => lastReceipt != page.WrittenId, cancellationToken: cancellationToken);
+
+        bool Matches()
+        {
+            mismatch = DraftMismatch(page, submission?.Connection, api, submission?.Record.By);
+            return mismatch is null;
+        }
+    }
+
+    private string? DraftMismatch(Document page, IEstateConnection? target, IEstateApi? api, string? author)
+    {
+        string? currentAuthor = ActingPrincipalId;
+        IEstateApi? currentApi = Api;
+        if (target is not null && ReferenceEquals(target, connection) && api is not null && ReferenceEquals(api, currentApi)
+            && Equals(page.OpenedRuntime, RuntimeIdentity(connection, api))
+            && (author ?? string.Empty) == (currentAuthor ?? string.Empty)) return null;
+        string openedRuntime = page.OpenedConnection?.Root ?? "no runtime";
+        string currentRuntime = connection is null ? "unavailable"
+            : currentApi is null ? $"{connection.Root} (unavailable)" : connection.Root;
+        string openedAs = page.OpenedPrincipalName ?? ActingName(page.OpenedPrincipal);
+        string currentAs = ActingName(currentAuthor);
+        string kept = page.UncertainEffect is null ? "Your draft is kept and nothing was sent." : "Your draft is kept.";
+        if (openedRuntime == currentRuntime && openedAs == currentAs && page.OpenedPrincipal == currentAuthor)
+            return $"The runtime at {openedRuntime} was started or connected again since this tab was opened as {openedAs}. Open the subject again. {kept}";
+        return $"This tab was opened over {openedRuntime} as {openedAs}. The current runtime is {currentRuntime} and the acting principal is {currentAs}. Return to the intended runtime, select the intended principal and reopen the subject. {kept}";
+    }
 
     /// <summary>Rechecks a prepared subject without sending its draft.</summary>
     public Task CheckPreparedAsync(ReviewWorkspace? page, CancellationToken cancellationToken = default) =>
         RunCommandAsync("Check prepared subject", async token =>
         {
             if (page is null) return;
-            await page.CheckPreparedAsync(AvailableApi, token).ConfigureAwait(true);
-            Status = page.PreparedState;
+            IEstateApi? api = Api;
+            string? mismatch = DraftMismatch(page, page.OpenedConnection, api, page.ActingPrincipal);
+            if (mismatch is not null)
+            {
+                if (page.UncertainEffect is not null)
+                {
+                    page.ShowCheckResult(mismatch);
+                    Status = string.Empty;
+                }
+                else
+                {
+                    page.ShowNotice(mismatch);
+                    ShowShellRefusal(mismatch);
+                }
+
+                return;
+            }
+
+            await page.CheckPreparedAsync(api!, token).ConfigureAwait(true);
+            Status = page.UncertainEffect is null ? page.PreparedState : string.Empty;
         }, cancellationToken);
 
     /// <summary>Checks a release form without submitting or requiring signing presence.</summary>
@@ -419,9 +560,15 @@ public sealed partial class ShellViewModel
     public Task SubmitReleaseAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default) =>
         DocumentCommandAsync(page, "Submit release " + page?.Version, token => page!.SubmitAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, submission: true);
 
-    /// <summary>Observes the original release identity; it does not resubmit a release.</summary>
-    public Task ObserveReleaseAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default) =>
-        DocumentCommandAsync(page, "Observe release " + page?.Version, token => page!.ObserveAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, signs: true);
+    /// <summary>
+    /// Observes the original release identity; it does not resubmit a release. The command shown earlier is removed here, because the
+    /// request can stop before the page's method runs; a request that another command keeps from starting removes nothing.
+    /// </summary>
+    public Task ObserveReleaseAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default)
+    {
+        if (!IsBusy) page?.ClearPublication();
+        return DocumentCommandAsync(page, "Observe release " + page?.Version, token => page!.ObserveAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, signs: true);
+    }
 
     /// <summary>Submits a living document's review through the runtime.</summary>
     public Task SubmitDocumentReviewAsync(LivingDocumentsWorkspace? page, CancellationToken cancellationToken = default) =>

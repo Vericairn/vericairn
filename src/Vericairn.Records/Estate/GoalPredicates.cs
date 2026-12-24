@@ -101,8 +101,9 @@ public static class GoalPredicates
     /// recorded rule decision is evaluated again over the records it names, so a record made later, or left out of them, never changes
     /// what it shows. A state the predicate names is read as status derives it now.
     /// </summary>
-    internal static Verdict EvaluatePredicate(EstateModel model, JsonElement predicate, DateTimeOffset asOf, IReadOnlyCollection<RecordEnvelope> within) =>
-        Count(model, predicate, null, asOf, within).Verdict;
+    internal static Verdict EvaluatePredicate(EstateModel model, JsonElement predicate, DateTimeOffset asOf,
+        IReadOnlyCollection<RecordEnvelope> within, bool legacyWorkOrderCutoff = false) =>
+        Count(model, predicate, null, asOf, within, legacyWorkOrderCutoff: legacyWorkOrderCutoff).Verdict;
 
     /// <summary>
     /// The records a predicate counts among as of a time, before any state is read (from 0.9.4, PROC-19): the current records of its type
@@ -139,7 +140,8 @@ public static class GoalPredicates
     /// <summary>A candidate filter applies to both count bounds and any waiting work. Admission limits what counts toward the minimum.</summary>
     internal static (Verdict Verdict, IReadOnlyList<RecordEnvelope> Matches, IReadOnlyList<PlacedWorkBlocker> WaitingWork) Count(
         EstateModel model, JsonElement predicate, Func<RecordEnvelope, bool>? admit, DateTimeOffset? asOf = null,
-        IReadOnlyCollection<RecordEnvelope>? within = null, Func<RecordEnvelope, bool>? filter = null, bool includeWaitingWork = false)
+        IReadOnlyCollection<RecordEnvelope>? within = null, Func<RecordEnvelope, bool>? filter = null, bool includeWaitingWork = false,
+        bool legacyWorkOrderCutoff = false)
     {
         ArgumentNullException.ThrowIfNull(model);
         string? type = Text(predicate, "type");
@@ -164,7 +166,7 @@ public static class GoalPredicates
         var matches = new List<RecordEnvelope>();
         var undecided = new List<(RecordEnvelope Record, string Why)>();
         var details = new List<string>();
-        StateReader? states = state is null ? null : new(model, type);
+        StateReader? states = state is null ? null : new(model, type, legacyWorkOrderCutoff);
         foreach (RecordEnvelope candidate in candidates)
         {
             if (states is null || state is null)
@@ -436,12 +438,12 @@ public static class GoalPredicates
         private readonly Dictionary<string, string> workOrders = new(StringComparer.Ordinal);
         private readonly Dictionary<string, LivingDocuments.State> documents = new(StringComparer.Ordinal);
 
-        public StateReader(EstateModel model, string type)
+        public StateReader(EstateModel model, string type, bool legacyWorkOrderCutoff = false)
         {
             this.model = model;
             if (type == "work-order")
             {
-                foreach (EstateStatus.WorkItem item in EstateStatus.WorkItems(model))
+                foreach (EstateStatus.WorkItem item in EstateStatus.WorkItems(model, legacyWorkOrderCutoff))
                 {
                     workOrders[item.Id] = item.Status;
                 }
@@ -470,7 +472,7 @@ public static class GoalPredicates
                         basis.Add(status);
                     }
 
-                    if (Newest(chain.SelectMany(id => model.About(id, "acceptance"))) is RecordEnvelope acceptance)
+                    if (Newest(chain.SelectMany(id => model.About(id, "acceptance")).Where(model.IsCurrent)) is RecordEnvelope acceptance)
                     {
                         basis.Add(acceptance);
                     }
