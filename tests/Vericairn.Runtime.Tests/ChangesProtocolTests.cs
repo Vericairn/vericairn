@@ -45,6 +45,22 @@ public sealed class ChangesProtocolTests
     }
 
     [Fact]
+    public void HistoryFindingResponseUsesThePublishedSafeFields()
+    {
+        using JsonDocument document = JsonDocument.Parse(OpenApiDocument.Json);
+        JsonElement schemas = document.RootElement.GetProperty("components").GetProperty("schemas");
+        JsonElement locations = schemas.GetProperty("ChangeResponse").GetProperty("properties").GetProperty("historyFindings");
+        Assert.Equal("#/components/schemas/HistoryScanFinding", locations.GetProperty("items").GetProperty("$ref").GetString());
+        var finding = new HistoryScanFinding(new string('b', 40), "file name", "scanner-rule");
+        var response = new ChangeResponse("scan", "known-failure", "Review the findings.", false) { HistoryFindings = [finding] };
+
+        JsonElement payload = JsonSerializer.SerializeToElement(response, ProtocolJson.Options);
+        Assert.Equal(schemas.GetProperty("HistoryScanFinding").GetProperty("required").EnumerateArray().Select(field => field.GetString()).Order(),
+            Assert.Single(payload.GetProperty("historyFindings").EnumerateArray()).EnumerateObject().Select(field => field.Name).Order());
+        Assert.Equal(finding, Assert.Single(payload.Deserialize<ChangeResponse>(ProtocolJson.Options)!.HistoryFindings!));
+    }
+
+    [Fact]
     public void ResponsePreservesAnUncertainOutcomeAndItsRecordedIdentity()
     {
         var response = new ChangeResponse("example-change", "uncertain", "Observe before retrying.", false,

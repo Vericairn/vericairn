@@ -5,29 +5,36 @@ using System.Text;
 
 namespace Vericairn.Adapters.Git;
 
-/// <summary>Commit text from Git's raw object, with each identity field as its own byte span.</summary>
-internal sealed record GitCommitText(ReadOnlyMemory<byte> Message, Encoding MessageEncoding,
-    ReadOnlyMemory<byte> AuthorName, ReadOnlyMemory<byte> AuthorAddress, ReadOnlyMemory<byte> CommitterName, ReadOnlyMemory<byte> CommitterAddress)
+/// <summary>Commit text from Git's raw object, including every header line.</summary>
+internal sealed record GitCommitText(string Tree, ReadOnlyMemory<byte> Header, ReadOnlyMemory<byte> Message, Encoding MessageEncoding,
+    GitIdentityLocation Author, GitIdentityLocation Committer)
 {
     internal static GitCommitText? Read(GitBlobBatch source, string commit)
     {
         if (source.ReadCommit(commit) is not { } raw || raw.AsSpan().Contains((byte)0)) return null;
         ReadOnlyMemory<byte> remaining = raw;
-        (ReadOnlyMemory<byte> Name, ReadOnlyMemory<byte> Address)? author = null, committer = null;
+        int treeEnd = remaining.Span.IndexOf((byte)'\n');
+        if (treeEnd <= "tree ".Length || !remaining.Span.StartsWith("tree "u8)) return null;
+        string tree = Encoding.ASCII.GetString(remaining.Span["tree ".Length..treeEnd]);
+        if (!GitBlobBatch.IsObjectId(tree)) return null;
+
+        GitIdentityLocation? author = null, committer = null;
         Encoding encoding = Encoding.UTF8;
+        int lineNumber = 0;
         while (true)
         {
             int end = remaining.Span.IndexOf((byte)'\n');
             if (end <= 0) break;
             ReadOnlyMemory<byte> line = remaining[..end];
             remaining = remaining[(end + 1)..];
+            lineNumber++;
             if (line.Span.StartsWith("author "u8))
             {
-                if (author is not null || (author = Identity(line["author ".Length..])) is null) return null;
+                if (author is not null || (author = GitIdentityLocation.Read(line.Span, "author ".Length, lineNumber)) is null) return null;
             }
             else if (line.Span.StartsWith("committer "u8))
             {
-                if (committer is not null || (committer = Identity(line["committer ".Length..])) is null) return null;
+                if (committer is not null || (committer = GitIdentityLocation.Read(line.Span, "committer ".Length, lineNumber)) is null) return null;
             }
             else if (line.Span.StartsWith("encoding "u8))
             {
@@ -36,17 +43,7 @@ internal sealed record GitCommitText(ReadOnlyMemory<byte> Message, Encoding Mess
         }
 
         if (remaining.IsEmpty || remaining.Span[0] != (byte)'\n' || author is not { } a || committer is not { } c) return null;
-        return new(remaining[1..], encoding, a.Name, a.Address, c.Name, c.Address);
-    }
-
-    private static (ReadOnlyMemory<byte>, ReadOnlyMemory<byte>)? Identity(ReadOnlyMemory<byte> header)
-    {
-        int open = header.Span.IndexOf((byte)'<');
-        int close = header.Span.IndexOf((byte)'>');
-        if (open < 0 || close <= open) return null;
-        int end = open;
-        while (end > 0 && header.Span[end - 1] is (byte)' ' or (byte)'\t') end--;
-        return (header[..end], header[(open + 1)..close]);
+        return new(tree, raw.AsMemory(0, raw.Length - remaining.Length), remaining[1..], encoding, a, c);
     }
 
     private static Encoding ReadEncoding(ReadOnlySpan<byte> bytes)
@@ -56,4 +53,18 @@ internal sealed record GitCommitText(ReadOnlyMemory<byte> Message, Encoding Mess
         try { return CodePagesEncodingProvider.Instance.GetEncoding(name) ?? Encoding.GetEncoding(name); }
         catch (Exception error) when (error is ArgumentException or NotSupportedException) { return Encoding.UTF8; }
     }
+}
+
+/// <summary>The location of a name and address in a raw header, without the text.</summary>
+internal readonly record struct GitIdentityLocation(int Line, int Start, int End)
+{
+    internal static GitIdentityLocation? Read(ReadOnlySpan<byte> line, int prefixLength, int lineNumber)
+    {
+        int open = line[prefixLength..].IndexOf((byte)'<');
+        int close = line[prefixLength..].IndexOf((byte)'>');
+        return open >= 0 && close > open ? new(lineNumber, prefixLength + 1, prefixLength + close) : null;
+    }
+
+    internal bool Overlaps(int line, int firstColumn, int lastColumn) =>
+        Line == line && firstColumn <= End && lastColumn >= Start;
 }

@@ -1,10 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using Vericairn.Protocol;
+
 namespace Vericairn.Runtime.Providers;
 
-/// <summary>The aggregate scan and messages from an exact advertisement. Only the aggregate and digest are record evidence.</summary>
-public sealed record RepositoryHistoryScan(string RefsDigest, SecretScan Secrets, IReadOnlyList<PushedCommit> Commits);
+/// <summary>The portion of an advertised object that the pack's text policy reads during a history scan.</summary>
+public sealed record HistoryScanText(string ObjectId, string Kind, string Text);
+
+/// <summary>The scan of an exact advertisement. Only the aggregate and digest are record evidence.</summary>
+public sealed record RepositoryHistoryScan(string RefsDigest, SecretScan Secrets, IReadOnlyList<PushedCommit> Commits)
+{
+    /// <summary>Source locations and rule IDs returned by the scanner.</summary>
+    public IReadOnlyList<HistoryScanFinding> Findings { get; init; } = [];
+
+    /// <summary>Additional text for the pack's judgment, kept in memory during the scan.</summary>
+    public IReadOnlyList<HistoryScanText> PolicyText { get; init; } = [];
+}
 
 /// <summary>Read-only observation and scanning of the history a repository's remote advertises.</summary>
 public interface IRepositoryHistoryAdapter

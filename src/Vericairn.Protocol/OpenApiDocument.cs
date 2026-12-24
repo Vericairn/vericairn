@@ -776,7 +776,7 @@ public static class OpenApiDocument
         else if (method == "POST" && path.StartsWith("/v1/changes/", StringComparison.Ordinal))
         {
             string description = path == "/v1/changes/scan"
-                ? "ChangeResponse with the whole-history scan verdict, coverage gaps, and any signed aggregate observation."
+                ? "ChangeResponse with the whole-history scan verdict, coverage gaps, safe finding locations, and any signed aggregate observation."
                 : "ChangeResponse: recorded intent, observed effect and exact-head evidence; uncertainty never authorizes retry.";
             responses["200"] = new JsonObject { ["description"] = description,
                 ["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = new JsonObject { ["$ref"] = "#/components/schemas/ChangeResponse" } } } };
@@ -1009,7 +1009,8 @@ public static class OpenApiDocument
         heldItem["properties"]!["completeReviewCommand"]!["description"] = "The signed command for a verified rendering on an eligible local daemon connection.";
         heldItem["properties"]!["recoveryCommand"]!["description"] = "The applicable command to recover an interrupted hold with current operator authority.";
         heldItem["required"] = new JsonArray("id", "kind", "title", "subjectType", "subject", "hold", "reason", "clears", "reviews");
-        heldItem["properties"]!["hold"]!["enum"] = new JsonArray("outcome", "unreviewed", "review", OperatorHeldItem.EffectReview, OperatorHeldItem.EffectResume, OperatorHeldItem.EffectUnavailable, OperatorHeldItem.EffectReconcile);
+        heldItem["properties"]!["hold"]!["enum"] = new JsonArray("outcome", "unreviewed", "review", OperatorHeldItem.EffectReview, OperatorHeldItem.EffectResume, OperatorHeldItem.EffectUnavailable, OperatorHeldItem.EffectReconcile, OperatorHeldItem.SeparateCommand);
+        heldItem["properties"]!["hold"]!["description"] = "The reason this action is held. For separate-command, follow the command in clears to complete the item separately.";
         heldItem["properties"]!["nextStepKind"]!["enum"] = new JsonArray("command", "guidance");
         heldItem["properties"]!["subject"] = SchemaReference("OperatorClosePin");
         heldItem["properties"]!["reviews"]!["items"] = SchemaReference("OperatorActReview");
@@ -1183,6 +1184,12 @@ public static class OpenApiDocument
         askAttention["properties"]!["queued"]!["description"] = "The number of additional asks waiting for the recipient. Omitted when none are queued.";
         askAttention["properties"]!["subject"]!["description"] = "The subject as it is named for the recipient, when the ask has a subject.";
         attentionNotice["properties"]!["ask"] = askAttention;
+        JsonObject changeResponse = Object(("identity", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"),
+            ("operation", "object"), ("observation", "object"), ("ask", "object"), ("pullRequest", "string"), ("head", "string"),
+            ("mergeCommit", "string"), ("checkStatus", "string"), ("audit", "object"), ("auditAsk", "object"), ("problem", "object"),
+            ("historyFindings", "array"));
+        changeResponse["properties"]!["historyFindings"]!["description"] = "Each finding's source object, kind of place, and rule. Present when the history scan finds material to review.";
+        changeResponse["properties"]!["historyFindings"]!["items"] = SchemaReference("HistoryScanFinding");
         return new JsonObject
         {
             ["AttentionAcknowledgeRequest"] = attentionRequest,
@@ -1404,7 +1411,9 @@ public static class OpenApiDocument
             ["ObserversResponse"] = Object(("ok", "boolean"), ("message", "string"), ("asOf", "string"), ("observers", "array"), ("problem", "object")),
             ["SecurityReportsResponse"] = Object(("ok", "boolean"), ("message", "string"), ("reads", "array"), ("reports", "array"), ("held", "boolean"), ("triage", "object"), ("problem", "object")),
             ["PackagesResponse"] = Object(("ok", "boolean"), ("status", "string"), ("message", "string"), ("packages", "array"), ("intent", "object"), ("operation", "object"), ("instruction", "string"), ("problem", "object")),
-            ["ChangeResponse"] = Object(("identity", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("operation", "object"), ("observation", "object"), ("ask", "object"), ("pullRequest", "string"), ("head", "string"), ("mergeCommit", "string"), ("checkStatus", "string"), ("audit", "object"), ("auditAsk", "object"), ("problem", "object")),
+            ["ChangeResponse"] = changeResponse,
+            ["HistoryScanFinding"] = Required(Object(("objectId", "string"), ("kind", "string"), ("rule", "string")),
+                "objectId", "kind", "rule"),
             ["ReleaseWithdrawRequest"] = Object(("release", "string"), ("by", "string"), ("expected", "string"), ("provider", "string"), ("reason", "string"), ("settings", "object")),
             ["ReleaseReviewAssignRequest"] = Object(("by", "string"), ("expected", "string"), ("product", "string"), ("decision", "string")),
             ["ReleaseReviewBriefResponse"] = Object(("text", "string"), ("hash", "string"), ("brief", "object"), ("reviewer", "string"), ("assignment", "object"), ("problem", "object"), ("requestedProgress", "string"), ("ok", "boolean")),

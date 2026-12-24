@@ -246,35 +246,43 @@ See [Operator actions](operator-actions.md) for prerequisites and recovery.
 
 Every repository resource needs a passing whole-history scan before a revision
 records it as public or moves it to a different destination while keeping it
-public. Changing only the spelling of a location needs no scan when the provider
-recognizes the same destination. A runtime without a pack that judges repository
-publication refuses the revision with `change.public-unscanned`.
+public. Changing only the spelling needs no new scan when both locations resolve
+to the same provider and that provider recognizes the same destination. A runtime
+without a pack that judges repository publication refuses the revision with
+`change.public-unscanned`.
 
 For a new public registration, the runtime asks the host for its current
 visibility. The host must report public, and every current resource at the same
 destination must already record public visibility. If another resource records
 that destination as nonpublic, the refusal names it. Scan and revise that
-resource. If the runtime cannot read the host, register the repository as private
-until it can. An accepted public registration is still subject to the
+resource. If the runtime cannot read the host, register the repository as private.
+For a host without a visibility provider, scan the registered repository and
+revise it to public after reviewing the result. An accepted public registration
+is still subject to the
 [first-push scan](#first-push-to-an-already-public-repository-097).
 
 Record an operator request of kind `publication` with the current repository
 resource as its exact `resource:<id>:<hash>` subject. Set `destination` to the
 host destination from that resource, such as `owner/name` for GitHub. The
 [operator request guide](operator-requests.md#record-and-revise-a-request)
-describes the other required request fields.
+describes the other required request fields. A repository publication request
+requires an installed provider that can read the host's visibility. If none can,
+scan and revise the resource directly.
 
 1. On the runtime's machine, scan the selected repository and review the result.
    The scan uses the registered clone and reads every advertised ref, including
    branches, tags, pull-request refs for branches that were deleted, and other
    refs the host advertises. The checked push scanner's rules apply to reachable
-   Git history, including each commit message, author and committer name and
-   address, and advertised branch and tag names. The scan checks the message bytes
-   even when the text is not UTF-8. It also checks commit messages for blocked
-   terms and active disclosure hold keys. The signed `change-scan` operation
-   records the tool, version, verdict, finding count when available, and a digest
-   of the advertised refs. A passing scan of a nonpublic repository also pins the
-   exact resource revision. If the refs move during the scan, run it again.
+   Git content, the file and folder names throughout history, each commit's
+   message and entire header, tag messages and every advertised ref name.
+   Commit headers include the author and committer lines, extra headers and
+   embedded merged tag messages. The scanner reads message bytes even when the
+   text is not UTF-8. The estate's blocked terms and active disclosure hold keys
+   are checked in commit messages, branch and tag names, and tag messages.
+   The signed `change-scan` operation records the tool, version, verdict, finding
+   count when available, and a digest of the advertised refs. A passing scan of a
+   nonpublic repository also pins the exact resource revision. If the refs move
+   during the scan, run it again.
 
    ```sh
    vericairn changes scan --history --product <product-id> --repository code --by <principal-id>
@@ -295,6 +303,19 @@ describes the other required request fields.
    history directly when the registered clone is shallow or partial. If the
    host's repository is shallow, make its history complete before trying again.
 
+   Each finding shows its object ID, kind of place and rule. Use Git privately in
+   a clone with the affected advertised history to inspect it.
+
+   | Kind of place | Git command for inspection |
+   | --- | --- |
+   | Message, author or header | `git cat-file -p <object-id>` displays the commit or tag object |
+   | File or folder name | `git ls-tree -rt <object-id>` lists the names in the commit or tree |
+   | Ref name | `git for-each-ref --points-at=<object-id> --format='%(refname)'` lists local refs pointing to the object. Compare with the remote's advertised refs. |
+   | Content | For a commit, use `git show --no-ext-diff --no-textconv --diff-merges=separate <object-id>`. Use `git cat-file -t <object-id>` to identify other object types, `git ls-tree -r <object-id>` for a tree, and `git cat-file -p <object-id>` for a blob or tag. |
+
+   Review the displayed material locally. The signed record keeps only the
+   finding count alongside the aggregate evidence.
+
    Review objects beyond the advertised refs, pull-request, issue and discussion
    text, release assets, Actions logs and artifacts, and the wiki on the host.
    Also review the repositories that submodules point to, the contents of
@@ -308,15 +329,23 @@ describes the other required request fields.
    of the advertised refs. If a ref changed since the scan, scan again before
    retrying the resource write. To point a public resource at a different
    destination, scan that destination first using a resource and registered
-   clone for it. After the revision, the guard may require a current scan
-   receipt for the revised resource.
+   clone for it. When the provider supports reading visibility, the runtime asks
+   the host about the resolved destination before saving the revision. After
+   the revision, the guard may require a current scan receipt for that resource.
 
-3. Change the host's visibility to public, then close the operator request with
+3. Once the resource records public visibility, change the host's visibility
+   to public. If you recorded an operator request, close it with
    `operator done <request-id> --by <operator-id> --expected <request-hash>`.
    The addressed operator closes the request without a link. Completion pins
    the public resource revision and requires a live provider observation that
    confirms public visibility at the requested destination. `operator act`
    lists the request separately with the `operator done` command.
+
+| Refusal code | What to check |
+| --- | --- |
+| `change.history-scan` | The runtime needs a complete scan and an admitted signer on its machine. Use `changes scan --history` and follow the refusal's reason if the observation could not be recorded. |
+| `operation.history-scan` | The record must be a settled observation bound to the selected repository and advertised refs, with aggregate scanner evidence. Record it through the scan command. |
+| `operator-request.repository-publication` | Pin the current private repository revision at a destination whose provider can read visibility. For a host without a reader, scan and revise the resource directly. The addressed operator closes a supported request with `operator done`. |
 
 ## Push and open
 
@@ -910,10 +939,14 @@ stop the push. The guard writes no operation record.
 
 The guard checks visibility for the bound destination, including repositories
 with no product declaration. If the provider's visibility read is unavailable,
-the guard reports that it applied the public disclosure hold. A repository
-recorded private can still push when it passes the guard's checks. The guard
-checks the [first-push receipt](#first-push-to-an-already-public-repository-097)
-when it knows the repository is public from the record or the host.
+the guard reports that it applied the public disclosure hold. Sign in to the
+provider and retry where a visibility reader is available. Otherwise, verify
+visibility on the host and scan and revise the resource if the repository is
+public. The outside-record check for the estate repository applies when the
+record or host says public. For the first-push check, the guard treats the
+repository as recorded public if the resource named by the hook or the one
+declared by a product records it as public. It checks the public resource's
+[first-push receipt](#first-push-to-an-already-public-repository-097).
 
 From 0.9.7 (CODE-177), `changes push` records a held push and
 sends no commits, so it no longer makes an exact, recorded checked push. In 0.9.7

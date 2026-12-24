@@ -86,6 +86,12 @@ internal sealed class GitBlobBatch : IDisposable
     /// <summary>The unmodified bytes of an exact commit object.</summary>
     internal byte[]? ReadCommit(string id) => Read(id, "commit", MaximumBlobBytes, null, out _);
 
+    /// <summary>The unmodified bytes of an exact tree object.</summary>
+    internal byte[]? ReadTree(string id) => Read(id, "tree", MaximumBlobBytes, null, out _);
+
+    /// <summary>The unmodified bytes of an exact annotated tag object.</summary>
+    internal byte[]? ReadTag(string id) => Read(id, "tag", MaximumBlobBytes, null, out _);
+
     private byte[]? Read(string id, string type, long maximumBytes, TimeSpan? allowance, out bool oversized)
     {
         oversized = false;

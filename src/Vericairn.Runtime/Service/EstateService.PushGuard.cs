@@ -52,7 +52,11 @@ public sealed partial class EstateService
         string destination = declaration?.Destination.DeclarationKey ?? expected.Address;
         string coverageRepository = declaration?.Repository.Id ?? resource.Id;
         RecordEnvelope effectiveRepository = declaration?.EffectiveRepository ?? resource;
-        bool recordedPublic = EstateModel.BodyString(effectiveRepository, "visibility") == "public";
+        bool effectivePublic = EstateModel.BodyString(effectiveRepository, "visibility") == "public";
+        bool hookPublic = EstateModel.BodyString(resource, "visibility") == "public";
+        bool recordedPublic = effectivePublic || hookPublic;
+        // The declaration still governs push coverage. A receipt must belong to the resource that records public visibility.
+        RecordEnvelope historyRepository = hookPublic && !effectivePublic ? resource : effectiveRepository;
         IPullRequestProvider? hostProvider = Providers.PullRequests(provider.Provider);
         bool usesHostVisibility = provider.UsesHostVisibility || hostProvider is not null;
         ChangeVisibility visibility = hostProvider is not null && expected.VisibilityKey is { } visibilityKey
@@ -60,17 +64,27 @@ public sealed partial class EstateService
             : new(recordedPublic, RepositoryVisibility.Unavailable);
         cancellationToken.ThrowIfCancellationRequested();
         string historyDestination = expected.DeclarationKey ?? expected.VisibilityKey ?? expected.Address;
-        string historySelection = declaration is { } selected
+        string historySelection = declaration is { } selected && historyRepository.Id == effectiveRepository.Id
             ? $"--repository {selected.Entry.Key} --product {selected.Product.Id}"
-            : $"--repository {resource.Id}";
+            : $"--repository {historyRepository.Id}";
+        if (historyRepository.Id != effectiveRepository.Id)
+        {
+            HistoryDestination scanDestination;
+            try { scanDestination = RepositoryHistoryDestination(model, historyRepository); }
+            catch (ProviderRefusedException error) { throw new GuardRefusedException("guard.remote", error.Message, error); }
+            if (scanDestination.ProviderId != provider.Provider || provider.MatchGuardAddress(expected.Address, scanDestination.Remote) is null)
+                throw new GuardRefusedException("guard.remote", "Align the public resource's repository location with the checked-change declaration before pushing.");
+            // The receipt keeps the name of the scanned resource. Advertisement checks still use the actual push address.
+            historyDestination = scanDestination.Name;
+        }
         if (visibility.Mismatch is { } mismatch)
         {
-            Problem? required = FirstPublicPushProblem(model, effectiveRepository, provider.Provider, historyDestination, historySelection,
+            Problem? required = FirstPublicPushProblem(model, historyRepository, provider.Provider, historyDestination, historySelection,
                 remote, out _, guarded: true, hostPublic: true);
             throw new GuardRefusedException(mismatch.Code, required is null ? mismatch.Message : mismatch.Message + " " + required.Message);
         }
         bool applyPublicHold = usesHostVisibility && visibility.ApplyPublicHold;
-        RecordEnvelope disclosureRepository = recordedPublic ? effectiveRepository : resource;
+        RecordEnvelope disclosureRepository = recordedPublic ? historyRepository : resource;
         var warnings = new List<string>();
         var applied = new HashSet<string>(StringComparer.Ordinal);
         string? optional = rules.OptionalChecksExemption;
@@ -138,7 +152,7 @@ public sealed partial class EstateService
                 RefuseHeldDisclosure(model, disclosureRepository, declaration?.Product.Id, adapter, directory, plan,
                     prepared.PublishedName, treatAsPublic: applyPublicHold);
                 RefusePublicOutsideRecords(disclosureRepository, adapter, directory, plan, (model, files),
-                    treatAsPublic: applyPublicHold);
+                    treatAsPublic: visibility.Host == RepositoryVisibility.Public);
             }
             catch (ProviderRefusedException error)
             {
@@ -146,7 +160,7 @@ public sealed partial class EstateService
             }
         }
         cancellationToken.ThrowIfCancellationRequested();
-        if (FirstPublicPushProblem(model, effectiveRepository, provider.Provider, historyDestination, historySelection, remote,
+        if (FirstPublicPushProblem(model, historyRepository, provider.Provider, historyDestination, historySelection, remote,
                 out _, guarded: true, hostPublic: visibility.Host == RepositoryVisibility.Public) is { } historyProblem)
             throw new GuardRefusedException(historyProblem.Code, historyProblem.Message);
         cancellationToken.ThrowIfCancellationRequested();
@@ -162,7 +176,12 @@ public sealed partial class EstateService
             warnings.Add(GuardRelaxation(setting, approval.Reason, approval.Decision));
         }
         if (usesHostVisibility && visibility.Host == RepositoryVisibility.Unavailable)
-            warnings.Add("The repository host's visibility could not be read. The public disclosure hold was applied.");
+        {
+            const string notice = "The repository host's visibility could not be read. The public disclosure hold was applied.";
+            warnings.Add(notice + (expected.VisibilityKey is not null
+                ? " Configure access or sign in through the host's provider, then retry."
+                : " Check visibility at the repository host. If it is public, scan its history and revise its record."));
+        }
         return warnings;
     }
 

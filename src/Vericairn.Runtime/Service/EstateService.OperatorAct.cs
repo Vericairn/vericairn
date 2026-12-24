@@ -380,7 +380,7 @@ public sealed partial class EstateService
                 {
                     held?.Add(new("request:" + request.Id, OperatorHeldItem.RepositoryPublication, null,
                         EstateModel.BodyString(request, "action") ?? "Publish a repository", "operator-request",
-                        new(request.Id, request.ComputedHash), "separate-command",
+                        new(request.Id, request.ComputedHash), OperatorHeldItem.SeparateCommand,
                         "Closing a repository publication requires the runtime to confirm its visibility on the host.",
                         $"After the repository is recorded public and its host reports it public, close the request with this command.\n"
                         + $"vericairn operator done {request.Id} --by {by} --expected {request.ComputedHash}", [])

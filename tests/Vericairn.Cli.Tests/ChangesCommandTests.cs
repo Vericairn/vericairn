@@ -4,6 +4,7 @@
 using System.CommandLine;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Vericairn.Adapters.Git;
 using Vericairn.Cli;
 using Vericairn.Protocol;
@@ -143,6 +144,35 @@ public sealed class ChangesCommandTests
 
         parsed = root.Parse(["changes", "scan", "--history", "--by", "operator"]);
         Assert.Contains(parsed.Errors, error => error.Message.Contains("repository resource ID", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HistoryScanPrintsEachFindingLocationAndRule(bool json)
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var context = new CommandContext(output, error);
+        var location = new HistoryScanFinding(new string('a', 40), "file name", "scanner-rule");
+        var response = new ChangeResponse("scan", "known-failure", "Review the findings.", false) { HistoryFindings = [location] };
+
+        Assert.Equal(CommandContext.HasErrors, ChangesOutput.Write(context, response, json));
+
+        Assert.Empty(error.ToString());
+        if (json)
+        {
+            using JsonDocument result = JsonDocument.Parse(output.ToString());
+            JsonElement finding = Assert.Single(result.RootElement.GetProperty("historyFindings").EnumerateArray());
+            Assert.Equal(location, finding.Deserialize<HistoryScanFinding>(ProtocolJson.Options));
+        }
+        else
+        {
+            string answer = CliHarness.Unfold(output.ToString());
+            Assert.Contains(location.ObjectId, answer, StringComparison.Ordinal);
+            Assert.Contains(location.Kind, answer, StringComparison.Ordinal);
+            Assert.Contains(location.Rule, answer, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

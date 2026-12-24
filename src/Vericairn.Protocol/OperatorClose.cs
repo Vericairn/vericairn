@@ -68,6 +68,9 @@ public sealed record OperatorHeldItem(string Id, string Kind, string? Key, strin
     /// <summary>A repository publication closed separately through operator done.</summary>
     public const string RepositoryPublication = "repository-publication";
 
+    /// <summary>The held item is completed through a separate command named by the listing.</summary>
+    public const string SeparateCommand = "separate-command";
+
     /// <summary>Guidance for surfaces that display a held effect without commands.</summary>
     public const string CommandLineGuidance = "Use the command line on the runtime's desktop for held-change commands.";
 

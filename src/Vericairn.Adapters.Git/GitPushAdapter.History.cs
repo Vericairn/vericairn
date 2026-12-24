@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Text;
+using Vericairn.Protocol;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
@@ -67,12 +68,16 @@ public sealed partial class GitPushAdapter
                     VerifySnapshot(control, snapshot);
                 }
 
-                List<PushedCommit> commits = IncludeHistoryText(control, advertised.Keys);
-                IncludeNonCommitObjects(control);
-                SecretScan secrets = history.ScanHistory(control, digest);
+                var commits = new List<PushedCommit>();
+                var policyText = new List<HistoryScanText>();
+                GitHistoryScanLocations locations = IncludeHistoryText(control, advertised, commits, policyText);
+                IReadOnlyList<HistoryScanFinding> findings = [];
+                SecretScan secrets = history is GitleaksScanner gitleaks
+                    ? gitleaks.ScanHistory(control, digest, locations, out findings)
+                    : history.ScanHistory(control, digest);
                 if (ChangedObject(advertised, Observe()) is { } moved)
                     throw new ProviderRefusedException($"The remote refs changed during the whole-history scan for object {moved}. Run the history scan again.");
-                return new RepositoryHistoryScan(digest, secrets, commits);
+                return new RepositoryHistoryScan(digest, secrets, commits) { Findings = findings, PolicyText = policyText };
             });
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -179,114 +184,172 @@ public sealed partial class GitPushAdapter
         if (fetched.Count != 0) throw SnapshotChanged(fetched.First().Value);
     }
 
-    private List<PushedCommit> IncludeHistoryText(string control, IEnumerable<string> names)
+    private GitHistoryScanLocations IncludeHistoryText(string control, SortedDictionary<string, string> advertised,
+        List<PushedCommit> commits, List<HistoryScanText> policyText)
     {
-        string[] commits = HistoryRead(Invoke(control, ["rev-list", "--all"], textRun)).Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        var messages = new List<PushedCommit>(commits.Length);
         const string MetadataRef = "refs/vericairn/history-text";
+        string[] candidates = HistoryRead(Invoke(control, ["rev-list", "--all"], textRun)).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var commitIds = new HashSet<string>(StringComparer.Ordinal);
+        var treeIds = new HashSet<string>(StringComparer.Ordinal);
+        var otherIds = new HashSet<string>(StringComparer.Ordinal);
+        var standalone = new Dictionary<string, string>(StringComparer.Ordinal);
+        var fields = new List<GitHistorySource>();
+        var marks = new List<string>();
+        if (advertised.Count == 0) return new(null, fields, commitIds, standalone);
+
         using GitHardening hardening = Harden();
-        using GitBlobBatch? source = commits.Length == 0 ? null : GitBlobBatch.Start(Local(control, hardening, ["cat-file", "--batch"]));
+        using GitBlobBatch source = GitBlobBatch.Start(Local(control, hardening, ["cat-file", "--batch"]))
+            ?? throw new ProviderRefusedException("Git could not start reading the advertised objects. Check the Git installation and run the history scan again.");
         using var input = new FileStream(Path.Combine(control, "history-text"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
             4096, FileOptions.DeleteOnClose);
-        var paths = new List<string>();
-        foreach (string candidate in commits)
+
+        foreach (string candidate in candidates)
         {
             string commit = candidate.TrimEnd('\r');
-            if (!Patterns.Commit.IsMatch(commit)) throw new ProviderRefusedException(HistoryError);
-            if (source is null || GitCommitText.Read(source, commit) is not { } text)
+            if (!Patterns.Commit.IsMatch(commit) || !commitIds.Add(commit)) throw new ProviderRefusedException(HistoryError);
+            if (GitCommitText.Read(source, commit) is not { } text)
                 throw new ProviderRefusedException($"Git could not read the complete metadata for commit {commit}. Check that commit on the remote, then run the history scan again.");
 
-            Blob("message-" + commit, text.Message.Span);
-            Blob("author-name-" + commit, text.AuthorName.Span);
-            Blob("author-address-" + commit, text.AuthorAddress.Span);
-            Blob("committer-name-" + commit, text.CommitterName.Span);
-            Blob("committer-address-" + commit, text.CommitterAddress.Span);
-            messages.Add(new(commit, text.MessageEncoding.GetString(text.Message.Span)));
+            Blob(new(commit, "message"), text.Message.Span);
+            Blob(new(commit, "header", text.Author, text.Committer), text.Header.Span);
+            commits.Add(new(commit, text.MessageEncoding.GetString(text.Message.Span)));
+            IncludeTreeNames(text.Tree, commit);
         }
 
-        foreach (string name in names.Where(IsNamedBranchOrTag))
-            Blob("ref-" + paths.Count.ToString(CultureInfo.InvariantCulture), Encoding.UTF8.GetBytes(name));
+        foreach ((string name, string id) in advertised)
+        {
+            Blob(new(id, "ref name"), Encoding.UTF8.GetBytes(name));
+            if (name.StartsWith("refs/heads/", StringComparison.Ordinal) || name.StartsWith("refs/tags/", StringComparison.Ordinal))
+                policyText.Add(new(id, "ref name", name));
+        }
 
-        if (paths.Count == 0) return messages;
+        // A diff scan walks commit trees. Also read names, tagged text, blobs and standalone trees advertised without a commit.
+        foreach ((string type, string id) in ReadRefRows(HistoryRead(Invoke(control, ["for-each-ref", "--format=%(objectname)%09%(objecttype)"]))))
+            IncludeObject(type, id);
 
-        // A disposable root presents each field as an added file to the same diff scanner, with the same rules, as repository files.
-        // Fast-import writes the blobs and the tree in one isolated process. Its length-delimited data is byte-for-byte source data.
+        // A disposable root presents each field as an added file to the same diff scanner as repository files.
+        // Numeric paths identify the fields without including their text. Sharding keeps the import's directories small.
         Write($"commit {MetadataRef}\ncommitter Vericairn <history@example.invalid> 0 +0000\ndata 0\n\n");
-        for (int index = 0; index < paths.Count; index++)
-            Write("M 100644 :" + (index + 1).ToString(CultureInfo.InvariantCulture) + " " + paths[index] + "\n");
+        for (int index = 0; index < marks.Count; index++)
+            Write("M 100644 " + marks[index] + " " + GitHistoryScanLocations.MetadataPath(index) + "\n");
         Write("\ndone\n");
         input.Position = 0;
-        if (GitFileSource.Run(Local(control, hardening, ["fast-import", "--quiet", "--done"]), out _, input) != 0)
-            throw new ProviderRefusedException("Git could not prepare the advertised metadata for scanning. Check the temporary directory and run the history scan again.");
-        return messages;
-
-        void Blob(string path, ReadOnlySpan<byte> bytes)
+        int code = GitFileSource.Run(Local(control, hardening, ["fast-import", "--quiet", "--done"]), out _, input, out bool timedOut);
+        if (code != 0)
         {
-            paths.Add(path);
-            Write("blob\nmark :" + paths.Count.ToString(CultureInfo.InvariantCulture) + "\ndata " + bytes.Length.ToString(CultureInfo.InvariantCulture) + "\n");
+            string cause = timedOut ? "timed out" : code < 0 ? "could not run to completion" : $"failed with exit status {code}";
+            throw new ProviderRefusedException($"Git {cause} while importing the advertised metadata for scanning. Run the history scan again.");
+        }
+
+        string metadataCommit = HistoryRead(Invoke(control, ["rev-parse", "--verify", MetadataRef])).Trim();
+        if (!Patterns.Commit.IsMatch(metadataCommit)) throw new ProviderRefusedException(HistoryError);
+        return new(metadataCommit, fields, commitIds, standalone);
+
+        void Blob(GitHistorySource field, ReadOnlySpan<byte> bytes)
+        {
+            fields.Add(field);
+            string mark = ":" + fields.Count.ToString(CultureInfo.InvariantCulture);
+            marks.Add(mark);
+            Write("blob\nmark " + mark + "\ndata " + bytes.Length.ToString(CultureInfo.InvariantCulture) + "\n");
             input.Write(bytes);
             input.WriteByte((byte)'\n');
         }
 
         void Write(string command) => input.Write(Encoding.ASCII.GetBytes(command));
 
-        static bool IsNamedBranchOrTag(string name) =>
-            name.StartsWith("refs/heads/", StringComparison.Ordinal) || name.StartsWith("refs/tags/", StringComparison.Ordinal);
-    }
-
-    private void IncludeNonCommitObjects(string control)
-    {
-        // A diff scan walks commit trees. Put standalone trees, blobs and annotated tag contents in an additional disposable root
-        // so the same scanner also covers objects reachable through refs that cannot supply a commit diff of their own.
-        var entries = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach ((string type, string id) in ReadRefRows(HistoryRead(Invoke(control, ["for-each-ref", "--format=%(objectname)%09%(objecttype)"]))))
-            IncludeHistoryObject(control, type, id, entries, seen);
-        if (entries.Count == 0) return;
-
-        const string ExtraObjects = "refs/vericairn/non-commit-objects";
-        string input = string.Concat(entries.Select(entry => entry.Value + "\t" + entry.Key + "\n"));
-        if (WorkspaceGitCommand.RunWithInput(control, out string tree, TimeSpan.FromMinutes(2), input, "mktree") != 0
-            || !Patterns.Commit.IsMatch(tree.Trim()))
-            throw new ProviderRefusedException(HistoryError);
-        string root = HistoryRead(Invoke(control, ["-c", "user.name=Vericairn", "-c", "user.email=history@example.invalid", "-c", "commit.gpgsign=false",
-            "commit-tree", tree.Trim(), "-m", "Objects advertised outside commit history"])).Trim();
-        if (!Patterns.Commit.IsMatch(root)) throw new ProviderRefusedException(HistoryError);
-        _ = HistoryRead(Invoke(control, ["update-ref", ExtraObjects, root]));
-    }
-
-    private void IncludeHistoryObject(string control, string type, string id, SortedDictionary<string, string> entries, HashSet<string> seen)
-    {
-        while (type == "tag" && seen.Add(id))
+        void IncludeTreeNames(string root, string objectId)
         {
-            using GitHardening hardening = Harden();
-            if (GitFileSource.Run(Local(control, hardening, ["cat-file", "tag", id]), out byte[] bytes) != 0)
-                throw UnreadableObject(id);
-            int end = Array.IndexOf(bytes, (byte)'\n');
-            if (end != "object ".Length + id.Length || !bytes.AsSpan(0, "object ".Length).SequenceEqual("object "u8))
-                throw UnreadableObject(id);
-            string tagged = Encoding.ASCII.GetString(bytes.AsSpan("object ".Length, id.Length));
-            if (!Patterns.Commit.IsMatch(tagged)) throw UnreadableObject(id);
+            if (!treeIds.Add(root)) return;
+            var pending = new Stack<string>();
+            pending.Push(root);
+            while (pending.TryPop(out string? tree))
+            {
+                if (source.ReadTree(tree) is not { } bytes) throw UnreadableObject(tree);
+                int idBytes = tree.Length / 2;
+                ReadOnlySpan<byte> entries = bytes;
+                while (!entries.IsEmpty)
+                {
+                    int nameStart = entries.IndexOf((byte)' ') + 1;
+                    int nameEnd = entries.IndexOf((byte)0);
+                    if (nameStart <= 1 || nameEnd <= nameStart || entries.Length - nameEnd - 1 < idBytes)
+                        throw UnreadableObject(tree);
+                    ReadOnlySpan<byte> mode = entries[..(nameStart - 1)];
+                    bool folder = mode.SequenceEqual("40000"u8) || mode.SequenceEqual("040000"u8);
+                    Blob(new(objectId, folder ? "folder name" : "file name"), entries[nameStart..nameEnd]);
+                    if (folder)
+                    {
+                        string child = Convert.ToHexStringLower(entries.Slice(nameEnd + 1, idBytes));
+                        if (treeIds.Add(child)) pending.Push(child);
+                    }
 
-            string path = Path.Combine(control, "history-tag");
-            File.WriteAllBytes(path, bytes);
-            string blob = HistoryRead(Invoke(control, ["hash-object", "-w", "--no-filters", "--", path])).Trim();
-            File.Delete(path);
-            if (!Patterns.Commit.IsMatch(blob)) throw UnreadableObject(id);
-            entries.Add("tag-" + id, "100644 blob " + blob);
-            id = tagged;
-            ProcessResult target = Invoke(control, ["cat-file", "-t", id]);
-            if (target is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 }) throw UnreadableObject(id);
-            type = target.StandardOutput.Trim();
+                    entries = entries[(nameEnd + 1 + idBytes)..];
+                }
+            }
         }
 
-        if (type is "tag" or "commit" || !seen.Add(id)) return;
-        entries.Add(type + "-" + id, type switch
+        void IncludeObject(string type, string id)
         {
-            "blob" => "100644 blob " + id,
-            "tree" => "040000 tree " + id,
-            _ => throw UnreadableObject(id),
-        });
+            while (type != "commit" && otherIds.Add(id))
+            {
+                switch (type)
+                {
+                    case "tag":
+                        if (source.ReadTag(id) is not { } bytes) throw UnreadableObject(id);
+                        int targetEnd = bytes.AsSpan().IndexOf((byte)'\n');
+                        int split = bytes.AsSpan().IndexOf("\n\n"u8);
+                        if (targetEnd != "object ".Length + id.Length || !bytes.AsSpan().StartsWith("object "u8) || split < targetEnd)
+                            throw UnreadableObject(id);
+                        string targetId = Encoding.ASCII.GetString(bytes, "object ".Length, id.Length);
+                        if (!Patterns.Commit.IsMatch(targetId)) throw UnreadableObject(id);
+
+                        ReadOnlySpan<byte> header = bytes.AsSpan(0, split + 1);
+                        ReadOnlySpan<byte> message = bytes.AsSpan(split + 2);
+                        Blob(new(id, "header", TaggerLocation(header)), header);
+                        Blob(new(id, "message"), message);
+                        policyText.Add(new(id, "message", Encoding.UTF8.GetString(message)));
+                        id = targetId;
+                        ProcessResult target = Invoke(control, ["cat-file", "-t", id]);
+                        if (target is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 }) throw UnreadableObject(id);
+                        type = target.StandardOutput.Trim();
+                        break;
+                    case "blob":
+                        fields.Add(new(id, "content"));
+                        marks.Add(id);
+                        return;
+                    case "tree":
+                        IncludeTreeNames(id, id);
+                        IncludeStandaloneTree(id);
+                        return;
+                    default:
+                        throw UnreadableObject(id);
+                }
+            }
+        }
+
+        void IncludeStandaloneTree(string tree)
+        {
+            // The tree's own paths stay in Git. Only the disposable commit id leaves the diff scanner.
+            string root = HistoryRead(Invoke(control, ["-c", "user.name=Vericairn", "-c", "user.email=history@example.invalid",
+                "-c", "commit.gpgsign=false", "commit-tree", tree, "-m", "Tree advertised outside commit history"])).Trim();
+            if (!Patterns.Commit.IsMatch(root)) throw UnreadableObject(tree);
+            standalone.Add(root, tree);
+            _ = HistoryRead(Invoke(control, ["update-ref", "refs/vericairn/history-trees/" + tree, root]));
+        }
+    }
+
+    private static GitIdentityLocation? TaggerLocation(ReadOnlySpan<byte> header)
+    {
+        int line = 0;
+        while (!header.IsEmpty)
+        {
+            int end = header.IndexOf((byte)'\n');
+            if (end < 0) break;
+            line++;
+            if (header.StartsWith("tagger "u8)) return GitIdentityLocation.Read(header[..end], "tagger ".Length, line);
+            header = header[(end + 1)..];
+        }
+
+        return null;
     }
 
     private static ProviderRefusedException UnreadableObject(string id) =>

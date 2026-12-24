@@ -50,12 +50,22 @@ public sealed class RepositoryPublicationTests
         [
             new(ChangesFlowTests.Head, (blocked ? BlockedTerm + " " : "") + Marker),
             new(ChangesFlowTests.Basis, held ? "Implements " + HeldKey + "." : "Add a note."),
-        ]);
+        ])
+        {
+            Findings = Enumerable.Range(0, scannerCount).Select(_ =>
+                new HistoryScanFinding(ChangesFlowTests.Head, "content", "scanner-rule")).ToArray(),
+        };
 
         ChangeResponse response = Scan(f);
 
         Assert.Equal(total == 0, response.Ok);
         Assert.Equal(total == 0 ? "observed-success" : "known-failure", response.Status);
+        Assert.Equal(total, response.HistoryFindings?.Count ?? 0);
+        if (blocked) Assert.Contains(new(ChangesFlowTests.Head, "message", "blocked-term"), response.HistoryFindings!);
+        if (held) Assert.Contains(new(ChangesFlowTests.Basis, "message", "disclosure-hold"), response.HistoryFindings!);
+        string answer = JsonSerializer.Serialize(response, ProtocolJson.Options);
+        foreach (string source in new[] { BlockedTerm, HeldKey, Marker })
+            Assert.False(answer.Contains(source, StringComparison.Ordinal), "The response contained source text.");
         Assert.All(ScanGaps, gap => Assert.Contains(gap, response.Message, StringComparison.Ordinal));
         Assert.Equal("https://example.invalid/" + Destination, Assert.Single(f.Adapter.HistoryScans));
         Assert.Equal(0, f.Adapter.Pushes);
@@ -79,6 +89,52 @@ public sealed class RepositoryPublicationTests
         Assert.DoesNotContain(HeldKey, recorded, StringComparison.Ordinal);
         Assert.DoesNotContain(Marker, recorded, StringComparison.Ordinal);
         Assert.Equal(0, f.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData("refs/heads/series/", "ref name", true)]
+    [InlineData("refs/heads/series/", "ref name", false)]
+    [InlineData("refs/tags/series/", "ref name", true)]
+    [InlineData("refs/tags/series/", "ref name", false)]
+    [InlineData("Notes for ", "message", true)]
+    [InlineData("Notes for ", "message", false)]
+    public void HistoryScanAppliesTheMessagePolicyToBranchAndTagNamesAndTagMessages(string prefix, string kind, bool held)
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        var signer = f.Estate.AdmitFileSigner();
+        CommitMessageTests.Declare(f.Estate, signer, "fixture-terms",
+            CommitMessageTests.Rule("terms", BlockedTerms.Kind, new() { ["terms"] = new JsonArray(BlockedTerm) }));
+        AddHold(f);
+        string matched = held ? HeldKey : BlockedTerm;
+        f.Adapter.HistorySnapshot = new(Refs, new("fixture-scanner", "1.2.3", Refs, "passed", 0), [])
+        {
+            PolicyText = [new(ChangesFlowTests.Head, kind, prefix + matched)],
+        };
+
+        ChangeResponse response = Scan(f);
+
+        Assert.False(response.Ok);
+        Assert.Null(response.Problem);
+        Assert.Equal(new HistoryScanFinding(ChangesFlowTests.Head, kind, held ? "disclosure-hold" : "blocked-term"),
+            Assert.Single(response.HistoryFindings!));
+        RecordEnvelope observation = f.Estate.Load().ById[response.Operation!.Id];
+        Assert.Equal(1, observation.Body.GetProperty("scan").GetProperty("findingCount").GetInt32());
+        Assert.False(observation.Body.GetRawText().Contains(matched, StringComparison.Ordinal), "The receipt contained source text.");
+        Assert.False(JsonSerializer.Serialize(response, ProtocolJson.Options).Contains(matched, StringComparison.Ordinal), "The response contained source text.");
+    }
+
+    [Fact]
+    public void HistoryScanRefusesScannerResultsMissingFindingLocations()
+    {
+        using var f = new ChangesFlowTests.Fixture();
+        f.Estate.AdmitFileSigner();
+        f.Adapter.HistorySnapshot = new(Refs, new("fixture-scanner", "1.2.3", Refs, "findings", 1), []);
+
+        ChangeResponse response = Scan(f);
+
+        Assert.Equal("change.history-scan", response.Problem?.Code);
+        Assert.Null(response.Operation);
+        Assert.Null(response.HistoryFindings);
     }
 
     [Theory]
@@ -114,7 +170,10 @@ public sealed class RepositoryPublicationTests
                 Assert.Equal("https://example.invalid/Example/tools", Assert.Single(f.Adapter.HistoryScans));
                 break;
             case "findings":
-                f.Adapter.HistorySnapshot = new(Refs, new("fixture-scanner", "1.2.3", Refs, "findings", 1), []);
+                f.Adapter.HistorySnapshot = new(Refs, new("fixture-scanner", "1.2.3", Refs, "findings", 1), [])
+                {
+                    Findings = [new(ChangesFlowTests.Head, "content", "scanner-rule")],
+                };
                 ChangeResponse failed = Scan(f);
                 Assert.False(failed.Ok);
                 Assert.Equal("known-failure", failed.Status);
@@ -378,7 +437,7 @@ public sealed class RepositoryPublicationTests
         Assert.Equal(publicRepository.Id, proof.GetProperty("repository").GetString());
         Assert.Equal(publicRepository.ComputedHash, proof.GetProperty("repositoryHash").GetString());
         Assert.Equal(0, f.Service.OperatorRequests().Json.GetProperty("waiting").GetInt32());
-        Assert.Equal([Destination, Destination, Destination], f.Provider.VisibilityReads);
+        Assert.Equal([Destination, Destination, Destination, Destination], f.Provider.VisibilityReads);
 
         ChangeResponse push = f.Service.ExerciseCheckedPush(f.Push);
 

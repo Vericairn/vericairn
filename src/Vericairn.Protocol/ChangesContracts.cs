@@ -50,6 +50,9 @@ public sealed record ChangesAuditRequest(string Product, string By)
     public string? From { get; init; }
 }
 
+/// <summary>A history scan finding identified by its source object, kind of place and rule.</summary>
+public sealed record HistoryScanFinding(string ObjectId, string Kind, string Rule);
+
 /// <summary>The recorded effect and its latest observation. A successful merge receipt does not claim its target's checks passed.</summary>
 public sealed record ChangeResponse(string Identity, string Status, string Message, bool Ok, RecordWritten? Operation = null,
     RecordWritten? Observation = null, RecordWritten? Ask = null, string? PullRequest = null, string? Head = null,
@@ -60,4 +63,8 @@ public sealed record ChangeResponse(string Identity, string Status, string Messa
 
     /// <summary>The operator ask raised by that audit, when it found a discrepancy.</summary>
     public RecordWritten? AuditAsk { get; init; }
+
+    /// <summary>Locations and rules of history scan findings, without material from their sources.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<HistoryScanFinding>? HistoryFindings { get; init; }
 }

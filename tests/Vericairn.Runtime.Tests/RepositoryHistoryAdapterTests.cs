@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -44,7 +45,6 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
             scannedDigest = digest;
             Assert.NotEqual(Clone, directory);
             Assert.Contains(tag, Git(directory, "for-each-ref", "--format=%(objectname)", "refs/vericairn/history").Split('\n'));
-            Assert.Contains("Tag annotation", Git(directory, "show", "refs/vericairn/non-commit-objects:tag-" + tag), StringComparison.Ordinal);
         });
 
         GitPushAdapter adapter = Adapter();
@@ -64,6 +64,13 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         Assert.Equal("Closed pull request message", messages[pull]);
         Assert.Equal("Archive message", messages[other]);
         Assert.Equal("Tagged message", messages[tagged]);
+        Assert.Equal(new[]
+        {
+            new HistoryScanText(branch, "ref name", "refs/heads/active"),
+            new HistoryScanText(basis, "ref name", "refs/heads/main"),
+            new HistoryScanText(tag, "ref name", "refs/tags/reviewed"),
+            new HistoryScanText(tag, "message", "Tag annotation\n"),
+        }, result.PolicyText);
         Assert.Equal(refs, Git(Clone, "for-each-ref", "--format=%(refname) %(objectname)"));
         Assert.Equal(objects, Git(Clone, "count-objects", "-v"));
         Assert.NotNull(snapshot);
@@ -208,36 +215,46 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
     [InlineData("tagged commit")]
     [InlineData("tag annotation")]
     [InlineData("standalone blob")]
+    [InlineData("standalone tree")]
     public void GitleaksScansContentReachableOnlyFromTheAdvertisedRef(string location)
     {
-        GitleaksScanner scanner = InstalledScanner();
+        string material = SecretScanConfigurationTests.Token();
+        GitleaksScanner scanner = InstalledScanner(material);
         string basis = Start();
         GitPushAdapter adapter = Adapter();
         RepositoryHistoryScan clean = adapter.ScanHistory(Clone, Remote, scanner);
         Assert.Equal("passed", clean.Secrets.Verdict);
         Assert.Equal(0, clean.Secrets.FindingCount);
 
-        string testContent = "credential = " + SecretScanConfigurationTests.Token() + "\n";
+        string testContent = "credential = " + material + "\n";
+        string objectId;
         switch (location)
         {
             case "tagged commit":
-                Git(Source, "tag", "-a", "held", "-m", "Unpublished candidate", CommitFrom(basis, "Candidate commit", testContent));
+                objectId = CommitFrom(basis, "Candidate commit", testContent);
+                Git(Source, "tag", "-a", "held", "-m", "Unpublished candidate", objectId);
                 Git(Source, "push", "--", Remote, "refs/tags/held");
                 break;
             case "tag annotation":
                 string annotation = Path.Combine(root, "annotation");
                 File.WriteAllText(annotation, testContent);
                 Git(Source, "tag", "-a", "held", "-F", annotation, basis);
+                objectId = Git(Source, "rev-parse", "refs/tags/held");
                 Git(Source, "push", "--", Remote, "refs/tags/held");
                 break;
             case "standalone blob":
                 string file = Path.Combine(root, "blob");
                 File.WriteAllText(file, testContent);
-                string blob = Git(Source, "hash-object", "-w", "--", file);
-                Git(Source, "push", "--", Remote, blob + ":refs/archive/proof");
+                objectId = Git(Source, "hash-object", "-w", "--", file);
+                Git(Source, "push", "--", Remote, objectId + ":refs/archive/proof");
+                break;
+            case "standalone tree":
+                string commit = CommitFrom(basis, "Tree fixture", testContent);
+                objectId = Git(Source, "rev-parse", commit + "^{tree}");
+                Git(Source, "push", "--", Remote, objectId + ":refs/archive/proof");
                 break;
             default:
-                Publish(basis, location, "Add fixture content", testContent);
+                objectId = Publish(basis, location, "Add fixture content", testContent);
                 break;
         }
 
@@ -249,6 +266,9 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         Assert.Contains("; rules sha256:", result.Secrets.Version, StringComparison.Ordinal);
         Assert.Equal("findings", result.Secrets.Verdict);
         Assert.Equal(1, result.Secrets.FindingCount);
+        Assert.Equal(new HistoryScanFinding(objectId, location == "tag annotation" ? "message" : "content", "github-pat"),
+            Assert.Single(result.Findings));
+        Assert.False(JsonSerializer.Serialize(result.Findings).Contains(material, StringComparison.Ordinal));
     }
 
     [Theory]
@@ -259,15 +279,24 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
     [InlineData("committer address")]
     [InlineData("branch name")]
     [InlineData("tag name")]
+    [InlineData("other ref name")]
+    [InlineData("tag message")]
+    [InlineData("file name")]
+    [InlineData("folder name")]
+    [InlineData("extra header")]
+    [InlineData("merged signed tag")]
+    [InlineData("author suffix")]
     [InlineData("message with non-UTF-8 bytes")]
     [InlineData("message with a replacement character")]
     public void ASecretInAdvertisedMetadataPreventsPublication(string field)
     {
-        GitleaksScanner scanner = InstalledScanner();
-        string basis = Start();
         string material = SecretScanConfigurationTests.Token();
+        GitleaksScanner scanner = InstalledScanner(material);
+        string basis = Start();
         string refName = "refs/heads/metadata";
         string commit = basis;
+        string? namedObject = null;
+        string kind = "message";
         switch (field)
         {
             case "message":
@@ -275,21 +304,59 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
                 break;
             case "author name":
                 commit = CommitFrom(basis, "Fixture metadata", identity: ("GIT_AUTHOR_NAME", material));
+                kind = "author";
                 break;
             case "author address":
                 commit = CommitFrom(basis, "Fixture metadata", identity: ("GIT_AUTHOR_EMAIL", material + "@example.invalid"));
+                kind = "author";
                 break;
             case "committer name":
                 commit = CommitFrom(basis, "Fixture metadata", identity: ("GIT_COMMITTER_NAME", material));
+                kind = "author";
                 break;
             case "committer address":
                 commit = CommitFrom(basis, "Fixture metadata", identity: ("GIT_COMMITTER_EMAIL", material + "@example.invalid"));
+                kind = "author";
                 break;
             case "branch name":
                 refName = "refs/heads/" + material;
+                kind = "ref name";
                 break;
             case "tag name":
                 refName = "refs/tags/" + material;
+                kind = "ref name";
+                break;
+            case "other ref name":
+                refName = "refs/archive/" + material;
+                kind = "ref name";
+                break;
+            case "tag message":
+                refName = "refs/tags/held";
+                string annotation = Path.Combine(root, "annotation");
+                File.WriteAllText(annotation, material + "\n");
+                Git(Source, "tag", "-a", "held", "-F", annotation, basis);
+                commit = Git(Source, "rev-parse", refName);
+                break;
+            case "file name":
+            case "folder name":
+                (commit, namedObject) = HistoricalName(basis, field == "file name" ? material + ".txt" : material + "/fixture.txt");
+                kind = field;
+                break;
+            case "extra header":
+                commit = CommitWithRawHeader(basis, header => header + "\nfixture-review " + material);
+                kind = "header";
+                break;
+            case "merged signed tag":
+                string parent = CommitFrom(basis, "Tagged parent");
+                commit = CommitWithRawHeader(parent, header => header.Insert(header.IndexOf("\nauthor ", StringComparison.Ordinal),
+                        "\nparent " + parent)
+                    + "\nmergetag object " + parent + "\n type commit\n tag held\n tagger Test <test@example.invalid> 1 +0000\n \n "
+                    + material + "\n -----BEGIN PGP SIGNATURE-----\n fixture-signature\n -----END PGP SIGNATURE-----");
+                kind = "header";
+                break;
+            case "author suffix":
+                commit = CommitWithRawHeader(basis, header => header.Insert(header.IndexOf("\ncommitter ", StringComparison.Ordinal), " " + material));
+                kind = "header";
                 break;
             default:
                 byte[] line = field == "message with non-UTF-8 bytes" ? [0xe9, (byte)'\n'] : Encoding.UTF8.GetBytes("\uFFFD\n");
@@ -309,12 +376,15 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         Assert.False(scan.Ok);
         Assert.Equal("known-failure", scan.Status);
         Assert.Contains("found material requiring review", scan.Message, StringComparison.Ordinal);
-        Assert.False(scan.Message.Contains(material, StringComparison.Ordinal));
+        Assert.Equal(new HistoryScanFinding(namedObject ?? commit, kind, "github-pat"), Assert.Single(scan.HistoryFindings!));
+        Assert.False(JsonSerializer.Serialize(scan).Contains(material, StringComparison.Ordinal));
         EstateModel model = fixture.Estate.Load();
         RecordEnvelope observation = model.ById[Assert.IsType<RecordWritten>(scan.Operation).Id];
         Assert.Equal("findings", observation.Body.GetProperty("scan").GetProperty("verdict").GetString());
         Assert.Equal(1, observation.Body.GetProperty("scan").GetProperty("findingCount").GetInt32());
         Assert.False(observation.Body.GetRawText().Contains(material, StringComparison.Ordinal));
+        Assert.DoesNotContain("github-pat", observation.Body.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain(namedObject ?? commit, observation.Body.GetRawText(), StringComparison.Ordinal);
 
         RecordEnvelope repository = Assert.Single(model.Current("resource"));
         JsonObject updated = JsonNode.Parse(repository.Body.GetRawText())!.AsObject();
@@ -322,7 +392,39 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         WriteOutcome publication = fixture.Service.NewRecord(new("resource", fixture.Estate.OperatorId, JsonSerializer.SerializeToElement(updated), Supersedes: repository.Id));
         Assert.False(publication.Ok);
         Assert.Equal("change.public-unscanned", publication.Problem?.Code);
-        Assert.False(publication.Problem!.Message.Contains(material, StringComparison.Ordinal));
+        Assert.False(JsonSerializer.Serialize(publication.Problem).Contains(material, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void MetadataImportKeepsEachFolderBounded()
+    {
+        _ = Start();
+        using var history = new MemoryStream();
+        using (var writer = new StreamWriter(history, new UTF8Encoding(false), leaveOpen: true))
+        {
+            for (int index = 0; index < 600; index++)
+            {
+                writer.Write("commit refs/heads/many\ncommitter Fixture <fixture@example.invalid> ");
+                writer.Write((1_790_000_000 + index).ToString(CultureInfo.InvariantCulture));
+                writer.Write(" +0000\ndata 7\nFixture\n\n");
+            }
+            writer.Write("done\n");
+        }
+        history.Position = 0;
+        using GitHardening hardening = GitHardening.Create();
+        Assert.Equal(0, GitFileSource.Run(GitPushAdapter.Local(Source, hardening, ["fast-import", "--quiet", "--done"]), out _, history));
+        Git(Source, "push", "--", Remote, "refs/heads/many");
+        var scanner = new HistoryScanner((directory, _) =>
+        {
+            string[] folders = Git(directory, "ls-tree", "--name-only", "refs/vericairn/history-text:metadata").Split('\n');
+            Assert.Equal(["0", "1"], folders);
+            Assert.Equal(1000, Git(directory, "ls-tree", "--name-only", "refs/vericairn/history-text:metadata/0").Split('\n').Length);
+        });
+
+        RepositoryHistoryScan scan = Adapter().ScanHistory(Clone, Remote, scanner);
+
+        Assert.Equal("passed", scan.Secrets.Verdict);
+        Assert.Equal(601, scan.Commits.Count);
     }
 
     [Fact]
@@ -344,15 +446,50 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         Assert.Contains(result.Commits, commit => commit.Commit == head);
     }
 
-    private static GitleaksScanner InstalledScanner()
+    private static GitleaksScanner InstalledScanner(string? withheld = null)
     {
         string? gitleaks = Environment.GetEnvironmentVariable("VERICAIRN_TEST_GITLEAKS");
         Assert.SkipWhen(string.IsNullOrWhiteSpace(gitleaks), "Set VERICAIRN_TEST_GITLEAKS to an installed gitleaks of at least 8.25.0.");
         return new GitleaksScanner(info =>
         {
             if (info.FileName == "gitleaks") info.FileName = gitleaks!;
-            return BoundedProcess.Run(info, TestTiming.HangTimeout, GitleaksScanner.OutputLimit);
+            ProcessResult result = BoundedProcess.Run(info, TestTiming.HangTimeout, GitleaksScanner.OutputLimit);
+            if (withheld is not null)
+            {
+                Assert.False(result.StandardOutput.Contains(withheld, StringComparison.Ordinal));
+                Assert.False(result.StandardError.Contains(withheld, StringComparison.Ordinal));
+                const string Report = "--report-path=";
+                string? report = info.ArgumentList.FirstOrDefault(argument => argument.StartsWith(Report, StringComparison.Ordinal))?[Report.Length..];
+                if (report is not null && File.Exists(report))
+                    Assert.False(File.ReadAllText(report).Contains(withheld, StringComparison.Ordinal));
+            }
+            return result;
         });
+    }
+
+    private (string Head, string NamedCommit) HistoricalName(string basis, string name)
+    {
+        Git(Source, "checkout", "--quiet", "--detach", basis);
+        string file = Path.Combine(Source, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, "Fixture content.\n");
+        Git(Source, "add", "--", name);
+        Git(Source, "commit", "--quiet", "-m", "Historical name");
+        string named = Git(Source, "rev-parse", "HEAD");
+        Git(Source, "rm", "--", name);
+        Git(Source, "commit", "--quiet", "-m", "Remove historical name");
+        return (Git(Source, "rev-parse", "HEAD"), named);
+    }
+
+    private string CommitWithRawHeader(string basis, Func<string, string> edit)
+    {
+        string body = Git(Source, "cat-file", "commit", basis);
+        int split = body.IndexOf("\n\n", StringComparison.Ordinal);
+        Assert.True(split >= 0);
+        string input = Path.Combine(root, "raw-commit");
+        File.WriteAllText(input, edit(body[..split]) + body[split..] + "\n");
+        // Preserve header text Git's normal object writer rejects, such as a suffix after the author timestamp.
+        return Git(Source, "hash-object", "--literally", "-w", "-t", "commit", "--", input);
     }
 
     private string CommitWithRawMessage(string basis, byte[] message)
@@ -414,6 +551,10 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
     private string Git(string directory, (string Name, string Value)? identity, params string[] arguments)
     {
         var info = new ProcessStartInfo("git") { WorkingDirectory = directory, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        info.Environment.Clear();
+        foreach (string name in new[] { "PATH", "PATHEXT", "SystemRoot", "WINDIR", "HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR" })
+            if (Environment.GetEnvironmentVariable(name) is { } value) info.Environment[name] = value;
+        info.Environment["VERICAIRN_HISTORY_FIXTURE"] = "1";
         Configure(info);
         if (identity is { } field) info.Environment[field.Name] = field.Value;
         foreach (string setting in new[] { "user.name=Test", "user.email=test@example.invalid", "commit.gpgsign=false", "tag.gpgSign=false", "core.autocrlf=false" })

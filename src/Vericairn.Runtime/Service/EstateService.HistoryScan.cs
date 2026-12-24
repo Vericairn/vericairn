@@ -153,13 +153,15 @@ public sealed partial class EstateService
         SecretScan evidence = result.Secrets;
         int? count = evidence.FindingCount;
         string verdict = evidence.Verdict;
+        IReadOnlyList<HistoryScanFinding> findings = [];
         if (verdict is "passed" or "findings")
         {
-            if (verdict == "passed" && (count != 0 || evidence.Version == "unknown" || string.IsNullOrWhiteSpace(evidence.Version))
+            if (count != result.Findings.Count
+                || verdict == "passed" && (count != 0 || evidence.Version == "unknown" || string.IsNullOrWhiteSpace(evidence.Version))
                 || verdict == "findings" && count is not > 0)
                 return HistoryScanFailure("The scanner did not return complete evidence for the advertised refs.", policy);
-            int messageFindings = policy.MessageFindings(model, result.Commits);
-            count = (int)Math.Min(int.MaxValue, (long)count!.Value + messageFindings);
+            findings = [.. result.Findings, .. policy.TextFindings(model, result)];
+            count = findings.Count;
             verdict = count > 0 ? "findings" : "passed";
         }
 
@@ -208,7 +210,10 @@ public sealed partial class EstateService
             configuration?.Product.Reference ?? effective.Reference), model);
         if (!saved.Ok)
             return new(identity, "not-started", saved.Problem!.Message + " " + policy.Gaps, false, saved.Written, Problem: saved.Problem);
-        return new(identity, status, message, passed, saved.Written);
+        return new(identity, status, message, passed, saved.Written)
+        {
+            HistoryFindings = findings.Count > 0 ? findings : null,
+        };
     }
 
     private static JsonObject ChangeTarget(ChangeConfiguration configuration, string? head = null)

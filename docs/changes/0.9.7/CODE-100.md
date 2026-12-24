@@ -10,25 +10,30 @@
 > registered repository, use its resource record ID with `--repository` and omit
 > `--product`. A signed `change-scan` operation records an aggregate result for
 > all advertised refs. The scan fetches directly from the remote if the
-> registered clone is shallow or partial.
+> registered clone is shallow or partial. It reports each finding's object ID,
+> kind of place and rule. Use the Git commands in the checked repository changes
+> guide to inspect the object locally.
 >
 > Review the remaining host content, record a resource revision with public
 > visibility, and only then change the host's visibility to public. A revision
 > that makes a repository public or moves a public repository to another
-> destination needs a passing scan of the destination's current refs. The
-> addressed operator closes the request with `operator done` after the provider
-> confirms public visibility. `operator act` lists the separate close command.
-> The runtime accepts an initial public registration only when the host reports
-> public and every current resource at the same destination records public
-> visibility. If the host cannot be read, register it as private until the
-> read is available.
+> destination needs a passing scan of the destination's current refs. Where
+> a visibility reader is available, the runtime asks the host about that
+> destination. The addressed operator closes the request with `operator done`
+> after the provider confirms public visibility. `operator act` lists the
+> separate close command. A public registration requires a public host and
+> public visibility in any existing resource for that destination. For a host
+> without a visibility reader, register the repository as private, scan its
+> history and revise the record directly.
 >
 > The guard and checked dispatch refuse when the host reports public but the
 > resource does not. A checked push also refuses if visibility is unavailable.
 > The public disclosure hold applies when the resource records public visibility
 > or the host reports it. When the guard cannot read visibility, it reports
-> that it applied the public hold and can still admit a recorded-private
-> repository that passes its checks.
+> that it applied the public hold. The estate's outside-record check still
+> requires either the record or the host to say public. For a guarded push,
+> public visibility in either the hook resource or the product's declared
+> resource requires a receipt for the public resource.
 >
 > The first guarded or checked push to a repository already public at registration
 > or upgrade needs a passing signed scan of its current advertised refs.
@@ -51,8 +56,10 @@
 ### In "Checked changes and operator actions", after the paragraph beginning "Checked pushes need an installed Gitleaks scanner"
 
 > From 0.9.7, a repository history scan covers Git objects reachable from
-> advertised refs, including commit messages, author and committer names and
-> addresses, and advertised branch and tag names. Review objects unreachable
+> advertised refs, including content, file and folder names across history, all
+> commit headers and messages, tag messages, and all advertised ref names.
+> The estate's blocked terms and active disclosure hold keys are also checked
+> in commit messages, branch and tag names, and tag messages. Review objects unreachable
 > from those refs, pull-request, issue and discussion text, release assets,
 > Actions logs and artifacts, and the wiki on the host. Review the repositories
 > that submodules point to, the contents of compressed archives, and files kept
@@ -69,8 +76,10 @@
 > resource record ID, supply the ID in `repository` and omit `product`. The SDK
 > methods are `ChangesScan` and `ChangesScanAsync`. The shared `ChangeResponse`
 > returns the signed `change-scan` operation when the runtime records an
-> observation. Its aggregate evidence includes `tool`, `version`, `verdict`,
-> `refsDigest` and `findingCount` when available. A passing scan of a nonpublic
+> observation. When it finds material to review, `historyFindings` names the
+> `objectId`, `kind` and `rule` of each finding. The record's aggregate evidence
+> includes `tool`, `version`, `verdict`, `refsDigest` and `findingCount` when
+> available. A passing scan of a nonpublic
 > repository also pins that exact resource revision in its target.
 >
 > To close a repository publication, the addressed operator uses

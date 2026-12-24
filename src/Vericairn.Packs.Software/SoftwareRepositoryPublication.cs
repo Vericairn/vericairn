@@ -17,7 +17,7 @@ internal static class SoftwareRepositoryPublication
     private static readonly RepositoryHistoryPolicy History = new(
         "The scan excludes objects unreachable from advertised refs, pull-request, issue and discussion text, release assets, Actions logs and artifacts, and the wiki. "
         + "It does not read the repositories that submodules point to, the contents of compressed archives, or files kept in large-file storage. Review these gaps before changing the repository's visibility.",
-        HistoryMessageFindings);
+        HistoryTextFindings);
 
     private static readonly RecordWriteRequirement HistoryScanWrite = new(
         EstateService.IsHistoryScanWrite,
@@ -40,14 +40,20 @@ internal static class SoftwareRepositoryPublication
         if (RepositoryPublication.IsPublicRegistration(record))
             return JudgePublicRegistration(runtime, current, record);
 
-        if (RepositoryPublication.IsRequest(record) && record.Supersedes is null
-            && (!current.ById.TryGetValue(record.Subject!.Id, out RecordEnvelope? requested) || !current.IsCurrent(requested)
+        if (RepositoryPublication.IsRequest(record) && record.Supersedes is null)
+        {
+            if (!current.ById.TryGetValue(record.Subject!.Id, out RecordEnvelope? requested) || !current.IsCurrent(requested)
                 || PublicationDestination(runtime, current, requested) is not { } intended
-                || intended.Name != EstateModel.BodyString(record, "destination")))
-            return new("operator-request.repository-publication", "Request publication of the current repository resource at its declared host destination.", []);
+                || intended.Name != EstateModel.BodyString(record, "destination"))
+                return new("operator-request.repository-publication",
+                    "Request publication of the current repository resource at its declared host destination.", []);
+            if (VisibilityReader(intended) is null)
+                return new("operator-request.repository-publication",
+                    "No installed provider can confirm publication on this host. Run vericairn changes scan --history for the repository, then revise its resource to public.", []);
+        }
 
         if (RepositoryPublication.PreviousToPublic(proposed, record) is { } previous
-            && JudgePublicRevision(runtime, current, previous, record) is { } denied)
+            && JudgePublicRevision(runtime, current, proposed, previous, record) is { } denied)
             return denied;
 
         if (EstateModel.BodyString(record, "outcome") == "done" && RepositoryPublication.RequestForClose(current, record) is { } request)
@@ -69,22 +75,34 @@ internal static class SoftwareRepositoryPublication
         return null;
     }
 
-    private static Problem? JudgePublicRevision(EstateService runtime, EstateModel model, RecordEnvelope previous, RecordEnvelope proposed)
+    private static Problem? JudgePublicRevision(EstateService runtime, EstateModel current, EstateModel proposed,
+        RecordEnvelope previous, RecordEnvelope revision)
     {
-        if (!model.ById.ContainsKey(previous.Id) || !model.IsCurrent(previous)) return Unscanned();
-        EstateService.HistoryDestination? before = PublicationDestination(runtime, model, previous);
-        if (RepositoryPublication.SameLocation(previous, proposed))
-            return before is not null && runtime.MatchingPublicationHistoryReceipt(model, previous, before) is not null ? null : Unscanned();
+        if (!current.ById.ContainsKey(previous.Id) || !current.IsCurrent(previous)
+            || PublicationDestination(runtime, proposed, revision) is not { } destination) return Unscanned();
+
+        EstateService.HistoryDestination? before = PublicationDestination(runtime, current, previous);
         bool wasPublic = EstateModel.BodyString(previous, "kind") == "repository"
             && EstateModel.BodyString(previous, "visibility") == "public";
-        if (before is not null && SameRepositoryLocation(runtime.Providers, before.ProviderId, proposed, previous))
-            return wasPublic || runtime.MatchingPublicationHistoryReceipt(model, previous, before) is not null ? null : Unscanned();
+        if (before is not null && SameDestination(runtime.Providers, before, destination))
+        {
+            if (wasPublic) return null;
+            if (runtime.MatchingPublicationHistoryReceipt(current, previous, before with { Remote = destination.Remote }) is null)
+                return Unscanned();
+        }
+        else
+        {
+            if (!wasPublic) return Unscanned();
+            // A proposed revision is not available to scan. Use the receipt of a registered resource at the new destination.
+            if (runtime.MatchingRepointHistoryReceipt(current, RepointScanSources(runtime, current, destination), destination.Remote) is null)
+                return Unscanned("Run changes scan --history with the resource ID registered for the new destination before moving this public repository.");
+        }
 
-        if (!wasPublic || PublicationDestination(runtime, model, proposed) is not { } destination) return Unscanned();
-
-        // A proposed revision is not available to scan. Use the receipt of a registered resource at the new destination.
-        return runtime.MatchingRepointHistoryReceipt(model, RepointScanSources(runtime, model, proposed, destination), destination.Remote) is not null
-            ? null : Unscanned("Run changes scan --history with the resource ID registered for the new destination before moving this public repository.");
+        if (VisibilityReader(destination) is { } provider
+            && ChangeVisibility.Observe(provider, destination.Name, recordedPublic: true).Host == RepositoryVisibility.Unavailable)
+            return new(ChangeVisibility.UnavailableCode,
+                "The provider could not read the repository host's visibility. Check the provider's sign-in and try the resource revision again.", []);
+        return null;
 
         static Problem Unscanned(string remedy =
             "Run changes scan --history for this repository before recording public visibility.") => new("change.public-unscanned",
@@ -92,22 +110,25 @@ internal static class SoftwareRepositoryPublication
     }
 
     private static IEnumerable<(RecordEnvelope Repository, EstateService.HistoryDestination Destination)> RepointScanSources(
-        EstateService runtime, EstateModel model, RecordEnvelope proposed, EstateService.HistoryDestination destination)
+        EstateService runtime, EstateModel model, EstateService.HistoryDestination destination)
     {
         foreach (RecordEnvelope resource in model.Current("resource"))
         {
             if (EstateModel.BodyString(resource, "kind") == "repository"
-                && SameRepositoryLocation(runtime.Providers, destination.ProviderId, proposed, resource)
                 && PublicationDestination(runtime, model, resource) is { } source
-                && source.ProviderId == destination.ProviderId)
+                && SameDestination(runtime.Providers, source, destination))
                 yield return (resource, source);
         }
     }
 
-    private static bool SameRepositoryLocation(ProviderRegistry providers, string provider, RecordEnvelope first, RecordEnvelope second) =>
-        providers.GuardDestination(provider) is { } locations
-            ? locations.LocationsMatch(RepositoryLocation(first), RepositoryLocation(second))
-            : RepositoryPublication.SameLocation(first, second);
+    private static bool SameDestination(ProviderRegistry providers, EstateService.HistoryDestination first,
+        EstateService.HistoryDestination second) => first.ProviderId == second.ProviderId
+        && (first.Name == second.Name && first.Remote == second.Remote
+            || providers.GuardDestination(first.ProviderId)?.MatchGuardAddress(first.Remote, second.Remote) is not null);
+
+    private static IPullRequestProvider? VisibilityReader(EstateService.HistoryDestination destination) =>
+        destination.Provider is { } provider && provider.Descriptor.Operations.Contains("observe-visibility", StringComparer.Ordinal)
+            ? provider : null;
 
     private static EstateService.HistoryDestination? PublicationDestination(EstateService runtime, EstateModel model,
         RecordEnvelope repository)
@@ -118,7 +139,7 @@ internal static class SoftwareRepositoryPublication
 
     private static Problem? JudgePublicRegistration(EstateService runtime, EstateModel model, RecordEnvelope repository)
     {
-        const string registerPrivate = " Register the repository as private until its host can be read.";
+        const string registerPrivate = " Register the repository as private, run vericairn changes scan --history, and revise its resource to public after a passing scan.";
         EstateService.HistoryDestination destination;
         try { destination = runtime.RepositoryHistoryDestination(model, repository); }
         catch (ProviderRefusedException)
@@ -127,17 +148,15 @@ internal static class SoftwareRepositoryPublication
                 "No installed provider could identify and read the repository host's visibility." + registerPrivate, []);
         }
 
-        if (destination.Provider is not { } provider
-            || !provider.Descriptor.Operations.Contains("observe-visibility", StringComparer.Ordinal)
-            || runtime.Providers.GuardDestination(destination.ProviderId) is not { } locations)
+        if (VisibilityReader(destination) is not { } provider)
             return new(ChangeVisibility.UnavailableCode,
                 "No installed provider can read the repository host's visibility." + registerPrivate, []);
 
         RepositoryVisibility observed = ChangeVisibility.Observe(provider, destination.Name, recordedPublic: true).Host;
-        JsonElement location = RepositoryLocation(repository);
         RecordEnvelope? conflict = model.Current("resource").FirstOrDefault(resource =>
             EstateModel.BodyString(resource, "visibility") != "public"
-            && locations.LocationsMatch(location, RepositoryLocation(resource)));
+            && PublicationDestination(runtime, model, resource) is { } existing
+            && SameDestination(runtime.Providers, existing, destination));
         if (conflict is not null)
             return new(ChangeVisibility.MismatchCode,
                 $"Resource {conflict.Id} already records this destination as nonpublic. Scan its history and revise that resource to public.", []);
@@ -148,23 +167,31 @@ internal static class SoftwareRepositoryPublication
             RepositoryVisibility.Private => NotPublic("private"),
             RepositoryVisibility.Internal => NotPublic("internal"),
             _ => new(ChangeVisibility.UnavailableCode,
-                "The provider could not read the repository host's visibility." + registerPrivate, []),
+                "The provider could not read the repository host's visibility. Check the provider's sign-in and try again. Register the repository as private if the read remains unavailable.", []),
         };
 
         static Problem NotPublic(string visibility) => new(ChangeVisibility.MismatchCode,
             $"The host reports {visibility} visibility. Register the repository as private, then scan its history before revising it to public.", []);
     }
 
-    private static JsonElement RepositoryLocation(RecordEnvelope repository) =>
-        repository.Body.TryGetProperty("location", out JsonElement location) ? location : default;
-
-    private static int HistoryMessageFindings(EstateModel model, IReadOnlyList<PushedCommit> commits)
+    private static List<HistoryScanFinding> HistoryTextFindings(EstateModel model, RepositoryHistoryScan scan)
     {
-        // A publication scan checks all blocked terms, with no warnings or required-trailer exemptions, and the active holds' keys.
-        CommitMessages.Settings settings = CommitMessages.In(model, DateTimeOffset.UtcNow) with { Level = CommitMessages.Warn, Trailers = [] };
+        // Publication checks every blocked term and the active holds' keys, without the push trailer exemptions.
+        string[] terms = [.. CommitMessages.In(model, DateTimeOffset.UtcNow).Lists.SelectMany(list => list.Terms)];
         IReadOnlyList<DisclosureHolds.Hold> holds = [.. DisclosureHolds.Active(model).Select(hold => hold with { Phrases = [] })];
-        return commits.Count(commit => DisclosureHolds.Disclosed(holds, commit.Message) is not null
-            || CommitMessages.Check(settings, [(commit.Commit, commit.Message)], trailers: false).Warnings.Count > 0);
+        if (terms.Length == 0 && holds.Count == 0) return [];
+
+        var findings = new List<HistoryScanFinding>();
+        IEnumerable<HistoryScanText> sources = scan.Commits.Select(commit => new HistoryScanText(commit.Commit, "message", commit.Message))
+            .Concat(scan.PolicyText);
+        foreach (HistoryScanText source in sources)
+        {
+            if (DisclosureHolds.Disclosed(holds, source.Text) is not null)
+                findings.Add(new(source.ObjectId, source.Kind, "disclosure-hold"));
+            if (terms.Length > 0 && CommitMessages.HoldsBlockedTerm(source.Text, terms))
+                findings.Add(new(source.ObjectId, source.Kind, CommitMessages.Term));
+        }
+        return findings;
     }
 
     private static string? Text(JsonElement value, string name) =>
