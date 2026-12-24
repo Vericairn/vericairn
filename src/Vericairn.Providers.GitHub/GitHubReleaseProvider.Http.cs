@@ -173,21 +173,16 @@ public sealed partial class GitHubReleaseProvider
                     throw new ProviderUncertainException($"{failure.Message} The workflow request may have been sent; observe and reconcile before any retry.");
                 }
             }
-            if (hop.Bytes is not { } result)
-                throw new ProviderUncertainException($"The GitHub dispatch at {uri.IdnHost} returned HTTP {hop.Status} after handoff; observe and reconcile before any retry.");
-            return result;
-        }
-
             if (hop.Status is 401 or 403 or 404 or 422 && NoDispatchRun(runsPath))
                 throw new ProviderRefusedException($"GitHub refused the dispatch with HTTP {hop.Status}, and its workflow run list shows no run for the release ref.")
                 {
                     VerifiedNonDispatch = true,
                 };
-        private Hop Get(Uri next, string accept, int limit, RequestRoute route = RequestRoute.Api)
-        {
-            var seen = new HashSet<Uri>();
-            for (int count = 0; ; count++)
-            {
+            if (hop.Bytes is not { } result)
+                throw new ProviderUncertainException($"The GitHub dispatch at {uri.IdnHost} returned HTTP {hop.Status} after handoff; observe and reconcile before any retry.");
+            return result;
+        }
+
         private bool NoDispatchRun(string path)
         {
             try
@@ -202,6 +197,11 @@ public sealed partial class GitHubReleaseProvider
             }
         }
 
+        private Hop Get(Uri next, string accept, int limit, RequestRoute route = RequestRoute.Api)
+        {
+            var seen = new HashSet<Uri>();
+            for (int count = 0; ; count++)
+            {
                 RequireAuthority(next, route);
                 seen.Add(next);
                 Hop response = Send(next, HttpMethod.Get, accept, limit);

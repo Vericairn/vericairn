@@ -860,9 +860,9 @@ internal sealed partial class ReleaseCoordinationService(
                     excluded.Add(session.Load().ById[previousId].Reference);
                 }
                 previousBody = Element(checkedBody);
+                RecordEnvelope attempt = session.Load().ById[previousId];
                 if (resume is not null)
                 {
-                RecordEnvelope attempt = session.Load().ById[previousId];
                     if (!dispatchJournal.Claim(JournalIdentity(identity), resume.Stop))
                         return ReleaseProblem(identity, "held", "release.claim", "The runtime could not durably reserve this release once. Reconcile the original identity.");
                 }
@@ -1619,6 +1619,8 @@ internal sealed partial class ReleaseCoordinationService(
             return ReleaseProblem(identity, "observed-success", "refused", $"Release {request.Version} was observed as built but no release record exists; observe it again after the operation is recorded, or record the candidate.");
 
         string status = EstateModel.BodyString(recorded, "status") ?? "candidate";
+        if (ReleaseDestinationBinding.BuildEvidence(recorded).Length > 1)
+            return ReleaseProblem(identity, status, "release.build-operation", "The release's build evidence names different operations.");
         string destination = original.Destination;
         // Only a candidate of this destination has a draft to compare. A publication that is already public is recorded without one.
         bool candidate = bound && status == "candidate";
@@ -1688,8 +1690,6 @@ internal sealed partial class ReleaseCoordinationService(
         if (selection is not null && !selection.Matches(snapshot, exact))
             return UnboundObservation(identity, release);
 
-        if (ReleaseDestinationBinding.BuildEvidence(recorded).Length > 1)
-            return ReleaseProblem(identity, status, "release.build-operation", "The release's build evidence names different operations.");
         Dictionary<PublicationEvidenceKey, EvidenceMatch> confirmed = [];
         // Read the selected release's live timing evidence before asking for a signature.
         var (reservation, unavailable) = PublicationReservation(snapshot, exact, now(), confirmed);
