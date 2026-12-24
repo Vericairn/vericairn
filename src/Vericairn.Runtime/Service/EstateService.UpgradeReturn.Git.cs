@@ -135,7 +135,7 @@ public sealed partial class EstateService
         entries "$original" > "$scratch/original" && entries "$savedTree" > "$scratch/saved" &&
         entries "$savedIndex" > "$scratch/saved-index" && entries "$stagedTree" > "$scratch/staged" &&
         entries "$workingTree" > "$scratch/working" && G ls-files --others --ignored --exclude-standard > "$scratch/ignored" || exit
-        : > "$scratch/commit" && : > "$scratch/stage" && : > "$scratch/restore" || exit
+        for list in put-back remove-committed remove-staged remove-working; do : > "$scratch/$list" || exit; done
         check=0
         RETURN_GIT_SCRATCH="$scratch" awk -v retry="$savedTree" -v stagedSaved="$savedIndex" '
             BEGIN {
@@ -156,8 +156,9 @@ public sealed partial class EstateService
                 while (sub(/\/[^\/]*$/, "", part)) if ((slot,part) in files) return part
                 return ""
             }
-            function refuseCollision(p, other) {
-                print "File and directory paths conflict: " p " and " other ". Move the blocking version aside before retrying."
+            function refuseCollision(p, other, slot) {
+                print "File and directory paths conflict: " p " and " other ". Move the blocking version aside" \
+                    (slot=="head" ? " and commit the move" : slot=="staged" ? " and stage the move" : "") " before retrying."
                 exit 4
             }
             {
@@ -181,25 +182,26 @@ public sealed partial class EstateService
                 }
                 paths[path]=1
                 entry[slot,path]=substr($0,1,tab-1)
-
             }
             END {
                 if (bad) exit 2
                 for (p in paths) {
+                    # Only a path that the return puts back can collide.
                     if (entry["before",p]!="") {
                         for (i=1; i<=4; i++) {
                             other=conflict(current[i],p)
-                            if (other!="") refuseCollision(p,other)
+                            if (other!="") refuseCollision(p,other,current[i])
                         }
                         if (p in ignored) { print p; exit 3 }
-                    } else if (entry["head",p]!="" || entry["staged",p]!="" || entry["working",p]!="") {
-                        other=conflict("before",p)
-                        if (other!="") refuseCollision(p,other)
+                        print p >> (dir "/put-back")
                     }
                     if (retry!="" && (!known(p,entry["staged",p] "") || !known(p,entry["working",p] ""))) { print p; exit 3 }
-                    if (entry["head",p]!="" || entry["before",p]!="") print p >> (dir "/commit")
-                    if (entry["working",p]!="") print p >> (dir "/stage")
-                    if (entry["staged",p]!="" || entry["working",p]!="" || entry["before",p]!="") print p >> (dir "/restore")
+                    # Each list to remove names only files that its tree holds, so no Git path reaches the ordinary files of a folder.
+                    if (entry["before",p]=="") {
+                        if (entry["head",p]!="") print p >> (dir "/remove-committed")
+                        if (entry["staged",p]!="") print p >> (dir "/remove-staged")
+                        if (entry["working",p]!="") print p >> (dir "/remove-working")
+                    }
                 }
             }
         ' "$scratch/names" slot=before "$scratch/before" slot=head "$scratch/head" slot=original "$scratch/original" \
@@ -219,7 +221,7 @@ public sealed partial class EstateService
             *) exit 1 ;;
         esac
         {{ShellReturnPathGuard}}
-        sort -u "$scratch/commit" "$scratch/restore" > "$scratch/affected" || exit
+        cat "$scratch/put-back" "$scratch/remove-working" > "$scratch/affected" || exit
         while IFS= read -r name; do GuardReturnPath "$name" || exit; done < "$scratch/affected"
         if test -z "$savedTree"; then
             headTree=$(G rev-parse "$head^{tree}") || exit
@@ -351,45 +353,50 @@ public sealed partial class EstateService
             }
             return ,$map
         }
-        function CheckCollision($path, $files, $parents) {
+        function CheckCollision($path, $files, $parents, $advice) {
             $blocking = $parents[$path]
             $part = $path
             while (!$blocking -and ($slash = $part.LastIndexOf('/')) -ge 0) {
                 $part = $part.Substring(0, $slash)
                 if ($files.ContainsKey($part)) { $blocking = $part }
             }
-            if ($blocking) { throw "File and directory paths conflict: $path and $blocking. Move the blocking version aside before retrying." }
+            if ($blocking) { throw "File and directory paths conflict: $path and $blocking. Move the blocking version aside$advice before retrying." }
         }
         $ignored = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
         foreach ($path in @(G ls-files --others --ignored --exclude-standard)) { $ignored[$path.Trim('"')] = '' }
-        $beforeParents = Parents $beforeEntries
-        foreach ($map in $headEntries, $stageEntries, $workEntries, $ignored) {
-            $parents = Parents $map
+        # Only a path that the return puts back can collide.
+        $current = @($headEntries, $stageEntries, $workEntries, $ignored)
+        $moves = @(' and commit the move', ' and stage the move', '', '')
+        for ($i = 0; $i -lt 4; $i++) {
+            $parents = Parents $current[$i]
             foreach ($path in $paths) {
-                if ($beforeEntries.ContainsKey($path)) { CheckCollision $path $map $parents }
-                elseif ($map.ContainsKey($path) -and $map -ne $ignored) { CheckCollision $path $beforeEntries $beforeParents }
+                if ($beforeEntries.ContainsKey($path)) { CheckCollision $path $current[$i] $parents $moves[$i] }
             }
         }
         {{WindowsReturnPathGuard}}
-        $commitPaths = [Collections.Generic.List[string]]::new()
-        $stagePaths = [Collections.Generic.List[string]]::new()
-        $restorePaths = [Collections.Generic.List[string]]::new()
+        # Each list to remove names only files that its tree holds, so no Git path reaches the ordinary files of a folder.
+        $putBack = [Collections.Generic.List[string]]::new()
+        $removeCommitted = [Collections.Generic.List[string]]::new()
+        $removeStaged = [Collections.Generic.List[string]]::new()
+        $removeWorking = [Collections.Generic.List[string]]::new()
         foreach ($path in $paths) {
             if ($beforeEntries.ContainsKey($path) -and $ignored.ContainsKey($path)) { Unsaved $path }
-            GuardReturnPath $path
+            if ($beforeEntries.ContainsKey($path) -or $workEntries.ContainsKey($path)) { GuardReturnPath $path }
             if ($savedTree) {
                 $known = @($beforeEntries[$path], $headEntries[$path], $originalEntries[$path], $savedEntries[$path])
                 if ($savedIndex) { $known += $savedIndexEntries[$path] }
                 if ($stageEntries[$path] -cnotin $known -or $workEntries[$path] -cnotin $known) { Unsaved $path }
             }
-            if ($headEntries.ContainsKey($path) -or $beforeEntries.ContainsKey($path)) { $commitPaths.Add($path) }
-            if ($workEntries.ContainsKey($path)) { $stagePaths.Add($path) }
-            if ($stageEntries.ContainsKey($path) -or $workEntries.ContainsKey($path) -or $beforeEntries.ContainsKey($path)) { $restorePaths.Add($path) }
+            if ($beforeEntries.ContainsKey($path)) { $putBack.Add($path); continue }
+            if ($headEntries.ContainsKey($path)) { $removeCommitted.Add($path) }
+            if ($stageEntries.ContainsKey($path)) { $removeStaged.Add($path) }
+            if ($workEntries.ContainsKey($path)) { $removeWorking.Add($path) }
         }
         $utf8 = [Text.UTF8Encoding]::new($false)
-        [IO.File]::WriteAllLines((Join-Path $scratch 'commit'), $commitPaths, $utf8)
-        [IO.File]::WriteAllLines((Join-Path $scratch 'stage'), $stagePaths, $utf8)
-        [IO.File]::WriteAllLines((Join-Path $scratch 'restore'), $restorePaths, $utf8)
+        [IO.File]::WriteAllLines((Join-Path $scratch 'put-back'), $putBack, $utf8)
+        [IO.File]::WriteAllLines((Join-Path $scratch 'remove-committed'), $removeCommitted, $utf8)
+        [IO.File]::WriteAllLines((Join-Path $scratch 'remove-staged'), $removeStaged, $utf8)
+        [IO.File]::WriteAllLines((Join-Path $scratch 'remove-working'), $removeWorking, $utf8)
         if (!$savedTree) {
             $headTree = G rev-parse "$head^{tree}"
             $parents = @('-p', $head)
@@ -403,34 +410,44 @@ public sealed partial class EstateService
         Write-Output "Saved Git branch: $savedBranch"
         """;
 
+    // Restoring from an empty tree removes the listed files alone. The temporary index of the working tree lets Git remove
+    // working files that the real index does not track. Files are put back last, for a name that changed only in case.
     private static string CommitGitReturn(bool windows) =>
         windows
             ? """
                 $oldIndex = $env:GIT_INDEX_FILE
+                function Use-ReturnIndex($path) { if ($path) { $env:GIT_INDEX_FILE = $path } else { Remove-Item Env:GIT_INDEX_FILE -ErrorAction Ignore } }
                 try {
-                    $env:GIT_INDEX_FILE = $returnIndex
+                    Use-ReturnIndex $returnIndex
+                    G read-tree --empty
+                    $empty = G write-tree
                     G read-tree $head
-                    if ($commitPaths.Count) { G restore "--source=$before" --staged "--pathspec-from-file=$(Join-Path $scratch 'commit')" }
+                    if ($removeCommitted.Count) { G restore "--source=$empty" --staged "--pathspec-from-file=$(Join-Path $scratch 'remove-committed')" }
+                    if ($putBack.Count) { G restore "--source=$before" --staged "--pathspec-from-file=$(Join-Path $scratch 'put-back')" }
                     $tree = G write-tree
-                } finally {
-                    Remove-Item Env:GIT_INDEX_FILE -ErrorAction Ignore
-                    if ($null -ne $oldIndex) { $env:GIT_INDEX_FILE = $oldIndex }
-                }
-                if ($stagePaths.Count) { G restore "--source=$workingTree" --staged "--pathspec-from-file=$(Join-Path $scratch 'stage')" }
-                if ($restorePaths.Count) { G restore "--source=$before" --staged --worktree "--pathspec-from-file=$(Join-Path $scratch 'restore')" }
+                    Use-ReturnIndex (Join-Path $scratch 'working-index')
+                    if ($removeWorking.Count) { G restore "--source=$empty" --staged --worktree "--pathspec-from-file=$(Join-Path $scratch 'remove-working')" }
+                } finally { Use-ReturnIndex $oldIndex }
+                if ($removeStaged.Count) { G restore "--source=$empty" --staged "--pathspec-from-file=$(Join-Path $scratch 'remove-staged')" }
+                if ($putBack.Count) { G restore "--source=$before" --staged --worktree "--pathspec-from-file=$(Join-Path $scratch 'put-back')" }
                 $commit = G commit-tree $tree -p $head -m $mark
                 G update-ref -m $mark HEAD $commit $head
                 Remove-Item -LiteralPath $scratch -Recurse -ErrorAction Stop
                 """
             : """
+                empty=$(export GIT_INDEX_FILE="$scratch/empty-index"; G read-tree --empty && G write-tree) || exit
                 tree=$(
                     export GIT_INDEX_FILE="$scratch/index"
                     G read-tree "$head" &&
-                    { ! test -s "$scratch/commit" || G restore --source="$before" --staged --pathspec-from-file="$scratch/commit"; } &&
+                    { ! test -s "$scratch/remove-committed" || G restore --source="$empty" --staged --pathspec-from-file="$scratch/remove-committed"; } &&
+                    { ! test -s "$scratch/put-back" || G restore --source="$before" --staged --pathspec-from-file="$scratch/put-back"; } &&
                     G write-tree
                 ) || exit
-                if test -s "$scratch/stage"; then G restore --source="$workingTree" --staged --pathspec-from-file="$scratch/stage" || exit; fi
-                if test -s "$scratch/restore"; then G restore --source="$before" --staged --worktree --pathspec-from-file="$scratch/restore" || exit; fi
+                if test -s "$scratch/remove-working"; then
+                    (export GIT_INDEX_FILE="$scratch/working-index"; G restore --source="$empty" --staged --worktree --pathspec-from-file="$scratch/remove-working") || exit
+                fi
+                if test -s "$scratch/remove-staged"; then G restore --source="$empty" --staged --pathspec-from-file="$scratch/remove-staged" || exit; fi
+                if test -s "$scratch/put-back"; then G restore --source="$before" --staged --worktree --pathspec-from-file="$scratch/put-back" || exit; fi
                 commit=$(G commit-tree "$tree" -p "$head" -m "$mark") && G update-ref -m "$mark" HEAD "$commit" "$head" || exit
                 """;
 

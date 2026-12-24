@@ -27,7 +27,7 @@ namespace Vericairn.Runtime.Tests;
 [Collection("upgrade")]
 public sealed partial class UpgradeReturnInstructionsTests
 {
-    private const string Resource = """{"kind":"service","name":"NAME","role":"A return test service.","location":{"url":"https://example.invalid/site"},"visibility":"public"}""";
+    internal const string Resource = """{"kind":"service","name":"NAME","role":"A return test service.","location":{"url":"https://example.invalid/site"},"visibility":"public"}""";
 
     [Theory]
     [InlineData("C:\\Estate's files", "'C:\\Estate''s files'")]
@@ -446,7 +446,7 @@ public sealed partial class UpgradeReturnInstructionsTests
         string siblingTip = await Git(root, "rev-parse", "HEAD^1");
         string siblingFork = await Git(root, "merge-base", before, siblingTip);
         await commands.Follow(applied, upgradeCommit: upgradeCommit);
-        ProcessResult recovered = await RunPrintedSiblingRecovery(root, applied, siblingTip, siblingFork);
+        ProcessResult recovered = await RunPrintedSiblingRecovery(commands, applied, siblingTip, siblingFork);
         Assert.True(recovered.ExitCode == 0, recovered.Error + recovered.Output);
 
         string saved = "vericairn-after-upgrade-" + applied.RestorePoint!.Id;
@@ -687,7 +687,7 @@ public sealed partial class UpgradeReturnInstructionsTests
         WriteWorkOrder(returned, op, "TASK-3");
     }
 
-    private static RecordWritten WriteWorkOrder(EstateService estate, string op, string key)
+    internal static RecordWritten WriteWorkOrder(EstateService estate, string op, string key)
     {
         JsonObject body = new()
         {
@@ -701,22 +701,34 @@ public sealed partial class UpgradeReturnInstructionsTests
         return written.Written!;
     }
 
-    private static async Task<ReturnShell> InitRepository(string root, string? estateRoot = null)
+    internal static async Task<ReturnShell> InitRepository(string root, string? estateRoot = null)
     {
         TestPrerequisites.RequireGit();
         await Git(root, "init", "-q", "-b", "main");
         await Git(root, "config", "core.autocrlf", "false");
         await Git(root, "config", "commit.gpgsign", "false");
+        await KeepObjects(root);
         return new ReturnShell(Path.Combine(root, ".git", "return-fixture"), estateRoot ?? root);
     }
 
-    private static async Task CommitPaths(string root, string message, params string[] paths)
+    // Windows PowerShell needs about half a minute for each run of the printed return, and a hosted job has an hour.
+    internal static void OnWindowsRunOnly(bool row) => Assert.SkipWhen(OperatingSystem.IsWindows() && !row,
+        "Windows runs one row for each kind of printed command. Its other rows run the same commands on another history.");
+
+    // Git can repack a repository in the background after a commit, while a test reads or writes its objects.
+    internal static async Task KeepObjects(string repository)
+    {
+        await Git(repository, "config", "maintenance.auto", "false");
+        await Git(repository, "config", "gc.auto", "0");
+    }
+
+    internal static async Task CommitPaths(string root, string message, params string[] paths)
     {
         await Git(root, ["add", "--", .. paths]);
         await Git(root, ["commit", "-q", "-m", message, "--only", "--", .. paths]);
     }
 
-    private static RecordWritten Pin(string root, string op, string path)
+    internal static RecordWritten Pin(string root, string op, string path)
     {
         using EstateService estate = EstateService.Open(root);
         DocumentPinResponse pin = estate.DocumentPin(new(path, op, "Pin the guide."));
@@ -724,7 +736,7 @@ public sealed partial class UpgradeReturnInstructionsTests
         return pin.Written!;
     }
 
-    private static UpgradeReturn Upgrade(string root, string op, bool check, string? historyMemory = null)
+    internal static UpgradeReturn Upgrade(string root, string op, bool check, string? historyMemory = null)
     {
         using var releases = new PublishedReleaseFixture();
         using var client = new HttpClient(releases);
@@ -740,30 +752,30 @@ public sealed partial class UpgradeReturnInstructionsTests
         return response.Return!;
     }
 
-    private static RecordWritten Write(EstateService service, string op, string name)
+    internal static RecordWritten Write(EstateService service, string op, string name)
     {
         WriteOutcome outcome = service.NewRecord(new NewRecordRequest("resource", op, RunEstate.Json(Resource.Replace("NAME", name, StringComparison.Ordinal))));
         Assert.True(outcome.Ok, outcome.Problem?.Message);
         return outcome.Written!;
     }
 
-    private static async Task<string> ReadRecord(string root, string commit, string path)
+    internal static async Task<string> ReadRecord(string root, string commit, string path)
     {
         string bytes = await Git(root, "show", $"{commit}:{path}");
         using JsonDocument record = JsonDocument.Parse(bytes);
         return record.RootElement.GetProperty("id").GetString()!;
     }
 
-    private static async Task Commit(string root, string message, params string[] paths)
+    internal static async Task Commit(string root, string message, params string[] paths)
     {
         await Git(root, ["add", "-A", .. paths.Where(path => Path.Exists(Path.Combine(root, path)))]);
         await Git(root, "commit", "-q", "-m", message);
     }
 
-    private static Task<string> Git(string root, params string[] args) => Run(root, "git",
+    internal static Task<string> Git(string root, params string[] args) => Run(root, "git",
         ["-c", "core.autocrlf=false", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", .. args]);
 
-    private static void AssertRefusalNames(string name, ProcessResult refusal, bool fileSystemPath = false)
+    internal static void AssertRefusalNames(string name, ProcessResult refusal, bool fileSystemPath = false)
     {
         string message = refusal.Output + refusal.Error;
         if (OperatingSystem.IsWindows())
@@ -888,7 +900,7 @@ public sealed partial class UpgradeReturnInstructionsTests
 
         internal async Task<ProcessResult> RunReturn(UpgradeReturn instructions, string? earlierFiles = null,
             string? upgradeCommit = null, string? wantedRecord = null, string? wantedPage = null,
-            Func<string, bool>? throughStep = null)
+            Func<string, bool>? throughStep = null, string? stopBefore = null)
         {
             var mandatory = new List<string>();
             bool reachedStep = throughStep is null;
@@ -902,6 +914,13 @@ public sealed partial class UpgradeReturnInstructionsTests
                 }
             }
             Assert.True(reachedStep, "The printed steps do not separate the requested return phase.");
+            if (stopBefore is not null)
+            {
+                int stop = mandatory.FindIndex(line => line.StartsWith(stopBefore, StringComparison.Ordinal));
+                Assert.True(stop > 0, "The printed steps have no line that starts with " + stopBefore);
+                mandatory.RemoveRange(stop, mandatory.Count - stop);
+                mandatory.Add("exit 1");
+            }
             Assert.NotEmpty(mandatory);
             UpgradeRestorePoint point = instructions.RestorePoint!;
             var input = new List<string> { point.Directory };
@@ -920,25 +939,28 @@ public sealed partial class UpgradeReturnInstructionsTests
                 input.Add(wantedRecord);
                 if (!old) input.Add(wantedPage ?? string.Empty);
             }
-            string script = Path.Combine(tools, OperatingSystem.IsWindows() ? "return.ps1" : "return.sh");
-            if (OperatingSystem.IsWindows())
-                File.WriteAllLines(script, mandatory, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
-            else
-                File.WriteAllLines(script, mandatory);
-            ProcessResult result;
+            return await RunCommands("return", mandatory, string.Join('\n', input));
+        }
+
+        /// <summary>Runs one optional step alone, as it was printed.</summary>
+        internal Task<ProcessResult> RunOptional(UpgradeReturn instructions, string named, params string[] input) =>
+            RunCommands("recover", Commands(Assert.Single(instructions.Steps, step => Optional(step)
+                && step.Contains(named, StringComparison.Ordinal))), string.Join('\n', input));
+
+        internal async Task<ProcessResult> RunCommands(string name, IEnumerable<string> lines, string input)
+        {
+            string script = Path.Combine(tools, name + (OperatingSystem.IsWindows() ? ".ps1" : ".sh"));
             if (OperatingSystem.IsWindows())
             {
+                File.WriteAllLines(script, lines, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
                 string shell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
-                result = await RunProcess(root, shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], string.Join('\n', input), tools);
-            }
-            else
-            {
-                // The macOS lane can run these fixtures in dash and zsh without adding a hosted CI dependency.
-                string posixShell = Environment.GetEnvironmentVariable("VERICAIRN_TEST_RETURN_SHELL") ?? "/bin/sh";
-                result = await RunProcess(root, posixShell, [script], string.Join('\n', input), tools);
+                return await RunProcess(root, shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], input, tools);
             }
 
-            return result;
+            File.WriteAllLines(script, lines);
+            // The macOS lane can run these fixtures in dash and zsh without adding a hosted CI dependency.
+            string posixShell = Environment.GetEnvironmentVariable("VERICAIRN_TEST_RETURN_SHELL") ?? "/bin/sh";
+            return await RunProcess(root, posixShell, [script], input, tools);
         }
 
         private static IEnumerable<string> Commands(string step) => step.Split('\n')

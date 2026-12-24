@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.Text;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
@@ -85,7 +84,7 @@ public sealed partial class UpgradeReturnInstructionsTests
             Assert.False(File.Exists(Path.Combine(root, page!)));
         }
 
-        ProcessResult recovery = await RunPrintedSiblingRecovery(root, applied, tip, fork);
+        ProcessResult recovery = await RunPrintedSiblingRecovery(commands, applied, tip, fork);
 
         Assert.True(recovery.ExitCode == 0, recovery.Error + recovery.Output);
         if (sibling is not null)
@@ -111,23 +110,25 @@ public sealed partial class UpgradeReturnInstructionsTests
         Write(returned, op, "After recovery");
     }
 
-    private static Task<ProcessResult> RunPrintedSiblingRecovery(string root, UpgradeReturn applied, string tip, string fork)
+    internal static Task<ProcessResult> RunPrintedSiblingRecovery(ReturnShell commands, UpgradeReturn applied, string tip, string fork) =>
+        tip.Length == 0
+            ? commands.RunOptional(applied, "sibling branches", applied.RestorePoint!.Directory, string.Empty)
+            : commands.RunOptional(applied, "sibling branches", applied.RestorePoint!.Directory, tip, fork);
+
+    internal static RecordWritten WriteOne(string root, string op, string name)
     {
-        string step = Assert.Single(applied.Steps, step => step.StartsWith("Optional recovery.", StringComparison.Ordinal)
-            && step.Contains("sibling branches", StringComparison.Ordinal));
-        string[] lines = step.Split('\n').Where(line => line.StartsWith("    ", StringComparison.Ordinal))
-            .Select(line => line[4..]).ToArray();
-        Assert.NotEmpty(lines);
-        string input = tip.Length == 0 ? applied.RestorePoint!.Directory + "\n" : string.Join('\n', applied.RestorePoint!.Directory, tip, fork);
-        string script = Path.Combine(root, ".git", OperatingSystem.IsWindows() ? "recover.ps1" : "recover.sh");
-        if (OperatingSystem.IsWindows())
-        {
-            File.WriteAllLines(script, lines, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
-            string shell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
-            return RunProcess(root, shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], input);
-        }
-        File.WriteAllLines(script, lines);
-        string posixShell = Environment.GetEnvironmentVariable("VERICAIRN_TEST_RETURN_SHELL") ?? "/bin/sh";
-        return RunProcess(root, posixShell, [script], input);
+        using EstateService service = EstateService.Open(root);
+        return Write(service, op, name);
     }
+
+    internal static async Task RecoverListed(ReturnShell commands, UpgradeReturn applied, ProcessResult list, RecordWritten record, string branch)
+    {
+        Assert.Equal(1, Occurrences(list, record.Path));
+        Assert.Equal(1, Occurrences(list, $"Left on {branch}. To recover by name: {record.Path}"));
+        ProcessResult recovered = await commands.RunOptional(applied, "one wanted record", branch, record.Path, string.Empty);
+        Assert.True(recovered.ExitCode == 0, recovered.Error + recovered.Output);
+    }
+
+    internal static int Occurrences(ProcessResult result, string text) =>
+        result.Output.ReplaceLineEndings("\n").Split('\n').Count(line => line.Contains(text, StringComparison.Ordinal));
 }
