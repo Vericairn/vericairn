@@ -37,7 +37,9 @@ public class ContinuousIntegrationTests
 
                 Assert.Contains(properties, line => line.StartsWith("    runs-on:", StringComparison.Ordinal));
                 string timeout = Assert.Single(properties, line => line.StartsWith("    timeout-minutes:", StringComparison.Ordinal));
-                Assert.Matches(@"^    timeout-minutes: (?:[1-5][0-9]|60)$", timeout);
+                // A release is dispatched once, so its test jobs alone have more than an hour.
+                bool releaseTests = Path.GetFileName(file) == "release.yml" && job.TrimStart().StartsWith("verify:", StringComparison.Ordinal);
+                Assert.Matches(releaseTests ? "^    timeout-minutes: 90$" : "^    timeout-minutes: (?:[1-5][0-9]|60)$", timeout);
             }
         }
     }
@@ -53,7 +55,7 @@ public class ContinuousIntegrationTests
     [InlineData("ci.yml", "docs-check:", 30)]
     [InlineData("ci.yml", "ci-gate:", 10)]
     [InlineData("retry.yml", "runner-failures:", 10)]
-    [InlineData("release.yml", "verify:", 60)]
+    [InlineData("release.yml", "verify:", 90)]
     [InlineData("package.yml", "enclave-helper:", 20)]
     [InlineData("package.yml", "package:", 45)]
     [InlineData("package.yml", "published-cli:", 30)]
