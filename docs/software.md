@@ -644,15 +644,16 @@ while that judgment remains current. Superseding it with a judgment of the curre
 `record.subject-stale` and `acceptance.unresolved` findings, as in FIX-05. A replacement that still names an earlier
 revision remains flagged, and historical records still have their integrity and authority checked.
 
-Only current results in that window are listed: a result superseded by a later result is omitted, even when the later
-result is outside the window. A current result appears under **Work accepted** when a current acceptance pins either
+For a published release, the progress report and release notes list the results that stood when publication was
+recorded. Draft release notes list the results that stand when the notes are rendered. A listed result appears under
+**Work accepted** when a current acceptance pins either
 that result's exact hash or its work order's current revision and hash. This includes another principal's results with
 no acceptance of their own; it classifies the work and does not accept those result records. An acceptance of an earlier
 work-order revision does not count for the current revision. From 0.7.2, **Work accepted** has one entry per work order,
 naming its latest accepted current result in the window (by recorded time, then identifier) and its acceptance. Earlier
 results and attempts are reachable from the entry with `vericairn work observe <key>`. Later unaccepted results and results
 of other unaccepted work appear under **Work recorded, not yet accepted**. Frozen sets remain unchanged.
-Classification reads current estate state, not an acceptance snapshot at the window's end.
+A published release's rows also keep an acceptance that stood at publication and name the work-order revision it covered.
 The progress report uses the same classification for each published release.
 
 ## The release and upgrade flows (0.9.2)

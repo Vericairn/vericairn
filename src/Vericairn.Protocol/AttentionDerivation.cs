@@ -206,7 +206,7 @@ internal sealed class AttentionDerivation(
 
     private static bool CheckedChange(JsonElement body) => Str(body, "action") is "change-push" or "change-open" or "change-merge";
 
-    private bool Accepted(RecordResponse record) => History("acceptance").Any(a => Same(Subject(a), Reference(record)));
+    private bool Accepted(RecordResponse record) => Current("acceptance").Any(a => Same(Subject(a), Reference(record)));
 
     private RecordResponse Assignment(RecordResponse result)
     {

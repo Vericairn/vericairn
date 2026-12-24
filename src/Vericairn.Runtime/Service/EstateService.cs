@@ -3397,9 +3397,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             && !PolicyRecords.ReleaseMatchesProduct(current, candidate, draft.Subject?.Id))
             return Refused("Publication keeps the accepted candidate's product.");
 
+        string? statedRevisionAt = null;
         // A successor is never older than the record it supersedes, even when clocks or fast scripts put them in the same second.
         if (draft.Supersedes is not null && current.ById.TryGetValue(draft.Supersedes, out RecordEnvelope? predecessor) && (draft.At ?? DateTimeOffset.UtcNow) < predecessor.AtTime)
         {
+            if (draft.Type == "work-order" && draft.At is { } stated)
+                statedRevisionAt = RecordParser.FormatTimestamp(stated);
             draft = draft with { At = predecessor.AtTime };
         }
 
@@ -3435,6 +3438,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             return Refused(exception.Message);
         }
+
+        // Authoring assigns the identifier used to break time ties. Check the caller's stated time even if predecessor dating
+        // moved the record forward, and refuse before the device is asked to sign.
+        if (WorkOrderRevisionTimeRefusal(current, unsigned.Envelope, statedAt: statedRevisionAt) is { } backdated)
+            return (null, backdated);
 
         // FIX-158: a single-record write checks its own bytes before signing. Batch writes scan the signed bytes under the
         // write lock, where the refusal includes findings for every affected record.
@@ -3533,6 +3541,32 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
 
         static (AuthoredRecord?, Problem?) Refused(string message) => (null, new Problem("refused", message, []));
+    }
+
+    private static Problem? WorkOrderRevisionTimeRefusal(EstateModel model, RecordEnvelope revision, EstateModel? recorded = null, string? statedAt = null)
+    {
+        if (revision.Type != "work-order" || revision.Supersedes is not { } prior ||
+            model.ById.GetValueOrDefault(prior) is not { Type: "work-order" } predecessor ||
+            WorkOrderRevisions.SameContent(revision, predecessor))
+            return null;
+
+        recorded ??= model;
+        string at = statedAt ?? revision.At;
+        IReadOnlyList<string> chain = model.Chain(predecessor);
+        bool revisesMilestone = EstateModel.BodyString(predecessor, "kind") == "milestone"
+            && EstateModel.BodyString(revision, "kind") == "milestone";
+        // A result's acceptance does not settle a milestone. An ordinary order on either side of a kind change can inherit it.
+        IEnumerable<string> subjects = revisesMilestone
+            ? chain
+            : chain.Concat(EstateStatus.Results(recorded, chain).Select(result => result.Id));
+        // Replacement changes the standing judgment. Its recorded position still bounds new content revisions.
+        RecordEnvelope? acceptance = subjects.SelectMany(id => recorded.About(id, "acceptance"))
+            .Where(record => GoalRules.Before(at, revision.Id, record))
+            .OrderByDescending(record => record.At, StringComparer.Ordinal).ThenByDescending(record => record.Id, StringComparer.Ordinal).FirstOrDefault();
+        if (acceptance is null) return null;
+
+        string message = $"Not written: this work order's content revision at {at} precedes acceptance {acceptance.Id} at {acceptance.At} in record order. Record the revision after that acceptance.";
+        return new Problem("refused", message, [new("error", "work-order.revision-before-acceptance", revision.ExpectedPath, message)]);
     }
 
     private static Problem? CheckRecordBody(EstateModel model, AuthoredRecord record, bool scanContent)
@@ -4023,6 +4057,16 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             foreach (AuthoredRecord record in parsed)
             {
                 RecordEnvelope envelope = record.Envelope;
+                // Recheck under the write lock, including batches whose records were authored elsewhere.
+                if (envelope is { Type: "work-order", Supersedes: not null })
+                {
+                    current ??= session.Load();
+                    if (WorkOrderRevisionTimeRefusal(proposed, envelope, recorded: current) is { } backdated)
+                    {
+                        Keep(backdated);
+                        basisRefusal ??= backdated;
+                    }
+                }
                 string? instructionProblem = null;
                 Validate("checking instruction closure", record.RelativePath,
                     () => instructionProblem = InstructionClosureProblem(proposed, envelope));
