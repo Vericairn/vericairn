@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json.Nodes;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
@@ -227,6 +228,33 @@ public class ReleaseAndMigrationTests
 
         RecordEnvelope Publication(RecordReference? subject) => new(published.Type, published.Id, published.At, published.By, subject, published.Supersedes,
             published.Body, published.DeclaredHash, published.ComputedHash, published.Signatures, published.Format);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void PublicationNeverCountsWhenItsBuildPinsDisagree(long format)
+    {
+        using var fixture = new ReleaseLineFixture(format);
+        var body = ReleaseLineFixture.Body();
+        string first = Vericairn.Records.Identity.Ulid.NewUlid().Value;
+        string second = Vericairn.Records.Identity.Ulid.NewUlid().Value;
+        string hash = "sha256:" + new string('a', 64);
+        body["evidence"] = new JsonArray(
+            new JsonObject { ["summary"] = "Build.", ["location"] = "release-build-operation:" + first, ["hash"] = hash },
+            new JsonObject { ["summary"] = "Earlier build.", ["location"] = "operation:" + second, ["hash"] = hash });
+        RecordEnvelope candidate = fixture.Candidate(body);
+        body["status"] = "published";
+        body["publishedAt"] = RecordParser.FormatTimestamp(fixture.Estate.Clock.AddSeconds(1));
+        body["url"] = "https://example.invalid/releases/2.1.0";
+        RecordEnvelope published = fixture.Candidate(body, candidate.Id);
+
+        EstateModel model = fixture.Estate.Load();
+        Assert.False(ReleaseType.IsPublicationOf(candidate, published));
+        Assert.False(InEstate(model, candidate, published));
+        Assert.Contains(model.Findings, finding => finding.Location == candidate.ExpectedPath && finding.Code == "release.build-operation");
+        Assert.Contains(model.Findings, finding => finding.Location == published.ExpectedPath && finding.Code == "release.build-operation");
     }
 
     // Read as a client reads it: the estate-aware check is part of the public type.

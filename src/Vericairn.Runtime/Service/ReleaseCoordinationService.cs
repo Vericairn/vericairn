@@ -1653,6 +1653,8 @@ internal sealed partial class ReleaseCoordinationService(
         if (selection is not null && !selection.Matches(snapshot, exact))
             return UnboundObservation(identity, release);
 
+        if (ReleaseDestinationBinding.BuildEvidence(recorded).Length > 1)
+            return ReleaseProblem(identity, status, "release.build-operation", "The release's build evidence names different operations.");
         Dictionary<PublicationEvidenceKey, EvidenceMatch> confirmed = [];
         // Read the selected release's live timing evidence before asking for a signature.
         var (reservation, unavailable) = PublicationReservation(snapshot, exact, now(), confirmed);
