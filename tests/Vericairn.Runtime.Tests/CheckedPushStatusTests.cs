@@ -630,6 +630,7 @@ public sealed class CheckedPushStatusTests
     [InlineData("unrequired-job")]
     [InlineData("requires-raw-status")]
     [InlineData("queue-disabled")]
+    [InlineData("queue-disabled-undeclared-job")]
     [InlineData("missing")]
     [InlineData("failed")]
     [InlineData("wrong-group")]
@@ -637,17 +638,18 @@ public sealed class CheckedPushStatusTests
     public void AQueueRepositoryRequiresTheJobInItsRulesAndOnTheExactLandedCommit(string scenario)
     {
         using var fixture = new Fixture();
-        string product = Declare(fixture, queued: true, declareQueueJob: scenario != "undeclared-job");
-        fixture.Provider.Memory.QueueRequired = scenario != "queue-disabled";
+        bool disabled = scenario.StartsWith("queue-disabled", StringComparison.Ordinal);
+        string product = Declare(fixture, queued: true, declareQueueJob: !scenario.EndsWith("undeclared-job", StringComparison.Ordinal));
+        fixture.Provider.Memory.QueueRequired = !disabled;
         fixture.Provider.CheckedPushRules = scenario switch
         {
-            "unrequired-job" or "queue-disabled" => new(true, [CheckedPushStatus.Context], scenario != "queue-disabled"),
+            "unrequired-job" or "queue-disabled" or "queue-disabled-undeclared-job" => new(true, [CheckedPushStatus.Context], !disabled),
             "requires-raw-status" => new(true, [CheckedPushStatus.Context, CheckedPushStatus.QueueCheck], true),
             _ => new(true, [CheckedPushStatus.QueueCheck], true),
         };
         Assert.True(fixture.Service.ExerciseCheckedPush(fixture.Push with { Product = product }).Ok);
         fixture.Provider.Memory.Set(Destination, new("1", Branch, Target, Head, "open", null,
-            [.. Checks(Head), Status(Head), new(CheckedPushStatus.QueueCheck, Head, "completed", scenario == "queue-disabled" ? "success" : "skipped")]));
+            [.. Checks(Head), Status(Head), new(CheckedPushStatus.QueueCheck, Head, "completed", disabled ? "success" : "skipped")]));
 
         ChangeResponse enqueued = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
 
@@ -655,7 +657,9 @@ public sealed class CheckedPushStatusTests
         {
             "undeclared-job" or "unrequired-job" => CheckedPushStatus.QueueCheck,
             "requires-raw-status" => CheckedPushStatus.Context,
-            "queue-disabled" => "target rules do not require a queue",
+            // FIX-273: where the host has been read, only the way for that host is named, with or without the declared job.
+            "queue-disabled" or "queue-disabled-undeclared-job" => "The declaration requires a merge queue with the checked-push job, but the target rules do not require a queue. "
+                + "Take mergeQueue and queueChecks out of the declaration, or require the queue on the host.",
             _ => null,
         };
         if (required is not null)

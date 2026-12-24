@@ -146,13 +146,16 @@ before it signs, commits or pushes anything, and leaves the clone as it was:
   `mergeQueue: required` and `queueChecks` does not name `vericairn-checked-push`.
 - A new revision of that product. The action works under the revision that it would replace.
 
-The way out of both is a product revision that you write and land by hand:
+The way out of both is a product revision that you write and land by hand. If the conversion
+of another product still waits, sign that one first: no other product revision is accepted
+before it.
 
 1. If you revise the settings, take the body from `vericairn records show <product-id>` and
    change the repository's entry in one of these ways:
    - Add `vericairn/checked-push` to `requiredChecks`. For a target with a merge queue, also
      set `mergeQueue: required` and name `vericairn-checked-push` in `queueChecks`
-     ([queue job contract](#queue-job-contract)).
+     ([queue job contract](#queue-job-contract)). For a target without one, leave both fields
+     out. If they do not match the target, the next `operator record` stops at its merge.
    - Set `hostStatus: none` and `requiresReader: true` in `settings`, and add an item to
      `relaxations` with the setting, a reason and the id of a decision that the operator
      recorded earlier. `vericairn records new decision` can write that decision on the same
@@ -162,7 +165,9 @@ The way out of both is a product revision that you write and land by hand:
 3. Carry it to the target branch. Which route works depends on the host's rules:
    - **The host does not require the status.** Commit the record with its generated files on a
      new branch. Push the branch from the registered clone with `git push`. Merge its pull
-     request on the host, through the host's merge queue if it has one.
+     request on the host, through the host's merge queue if it has one. Then check out the
+     target branch and update it. From the branch that you pushed, the next `operator record`
+     is held where the host squashes, because the target does not have that commit.
    - **The host requires the status, or the queue job that checks it.** The host blocks that
      pull request, since only `operator record` sets the status. Commit the record with its
      generated files on a new branch and stay on it. Render the range from the target's head
@@ -170,6 +175,7 @@ The way out of both is a product revision that you write and land by hand:
      [merge-range review](operator-guide.md#exposure-stops-and-merge-range-review) describes.
      Sign the review with `vericairn --embedded operator record review` in place of
      `records new review`. The action pushes and merges your commit together with the review.
+     Then check out the target branch and update it.
      The review needs a device with verified presence, and the revision has to name the status.
      Without such a device, or to relax `hostStatus`, first take the status out of the host's
      rules and use the first route.
@@ -180,7 +186,9 @@ The way out of both is a product revision that you write and land by hand:
 
 An action that began before such a revision, or before this refusal existed, goes on under the
 settings that it began with. `vericairn operator unfinished` shows it, and it can be
-[ended](operator-actions.md#ending-a-stopped-action-097).
+[ended](operator-actions.md#ending-a-stopped-action-097). A refused record finishes no earlier
+action either. If one is merged and only waits for its target checks, finish it with
+`vericairn operator unfinished --finish --by <operator-id>`.
 
 ### Upgrading an existing declaration
 

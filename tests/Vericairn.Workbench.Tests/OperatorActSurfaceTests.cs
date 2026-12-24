@@ -426,8 +426,8 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
                 """), WaitSeconds: 0), TestContext.Current.CancellationToken);
 
             Assert.Equal("refused", refused.Status);
-            Assert.StartsWith("The repository requires the checked-push status. ", refused.Message, StringComparison.Ordinal);
-            Assert.StartsWith($"Write the revision with vericairn records new product --supersedes {product} --by {person} --body - ", refused.NextStep, StringComparison.Ordinal);
+            Assert.StartsWith($"No merge can pass under entry estate of product {product}. The repository requires the checked-push status. ", refused.Message, StringComparison.Ordinal);
+            Assert.StartsWith($"1. Write the revision: vericairn records new product --supersedes {product} --by {person} --body - with ", refused.NextStep, StringComparison.Ordinal);
             await fixture.UiAsync(() => shell.OpenOperatorActAsync(TestContext.Current.CancellationToken));
             await fixture.Ui(() => Assert.False(Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<SelectableTextBlock>(),
                 t => AutomationProperties.GetName(t) == "Unfinished operator action status").IsEffectivelyVisible));

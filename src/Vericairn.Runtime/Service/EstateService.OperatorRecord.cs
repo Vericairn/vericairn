@@ -911,7 +911,7 @@ public sealed partial class EstateService
     }
 
     // What finishing an action needs, as commands built only from validated identities.
-    private static string OperatorNextStep(OperatorProgress progress)
+    private string OperatorNextStep(OperatorProgress progress)
     {
         string by = progress.By is string principal && Ulid.IsValid(principal) ? principal : "<operator-id>";
         string finish = $"vericairn operator unfinished --finish --by {by}";
@@ -919,12 +919,15 @@ public sealed partial class EstateService
         {
             if (progress.NeedsQueueObservation && progress.CheckStatus != "failed")
                 return $"Its signed queue receipt lacks source qualification. Run {finish} for a fresh exact host observation.";
+            // From FIX-273: a new action that is refused for its settings finishes nothing.
+            string otherwise = NextOperatorActionStarts() ? ", or start the next operator action, which finishes this one first."
+                : ". The next operator action cannot finish it: it would be refused.";
             return progress.CheckStatus switch
             {
                 "failed" => $"Rerun or correct the failed target run at {progress.MergeCommit} on the host"
-                    + (progress.Ask is null ? string.Empty : $" (ask {progress.Ask.Id} records it)") + $"; once it passes, run {finish}, or start the next operator action, which finishes this one first.",
-                "passed" => $"Run {finish}, or start the next operator action, which finishes this one first.",
-                _ => $"Once its target checks pass, run {finish}, or start the next operator action, which finishes this one first.",
+                    + (progress.Ask is null ? string.Empty : $" (ask {progress.Ask.Id} records it)") + $"; once it passes, run {finish}{otherwise}",
+                "passed" => $"Run {finish}{otherwise}",
+                _ => $"Once its target checks pass, run {finish}{otherwise}",
             };
         }
         if (progress.Stage == "merged") return $"Restore its signed record {progress.Checkpoint.Id} in this clone (update the clone from the target branch), then run {finish}.";
@@ -1012,44 +1015,6 @@ public sealed partial class EstateService
             throw new ProviderRefusedException("Exactly one checked-change declaration must have this estate repository as its registered clone.");
         return ChangeConfigurationFor(model, candidates[0].Product, candidates[0].Key, currentDeclaration: true);
     }
-
-    // Why operator record cannot carry a new record through its merge, with the way that can, or null when nothing in the settings that it
-    // works under stands against it (FIX-273). The record can replace the product that holds those settings, whose revision the action pins,
-    // or the installed Domain Pack can find that no merge passes under them. A provider without such a policy is not judged here. Caller
-    // holds the gate.
-    private (string Message, string NextStep)? OperatorSettingsRefusal(EstateModel model, OperatorRecordRequest request, ChangeConfiguration configuration)
-    {
-        string product = configuration.Product.Id;
-        string reason, body;
-        if (request.Type == "product" && request.Supersedes == product)
-        {
-            // A revision that no command would write yet, such as one before the upgrade's conversion, is told that rule too.
-            Problem? unwritable = RefuseCheckedChangeRevision(model, new RecordDraft(request.Type, request.By, request.Body, null, request.Supersedes));
-            reason = (unwritable is null ? string.Empty : unwritable.Message + " ")
-                + $"This record replaces product {product}, and operator record pushes and merges under the settings of that product, so it cannot carry its replacement.";
-            body = unwritable is null ? "the same JSON body" : "a JSON body that this rule accepts";
-        }
-        else
-        {
-            try
-            {
-                CheckedChangeFacade.ResolveCheckPolicy(Providers, configuration.Declaration, configuration.Provider)?.RequireDeclaration(configuration.Declaration);
-                return null;
-            }
-            catch (ProviderRefusedException unmet)
-            {
-                reason = unmet.Message + $" Until a revision of product {product} does that, or relaxes the setting under a decision that the operator recorded before it, no merge can pass under its settings.";
-                body = $"the body of vericairn records show {product}, changed as above";
-            }
-        }
-        return (reason + " Nothing was signed, committed or pushed.",
-            $"Write the revision with vericairn records new product --supersedes {product} --by {request.By} --body - and {body}. Commit it with its generated files on a new branch, push the branch from this clone with git push, and merge its pull request on the host. "
-            + "If the host's rules block that merge, docs/changes.md#revise-the-product-that-holds-the-settings-097 has the way that lands it.");
-    }
-
-    // Whether another action of this clone is unfinished and its own records cannot finish it. Caller holds the gate.
-    private bool EarlierActionStoppedLocked(string? active, string identity) => !string.IsNullOrEmpty(active) && active != identity
-        && (OperatorCheckpointLocked(active) is not { } earlier || !OperatorProgressLocked(active, earlier).Finishable);
 
     private bool SameOperatorRoot(string clone) => string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(clone)),
         Path.TrimEndingDirectorySeparator(Root), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);

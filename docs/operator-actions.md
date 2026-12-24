@@ -635,10 +635,12 @@ a failed target run must first be rerun or corrected on the host. Only the actio
 finishes it, on their admitted device.
 
 Starting the next `operator record` finishes a merged action the same way before it starts, and then
-proceeds. From 0.9.3 that next action carries the finished action's push and merge trail, including
-the target-run observation just recorded, into its own commit, as the next section describes. An
-action that has not merged still refuses a new one, and the refusal names its record id, type and
-subject.
+proceeds. From 0.9.7 (FIX-273) a record that is
+[refused before it signs](#record-and-merge-in-one-command) starts nothing and finishes nothing. Use
+`--finish` then, as `operator unfinished` and the refusal say. From 0.9.3 that next action carries the
+finished action's push and merge trail, including the target-run observation just recorded, into its
+own commit, as the next section describes. An action that has not merged still refuses a new one, and
+the refusal names its record id, type and subject.
 
 ### Ending a stopped action (0.9.7)
 

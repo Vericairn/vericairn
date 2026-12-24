@@ -51,8 +51,7 @@ public sealed class OperatorRecordApiTests
 
             OperatorRecordResponse refused = await api.OperatorRecordAsync(request, token);
 
-            OperatorRecordRefusals.AssertSettings(refused,
-                "The repository requires the checked-push status. Add vericairn/checked-push to the declaration's requiredChecks.", product, request.By);
+            OperatorRecordRefusals.AssertSettings(refused, product, request.By);
             Assert.Equal(refused, api.OperatorRecord(request));
             Assert.Equal(new OperatorUnfinishedResponse(null), await api.OperatorUnfinishedAsync(token));
             Assert.Equal(count, service.Session.Load().Records.Count);

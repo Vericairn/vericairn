@@ -35,13 +35,12 @@ public sealed partial class OperatorRecordCommandTests
                 CliHarness.Outcome json = Run(["--json", .. record]);
                 Assert.Equal(CommandContext.HasErrors, json.Code);
                 var refused = Assert.IsType<OperatorRecordResponse>(JsonSerializer.Deserialize<OperatorRecordResponse>(json.Out, ProtocolJson.Options));
-                OperatorRecordRefusals.AssertSettings(refused,
-                    "The repository requires the checked-push status. Add vericairn/checked-push to the declaration's requiredChecks.", product, request.By);
+                OperatorRecordRefusals.AssertSettings(refused, product, request.By);
                 CliHarness.Outcome text = Run(record);
                 Assert.Equal(CommandContext.HasErrors, text.Code);
                 // The terminal marks each row of the runtime's words and folds them between words.
                 string shown = text.Out.Replace("\nruntime: ", " ", StringComparison.Ordinal);
-                Assert.Contains(refused.Message + " " + refused.NextStep, shown, StringComparison.Ordinal);
+                Assert.Contains(refused.Message + " " + refused.NextStep.Replace('\n', ' '), shown, StringComparison.Ordinal);
                 Assert.Equal(records, api.Session.Load().Records.Count);
                 CliHarness.Outcome unfinished = Run("operator", "unfinished");
                 Assert.Equal((CommandContext.Clean, "This clone has no unfinished operator action.\n"), (unfinished.Code, unfinished.Out));
@@ -61,7 +60,7 @@ public sealed partial class OperatorRecordCommandTests
         });
     }
 
-    [GeneratedRegex(@"vericairn (?<command>records new product --supersedes \S+ --by \S+ --body) - ")]
+    [GeneratedRegex(@"vericairn (?<command>records new product --supersedes \S+ --by \S+ --body) - with ")]
     private static partial Regex PrintedCommand();
 
     [Theory]

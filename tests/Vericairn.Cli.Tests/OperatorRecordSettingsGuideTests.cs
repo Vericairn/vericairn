@@ -12,12 +12,13 @@ namespace Vericairn.Cli.Tests;
 public sealed partial class OperatorRecordSettingsGuideTests
 {
     private const string Link = "docs/changes.md#revise-the-product-that-holds-the-settings-097";
-    private static readonly string[] Texts = ["src/Vericairn.Runtime/Service/EstateService.OperatorRecord.cs", "src/Vericairn.Records/Estate/CheckedChangeUpgrade.cs"];
+    private static readonly string[] Texts = ["src/Vericairn.Runtime/Service/EstateService.OperatorSettings.cs", "src/Vericairn.Records/Estate/CheckedChangeUpgrade.cs"];
     private static readonly string[] Steps =
     [
         "vericairn records new product --supersedes <product-id> --by <operator-id> --body product.json", "with `git push`",
         "vericairn --embedded operator record review", "`mergeQueue: required` and name `vericairn-checked-push` in `queueChecks`",
         "`hostStatus: none` and `requiresReader: true`", "`--reconciliation` continues it",
+        "sign that one first", "For a target without one, leave both fields out", "Then check out the target branch and update it",
     ];
 
     [Fact]

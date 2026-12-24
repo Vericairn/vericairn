@@ -20,8 +20,66 @@ namespace Vericairn.Runtime.Tests;
 /// </summary>
 public sealed class OperatorRecordSettingsTests
 {
-    private const string MissingStatus = "The repository requires the checked-push status. Add vericairn/checked-push to the declaration's requiredChecks.";
+    private const string AtTheMerge = "The repository requires the checked-push status. Add vericairn/checked-push to the declaration's requiredChecks.";
     private const string MissingQueueJob = "The repository requires the checked-push status in its merge queue. Add vericairn-checked-push to the declaration's queueChecks.";
+    private const string NoStatus = "The repository requires the checked-push status. Add vericairn/checked-push to the declaration's requiredChecks";
+    private const string OrRelax = ", or relax its hostStatus with an earlier decision.";
+    private const string NoQueue = " If the target has no merge queue, take mergeQueue and queueChecks out";
+    private const string QueueRule = "the queue job vericairn-checked-push";
+    private const string EitherRule = "the queue job vericairn-checked-push, or vericairn/checked-push without a merge queue";
+
+    // The pack's words cover both kinds of target until an earlier record on this one met a merge queue. "s" stands for the status, "q" for
+    // the declared queue and "j" for its job.
+    [Theory]
+    [InlineData("", false, OperatorRecordRefusals.MissingStatus, OperatorRecordRefusals.StatusRule)]
+    [InlineData("", true, NoStatus + OrRelax + " The target has a merge queue, so the status also needs mergeQueue: required, and vericairn-checked-push in queueChecks.", QueueRule)]
+    [InlineData("q", false, NoStatus + " and vericairn-checked-push to its queueChecks" + OrRelax + NoQueue + " instead.", EitherRule)]
+    [InlineData("q", true, NoStatus + " and vericairn-checked-push to its queueChecks" + OrRelax, QueueRule)]
+    [InlineData("qj", false, NoStatus + OrRelax + NoQueue + ".", EitherRule)]
+    [InlineData("sq", false, MissingQueueJob + NoQueue + " instead.", EitherRule)]
+    [InlineData("sq", true, MissingQueueJob, QueueRule)]
+    public void TheWordsNameAllThatTheDeclarationNeeds(string entry, bool queueSeen, string advice, string rule)
+    {
+        using var f = new OperatorRecordTests.Fixture(multipleRepositories: true, queuedStatus: queueSeen);
+        if (queueSeen)
+        {
+            Assert.Equal("waiting", f.Run().Status);
+            f.Remote.Memory.SettleQueue("Example/widget", "1", "merged");
+            string merged = new('b', 40), group = new('d', 40);
+            ChangeCheck[] passed = [.. f.Remote.Memory.ObserveTarget("Example/widget", "main", merged).Checks.Select(check => check with { Head = group })];
+            f.Remote.Memory.SetQueuedTarget("Example/widget", new("main", merged, [.. passed, new(CheckedPushStatus.QueueCheck, group, "completed", "success")]) { Group = group });
+            f.Remote.QualifyQueueJob = true;
+            OperatorRecordResponse earlier = f.Run();
+            Assert.True(earlier.Ok, earlier.Message);
+        }
+        string product = OperatorRecordTests.Revise(f, changes =>
+        {
+            changes["requiredChecks"] = new JsonArray(entry.Contains('s', StringComparison.Ordinal) ? [CheckedPushStatus.Context, "tests (linux)"] : ["tests (linux)"]);
+            changes.Remove("queueChecks");
+            changes.Remove("mergeQueue");
+            if (entry.Contains('q', StringComparison.Ordinal)) changes["mergeQueue"] = "required";
+            if (entry.Contains('j', StringComparison.Ordinal)) changes["queueChecks"] = new JsonArray(CheckedPushStatus.QueueCheck);
+        });
+
+        OperatorRecordResponse refused = f.Service.OperatorRecord(Another(f), TestContext.Current.CancellationToken);
+
+        OperatorRecordRefusals.AssertSettings(refused, product, f.Actor, advice, rule);
+    }
+
+    // A replaced product's own body is judged too, since it holds the settings of the next record.
+    [Fact]
+    public void AReplacementThatBringsTheStatusIsToldWhatElseItNeeds()
+    {
+        using var f = new OperatorRecordTests.Fixture(multipleRepositories: true);
+        JsonElement met = f.Service.Session.Load().ById[f.Product].Body.Clone();
+        string product = OperatorRecordTests.Revise(f, entry => entry["requiredChecks"]!.AsArray().RemoveAt(3));
+
+        OperatorRecordResponse refused = f.Service.OperatorRecord(new("product", f.Actor, met, Supersedes: product, WaitSeconds: 0), TestContext.Current.CancellationToken);
+        OperatorRecordRefusals.AssertProduct(refused, product, f.Actor, advice: OperatorRecordRefusals.QueueToo, rule: OperatorRecordRefusals.StatusRule);
+
+        refused = f.Service.OperatorRecord(new("product", f.Actor, Renamed(f, product), Supersedes: product, WaitSeconds: 0), TestContext.Current.CancellationToken);
+        OperatorRecordRefusals.AssertProduct(refused, product, f.Actor, advice: OperatorRecordRefusals.MissingStatus, rule: OperatorRecordRefusals.StatusRule);
+    }
 
     // An earlier action whose merge is recorded would otherwise be finished first, with signatures of its own.
     [Theory]
@@ -34,14 +92,19 @@ public sealed class OperatorRecordSettingsTests
         TargetObservation passed = f.Remote.Memory.ObserveTarget("Example/widget", "main", new('b', 40));
         f.Remote.Memory.SetTarget("Example/widget", passed with { Checks = [.. passed.Checks.Select(check => check with { Status = "queued", Conclusion = null })] });
         Assert.Equal("pending", f.Run().Change!.CheckStatus);
-        OperatorUnfinishedAction earlier = Assert.IsType<OperatorUnfinishedAction>(f.Service.OperatorUnfinished().Action);
-        Assert.True(earlier.Finishable);
+        string finish = $"Once its target checks pass, run vericairn operator unfinished --finish --by {f.Actor}";
+        Assert.Equal(finish + ", or start the next operator action, which finishes this one first.", f.Service.OperatorUnfinished().Action!.NextStep);
         string product = reason switch
         {
             "the status is not named" => OperatorRecordTests.Revise(f, entry => entry["requiredChecks"]!.AsArray().RemoveAt(3)),
             "the queue's job is not named" => OperatorRecordTests.Revise(f, entry => entry["mergeQueue"] = "required"),
             _ => f.Product,
         };
+        // Only an action that would start finishes this one first.
+        OperatorUnfinishedAction earlier = Assert.IsType<OperatorUnfinishedAction>(f.Service.OperatorUnfinished().Action);
+        Assert.True(earlier.Finishable);
+        Assert.Equal(finish + (product == f.Product ? ", or start the next operator action, which finishes this one first."
+            : ". The next operator action cannot finish it: it would be refused."), earlier.NextStep);
         var custody = new RecordingCustody(VericairnHome.Path());
         f.Service.KeyStores = [custody];
         f.Service.PresenceRequired = device => device == f.Device;
@@ -52,8 +115,9 @@ public sealed class OperatorRecordSettingsTests
         OperatorRecordResponse refused = f.Service.OperatorRecord(reason == "the product is replaced"
             ? new("product", f.Actor, Renamed(f, product), Supersedes: product, WaitSeconds: 0) : Another(f), TestContext.Current.CancellationToken);
 
-        if (reason == "the product is replaced") OperatorRecordRefusals.AssertProduct(refused, product, f.Actor);
-        else OperatorRecordRefusals.AssertSettings(refused, reason == "the status is not named" ? MissingStatus : MissingQueueJob, product, f.Actor);
+        if (reason == "the product is replaced") OperatorRecordRefusals.AssertProduct(refused, product, f.Actor, earlier: true);
+        else if (reason == "the status is not named") OperatorRecordRefusals.AssertSettings(refused, product, f.Actor, earlier: true);
+        else OperatorRecordRefusals.AssertSettings(refused, product, f.Actor, MissingQueueJob + NoQueue + " instead.", EitherRule, earlier: true);
         Assert.Empty(custody.Reasons);
         Assert.Equal(notices, f.Service.PresencePrompts(new()).Cursor);
         Assert.Equal(records, Records(f));
@@ -75,7 +139,7 @@ public sealed class OperatorRecordSettingsTests
     {
         using var f = new OperatorRecordTests.Fixture(multipleRepositories: true);
         OperatorRecordTests.Revise(f, entry => entry["requiredChecks"]!.AsArray().RemoveAt(3));
-        UsePolicy(f, new OperatorRecordSettingsRouteTests.AskedAtTheMerge(() =>
+        UsePolicy(f, new OperatorRecordSettingsRoute.AskedAtTheMerge(() =>
             f.Service.Session.Load().OfType("operation").Any(operation => EstateModel.BodyString(operation, "action") == "change-merge")));
         f.Fail = step;
         OperatorRecordResponse began = f.Run();
@@ -85,7 +149,7 @@ public sealed class OperatorRecordSettingsTests
 
         OperatorRecordResponse resumed = f.Run("The failed step is repaired.");
 
-        Assert.Equal(("stopped", MissingStatus, began.Record!.Id), (resumed.Status, resumed.Message, resumed.Record?.Id));
+        Assert.Equal(("stopped", AtTheMerge, began.Record!.Id), (resumed.Status, resumed.Message, resumed.Record?.Id));
         Assert.Contains("open", f.Events);
         Assert.Equal("merge-failed", f.Service.OperatorUnfinished().Action!.Stage);
     }
@@ -98,7 +162,7 @@ public sealed class OperatorRecordSettingsTests
 
         OperatorRecordResponse refused = f.Run();
 
-        OperatorRecordRefusals.AssertSettings(refused, "This edition needs its rights cleared. Name the clearance in the declaration's requiredChecks.", f.Product, f.Actor);
+        OperatorRecordRefusals.AssertSettings(refused, f.Product, f.Actor, "This edition needs its rights cleared. Name the clearance in the declaration's requiredChecks.", rule: null);
         Assert.Empty(f.Events);
         Assert.DoesNotContain("checked-push", refused.Message + refused.NextStep, StringComparison.OrdinalIgnoreCase);
     }

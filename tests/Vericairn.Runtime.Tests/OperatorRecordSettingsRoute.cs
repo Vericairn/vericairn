@@ -1,0 +1,583 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Vericairn.Adapters.Git;
+using Vericairn.Packs.Software;
+using Vericairn.Protocol;
+using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
+using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
+using Vericairn.Records.Tests;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Changes;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Store;
+using Vericairn.Runtime.Workers;
+
+namespace Vericairn.Runtime.Tests;
+
+/// <summary>
+/// FIX-273's estate on 0.9.6 with its clone and its host, for the tests that go from the upgrade to an operator record. The runtime, the commit,
+/// push and history adapters and the guard's judgment run over local Git repositories. The host is a stand-in: a bare repository with pull
+/// requests, statuses, branch rules and a merge queue in memory. The secret scanner is one that finds nothing.
+/// </summary>
+internal static partial class OperatorRecordSettingsRoute
+{
+    internal const string Status = "vericairn/checked-push";
+    internal const string QueueJob = "vericairn-checked-push";
+
+    internal sealed class Env : IDisposable
+    {
+        private readonly EstateLineFixture f = new();
+        private readonly string scratch = Path.Combine(Path.GetTempPath(), "f273-" + Guid.NewGuid().ToString("N")[..8]);
+        private readonly WritePresenceSigner? presence;
+        private readonly StoreSigner? root;
+        private readonly string repository;
+        private readonly string bare;
+        private readonly Dictionary<string, JsonElement> decisions = new(StringComparer.Ordinal);
+        private static readonly string[] Effects = ["Record the choice."];
+        private string? relaxation;
+        private int branches;
+        internal EstateService Service { get; }
+        internal HostStandIn Host { get; }
+        internal string By => f.Estate.OperatorId;
+        internal string Product => Model.Current("product").Single(p => p.Body.TryGetProperty("changes", out JsonElement changes)
+            && changes.GetRawText().Contains(repository, StringComparison.Ordinal)).Id;
+        private string Root => f.Estate.Root;
+        private EstateModel Model => Service.Session.Load();
+
+        internal Env(bool queue = false, bool presence = false, bool anotherProduct = false)
+        {
+            f.Follow(version: "0.9.6");
+            repository = f.Estate.Add("resource", By,
+                """{"kind":"repository","name":"Widget estate","role":"Estate","location":{"github":"Example/widget"},"visibility":"private"}""").Id;
+            JsonObject body = ReleaseLineFixture.ProductBody();
+            body["changes"] = new JsonObject
+            {
+                ["provider"] = HostStandIn.Id, ["repository"] = repository, ["target"] = "main", ["requiredChecks"] = new JsonArray("check"),
+            };
+            f.Releases.ReviseProduct(body);
+            if (anotherProduct)
+            {
+                string other = f.Estate.Add("resource", By,
+                    """{"kind":"repository","name":"Atlas","role":"Source","location":{"github":"Example/atlas"},"visibility":"private"}""").Id;
+                f.Estate.Add("product", By, """{"name":"Atlas","slug":"atlas","summary":"An atlas.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"Book","slug":"book","summary":"Pages."}],"changes":"""
+                    + new JsonObject { ["provider"] = HostStandIn.Id, ["repository"] = other, ["target"] = "main", ["requiredChecks"] = new JsonArray("check") }.ToJsonString() + "}");
+            }
+            f.Publish("0.9.7");
+            root = presence ? null : f.Estate.AdmitFileSigner();
+            Directory.CreateDirectory(scratch);
+            bare = Path.Combine(scratch, "host.git");
+            RunGit(Root, "init", "--initial-branch=main");
+            RunGit(Root, "config", "core.autocrlf", "false");
+            // Keep the clone's object store stable: the runtime's copied view of it refuses while git's background maintenance packs objects.
+            Quiet(Root);
+            RunGit(Root, "remote", "add", "origin", "https://github.com/Example/widget");
+            Host = new HostStandIn(bare, Path.Combine(scratch, "host-work"), queue);
+            RepositoryClones.Register(f.Estate.Estate.Id, repository, Root);
+            var push = new GitPushAdapter();
+            Service = EstateService.Open(Root);
+            Service.Providers = new() { RecordCommitAdapter = new GitRecordCommitAdapter(), PushAdapter = push, SecretScanner = new NothingFound() };
+            Service.Providers.Register((IPullRequestProvider)Host);
+            Service.Providers.Register(new GitCommandAdapter());
+            Service.Providers.RegisterIfAbsent((IGuardDestinationProvider)Host);
+            SoftwareGuardDestinations.Register(Service.Providers);
+            SoftwareEffectReviews.Register(Service.Providers, push.InspectOutgoing, push.ResolveReviewCheckout);
+            if (presence)
+            {
+                this.presence = new WritePresenceSigner(f.Estate, Service, "desktop", charterPresence: null);
+                Service.RenderedCutReview = (_, _) => true;
+            }
+            Assert.False(Model.Findings.HasErrors, string.Join('\n', Model.Findings));
+            RunGit(Root, "add", "-A");
+            RunGit(Root, "commit", "-m", "An estate on 0.9.6");
+            RunGit(Root, "clone", "--quiet", "--no-hardlinks", "--bare", "--", Root, bare);
+            Quiet(bare);
+            Host.Start();
+        }
+
+        internal string Git(params string[] arguments) => RunGit(Root, arguments);
+        internal string Body(string record) => Model.ById[record].Body.GetRawText();
+
+        // Everything that a refusal leaves as it was: the clone, the records, the unfinished-action state, the host and the prompts.
+        internal string Snapshot() => string.Join('\n',
+            Git("status", "--porcelain=v2", "--branch", "--untracked-files=all"), Git("for-each-ref"), Git("rev-parse", "HEAD"),
+            string.Join('\n', Model.Records.Select(record => record.Id + " " + record.ComputedHash).Order(StringComparer.Ordinal)),
+            "active " + Service.Session.Live.Meta("operator-record:active"), "finished " + Service.Session.Live.Meta("operator-record:finished"),
+            "host " + Host.Describe(), "signatures " + presence?.Signatures, "notices " + Service.PresencePrompts(new()).Cursor);
+
+        // The upgrade itself, landed as a person lands it: a branch, a plain push and a merge on the host.
+        internal RecordEnvelope Upgrade(bool land = true)
+        {
+            (UpgradeResponse? upgraded, Problem? problem) = Service.Upgrade(new("0.9.7", By, false));
+            Assert.True(problem is null, problem?.Message);
+            Assert.True(upgraded!.Applied);
+            RecordEnvelope request = RequestFor(Product);
+            if (land) Assert.True(LandByHand("work/upgrade"));
+            return request;
+        }
+
+        private RecordEnvelope RequestFor(string product) => Model.Current("operator-request")
+            .Single(request => request.Body.GetProperty("content")[1].GetProperty("text").GetString()!.Contains(product, StringComparison.Ordinal));
+
+        internal void Convert()
+        {
+            NewProduct(Conversion());
+            Assert.True(LandByHand("work/convert"));
+        }
+
+        // The converted body that the upgrade's request asks for, with the command that it prints.
+        internal void SignRequested(RecordEnvelope request)
+        {
+            JsonElement[] content = [.. request.Body.GetProperty("content").EnumerateArray()];
+            JsonObject body = JsonNode.Parse(Body(content[1].GetProperty("text").GetString()!.Split(':')[1]))!.AsObject();
+            body["changes"] = JsonNode.Parse(content[2].GetProperty("text").GetString()!);
+            JsonObject entry = body["changes"]!["repositories"]![0]!.AsObject();
+            (entry["key"], entry["role"]) = ("estate", "estate");
+            WriteProduct(content[3].GetProperty("text").GetString()!, "<product-body-file>", body);
+        }
+
+        internal JsonObject Conversion()
+        {
+            JsonObject body = Copy();
+            JsonObject entry = body["changes"]!.DeepClone().AsObject();
+            (entry["key"], entry["role"]) = ("estate", "estate");
+            body["changes"] = new JsonObject { ["repositories"] = new JsonArray(entry) };
+            return body;
+        }
+
+        internal JsonObject Renamed()
+        {
+            JsonObject body = Copy();
+            body["name"] = body["name"]!.GetValue<string>() + " two";
+            return body;
+        }
+
+        // The two ways of the guide: name the status, with the queue's job where the target has a queue, or relax the setting.
+        internal JsonObject Revision(string way)
+        {
+            JsonObject body = Copy();
+            JsonObject entry = body["changes"]!["repositories"]![0]!.AsObject();
+            if (way == "status")
+            {
+                entry["requiredChecks"] = new JsonArray("check", Status);
+                if (Host.Queue) (entry["mergeQueue"], entry["queueChecks"]) = ("required", new JsonArray(QueueJob));
+                return body;
+            }
+            Relax(entry);
+            return body;
+        }
+
+        private void Relax(JsonObject entry)
+        {
+            entry["settings"] = new JsonObject { ["hostStatus"] = "none", ["requiresReader"] = true };
+            entry["relaxations"] = new JsonArray(new JsonObject
+            {
+                ["setting"] = "hostStatus", ["reason"] = "Agents push to this repository with plain git.", ["decision"] = RelaxationDecision(),
+            });
+        }
+
+        private JsonObject Copy() => JsonNode.Parse(Body(Product))!.AsObject();
+
+        internal string RelaxationDecision()
+        {
+            if (relaxation is not null) return relaxation;
+            WriteOutcome written = Service.NewRecord(new("decision", By, DecisionBody("Relax the host status")));
+            Assert.True(written.Ok, written.Problem?.Message);
+            return relaxation = written.Written!.Id;
+        }
+
+        // Another person with the operator role and a device of their own on this machine. Only the first one, the estate's root, converts.
+        internal string SecondOperator()
+        {
+            string second = f.Estate.Add("principal", By, """{"kind":"human","name":"Second Operator","roles":["operator"]}""").Id;
+            f.Estate.AdmitFileSigner(second, root);
+            Assert.True(LandByHand("work/operator"));
+            return second;
+        }
+
+        internal void NewProduct(JsonObject body) => WriteProduct($"vericairn records new product --supersedes {Product} --by {By} --body -", "-", body);
+
+        // Does what the refusal says, and nothing that it leaves out, as a person who knows their own host does. The guide's section counts as
+        // said only where the words send there: when the host blocks the merge. A body of the person's own comes with a replaced product.
+        internal void Follow(OperatorRecordResponse refused, bool relax = false, JsonObject? own = null)
+        {
+            string words = refused.Message + "\n" + refused.NextStep;
+            bool Says(string text) => words.Contains(text, StringComparison.Ordinal);
+            foreach (Match waiting in WaitingConversion().Matches(words)) SignRequested(Model.ById[waiting.Groups["request"].Value]);
+            JsonObject body = own ?? Copy();
+            if (body["changes"]?["repositories"]?[0] is JsonObject entry)
+            {
+                if (relax && own is null)
+                {
+                    Assert.True(Says("relax its hostStatus") || Says("relaxes the setting"));
+                    Relax(entry);
+                }
+                else if (!relax)
+                {
+                    if (Says("Add vericairn/checked-push to the declaration's requiredChecks")) entry["requiredChecks"] = new JsonArray("check", Status);
+                    if (Says("The target has a merge queue") || Host.Queue && Says("If the target has a merge queue"))
+                        (entry["mergeQueue"], entry["queueChecks"]) = ("required", new JsonArray(QueueJob));
+                    if (!Host.Queue && Says("If the target has no merge queue, take mergeQueue and queueChecks out"))
+                        Assert.True(entry.Remove("mergeQueue") | entry.Remove("queueChecks"));
+                    else if (Says("Add vericairn-checked-push to the declaration's queueChecks")) entry["queueChecks"] = new JsonArray(QueueJob);
+                }
+            }
+            WriteProduct(ProductCommand().Match(refused.NextStep).Value, "-", body);
+
+            string main = Git("rev-parse", "main"), branch = $"work/followed-{++branches}", head = CommitNew(branch), number = Offer(branch);
+            if (!MergeOnTheHost(number))
+            {
+                Assert.True(Says("If the host") && Says("docs/changes.md#revise-the-product-that-holds-the-settings-097"));
+                if (relax || presence is null)
+                {
+                    IReadOnlyList<string> rules = Host.Rules;
+                    Host.Rules = ["check"];
+                    Assert.True(MergeOnTheHost(number));
+                    if (!relax) Host.Rules = rules;
+                }
+                else
+                {
+                    OperatorRecordResponse carried = RecordRangeReview(main, head);
+                    Assert.True(carried.Ok, carried.Message);
+                }
+            }
+            if (!relax && HostRule().Match(words) is { Success: true } rule)
+            {
+                Assert.Contains(Host.Queue ? QueueJob : Status, rule.Groups["rule"].Value, StringComparison.Ordinal);
+                RequireStatus();
+            }
+            if (Says("Check out main and update it")) UpdateMain();
+        }
+
+        internal void WriteProduct(string command, string source, JsonObject body)
+        {
+            Match parsed = ProductCommand().Match(command);
+            Assert.Equal(command, parsed.Value);
+            Assert.Equal(source, parsed.Groups["body"].Value);
+            WriteOutcome written = Service.NewRecord(new("product", parsed.Groups["by"].Value, JsonSerializer.SerializeToElement(body), Supersedes: parsed.Groups["supersedes"].Value));
+            Assert.True(written.Ok, written.Problem?.Message);
+        }
+
+        private JsonElement DecisionBody(string title) => JsonSerializer.SerializeToElement(new
+        {
+            title, statement = "Do it.", stake = "low", decidedBy = By, decidedAt = "2026-10-20T12:00:00Z", summary = title, synthesis = "A test decision.",
+            effects = Effects, affects = Array.Empty<string>(), notAuthorized = Array.Empty<string>(),
+        });
+
+        // The same name is the same input, so a repeated call resumes the action. Where the host's queue holds the change, it runs once.
+        internal OperatorRecordResponse Record(string name, string? reconciliation = null)
+        {
+            if (!decisions.TryGetValue(name, out JsonElement body)) decisions[name] = body = DecisionBody(name);
+            return Run(new("decision", By, body, WaitSeconds: 0, Reconciliation: reconciliation));
+        }
+
+        internal OperatorRecordResponse RecordProduct(JsonObject body, string supersedes, string? by = null) =>
+            Run(new("product", by ?? By, JsonSerializer.SerializeToElement(body), Supersedes: supersedes, WaitSeconds: 0));
+
+        internal OperatorRecordResponse RecordRangeReview(string start, string head)
+        {
+            RecordEnvelope reviewed = Model.Latest(Model.ById[repository]);
+            WorkspaceHistory history = Service.Providers.Workspace("git")!.CheckCommitHistory(Root, head);
+            string hash = Assert.IsType<string>(RepositoryCommitCoverage.RenderedHash(reviewed, new(start, head, null, null), history));
+            return Run(new("review", By, JsonSerializer.SerializeToElement(new
+            {
+                independence = "self", outcome = "pass", summary = "Reviewed the commit that carries the product revision.",
+                findings = Array.Empty<object>(), range = new { @base = start, head }, renderedHash = hash,
+            }), $"resource:{reviewed.Id}:{reviewed.ComputedHash}", WaitSeconds: 0));
+        }
+
+        private OperatorRecordResponse Run(OperatorRecordRequest request)
+        {
+            OperatorRecordResponse response = Service.OperatorRecord(request, TestContext.Current.CancellationToken);
+            if (response.Status != "waiting") return response;
+            Host.RunQueue();
+            return Service.OperatorRecord(request with { Reconciliation = null }, TestContext.Current.CancellationToken);
+        }
+
+        internal void RequireStatus() => Host.Rules = ["check", Host.Queue ? QueueJob : Status];
+
+        internal void AskOnlyAtTheMerge(bool earlier) => Service.Providers.CheckedChanges = Service.Providers.CheckedChanges! with
+        {
+            CheckPolicy = earlier ? new AskedAtTheMerge(() => Model.OfType("operation").Any(o => EstateModel.BodyString(o, "action") == "change-merge")) : CheckedPushPolicy.Instance,
+        };
+
+        // Commits the new records and generated files on the named branch, and leaves an earlier action's untracked trail where it is.
+        internal string CommitNew(string branch)
+        {
+            Git("checkout", "-b", branch);
+            foreach (string line in Lines(Git("status", "--porcelain=v1", "--untracked-files=all")))
+            {
+                string path = line.TrimStart()[(line.TrimStart().IndexOf(' ') + 1)..].Trim();
+                if (!path.StartsWith("records/operation/", StringComparison.Ordinal)) Git("add", "--", path);
+            }
+            Git("commit", "-m", "Land " + branch);
+            return Git("rev-parse", "HEAD");
+        }
+
+        internal bool LandByHand(string branch)
+        {
+            CommitNew(branch);
+            return LandHead(branch);
+        }
+
+        // A plain push that the guard judges, a pull request and its merge on the host, and the clone brought up to date.
+        internal bool LandHead(string branch)
+        {
+            if (!MergeOnTheHost(Offer(branch))) return false;
+            UpdateMain();
+            return true;
+        }
+
+        private string Offer(string branch)
+        {
+            string head = Git("rev-parse", "HEAD");
+            string remote = Git("ls-remote", bare, "refs/heads/" + branch) is { Length: > 40 } held ? held[..40] : new string('0', 40);
+            Service.ChangesGuard(repository, Root, bare,
+                GitPrePushUpdates.Read(new StringReader($"refs/heads/{branch} {head} refs/heads/{branch} {remote}\n"), includeTags: true));
+            Git("push", bare, $"HEAD:refs/heads/{branch}");
+            return Host.OpenByHand(branch);
+        }
+
+        private bool MergeOnTheHost(string number)
+        {
+            Host.MergeByHand(number, Host.Squashes);
+            if (Host.Queue) Host.RunQueue();
+            return Host.StateOf(number) == "merged";
+        }
+
+        internal void UpdateMain()
+        {
+            Git("checkout", "main");
+            Git("fetch", bare, "main");
+            Git("merge", "--ff-only", "FETCH_HEAD");
+        }
+
+        public void Dispose()
+        {
+            presence?.Dispose();
+            Service.Dispose();
+            f.Dispose();
+            WorkspaceCleanup.Delete(scratch);
+        }
+    }
+
+    private sealed class NothingFound : ISecretScanner
+    {
+        public SecretScan Scan(string directory, PushPlan plan) => new("scanner", "1.0.0", plan.Range, "passed", 0);
+    }
+
+    [GeneratedRegex(@"vericairn records new product --supersedes (?<supersedes>\S+) --by (?<by>\S+) --body (?<body>\S+)")]
+    private static partial Regex ProductCommand();
+
+    [GeneratedRegex(@"Sign the waiting conversion of product \S+ first, with the command in vericairn records show (?<request>\S+)\.")]
+    private static partial Regex WaitingConversion();
+
+    [GeneratedRegex(@"ake the host's rules for main require (?<rule>[^\n]+)\.")]
+    private static partial Regex HostRule();
+
+    /// <summary>The pack's own policy, whose declaration rule is asked only once a merge has recorded its intent.</summary>
+    internal sealed class AskedAtTheMerge(Func<bool> merging) : ICheckedChangeCheckPolicy
+    {
+        private static readonly CheckedPushPolicy Pack = CheckedPushPolicy.Instance;
+        public void RequireDeclaration(ProductChangeDeclaration declaration) { if (merging()) Pack.RequireDeclaration(declaration); }
+        public bool RequiresPushHandoff(ProductChangeDeclaration declaration) => Pack.RequiresPushHandoff(declaration);
+        public CheckedChangeObservation? PushObservation(ProductChangeDeclaration declaration) => Pack.PushObservation(declaration);
+        public CheckedChangeRelaxation? CheckRelaxation(ProductChangeDeclaration declaration) => Pack.CheckRelaxation(declaration);
+        public IReadOnlyList<ChangeCheck> FilterHeadChecks(ProductChangeDeclaration declaration, string head, IReadOnlyList<ChangeCheck> checks, bool queued) =>
+            Pack.FilterHeadChecks(declaration, head, checks, queued);
+        public IReadOnlyList<string> RefuseHead(ProductChangeDeclaration declaration, string head, IReadOnlyList<ChangeCheck> checks, bool complete) =>
+            Pack.RefuseHead(declaration, head, checks, complete);
+        public string? ValidateTarget(EstateService.ChangeConfiguration configuration, bool queued) => Pack.ValidateTarget(configuration, queued);
+        public string? QueueEvidence(EstateService.ChangeConfiguration configuration, PullRequestObservation pull, string? targetHead) =>
+            Pack.QueueEvidence(configuration, pull, targetHead);
+        public CheckedChangeTargetObservation ObserveTarget(EstateService.ChangeConfiguration configuration, bool queued, string commit) =>
+            Pack.ObserveTarget(configuration, queued, commit);
+        public IReadOnlyList<string> RefuseTarget(ProductChangeDeclaration declaration, bool queued, string head, IReadOnlyList<ChangeCheck> checks, string? qualifiedCheck) =>
+            Pack.RefuseTarget(declaration, queued, head, checks, qualifiedCheck);
+    }
+
+    private static string RunGit(string directory, params string[] arguments)
+    {
+        var command = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = directory, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        command.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
+        command.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(Path.GetTempPath(), "f273-unused-config");
+        foreach (string value in new[] { "core.autocrlf=false", "user.name=Test Person", "user.email=person@example.invalid", "commit.gpgsign=false" })
+        {
+            command.ArgumentList.Add("-c");
+            command.ArgumentList.Add(value);
+        }
+        foreach (string argument in arguments) command.ArgumentList.Add(argument);
+        ProcessResult result = BoundedProcess.Run(command, TestTiming.HangTimeout);
+        Assert.True(result.ExitCode == 0, "git " + string.Join(' ', arguments) + ": " + result.StandardError);
+        return result.StandardOutput.TrimEnd();
+    }
+
+    private static void Quiet(string repository)
+    {
+        RunGit(repository, "config", "maintenance.auto", "false");
+        RunGit(repository, "config", "gc.auto", "0");
+    }
+
+    private static string[] Lines(string text) => text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>The host: a bare repository, with pull requests, checks, commit statuses, branch rules and a merge queue in memory.</summary>
+    internal sealed class HostStandIn(string bare, string work, bool queue) : ICheckedPushProvider, ITargetHistoryProvider, IGuardDestinationProvider
+    {
+        internal const string Id = "memory-pull-requests";
+
+        private sealed class Pull
+        {
+            internal required string Number; internal required string Branch; internal required string Title; internal required string Body;
+            internal string State = "open"; internal string? Merge; internal string? Merged; internal string Place = "absent"; internal string? Reason; internal DateTimeOffset? Removed;
+        }
+
+        private readonly List<Pull> pulls = [];
+        private readonly HashSet<string> statuses = new(StringComparer.Ordinal);
+        private readonly HashSet<string> groups = new(StringComparer.Ordinal);
+        internal IReadOnlyList<string> Rules { get; set; } = ["check"];
+        internal bool Queue => queue;
+        // Whether a person's own merge on the host's page lands as one new commit. A checked merge asks for a merge commit.
+        internal bool Squashes { get; set; }
+
+        internal void Start()
+        {
+            RunGit(Path.GetDirectoryName(work)!, "clone", "--quiet", "--no-hardlinks", "--", bare, work);
+            Quiet(work);
+        }
+
+        private string Bare(params string[] arguments) => RunGit(bare, arguments);
+        private string Work(params string[] arguments) => RunGit(work, arguments);
+        private string HeadOf(Pull pull) => pull.Merged ?? Bare("rev-parse", "refs/heads/" + pull.Branch);
+        private Pull? Find(string numberOrBranch) => pulls.LastOrDefault(p => p.Number == numberOrBranch || p.Branch == numberOrBranch);
+        internal string StateOf(string number) => Find(number)!.State;
+        internal string Describe() => string.Join("; ", pulls.Select(p => $"{p.Number} {p.Branch} {p.State}")) + "; " + string.Join(' ', statuses) + Bare("for-each-ref");
+        internal string OpenByHand(string branch) => Add(branch, branch, "").Number;
+
+        private Pull Add(string branch, string title, string body)
+        {
+            var pull = new Pull { Number = (pulls.Count + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), Branch = branch, Title = title, Body = body };
+            pulls.Add(pull);
+            return pull;
+        }
+
+        // The web page's merge button: the host applies its own rules. A target with a queue takes the change into it.
+        internal bool MergeByHand(string number, bool squash = false)
+        {
+            Pull pull = Find(number)!;
+            if (queue) pull.Place = "queued";
+            else if (!Rules.Contains(Status) || statuses.Contains(HeadOf(pull))) Land(pull, squash);
+            return pull.State == "merged";
+        }
+
+        private void Land(Pull pull, bool squash = false)
+        {
+            string head = HeadOf(pull);
+            Work("fetch", "--quiet", "origin");
+            Work("checkout", "--quiet", "-B", "main", "origin/main");
+            if (squash)
+            {
+                Work("merge", "--quiet", "--squash", head);
+                Work("commit", "--quiet", "-m", pull.Title);
+            }
+            else Work("merge", "--quiet", "--no-ff", "-m", $"Merge pull request #{pull.Number} from Example/{pull.Branch}\n\n{pull.Title}", head);
+            Work("push", "--quiet", "origin", "main");
+            (pull.Merged, pull.Merge, pull.State) = (head, Work("rev-parse", "HEAD"), "merged");
+            if (queue) groups.Add(pull.Merge);
+        }
+
+        // One group for each waiting change. The queue job passes only when the pull request's head carries the status.
+        internal void RunQueue()
+        {
+            foreach (Pull pull in pulls.Where(p => p.State == "open" && p.Place == "queued"))
+            {
+                if (Rules.Contains(QueueJob) && !statuses.Contains(HeadOf(pull)))
+                {
+                    (pull.Place, pull.Reason, pull.Removed) = ("failed", "FAILED_CHECKS", DateTimeOffset.UtcNow.AddSeconds(1));
+                    continue;
+                }
+                Land(pull);
+                pull.Place = "absent";
+            }
+        }
+
+        public string Provider => Id;
+        public ProviderDescriptor Descriptor { get; } = new("host-stand-in", IPullRequestProvider.Contract, "implemented",
+            ["open", "observe", "merge", "observe-target", "enqueue", "observe-queue", "set-checked-push-status", "observe-target-history"], ["A stand-in."], Locations: ["github"]);
+        public string PushRemote(string destination) => bare;
+        public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body) => new(Add(branch, title, body).Number);
+
+        public PullRequestObservation? Observe(string destination, string numberOrBranch)
+        {
+            if (Find(numberOrBranch) is not { } pull) return null;
+            string head = HeadOf(pull);
+            List<ChangeCheck> checks = [new("check", head, "completed", "success")];
+            if (Rules.Contains(QueueJob)) checks.Add(new(QueueJob, head, "completed", "skipped") { SourceIdentity = CheckedPushStatus.QueueWorkflow });
+            if (statuses.Contains(head)) checks.Add(new(Status, head, "completed", "success") { IsCommitStatus = true });
+            return new(pull.Number, pull.Branch, "main", head, pull.State, pull.Merge, checks) { Title = pull.Title, Body = pull.Body, TargetHead = Bare("rev-parse", "refs/heads/main") };
+        }
+
+        public ChangeReceipt Merge(string destination, string number, string head)
+        {
+            if (queue) throw new ProviderRefusedException("The host requires its merge queue.");
+            return MergeByHand(number) ? new(number, Find(number)!.Merge) { Target = "main" } : throw new ProviderRefusedException("The host refused the merge.");
+        }
+
+        public TargetObservation ObserveTarget(string destination, string branch, string commit) => new(branch, commit, [new("check", commit, "completed", "success")]);
+
+        public MergeQueueObservation ObserveQueue(string destination, string number)
+        {
+            Pull? pull = Find(number);
+            return new(queue, pull?.Place ?? "absent", pull is null ? null : HeadOf(pull), pull?.Reason) { RemovedAt = pull?.Removed };
+        }
+
+        public ChangeReceipt Enqueue(string destination, string number, string head)
+        {
+            Find(number)!.Place = "queued";
+            return new(number);
+        }
+
+        public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit)
+        {
+            List<ChangeCheck> checks = [new("check", commit, "completed", "success")];
+            if (Rules.Contains(QueueJob) && groups.Contains(commit)) checks.Add(new(QueueJob, commit, "completed", "success") { SourceIdentity = CheckedPushStatus.QueueWorkflow });
+            return new(branch, commit, checks);
+        }
+
+        public CheckedPushQueueObservation ObserveCheckedPushQueueTarget(string destination, string branch, string commit)
+        {
+            TargetObservation target = ObserveQueuedTarget(destination, branch, commit);
+            return new(target, [.. target.Checks.Where(check => check.Name == QueueJob)]);
+        }
+
+        public void SetCheckedPushStatus(string destination, string head) => statuses.Add(head);
+        public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => new(true, Rules, queue);
+        public string? ObserveVisibility(string destination) => "private";
+
+        public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through, CancellationToken cancellationToken)
+        {
+            string endpoint = through ?? Bare("rev-parse", "refs/heads/main");
+            string[] landings = Lines(Bare("rev-list", "--first-parent", "--reverse", endpoint, "^" + baseline));
+            var additions = new List<TargetHistoryAddition>();
+            foreach (string landing in landings)
+                foreach (string side in Lines(Bare("rev-list", landing, "^" + landing + "^", "^" + baseline)).Where(sha => sha != landing))
+                    additions.Add(new(side, landing, Lines(Bare("rev-list", "--parents", "-n", "1", side).Replace(' ', '\n'))[1..]));
+            return new(endpoint, [.. landings.Select(sha => new TargetHistoryCommit(sha, false, Bare("rev-parse", sha + "^")))]) { AdditionalCommits = additions, CommitHistoryRead = true };
+        }
+
+        // The guard's view of the address. The runtime judges the push; this only says that the stand-in's path is the recorded repository.
+        public GuardDestination? Resolve(JsonElement location) => new(bare, "Example/widget");
+        public bool LocationsMatch(JsonElement first, JsonElement second) => first.GetRawText() == second.GetRawText();
+        public bool MatchesSource(JsonElement location, string identity, string? address) => true;
+        public string? MatchGuardAddress(string expectedAddress, string suppliedAddress) => suppliedAddress == bare ? bare : null;
+    }
+}
