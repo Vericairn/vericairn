@@ -202,7 +202,7 @@ public sealed class OperatorActTests
         string uncheckedCommit = ChangesFlowTests.Head;
         var provider = new TargetAuditTests.AuditProvider
         {
-            TargetHistory = (baseline, _) => new(uncheckedCommit, [new(uncheckedCommit, false, baseline)]),
+            TargetHistory = (baseline, _) => new(uncheckedCommit, [new(uncheckedCommit, false, baseline)]) { CommitHistoryRead = true },
         };
         using var f = new ChangesFlowTests.Fixture(provider: provider);
         string by = f.Estate.OperatorId;
