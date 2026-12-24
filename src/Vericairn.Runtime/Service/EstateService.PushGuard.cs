@@ -223,7 +223,9 @@ public sealed partial class EstateService
                     || CurrentChangeResource(model, declared) is not { } effective)
                     throw new GuardRefusedException("guard.unavailable", "The declared repository is unavailable or changed its kind or location. Update the declaration and retry.");
                 if (provider.Resolve(declaredLocation) is not { DeclarationKey: not null } destination)
-                    throw new GuardRefusedException("guard.remote", "The declared provider cannot identify a destination from this repository resource.");
+                    throw new GuardRefusedException("guard.remote", Providers.PullRequests(entry.Provider) is { } reader
+                        ? UnidentifiedDeclaration(reader.Descriptor.ServedLocations)
+                        : DeclaredProviderUnavailable + " Correct the provider that the product declares, then push again.");
                 selected = new(product, declared, effective, entry, provider, destination);
             }
         }

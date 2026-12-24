@@ -821,6 +821,66 @@ public sealed class GuardJudgmentTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AGuardedPushOfADeclaredAddressNamesTheSameWayAsItsScan(bool declaredProviderCanScan)
+    {
+        const string address = "https://github.com/Example/edition.git";
+        const string provider = "github-pull-requests";
+        using var f = new Fixture();
+        f.Estate.AdmitFileSigner();
+        RepositoryPublicationPolicyTests.RegisterGitHubHost(f.Service.Providers, "Example/edition", "PRIVATE");
+        string repository = Register(new JsonObject { ["url"] = address }, supersedes: null);
+        JsonObject entry = f.Entry("code");
+        entry["repository"] = repository;
+        entry["provider"] = declaredProviderCanScan ? provider : "git";
+        string product = f.Declare(f.Product, entry);
+
+        GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/change"), repository, address));
+        ChangeResponse scan = f.Service.ChangesScan(new(product, f.Estate.OperatorId, "code"));
+
+        Assert.Equal("guard.remote", refused.Code);
+        Assert.Equal("change.history-scan", scan.Problem?.Code);
+        if (declaredProviderCanScan)
+        {
+            Assert.Equal("The declared provider cannot identify exactly one destination from this repository resource. "
+                + "Record the repository in exactly one field that this provider reads: location.github. "
+                + "Then point the product declaration to the revised resource, register its clone and try again.", refused.Message);
+            Assert.StartsWith(refused.Message + " ", scan.Problem!.Message, StringComparison.Ordinal);
+            entry["repository"] = Register(new JsonObject { ["url"] = address, ["github"] = "Example/edition" }, supersedes: repository);
+        }
+        else
+        {
+            Assert.Equal("The declared pull-request provider is unavailable. Correct the provider that the product declares, then push again.",
+                refused.Message);
+            Assert.StartsWith("The declared pull-request provider is unavailable. ", scan.Problem!.Message, StringComparison.Ordinal);
+            entry["provider"] = provider;
+            product = f.Declare(product, entry);
+            Assert.Contains("location.github", Assert.Throws<GuardRefusedException>(() =>
+                Judge(f, Update("work/change"), repository, address)).Message, StringComparison.Ordinal);
+            entry["repository"] = Register(new JsonObject { ["github"] = "Example/edition" }, supersedes: repository);
+        }
+        product = f.Declare(product, entry);
+
+        // The installed hook still names the resource that it was enrolled with.
+        Assert.Empty(Judge(f, Update("work/change"), repository, address));
+        f.Adapter.HistorySnapshot = new(AdvertisedRefs, new("scanner", "1.2.3", AdvertisedRefs, "passed", 0), []);
+        ChangeResponse scanned = f.Service.ChangesScan(new(product, f.Estate.OperatorId, "code"));
+        Assert.True(scanned.Ok, scanned.Message);
+
+        string Register(JsonObject location, string? supersedes)
+        {
+            WriteOutcome written = f.Service.NewRecord(new("resource", f.Estate.OperatorId, JsonSerializer.SerializeToElement(new
+            {
+                kind = "repository", name = "Edition", role = "Source", location, visibility = "private",
+            }), Supersedes: supersedes));
+            Assert.True(written.Ok, written.Problem?.Message);
+            RepositoryClones.Register(f.Estate.Estate.Id, written.Written!.Id, f.Estate.Root);
+            return written.Written.Id;
+        }
+    }
+
     [Fact]
     public void AnAlreadyPublicGitHubGuardStillRequiresAReceiptWithoutTheVisibilityProvider()
     {

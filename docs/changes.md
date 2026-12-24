@@ -321,10 +321,10 @@ scan and revise the resource directly.
    commit, add the repository's HTTPS address or GitHub name and register its
    clone before scanning. If a product declares a GitHub repository recorded by
    its address, add the GitHub `owner/name` to the private resource and point
-   the declaration at that revision before scanning. The scan's refusal names the
-   field that the declared provider reads. The scan fetches the advertised
-   history directly when the registered clone is shallow or partial. If the
-   host's repository is shallow, make its history complete before trying again.
+   the declaration at that revision before scanning. The refusals of the scan and
+   of the guard name the field that the declared provider reads. The scan fetches
+   the advertised history directly when the registered clone is shallow or partial.
+   If the host's repository is shallow, make its history complete before trying again.
 
    Each finding shows its object ID, kind of place and rule. Use Git privately in
    a clone with the affected advertised history to inspect it.
