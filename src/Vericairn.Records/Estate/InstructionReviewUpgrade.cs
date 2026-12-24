@@ -112,7 +112,7 @@ public static class InstructionReviewUpgrade
         // The request pins the reviewed bytes, while a review pins the resource revision.
         // Follow a re-saved resource only within the same repository identity.
         RecordEnvelope? repository = model.Chain(model.Latest(pinned)).Reverse().Select(id => model.ById[id])
-            .FirstOrDefault(revision => model.IsCurrentAt(revision, before));
+            .FirstOrDefault(revision => RepositoryInstructionReview.CurrentAt(model, revision, before));
         return repository is not null && EstateModel.BodyString(repository, "kind") == "repository" && SameRepository(pinned, repository)
             ? repository : null;
     }

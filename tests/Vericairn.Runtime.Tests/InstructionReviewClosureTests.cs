@@ -162,6 +162,63 @@ public sealed class InstructionReviewClosureTests
         finally { MachineDeviceInventory.NativeSource.Value = previousInventory; }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStoredCloseKeepsItsReviewWhenTwoCopiesAreReconciled(bool reviseReview)
+    {
+        using var run = new RunEstate(keepOperatorKey: true, recordFormat: 3);
+        string commit = RepositoryInstructionAdmissionTests.Commit(run, "AGENTS.md", Instruction);
+        using var fixture = new PublishedReleaseFixture("0.9.5");
+        using var client = new HttpClient(fixture);
+        EstateService service = Wire(run, fixture, client);
+        RecordEnvelope request = Upgrade(run, service);
+        using var presence = new RunExposureJourneyTests.PresenceDevice(run, "macos", "macos-secure-enclave");
+        string reviewId = presence.Write(run, Review(run, commit));
+        EstateModel beforeClose = service.Session.Load();
+        RecordEnvelope repository = beforeClose.ById[run.Resource];
+        RecordEnvelope review = beforeClose.ById[reviewId];
+        string closeId = presence.Write(run, ClosingRequest(run, request) with
+        {
+            At = RecordParser.FormatTimestamp(review.AtTime.AddSeconds(2)),
+        });
+        RecordEnvelope close = Assert.Single(OperatorRequests.Closures(service.Session.Load(), request));
+        Assert.Equal(closeId, close.Id);
+
+        // The other copy revised the same record before the close. The joined estate
+        // keeps this copy's revision, which was recorded after the close.
+        var operatorSigner = new StoreSigner(new FileKeyStore(VericairnHome.Path()), run.OperatorDevice);
+        RecordEnvelope original = reviseReview ? review : repository;
+        IRecordSigner revisionSigner = reviseReview ? presence : operatorSigner;
+        RecordEnvelope kept = ReviseAt(close.AtTime.AddSeconds(1));
+        RecordEnvelope withdrawn = ReviseAt(close.AtTime.AddSeconds(-1));
+        run.Estate.SetClock(kept.AtTime);
+        run.Estate.Add("reconciliation", run.Estate.OperatorId,
+            $$"""{"kept":"{{kept.Id}}","withdrawn":["{{withdrawn.Id}}"],"note":"Keep this copy's revision."}""",
+            original.Reference, signer: operatorSigner);
+
+        EstateModel joined = service.Session.Load();
+        Assert.Equal(kept.Id, joined.Latest(original).Id);
+        Assert.False(joined.Findings.HasErrors, string.Join('\n', joined.Findings));
+        Assert.Equal(close.Reference, Assert.Single(OperatorRequests.Closures(joined, request)).Reference);
+        Assert.Equal(review.Reference, Assert.Single(RepositoryInstructionReview.Passing(joined, repository, close)).Review.Reference);
+        Assert.DoesNotContain(RepositoryInstructionReview.Passing(joined, joined.Latest(repository)),
+            passing => passing.Review.Id == review.Id);
+
+        RecordWritten later = RunEstate.Ok(service.NewRecord(new("work-order", run.Estate.OperatorId, RunEstate.Json("""
+            {"key":"W-2","kind":"ordinary","title":"Document the widget","intent":"Document the widget.","scope":["widget guide"],
+             "exitQuestion":"Does the guide describe the widget?","inputs":[],"deliverables":["widget guide"]}
+            """))));
+        Assert.Contains(service.Session.Load().OfType("work-order"), order => order.Id == later.Id);
+
+        RecordEnvelope ReviseAt(DateTimeOffset at)
+        {
+            run.Estate.SetClock(at.AddSeconds(-1));
+            return run.Estate.Add(original.Type, original.By, original.Body.GetRawText(),
+                original.Subject, original.Id, signer: revisionSigner);
+        }
+    }
+
     [Fact]
     public void TheExactInventoryCanCloseAfterTheRepositoryResourceIsResaved()
     {

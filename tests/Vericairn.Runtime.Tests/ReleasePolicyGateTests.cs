@@ -856,6 +856,34 @@ public sealed partial class ReleasePolicyGateTests
     }
 
     [Fact]
+    public void AnEstateWithAStoredPublicationBeforeItsAcceptanceAdmitsUnrelatedWork()
+    {
+        using var f = new Fixture();
+        RecordEnvelope candidate = f.Candidate(withArtifact: true);
+        JsonObject body = PolicyFixture.Body(candidate);
+        body["status"] = "published";
+        body["publishedAt"] = RecordParser.FormatTimestamp(f.Records.Estate.Clock.AddSeconds(1));
+        body["url"] = "https://example.invalid/release";
+        RecordEnvelope publication = f.Records.Add("release", body, subject: f.Product.Reference, supersedes: candidate.Id);
+        RecordEnvelope acceptance = f.Records.Add("acceptance",
+            new JsonObject { ["statement"] = "Fixture acceptance.", ["basis"] = new JsonArray(), ["self"] = true },
+            subject: candidate.Reference);
+        Assert.Equal(publication.AtTime.AddSeconds(1), acceptance.AtTime);
+
+        JsonElement order = PolicyFixture.Element(new JsonObject
+        {
+            ["key"] = "WRITE-1", ["kind"] = "ordinary", ["title"] = "Unrelated work", ["intent"] = "Record unrelated work.",
+            ["scope"] = new JsonArray("fixture"), ["exitQuestion"] = "Was the work recorded?",
+            ["inputs"] = new JsonArray(), ["deliverables"] = new JsonArray("work order"),
+        });
+        string at = RecordParser.FormatTimestamp(acceptance.AtTime.AddSeconds(1));
+        WriteOutcome write = f.Api.NewRecord(new("work-order", f.Records.Estate.OperatorId, order, At: at));
+
+        Assert.True(write.Ok, JsonSerializer.Serialize(write.Problem, ProtocolJson.Options));
+        Assert.Equal(0, f.Api.Validate().Errors);
+    }
+
+    [Fact]
     public void ARefuseRepositoryPolicyWithNoRegisteredCloneRemainsUnavailable()
     {
         using var f = new Fixture();

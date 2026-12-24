@@ -81,6 +81,26 @@ public class DocsNotesRevisionTests
         Assert.Null(ReleaseNoteExposure.Read(VericairnHome.Path(), estate, ContentHash.Sha256(Encoding.UTF8.GetBytes(rendered + "\n"))));
     }
 
+    [Fact]
+    public void PublishedDecisionsUseTheSuccessorKeptWhenTwoCopiesAreReconciled()
+    {
+        using var notes = new NotesFixture(recordFormat: 3);
+        TestEstate estate = notes.Estate;
+        RecordEnvelope original = notes.Decision("Original decision");
+        RecordEnvelope withdrawn = notes.Decision("Decision from the other copy", original.Id);
+        RecordEnvelope publication = notes.Publish("0.2.0");
+        RecordEnvelope kept = notes.Decision("Decision kept after publication", original.Id);
+        estate.Add("reconciliation", estate.OperatorId,
+            $$"""{"kept":"{{kept.Id}}","withdrawn":["{{withdrawn.Id}}"],"note":"Keep this copy's decision revision."}""",
+            original.Reference);
+
+        string rendered = notes.Render(publication.At);
+        Assert.Collection(Items(rendered, "Decisions"),
+            row => Assert.Contains($"decision {original.Id}", row, StringComparison.Ordinal),
+            row => Assert.Contains($"decision {withdrawn.Id}", row, StringComparison.Ordinal));
+        Assert.DoesNotContain($"decision {kept.Id}", rendered, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("work-order", "Work orders opened or revised")]
     [InlineData("principal", "Identity and policy")]
@@ -186,6 +206,25 @@ public class DocsNotesRevisionTests
                     Assert.Contains("### W-20: Accepted wording\n", accepted, StringComparison.Ordinal);
                 });
         }
+    }
+
+    [Fact]
+    public void PublishedNotesNameTheWorkOrderRevisionPinnedByDirectAcceptance()
+    {
+        using var notes = new NotesFixture(recordFormat: 3);
+        RecordEnvelope plan = notes.Plan("REL-020", "0.2.0");
+        RecordEnvelope order = notes.Place("W-20", plan, notes.Product, "0.2.0");
+        RecordEnvelope result = notes.Result(order, "Work inspected through its order");
+        RecordEnvelope acceptance = notes.Estate.Add("acceptance", notes.Estate.OperatorId,
+            """{"statement":"Accepted the order revision.","basis":[],"self":true}""", order.Reference);
+        RecordEnvelope publication = notes.Publish("0.2.0");
+        JsonObject revised = PolicyFixture.Body(order);
+        revised["title"] = "Later wording";
+        notes.Estate.Add("work-order", notes.Estate.OperatorId, revised.ToJsonString(), supersedes: order.Id);
+
+        string rendered = notes.Render(publication.At, checkRecordCount: false);
+        Assert.Contains($"Result {result.Id}", rendered, StringComparison.Ordinal);
+        Assert.Contains($"Acceptance {acceptance.Id} pins work-order revision {order.Id}.", rendered, StringComparison.Ordinal);
     }
 
     [Theory]

@@ -71,12 +71,12 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
     internal static IEnumerable<(RecordEnvelope Review, RepositoryInstructionReview File)> Passing(EstateModel model, RecordEnvelope repository,
         RecordEnvelope? before, Func<RecordEnvelope, bool>? canCut)
     {
-        if (!model.IsCurrentAt(repository, before)) yield break;
+        if (!CurrentAt(model, repository, before)) yield break;
 
         foreach (RecordEnvelope review in model.About(repository.Id, "review"))
         {
             if (review.Format != 3 || !review.Body.TryGetProperty("files", out _) || review.Subject != repository.Reference
-                || !model.IsCurrentAt(review, before) || EstateModel.BodyString(review, "outcome") != "pass"
+                || !CurrentAt(model, review, before) || EstateModel.BodyString(review, "outcome") != "pass"
                 || Label(model, review, repository) is not string label || label != EstateModel.BodyString(review, "independence")
                 || label == "independent-person" && review.Body.TryGetProperty("range", out _)
                 || !SignatureChecks.IsAuthentic(model, review)) continue;
@@ -160,6 +160,10 @@ public sealed record RepositoryInstructionReview(string Path, string Hash, strin
 
     private static JsonElement Child(JsonElement value, string key) => value.ValueKind == JsonValueKind.Object
         && value.TryGetProperty(key, out JsonElement child) ? child : default;
+
+    internal static bool CurrentAt(EstateModel model, RecordEnvelope record, RecordEnvelope? before) => model.Counts(record)
+        && (before is null ? model.IsCurrent(record) : GoalRules.Before(record, before)
+            && (!model.SupersededBy.TryGetValue(record.Id, out string? next) || !GoalRules.Before(model.ById[next], before)));
 
     private static List<RepositoryInstructionReview> Of(RecordEnvelope review)
     {

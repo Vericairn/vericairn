@@ -26,7 +26,7 @@ public class ReleaseAndMigrationTests
 
         string published = Candidate.Replace("\"status\":\"candidate\"", "\"status\":\"published\",\"publishedAt\":\"2026-10-13T20:00:00Z\",\"url\":\"https://example.invalid/releases/0.1.0\"", StringComparison.Ordinal);
         RecordEnvelope premature = estate.Add("release", estate.BuilderId, published, new RecordReference("product", product.Id, null), supersedes: candidate.Id);
-        Assert.Contains(estate.Load().Findings, f => f.Code == "release.unaccepted" && f.Location.Contains(premature.Id, StringComparison.Ordinal));
+        Assert.Contains(estate.Load().Findings, f => f.Code == "release.unaccepted" && f.Severity == Severity.Error && f.Location == premature.ExpectedPath);
         estate.Add("acceptance", estate.BuilderId, """{"statement":"I accept my own release.","basis":[],"self":true}""", candidate.Reference);
         Assert.Contains(estate.Load().Findings, f => f.Code == "acceptance.policy");
 
@@ -41,6 +41,32 @@ public class ReleaseAndMigrationTests
         Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
         Assert.Contains("\"releases\"", EstateStatus.RenderJson(model, EstateChecks.Run(model)), StringComparison.Ordinal);
         Assert.DoesNotContain(model.Findings, f => f.Code is "acceptance.unresolved" or "record.subject-stale");
+    }
+
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(0, true)]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    public void AStoredPublicationKeepsItsAdmissionInEitherRecordOrder(int seconds, bool acceptanceFirst)
+    {
+        using var estate = new TestEstate(3);
+        Grant(estate);
+        RecordEnvelope product = estate.Add("product", estate.OperatorId, Product);
+        RecordEnvelope candidate = estate.Add("release", estate.BuilderId, Candidate, product.Reference);
+        var publicationAt = new DateTimeOffset(2026, 10, 13, 20, 0, 0, TimeSpan.Zero);
+        estate.SetClock(publicationAt.AddSeconds(seconds - 1));
+        RecordEnvelope acceptance = estate.Add("acceptance", estate.OperatorId,
+            """{"statement":"Accepted from the recorded evidence.","basis":[],"self":false}""", candidate.Reference,
+            id: acceptanceFirst ? "01M00000000000000000000001" : "01M00000000000000000000003");
+        estate.SetClock(publicationAt.AddSeconds(-1));
+        string body = Candidate.Replace("\"status\":\"candidate\"", "\"status\":\"published\",\"publishedAt\":\"2026-10-13T20:00:00Z\",\"url\":\"https://example.invalid/releases/0.1.0\"", StringComparison.Ordinal);
+        RecordEnvelope publication = estate.Add("release", estate.BuilderId, body, product.Reference, supersedes: candidate.Id,
+            id: "01M00000000000000000000002");
+
+        Assert.Equal(acceptanceFirst, GoalRules.Before(acceptance, publication));
+        EstateModel model = estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
     }
 
     [Theory]
@@ -69,17 +95,7 @@ public class ReleaseAndMigrationTests
         RecordEnvelope publication = estate.Add("release", estate.BuilderId, published, subject, supersedes: candidate.Id, id: publicationId);
         Assert.Equal(first.At, publication.At);
         Assert.Equal(replacement.At, publication.At);
-        EstateModel model = estate.Load();
-        if (accepted)
-        {
-            Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
-        }
-        else
-        {
-            Finding error = Assert.Single(model.Findings, f => f.Severity == Severity.Error);
-            Assert.Equal("release.unaccepted", error.Code);
-            Assert.Equal(publication.ExpectedPath, error.Location);
-        }
+        AssertPublicationAdmission(estate, publication, accepted);
     }
 
     [Theory]
@@ -117,7 +133,7 @@ public class ReleaseAndMigrationTests
         Assert.Equal(reconciliation.At, after.At);
 
         model = estate.Load();
-        AssertPublicationAdmission(model, publication, remainsValid);
+        AssertPublicationAdmission(estate, publication, remainsValid);
         Assert.Equal(remainsValid, model.IsCurrentAt(accepted, publication));
         Assert.True(model.IsCurrentAt(accepted, reconciliation));
         Assert.False(model.IsCurrentAt(accepted, after));
@@ -157,19 +173,35 @@ public class ReleaseAndMigrationTests
         string published = Candidate.Replace("\"status\":\"candidate\"", "\"status\":\"published\",\"publishedAt\":\"2026-10-13T20:00:00Z\",\"url\":\"https://example.invalid/releases/0.1.0\"", StringComparison.Ordinal);
         RecordEnvelope publication = estate.Add("release", estate.BuilderId, published, subject, supersedes: candidate.Id);
         model = estate.Load();
-        AssertPublicationAdmission(model, publication, accepted: false);
+        AssertPublicationAdmission(estate, publication, accepted: false);
         Assert.False(model.IsCurrentAt(original, publication));
     }
 
-    private static void AssertPublicationAdmission(EstateModel model, RecordEnvelope publication, bool accepted)
+    private static void AssertPublicationAdmission(TestEstate estate, RecordEnvelope publication, bool accepted)
     {
+        EstateModel stored = estate.Load();
+        Assert.False(stored.Findings.HasErrors, string.Join("\n", stored.Findings));
         if (accepted)
         {
-            Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+            Assert.DoesNotContain(stored.Findings, f => f.Location == publication.ExpectedPath && f.Code == "release.acceptance-history");
         }
         else
         {
-            Finding error = Assert.Single(model.Findings, f => f.Severity == Severity.Error);
+            Finding information = Assert.Single(stored.Findings,
+                f => f.Location == publication.ExpectedPath && f.Code == "release.acceptance-history");
+            Assert.Equal(Severity.Info, information.Severity);
+            Assert.Contains("record order", information.Message, StringComparison.Ordinal);
+        }
+
+        EstateModel proposed = EstateLoader.Load(estate.Root, EstateLoader.EnumerateRecordFiles(estate.Root), null,
+            proposedRecords: new HashSet<RecordReference> { publication.Reference });
+        if (accepted)
+        {
+            Assert.False(proposed.Findings.HasErrors, string.Join("\n", proposed.Findings));
+        }
+        else
+        {
+            Finding error = Assert.Single(proposed.Findings, f => f.Severity == Severity.Error);
             Assert.Equal("release.unaccepted", error.Code);
             Assert.Equal(publication.ExpectedPath, error.Location);
         }
@@ -255,6 +287,38 @@ public class ReleaseAndMigrationTests
         Assert.False(InEstate(model, candidate, published));
         Assert.Contains(model.Findings, finding => finding.Location == candidate.ExpectedPath && finding.Code == "release.build-operation");
         Assert.Contains(model.Findings, finding => finding.Location == published.ExpectedPath && finding.Code == "release.build-operation");
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    [InlineData(2, false)]
+    public void APublicationKeepsItsCandidatesOneBuildWhicheverAcceptanceAdmitsIt(long format, bool acceptedFirst)
+    {
+        // The publication itself pins one build. Only its candidate's two forms disagree, whether its acceptance stood then or came later.
+        using var fixture = new ReleaseLineFixture(format);
+        var body = ReleaseLineFixture.Body();
+        string hash = "sha256:" + new string('a', 64);
+        var pin = new JsonObject { ["summary"] = "Build.", ["location"] = "release-build-operation:01M00000000000000000000001", ["hash"] = hash };
+        body["evidence"] = new JsonArray(pin.DeepClone(),
+            new JsonObject { ["summary"] = "Earlier build.", ["location"] = "operation:01M00000000000000000000002", ["hash"] = hash });
+        RecordEnvelope candidate = fixture.Candidate(body);
+        if (acceptedFirst) Accept();
+        body["evidence"] = new JsonArray(pin.DeepClone());
+        body["status"] = "published";
+        body["publishedAt"] = RecordParser.FormatTimestamp(fixture.Estate.Clock.AddSeconds(1));
+        body["url"] = "https://example.invalid/releases/2.1.0";
+        RecordEnvelope published = fixture.Candidate(body, candidate.Id);
+        if (!acceptedFirst) Accept();
+
+        Finding[] findings = [.. fixture.Estate.Load().Findings.Where(finding => finding.Location == published.ExpectedPath)];
+
+        Assert.Equal("release.build-operation", Assert.Single(findings, finding => finding.Severity == Severity.Error).Code);
+        Assert.Equal(!acceptedFirst, findings.Any(finding => finding.Code == "release.acceptance-history"));
+
+        void Accept() => fixture.Estate.Add("acceptance", fixture.Estate.OperatorId,
+            """{"statement":"Accept the exact build.","basis":[],"self":true}""", candidate.Reference);
     }
 
     // Read as a client reads it: the estate-aware check is part of the public type.

@@ -569,7 +569,13 @@ internal static partial class Docs
             Carry(result.Order);
             Carry(result.Acceptance);
             Result(lines, result.Result, result.Order);
-            lines.Add($"Acceptance {result.Acceptance.Id} pins {(result.Acceptance.Subject?.Type == "result" ? "this result" : "the current work-order revision")}.");
+            string pinned = result.Acceptance.Subject switch
+            {
+                { Type: "result" } => "this result",
+                { Type: "work-order" } order when to is not null => $"work-order revision {order.Id}",
+                _ => "the current work-order revision",
+            };
+            lines.Add($"Acceptance {result.Acceptance.Id} pins {pinned}.");
             if (result.Order is not null)
             {
                 lines.Add($"Earlier results and attempts: `vericairn work observe {Str(result.Order.Body, "key")}` (work order {result.Order.Id}).");
