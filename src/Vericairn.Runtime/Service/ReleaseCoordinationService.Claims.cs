@@ -21,6 +21,41 @@ internal sealed partial class ReleaseCoordinationService
 
     private const string RestoreNewest = "Put the newest copy of the records back, then observe the release.";
 
+    /// <summary>
+    /// What holds a version here beside this folder's own claims: another folder of the estate, or a file that cannot be read. The version
+    /// stays held in each case, and the answer says how to go on. Only the operator's own screen shows the path.
+    /// </summary>
+    private Problem? HeldElsewhere(EstateModel model, string version, string identity, string by)
+    {
+        ReleaseClaimHolder holder = dispatchJournal.Holder(JournalIdentity(identity));
+        string at = holder.Path is { } path && isRecoveryOperator(model, by, false) ? ": " + path : "";
+        string? message = holder.Kind switch
+        {
+            ReleaseClaimHolderKind.AnotherFolder => $"Release {version} belongs to another folder of this estate on this computer{at}. Its submission there may have started a build, "
+                + "so this folder submits, resumes and cancels nothing of it. Next: go on with the release in that folder, or observe it here to record its build.",
+            ReleaseClaimHolderKind.MissingFolder => $"Release {version} belongs to another folder of this estate on this computer{at}. The estate is no longer there. Its submission may have "
+                + "started a build, so the version stays held. Next: if the folder was moved or its disk is not connected, put it back and go on there. If it is gone, bring the newest records of the "
+                + "estate into this folder and observe the release, which records its build when there is one. If there is none, this version cannot be submitted again, because nothing can "
+                + $"prove any more that no build was started: use the next version number{NextVersion(version)}.",
+            ReleaseClaimHolderKind.UnreadableList => Unreadable("The list of release claims that the folders of this estate share in this Vericairn home", "which folder submitted a version"),
+            ReleaseClaimHolderKind.UnreadableJournal => Unreadable("The release journal of this folder in its Vericairn home", "what was submitted from here"),
+            _ => null,
+        };
+        return message is null ? null : new("release.claim", message, []);
+
+        string Unreadable(string file, string says) => $"{file} cannot be read{at}. It says {says}, so every version stays held until it can be read. Next: end other Vericairn commands and try "
+            + "again. If that does not help, let the file belong to your account alone, readable and writable by nobody else, or restore it from a backup of the Vericairn home. Do not delete it: "
+            + "an older copy of the records could then start a second build." + (at.Length == 0 ? " The operator's own command names the file." : "");
+    }
+
+    // The number after this one, as an example: the operator chooses it.
+    internal static string NextVersion(string version)
+    {
+        int last = version.LastIndexOfAny(['.', '-']) + 1;
+        return last > 0 && !version.Contains('+', StringComparison.Ordinal) && long.TryParse(version.AsSpan(last), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long number) && number < long.MaxValue
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $", for example {version[..last]}{number + 1}") : "";
+    }
+
     // How every version since 0.8.0 begins the reason of an intent that its last check canceled before the provider was called.
     private const string NoProviderCalled = "Admission changed before dispatch; no provider was called. ";
 
@@ -98,11 +133,12 @@ internal sealed partial class ReleaseCoordinationService
     /// Why no cancellation may be signed. It says that nothing was started, so it needs this journal's own proof of that: the record's,
     /// or that of the stop which the record was about to claim. A journal that knows nothing of the release proves nothing.
     /// </summary>
-    private Problem? CancellationRefusal(EstateModel model, string version, string identity, RecordEnvelope current, string status, RecordEnvelope? stop)
+    private Problem? CancellationRefusal(EstateModel model, string version, string identity, RecordEnvelope current, string status, RecordEnvelope? stop, string by)
     {
         string journalIdentity = JournalIdentity(identity);
         ReleaseClaimState state = dispatchJournal.State(journalIdentity, current);
         if (state == ReleaseClaimState.NothingStarted) return null;
+        if (HeldElsewhere(model, version, identity, by) is { } elsewhere) return elsewhere;
         if (state == ReleaseClaimState.LaterStep)
             return new("release.claim", OlderRecords(version) + " " + RestoreNewest, []);
         if (stop is null)

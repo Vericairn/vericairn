@@ -73,8 +73,9 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
     private const string TakenOver = "taken-over";
     private const string NoClaim = "none";
 
-    // The entry of a version that all copies of the estate on this computer share: the copy whose claim is not settled.
+    // The entries of a version that all copies of the estate in this home share: the copy whose claim is not settled, and its folder.
     private const string ClaimingCopy = "claiming-copy";
+    private const string ClaimingFolder = "claiming-folder";
     private const string NoCopy = "none";
 
     // Earlier builds of 0.9.7 entered claims under these names. They do not say which claim a proof settled, so nothing settles them.
@@ -109,6 +110,24 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
 
     /// <summary>Whether this runtime ever claimed the version. This journal was introduced in 0.9.7, so a claim fences the exception for older releases.</summary>
     internal bool HasDispatchClaim(string identity) => Judge(DatabasePath, read => Claimed(read, Key(identity)), true);
+
+    /// <summary>
+    /// What keeps the version from this folder beside its own journal: another folder of the estate that claimed it, or a file that cannot
+    /// be read. The path is for the operator's own screen. It belongs in no record and in no answer to anyone else.
+    /// </summary>
+    internal ReleaseClaimHolder Holder(string identity)
+    {
+        string version = Key(identity);
+        if (!Judge(DatabasePath, read => { _ = read(LatestClaim, version); return true; }, false)) return new(ReleaseClaimHolderKind.UnreadableJournal, DatabasePath);
+        return Judge(SharedPath, read =>
+        {
+            string? copy = read(ClaimingCopy, version), folder = read(ClaimingFolder, version);
+            if (!IsAnotherCopy(copy)) return new ReleaseClaimHolder(ReleaseClaimHolderKind.None, null);
+            // An entry of an earlier build of 0.9.7 names no folder.
+            if (folder is null || Key(folder) != copy) return new(ReleaseClaimHolderKind.AnotherFolder, null);
+            return new(File.Exists(Path.Combine(folder, EstateLayout.ManifestPath)) ? ReleaseClaimHolderKind.AnotherFolder : ReleaseClaimHolderKind.MissingFolder, folder);
+        }, new(ReleaseClaimHolderKind.UnreadableList, SharedPath));
+    }
 
     internal bool IsFenced(string identity) => Judge(DatabasePath, read => Fenced(read, Key(identity)), true);
 
@@ -198,7 +217,7 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
 
     // The entry is made before the claim itself and freed after its proof, so that two copies never both have an unsettled claim.
     private bool KeepForThisCopy(string version) => Commit(SharedPath, (read, write) =>
-        !IsAnotherCopy(read(ClaimingCopy, version)) && write(ClaimingCopy, version, Key(Root), true));
+        !IsAnotherCopy(read(ClaimingCopy, version)) && write(ClaimingCopy, version, Key(Root), true) && write(ClaimingFolder, version, Root, true));
 
     // The proof stands also when this entry cannot be freed. The other copies are then held for longer than they need to be.
     private bool ReleaseForOtherCopies(string version)
@@ -351,6 +370,26 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
         command.Parameters.AddWithValue("$key", key);
         return command;
     }
+}
+
+/// <summary>What holds a version beside the folder's own journal, with the folder or the file in question.</summary>
+internal sealed record ReleaseClaimHolder(ReleaseClaimHolderKind Kind, string? Path);
+
+internal enum ReleaseClaimHolderKind
+{
+    None,
+
+    /// <summary>Another folder of the estate in this Vericairn home has a claim that is not settled.</summary>
+    AnotherFolder,
+
+    /// <summary>Such a folder, and no estate is there now.</summary>
+    MissingFolder,
+
+    /// <summary>The claims that all folders share cannot be read, so each version counts as claimed.</summary>
+    UnreadableList,
+
+    /// <summary>This folder's own journal cannot be read, so each version counts as claimed.</summary>
+    UnreadableJournal,
 }
 
 /// <summary>What the journal says of a version from one record's view (<see cref="ReleaseDispatchJournal"/>, the rule on claims).</summary>

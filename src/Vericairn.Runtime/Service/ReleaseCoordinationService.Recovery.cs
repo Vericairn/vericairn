@@ -112,11 +112,14 @@ internal sealed partial class ReleaseCoordinationService
         RecordEnvelope? request = by is null ? null : stopRequest(model, stopped, by);
         bool consumed = ReleasePin(current.Body.GetProperty("target"), "releaseStop") == stopped.Id;
         string? status = EstateModel.BodyString(current, "status");
+        // Every version counts as claimed while a claims file cannot be read. No provider can settle that.
+        bool unreadable = dispatchJournal.Holder(JournalIdentity(identity)).Kind is ReleaseClaimHolderKind.UnreadableList or ReleaseClaimHolderKind.UnreadableJournal;
         // A build reconciled at one destination has nothing more to record when the version's release is another destination's.
         string evidence = RecordedRecoveredRelease(model, current, stopped) is not null || ReleasedElsewhere(model, current) ? "settled"
             : EstateModel.BodyString(model.Latest(stopped), "status") == "canceled" && !consumed ? "canceled"
             : consumed && (RefusedResume(current, stopped) || StillHeld(model, current, stopped, identity)) ? VerifiedNonDispatch
             : consumed && dispatchJournal.EndedBy(stopped, current) ? "canceled"
+            : unreadable && !consumed ? PossibleDispatch
             : consumed || dispatchJournal.HasOpenClaim(JournalIdentity(identity)) ? "claimed"
             : status is "dispatched" or "observed-success" or "uncertain" ? PossibleDispatch
             : dispatchJournal.CanResume(stopped, JournalIdentity(identity)) || Adoptable(current, stopped, identity) ? VerifiedNonDispatch : PossibleDispatch;
@@ -130,6 +133,7 @@ internal sealed partial class ReleaseCoordinationService
             VerifiedNonDispatch when request is not null && stopApproval(model, stopped, by) is not null => "resume",
             VerifiedNonDispatch when request is not null && !OperatorRequests.Closures(model, request).Any() => "review",
             VerifiedNonDispatch => "none",
+            _ when unreadable => "none",
             _ => "reconcile",
         };
         return new(stopped.Id, request?.Id, evidence, action)
@@ -183,6 +187,8 @@ internal sealed partial class ReleaseCoordinationService
         if (EndedVersion(model, current, ReleasePin(stopped.Body.GetProperty("target"), "version") ?? "", identity, EstateModel.BodyString(current, "provider") ?? "") is { } ended)
             return ReleaseProblem(identity, "held", ended);
         ReleaseRecovery view = Recovery(model, current, stopped, identity, by);
+        if (view.Evidence is "claimed" or PossibleDispatch)
+            reason ??= HeldElsewhere(model, ReleasePin(stopped.Body.GetProperty("target"), "version") ?? "", identity, by);
         if (preview && view.NextAction == "review" && view.Request is { } request && model.ById.TryGetValue(request, out RecordEnvelope? exactRequest))
         {
             (JsonElement? rendering, Problem? refusal) = renderRecovery(model, exactRequest, by);

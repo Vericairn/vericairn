@@ -650,8 +650,11 @@ internal sealed partial class ReleaseCoordinationService(
                     _ = ensureOutwardExposureRequest(stoppedPrior, destination);
                 return HeldRelease(session.Load(), prior, stoppedPrior, identity, request.By);
             }
-            // A reader from whom records are withheld sees no older copy, only less of this one.
-            if (resume is null && !withheld && dispatchJournal.State(JournalIdentity(identity), prior) == ReleaseClaimState.LaterStep)
+            // Another folder's claim, or a file that cannot be read, is no matter of this copy's age. A reader from whom records are withheld
+            // sees no older copy either, only less of this one.
+            if (resume is null && HeldElsewhere(beforeCheckpoint, request.Version, identity, request.By) is { } elsewhere)
+                setup.Add(new("error", elsewhere.Code, identity, elsewhere.Message));
+            else if (resume is null && !withheld && dispatchJournal.State(JournalIdentity(identity), prior) == ReleaseClaimState.LaterStep)
                 setup.Add(new("error", "release.claim", identity, OlderRecords(request.Version) + " Next: " + RestoreNewest));
             else if (resume is null && dispatchJournal.IsFenced(JournalIdentity(identity)))
                 setup.Add(new("error", "release.claim", identity, "The runtime has already fenced this provider destination and version for reconciliation. Recover the original intent before dispatch."));
@@ -940,7 +943,8 @@ internal sealed partial class ReleaseCoordinationService(
                 if (resume is not null)
                 {
                     if (!dispatchJournal.Claim(JournalIdentity(identity), resume.Stop))
-                        return dispatchJournal.CanResume(resume.Stop, JournalIdentity(identity))
+                        return HeldElsewhere(currentModel, request.Version, identity, request.By) is { } claimed ? HeldRelease(currentModel, attempt, resume.Stop, identity, request.By, claimed)
+                            : dispatchJournal.CanResume(resume.Stop, JournalIdentity(identity))
                             ? RefusedBeforeClaim(resume, ReleaseProblem(identity, "held", "release.claim", "The runtime could not store the claim of this release, so the provider was not called."), null)
                             : ReleaseProblem(identity, "held", "release.claim", "The runtime could not durably reserve this release once. Reconcile the original identity.");
                 }
@@ -948,7 +952,7 @@ internal sealed partial class ReleaseCoordinationService(
                 {
                     RecordEnvelope? prior = claimRevision.Supersedes is { } predecessor ? currentModel.ById.GetValueOrDefault(predecessor) : null;
                     if (!dispatchJournal.ClaimOrdinary(JournalIdentity(identity), prior, attempt))
-                        return ReleaseProblem(identity, "held", "release.claim", "The runtime could not durably reserve this release. Reconcile the original identity.");
+                        return HeldElsewhere(currentModel, request.Version, identity, request.By) is { } claimed ? ReleaseProblem(identity, "held", claimed) : ReleaseProblem(identity, "held", "release.claim", "The runtime could not durably reserve this release. Reconcile the original identity.");
                 }
 
                 // Provider ownership ends the authority fence. Its receipt can arrive later.
@@ -1179,7 +1183,7 @@ internal sealed partial class ReleaseCoordinationService(
                 {
                     // One hold, so that no other runtime claims the version between the journal's answer and the signed cancellation.
                     using WorkingTreeLock.Hold? settlement = session.WriteLock is null ? null : session.HoldWriteLock();
-                    if (CancellationRefusal(session.Load(), request.Version, identity, current, status, releaseStop) is { } unproven)
+                    if (CancellationRefusal(session.Load(), request.Version, identity, current, status, releaseStop, request.By) is { } unproven)
                         return ReleaseProblem(identity, status, unproven) with { Recovery = recovery };
                     // The intent that was to claim the stop is canceled already, and the hold ends without another record.
                     if (status == "canceled" && releaseStop is not null
@@ -1384,7 +1388,8 @@ internal sealed partial class ReleaseCoordinationService(
             return ReleaseProblem(identity, "held", ended);
         if (waitingForExactProof is not null)
             return failedRunId is not null ? HeldFailedRun(waitingForExactProof, waitingRunUrl)
-                : new(identity, "held", waitingForExactProof + " Dispatch remains held.", true,
+                : new(identity, "held", waitingForExactProof + " Dispatch remains held."
+                        + (releaseStop is not null && HeldElsewhere(session.Load(), request.Version, identity, request.By) is { } holder ? " " + holder.Message : string.Empty), true,
                     Operation: OperationPin(releaseStop ?? current), Pending: "provider reconciliation", Run: runId, Url: waitingRunUrl) { Recovery = recovery };
 
         if (needExactProof)
@@ -1575,6 +1580,8 @@ internal sealed partial class ReleaseCoordinationService(
             }
 
             default:
+                if (HeldElsewhere(session.Load(), request.Version, identity, request.By) is { } held)
+                    return ReleaseProblem(identity, status, held);
                 if (dispatchJournal.State(JournalIdentity(identity), current) == ReleaseClaimState.LaterStep)
                     return ReleaseProblem(identity, status, "release.claim", OlderRecords(request.Version) + " " + RestoreNewest);
                 if (EndedVersion(session.Load(), current, request.Version, identity, providerId) is { } over)
