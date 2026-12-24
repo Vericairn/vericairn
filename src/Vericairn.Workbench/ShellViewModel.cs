@@ -1727,7 +1727,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         {
             document.UncertainEffect = unresolved;
             if (document is ReviewWorkspace review) review.ShowNotice(review.UncertainNotice);
-            if (document is AssignmentComposer composer) composer.Status = unresolved.Message;
+            if (document is AssignmentComposer composer) composer.ShowNotice(composer.UncertainNotice);
         }
 
         if (existing is null) Documents.Add(document);

@@ -346,6 +346,129 @@ public sealed partial class ReviewTabTests(HeadlessFixture fixture)
         });
 
     [Theory]
+    [InlineData("review", 1200, 800)]
+    [InlineData("review", 720, 480)]
+    [InlineData("acceptance", 1200, 800)]
+    [InlineData("acceptance", 720, 480)]
+    [InlineData("assignment", 1200, 800)]
+    [InlineData("assignment", 720, 480)]
+    public async Task ARefusalAfterReconnectingWithTheSameNamesExplainsWhatChanged(string recordType, int width, int height)
+    {
+        Estate estate = SeedEstate();
+        using var shell = NewShell(root => new ReviewTestConnection(root), estate.Operator);
+        MainWindow window = await ShowTargetWindowAsync(shell, width, height, dark: width < 1000);
+        try
+        {
+            await fixture.UiAsync(async () =>
+            {
+                await shell.OpenEstateAsync(estate.Root, Token);
+                Document before = await OpenNoticeDraftAsync(shell, estate, recordType);
+                string actor = shell.ActingPrincipal;
+                IEstateApi? firstApi = shell.Api;
+                await shell.OpenEstateAsync(estate.Root, Token);
+                Assert.NotSame(firstApi, shell.Api);
+                Assert.Equal(actor, shell.ActingPrincipal);
+
+                var api = Assert.IsAssignableFrom<IEstateApi>(shell.Api);
+                int beforeCount = api.Records(recordType).Count;
+                shell.SelectedDocument = before;
+                await SendNoticeDraftAsync(window, recordType);
+                Assert.Equal(beforeCount, api.Records(recordType).Count);
+                string refusal = DraftNotice(before);
+                Assert.Contains("was started or connected again since this tab was opened", refusal, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("open the subject again", refusal, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("return to the intended runtime", refusal, StringComparison.OrdinalIgnoreCase);
+                window.UpdateLayout();
+                Assert.Single(window.GetVisualDescendants().OfType<SelectableTextBlock>(),
+                    text => ReferenceEquals(text.DataContext, before) && text.IsEffectivelyVisible && text.Text == refusal);
+            });
+        }
+        finally { await fixture.Ui(window.Close); }
+    }
+
+    [Theory]
+    [InlineData("review", 1200, 800)]
+    [InlineData("review", 720, 480)]
+    [InlineData("acceptance", 1200, 800)]
+    [InlineData("acceptance", 720, 480)]
+    [InlineData("assignment", 1200, 800)]
+    [InlineData("assignment", 720, 480)]
+    public async Task AnUnknownSendExplainsHowToCheckAndStartAgain(string recordType, int width, int height)
+    {
+        Estate estate = SeedEstate();
+        var connection = new ReviewTestConnection(estate.Root);
+        using var shell = NewShell(_ => connection, estate.Operator);
+        MainWindow window = await ShowTargetWindowAsync(shell, width, height, dark: width < 1000);
+        try
+        {
+            await fixture.UiAsync(async () =>
+            {
+                await shell.OpenEstateAsync(estate.Root, Token);
+                Document page = await OpenNoticeDraftAsync(shell, estate, recordType);
+                int beforeCount = connection.Service.Records(recordType).Count;
+                connection.Intercept = (method, _, call) => method is nameof(IEstateApi.NewRecordAsync) or nameof(IEstateApi.AssignAsync)
+                    ? LoseDraftReplyAsync((Task<WriteOutcome>)call()!)
+                    : call();
+
+                await SendNoticeDraftAsync(window, recordType);
+                Assert.Equal(beforeCount + 1, connection.Service.Records(recordType).Count);
+                Assert.False(page.CanSubmit);
+                string notice = DraftNotice(page);
+                Assert.Contains("outcome is unknown", notice, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("vericairn work observe", notice, StringComparison.Ordinal);
+                Assert.Contains("For any other subject, the Workbench guide (docs/workbench.md) says where to run records_list", notice, StringComparison.Ordinal);
+                Assert.Contains("copy", notice, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("unsent", notice, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("restart Workbench", notice, StringComparison.Ordinal);
+                Assert.Contains("reopen the subject", notice, StringComparison.OrdinalIgnoreCase);
+                window.UpdateLayout();
+                Assert.Single(window.GetVisualDescendants().OfType<SelectableTextBlock>(),
+                    text => ReferenceEquals(text.DataContext, page) && text.IsEffectivelyVisible && text.Text == notice);
+            });
+        }
+        finally { await fixture.Ui(window.Close); }
+
+        static async Task<WriteOutcome> LoseDraftReplyAsync(Task<WriteOutcome> send)
+        {
+            WriteOutcome outcome = await send;
+            Assert.True(outcome.Ok, outcome.Problem?.Message);
+            throw new ClientTimeoutException(outcomeUnknown: true);
+        }
+    }
+
+    private static async Task<Document> OpenNoticeDraftAsync(ShellViewModel shell, Estate estate, string recordType)
+    {
+        if (recordType == "assignment")
+        {
+            AssignmentComposer page = Assert.IsType<AssignmentComposer>(await shell.OpenComposerAsync("W-1", Token));
+            FillComposer(page, estate.Contributor);
+            return page;
+        }
+
+        ReviewWorkspace review = Assert.IsType<ReviewWorkspace>(await shell.OpenReviewAsync(estate.Result, Token));
+        FillReview(review);
+        return review;
+    }
+
+    private static Task SendNoticeDraftAsync(MainWindow window, string recordType)
+    {
+        string field = recordType switch
+        {
+            "assignment" => "Outcome",
+            "acceptance" => "Acceptance statement",
+            _ => "Review summary",
+        };
+        Keys.Focus(window, field);
+        RawInputModifiers modifier = OperatingSystem.IsMacOS() ? RawInputModifiers.Meta : RawInputModifiers.Control;
+        if (recordType == "acceptance") modifier |= RawInputModifiers.Shift;
+        window.KeyPress(Key.Enter, modifier, PhysicalKey.Enter, null);
+        return window.Shell.PendingOperation;
+    }
+
+    private static string DraftNotice(Document page) =>
+        page is AssignmentComposer composer ? composer.Status : ((ReviewWorkspace)page).Status;
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
