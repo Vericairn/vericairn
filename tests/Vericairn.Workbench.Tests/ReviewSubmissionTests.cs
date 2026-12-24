@@ -280,9 +280,11 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
         await AssertNoticeAsync(view.Window, page);
 
         run.Connection.Intercept = null;
+        string receipt = page.Status;
         await fixture.UiAsync(() => SendFromWindow(view.Window, run.Shell, page, acceptance));
         Assert.Single(run.Connection.Service.Records(type), record => record.Id != arrived);
-        Assert.Contains("needs review", page.Status, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(receipt, page.Status);
+        Assert.Contains("needs review", page.PreparedState, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
@@ -496,6 +498,52 @@ public class ReviewSubmissionTests(HeadlessFixture fixture)
             ControlIn<TextBlock>(view.Window, page, control => control.Text == page.PreparedState)));
         await fixture.UiAsync(() => SendFromWindow(view.Window, run.Shell, page, acceptance));
         Assert.Equal(1, writes);
+    }
+
+    [Theory]
+    [InlineData(false, false, 1200, 800)]
+    [InlineData(false, false, 720, 480)]
+    [InlineData(false, true, 1200, 800)]
+    [InlineData(false, true, 720, 480)]
+    [InlineData(true, false, 1200, 800)]
+    [InlineData(true, false, 720, 480)]
+    [InlineData(true, true, 1200, 800)]
+    [InlineData(true, true, 720, 480)]
+    public async Task ATargetRefusalOnCheckKeepsTheUncertaintyNotice(bool acceptance, bool runtimeUnavailable, int width, int height)
+    {
+        using var run = await StartAsync();
+        await using var view = await ShowAsync(run, width, height);
+        ReviewWorkspace page = await OpenAsync(run);
+        string field = acceptance ? "Acceptance statement" : "Review summary";
+        string words = acceptance ? AcceptanceText : ReviewText;
+        string recordType = acceptance ? "acceptance" : "review";
+        run.Connection.Intercept = (method, arguments, call) => Step(run, method, arguments) == Reply
+            ? LoseReplyAsync((Task<WriteOutcome>)call()!) : call();
+
+        await fixture.UiAsync(async () =>
+        {
+            MainWindow window = view.Window;
+            TypeIn(window, field, words);
+            await SendFromWindow(window, run.Shell, page, acceptance);
+            Assert.Single(run.Connection.Service.Records(recordType));
+            string uncertainty = page.Status;
+            Assert.Contains("outcome is unknown", uncertainty, StringComparison.OrdinalIgnoreCase);
+
+            if (runtimeUnavailable) run.Connection.IsAvailable = false;
+            else run.Shell.ActingOverride = run.Reviewer;
+            Button check = ControlIn<Button>(window, page, button => Equals(button.Content, "Check the subject"));
+            check.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await run.Shell.PendingOperation;
+
+            Assert.DoesNotContain("nothing was sent", run.Shell.Status, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("nothing was sent", page.PreparedState, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(runtimeUnavailable ? "(unavailable)" : "the acting principal is", page.PreparedState, StringComparison.Ordinal);
+            Assert.Equal(uncertainty, page.Status);
+            Assert.False(ControlIn<Button>(window, page, button => Equals(button.Content, "Send the " + recordType)).IsEnabled);
+            Assert.Equal(words, acceptance ? page.AcceptanceStatement : page.ReviewSummary);
+            Assert.Single(run.Connection.Service.Records(recordType));
+        });
+        await AssertNoticeAsync(view.Window, page);
     }
 
     [Theory]

@@ -595,11 +595,11 @@
                     <ComboBox ItemsSource="{x:Static local:ReviewWorkspace.Outcomes}" SelectedItem="{Binding ReviewOutcome}" MinHeight="28" AutomationProperties.Name="Review outcome" />
                     <TextBox Text="{Binding ReviewSummary}" AcceptsReturn="True" MinHeight="48" AutomationProperties.Name="Review summary" />
                     <TextBox Text="{Binding ReviewFindings}" AcceptsReturn="True" MinHeight="48" AutomationProperties.Name="Findings, one per line, prefixed error:, warning: or info:" />
-                    <Button Classes="review-command" Content="Send the review" MinHeight="32" IsEnabled="{Binding CanSubmit}" Click="OnSubmitReview" />
+                    <Button Classes="review-command" Content="Send the review" MinHeight="32" IsEnabled="{Binding CanSubmitReview}" Click="OnSubmitReview" />
                     <Button Classes="review-command" Content="Check the subject" MinHeight="32" Click="OnCheckPrepared" />
                     <TextBlock Text="Acceptance" FontWeight="SemiBold" />
                     <TextBox Text="{Binding AcceptanceStatement}" AcceptsReturn="True" MinHeight="48" AutomationProperties.Name="Acceptance statement" />
-                    <Button Classes="review-command" Content="Send the acceptance" MinHeight="32" IsEnabled="{Binding CanSubmit}" Click="OnSubmitAcceptance" />
+                    <Button Classes="review-command" Content="Send the acceptance" MinHeight="32" IsEnabled="{Binding CanSubmitAcceptance}" Click="OnSubmitAcceptance" />
                     <SelectableTextBlock MinHeight="24" Text="{Binding Status}" Focusable="True" AutomationProperties.AutomationId="ReviewStatus"
                                          AutomationProperties.Name="{Binding Status}" AutomationProperties.LiveSetting="Polite"
                                          TextWrapping="Wrap" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" />

@@ -2,8 +2,10 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Globalization;
 using System.Net.Http;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Presentation;
@@ -23,15 +25,31 @@ public abstract class Document(string title, string kind) : Observable
         internal set
         {
             if (!Set(ref uncertainEffect, value)) return;
-            Raise(nameof(CanSubmit));
+            NotifyCanSubmitChanged();
             OnUncertainEffectChanged();
         }
     }
 
     internal virtual void OnUncertainEffectChanged() { }
 
-    /// <summary>Whether the editor may submit; an uncertain previous effect must be reconciled before another submission.</summary>
-    public bool CanSubmit => UncertainEffect is null;
+    /// <summary>Whether the editor may submit its draft.</summary>
+    public bool CanSubmit => UncertainEffect is null && HasDraftToSubmit;
+
+    internal virtual bool HasDraftToSubmit => true;
+
+    internal virtual void NotifyCanSubmitChanged() => Raise(nameof(CanSubmit));
+
+    private protected void SetDraftField<T>(ref T field, T value, DraftEdits edits, [CallerMemberName] string property = "")
+    {
+        if (!Set(ref field, value, property)) return;
+        edits.Mark(property);
+        NotifyCanSubmitChanged();
+    }
+
+    internal const string UncertainRecovery =
+        " Look for the submitted record in the original estate. For an assignment or work result, use vericairn work observe with the work order key."
+        + " For any subject, use records_list for the sent type and record_get to check the exact subject and words."
+        + " If you confirm it was not written, copy any unsent words from your open tabs, restart Workbench, and reopen the subject to enter your draft again.";
 
     /// <summary>Tab title.</summary>
     public string Title { get; } = title;
@@ -49,6 +67,25 @@ public abstract class Document(string title, string kind) : Observable
     internal string? OpenedPrincipalName { get; set; }
 
     internal virtual void TakeDraft(Document previous) { }
+}
+
+// Keep a stamp for each unsent field, so a receipt covers the edits captured at Send even if the person is still typing.
+internal sealed class DraftEdits
+{
+    private Dictionary<string, object> fields = new(StringComparer.Ordinal);
+
+    internal bool Any => fields.Count != 0;
+    internal bool Includes(string field) => fields.ContainsKey(field);
+    internal void Mark(string field) => fields[field] = new object();
+    internal Dictionary<string, object> Capture() => new(fields, StringComparer.Ordinal);
+    internal void TakeFrom(DraftEdits before) => fields = before.Capture();
+
+    internal void Acknowledge(IReadOnlyDictionary<string, object> sent)
+    {
+        foreach ((string field, object stamp) in sent)
+            if (fields.TryGetValue(field, out object? current) && ReferenceEquals(stamp, current))
+                fields.Remove(field);
+    }
 }
 
 /// <summary>Plain text: observations, plans, records.</summary>
@@ -610,6 +647,8 @@ public sealed class AssignmentComposer(string workOrderKey, IReadOnlyList<Contri
 {
     private string outcome = string.Empty, permittedChanges = string.Empty, prohibitedEffects = string.Empty, workspace = string.Empty, limits = string.Empty, expectedOutputs = string.Empty, reviewCriteria = string.Empty, recovery = string.Empty, note = string.Empty, status = "Not sent.";
     private ContributorRow? contributor = contributors.Count > 0 ? contributors[0] : null;
+    private readonly DraftEdits edits = new();
+    private string? receipt;
 
     /// <summary>The work order.</summary>
     public string WorkOrderKey { get; } = workOrderKey;
@@ -618,34 +657,34 @@ public sealed class AssignmentComposer(string workOrderKey, IReadOnlyList<Contri
     public IReadOnlyList<ContributorRow> Contributors { get; } = contributors;
 
     /// <summary>The chosen contributor.</summary>
-    public ContributorRow? Contributor { get => contributor; set => Set(ref contributor, value); }
+    public ContributorRow? Contributor { get => contributor; set => SetDraftField(ref contributor, value, edits); }
 
     /// <summary>Outcome.</summary>
-    public string Outcome { get => outcome; set => Set(ref outcome, value); }
+    public string Outcome { get => outcome; set => SetDraftField(ref outcome, value, edits); }
 
     /// <summary>Permitted changes, one per line.</summary>
-    public string PermittedChanges { get => permittedChanges; set => Set(ref permittedChanges, value); }
+    public string PermittedChanges { get => permittedChanges; set => SetDraftField(ref permittedChanges, value, edits); }
 
     /// <summary>Prohibited effects, one per line.</summary>
-    public string ProhibitedEffects { get => prohibitedEffects; set => Set(ref prohibitedEffects, value); }
+    public string ProhibitedEffects { get => prohibitedEffects; set => SetDraftField(ref prohibitedEffects, value, edits); }
 
     /// <summary>Workspace, one entry per line, never a machine path.</summary>
-    public string Workspace { get => workspace; set => Set(ref workspace, value); }
+    public string Workspace { get => workspace; set => SetDraftField(ref workspace, value, edits); }
 
     /// <summary>Limits, one per line.</summary>
-    public string Limits { get => limits; set => Set(ref limits, value); }
+    public string Limits { get => limits; set => SetDraftField(ref limits, value, edits); }
 
     /// <summary>Expected outputs, one per line.</summary>
-    public string ExpectedOutputs { get => expectedOutputs; set => Set(ref expectedOutputs, value); }
+    public string ExpectedOutputs { get => expectedOutputs; set => SetDraftField(ref expectedOutputs, value, edits); }
 
     /// <summary>Review criteria, one per line.</summary>
-    public string ReviewCriteria { get => reviewCriteria; set => Set(ref reviewCriteria, value); }
+    public string ReviewCriteria { get => reviewCriteria; set => SetDraftField(ref reviewCriteria, value, edits); }
 
     /// <summary>Recovery.</summary>
-    public string Recovery { get => recovery; set => Set(ref recovery, value); }
+    public string Recovery { get => recovery; set => SetDraftField(ref recovery, value, edits); }
 
     /// <summary>Note.</summary>
-    public string Note { get => note; set => Set(ref note, value); }
+    public string Note { get => note; set => SetDraftField(ref note, value, edits); }
 
     /// <summary>What the runtime answered.</summary>
     public string Status { get => status; internal set => Set(ref status, value); }
@@ -658,19 +697,31 @@ public sealed class AssignmentComposer(string workOrderKey, IReadOnlyList<Contri
     internal override void TakeDraft(Document previous)
     {
         if (previous is not AssignmentComposer before) return;
-        Contributor = Contributors.FirstOrDefault(candidate => candidate.Id == before.Contributor?.Id);
-        Outcome = before.Outcome;
-        PermittedChanges = before.PermittedChanges;
-        ProhibitedEffects = before.ProhibitedEffects;
-        Workspace = before.Workspace;
-        Limits = before.Limits;
-        ExpectedOutputs = before.ExpectedOutputs;
-        ReviewCriteria = before.ReviewCriteria;
-        Recovery = before.Recovery;
-        Note = before.Note;
+        if (Keep(nameof(Contributor)))
+            Contributor = Contributors.FirstOrDefault(candidate => candidate.Id == before.Contributor?.Id);
+        if (Keep(nameof(Outcome))) Outcome = before.Outcome;
+        if (Keep(nameof(PermittedChanges))) PermittedChanges = before.PermittedChanges;
+        if (Keep(nameof(ProhibitedEffects))) ProhibitedEffects = before.ProhibitedEffects;
+        if (Keep(nameof(Workspace))) Workspace = before.Workspace;
+        if (Keep(nameof(Limits))) Limits = before.Limits;
+        if (Keep(nameof(ExpectedOutputs))) ExpectedOutputs = before.ExpectedOutputs;
+        if (Keep(nameof(ReviewCriteria))) ReviewCriteria = before.ReviewCriteria;
+        if (Keep(nameof(Recovery))) Recovery = before.Recovery;
+        if (Keep(nameof(Note))) Note = before.Note;
+        edits.TakeFrom(before.edits);
+        WrittenId = before.WrittenId;
+        receipt = before.receipt;
         UncertainEffect = before.UncertainEffect;
-        if (UncertainEffect is not null) Status = before.Status;
+        if (UncertainEffect is not null) Status = UncertainNotice;
+        else if (receipt is not null) Status = receipt;
+        NotifyCanSubmitChanged();
+
+        bool Keep(string field) => before.WrittenId is null || before.UncertainEffect is not null || before.edits.Includes(field);
     }
+
+    internal override bool HasDraftToSubmit => WrittenId is null || edits.Any;
+
+    internal string UncertainNotice => UncertainEffect?.Message + UncertainRecovery;
 
     /// <summary>The brief as the runtime wants it.</summary>
     public JsonElement Brief()
@@ -691,27 +742,41 @@ public sealed class AssignmentComposer(string workOrderKey, IReadOnlyList<Contri
         return document.RootElement.Clone();
     }
 
+    internal sealed record Submission(AssignRequest? Request, string? Refusal, IReadOnlyDictionary<string, object> Edits);
+
+    internal Submission Capture(string? by)
+    {
+        if (string.IsNullOrWhiteSpace(by))
+            return new(null, "No acting principal: this machine holds no admitted device, so nothing can be authored here.", edits.Capture());
+        if (Contributor is null)
+            return new(null, "Choose a contributor.", edits.Capture());
+        var request = new AssignRequest(WorkOrderKey, Contributor.Id, by, Brief(), string.IsNullOrWhiteSpace(Note) ? null : Note.Trim());
+        return new(request, null, edits.Capture());
+    }
+
     /// <summary>Sends the assignment; the runtime validates and signs.</summary>
-    public async Task SubmitAsync(IEstateApi api, string? by, CancellationToken cancellationToken = default)
+    public Task SubmitAsync(IEstateApi api, string? by, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(api);
-        if (string.IsNullOrWhiteSpace(by))
+        return CanSubmit ? SendAsync(api, Capture(by), cancellationToken) : Task.CompletedTask;
+    }
+
+    internal async Task SendAsync(IEstateApi api, Submission submission, CancellationToken cancellationToken)
+    {
+        if (submission.Request is not { } request)
         {
-            Status = "No acting principal: this machine holds no admitted device, so nothing can be authored here.";
+            Status = submission.Refusal!;
             return;
         }
 
-        if (Contributor is null)
-        {
-            Status = "Choose a contributor.";
-            return;
-        }
-
-        WriteOutcome outcome = (await api.AssignAsync(new AssignRequest(WorkOrderKey, Contributor.Id, by, Brief(), string.IsNullOrWhiteSpace(Note) ? null : Note.Trim()), cancellationToken: cancellationToken).ConfigureAwait(true));
+        WriteOutcome outcome = await api.AssignAsync(request, cancellationToken: cancellationToken).ConfigureAwait(true);
         if (outcome.Written is { } written)
         {
             WrittenId = written.Id;
-            Status = WithProblem($"Written: assignment {written.Id} ({written.Hash[..19]}...).", outcome.Problem);
+            edits.Acknowledge(submission.Edits);
+            receipt = WithProblem($"Written: assignment {written.Id} ({written.Hash[..19]}...).", outcome.Problem);
+            Status = receipt;
+            NotifyCanSubmitChanged();
         }
         else
         {
@@ -809,11 +874,14 @@ public sealed class ReviewRow(string id, string by, string independence, string 
 /// </summary>
 public sealed class ReviewWorkspace : Document
 {
-    private const string UncertainPreparation = "The previous send's outcome is unknown. Check the original runtime before starting a fresh submission.";
+    private const string UncertainPreparation = "The previous send's outcome is unknown.";
     private const string ReviewRoleUnavailable = "The acting principal's role details are unavailable. Refresh and reopen the subject before sending a review.";
     private static readonly string[] FactTypes = ["acceptance", "amendment", "work-status", "verification", "retirement", "attempt", "result"];
     private Dictionary<string, string> seenReviews;
     private bool sending;
+    private readonly DraftEdits reviewEdits = new();
+    private readonly DraftEdits acceptanceEdits = new();
+    private string? receipt;
     private PreparedAction prepared;
     private string reviewOutcome = "pass", reviewSummary = string.Empty, reviewFindings = string.Empty, acceptanceStatement = string.Empty, status = "Nothing sent.", preparedState = string.Empty;
 
@@ -825,6 +893,7 @@ public sealed class ReviewWorkspace : Document
         Heading = heading;
         SummaryText = summaryText;
         Reviews = new ObservableCollection<ReviewRow>(reviews);
+        foreach (ReviewRow review in Reviews) review.PropertyChanged += BasisChanged;
         seenReviews = reviews.ToDictionary(review => review.Id, review => review.Hash, StringComparer.Ordinal);
         string author = subject.Envelope.TryGetProperty("by", out JsonElement by) ? by.GetString() ?? string.Empty : string.Empty;
         SelfAcceptance = author == actingPrincipal;
@@ -879,16 +948,16 @@ public sealed class ReviewWorkspace : Document
     public string ActingPrincipal { get; }
 
     /// <summary>pass, findings or fail.</summary>
-    public string ReviewOutcome { get => reviewOutcome; set => Set(ref reviewOutcome, value); }
+    public string ReviewOutcome { get => reviewOutcome; set => SetDraftField(ref reviewOutcome, value, reviewEdits); }
 
     /// <summary>What was reviewed and how.</summary>
-    public string ReviewSummary { get => reviewSummary; set => Set(ref reviewSummary, value); }
+    public string ReviewSummary { get => reviewSummary; set => SetDraftField(ref reviewSummary, value, reviewEdits); }
 
     /// <summary>Findings, one per line, optionally prefixed with error:, warning: or info:.</summary>
-    public string ReviewFindings { get => reviewFindings; set => Set(ref reviewFindings, value); }
+    public string ReviewFindings { get => reviewFindings; set => SetDraftField(ref reviewFindings, value, reviewEdits); }
 
     /// <summary>The acceptance statement.</summary>
-    public string AcceptanceStatement { get => acceptanceStatement; set => Set(ref acceptanceStatement, value); }
+    public string AcceptanceStatement { get => acceptanceStatement; set => SetDraftField(ref acceptanceStatement, value, acceptanceEdits); }
 
     /// <summary>What the runtime answered last.</summary>
     public string Status { get => status; internal set => Set(ref status, value); }
@@ -911,20 +980,50 @@ public sealed class ReviewWorkspace : Document
     internal override string PageIdentity => SubjectId;
     internal bool NeedsAttention { get; private set; }
 
+    /// <summary>Whether the review form can send its current draft.</summary>
+    public bool CanSubmitReview => UncertainEffect is null && (WrittenId is null || reviewEdits.Any);
+
+    /// <summary>Whether the acceptance form can send its current draft.</summary>
+    public bool CanSubmitAcceptance => UncertainEffect is null && (WrittenId is null || acceptanceEdits.Any);
+
+    internal override bool HasDraftToSubmit => WrittenId is null || reviewEdits.Any || acceptanceEdits.Any;
+
+    internal override void NotifyCanSubmitChanged()
+    {
+        base.NotifyCanSubmitChanged();
+        Raise(nameof(CanSubmitReview));
+        Raise(nameof(CanSubmitAcceptance));
+    }
+
+    internal bool CanSend(string type) => type == "review" ? CanSubmitReview : CanSubmitAcceptance;
+
+    private void BasisChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName != nameof(ReviewRow.Selected)) return;
+        acceptanceEdits.Mark(nameof(Reviews));
+        NotifyCanSubmitChanged();
+    }
+
     internal override void TakeDraft(Document previous)
     {
         if (previous is not ReviewWorkspace before) return;
-        ReviewOutcome = before.ReviewOutcome;
-        ReviewSummary = before.ReviewSummary;
-        ReviewFindings = before.ReviewFindings;
-        AcceptanceStatement = before.AcceptanceStatement;
-        CopyBasis(before.Reviews, Reviews);
+        bool keepAll = before.WrittenId is null || before.UncertainEffect is not null;
+        if (keepAll || before.reviewEdits.Includes(nameof(ReviewOutcome))) ReviewOutcome = before.ReviewOutcome;
+        if (keepAll || before.reviewEdits.Includes(nameof(ReviewSummary))) ReviewSummary = before.ReviewSummary;
+        if (keepAll || before.reviewEdits.Includes(nameof(ReviewFindings))) ReviewFindings = before.ReviewFindings;
+        if (keepAll || before.acceptanceEdits.Includes(nameof(AcceptanceStatement))) AcceptanceStatement = before.AcceptanceStatement;
+        if (keepAll || before.acceptanceEdits.Includes(nameof(Reviews))) CopyBasis(before.Reviews, Reviews);
+        reviewEdits.TakeFrom(before.reviewEdits);
+        acceptanceEdits.TakeFrom(before.acceptanceEdits);
+        WrittenId = before.WrittenId;
+        receipt = before.receipt;
         UncertainEffect = before.UncertainEffect;
-        if (UncertainEffect is not null) ShowNotice(before.Status);
+        if (UncertainEffect is not null) ShowNotice(UncertainNotice);
+        else if (receipt is not null) Status = receipt;
+        NotifyCanSubmitChanged();
     }
 
-    internal string UncertainNotice => UncertainEffect?.Message
-        + " Look for the submitted review or acceptance on this exact subject in the original runtime.";
+    internal string UncertainNotice => UncertainEffect?.Message + UncertainRecovery;
 
     internal void ShowNotice(string message)
     {
@@ -933,7 +1032,7 @@ public sealed class ReviewWorkspace : Document
     }
 
     internal sealed record Submission(NewRecordRequest Record, IEstateApi Api, IEstateConnection? Connection,
-        PreparedAction Pin, IReadOnlyDictionary<string, string> SeenReviews);
+        PreparedAction Pin, IReadOnlyDictionary<string, string> SeenReviews, IReadOnlyDictionary<string, object> Edits);
 
     internal Submission Capture(IEstateApi api, string type)
     {
@@ -970,7 +1069,7 @@ public sealed class ReviewWorkspace : Document
         }
 
         return new Submission(new NewRecordRequest(type, ActingPrincipal, JsonSerializer.SerializeToElement(body), Prepared.Subject),
-            api, OpenedConnection, Prepared, seenReviews);
+            api, OpenedConnection, Prepared, seenReviews, (type == "review" ? reviewEdits : acceptanceEdits).Capture());
     }
 
     /// <summary>Checks the pinned subject against the runtime; false when the draft must not be sent.</summary>
@@ -1038,14 +1137,14 @@ public sealed class ReviewWorkspace : Document
         return ShowCheckResult(label, reusable: state == Presentation.PreparedState.Reusable);
     }
 
-    private bool ShowCheckResult(string message, bool reusable = false)
+    internal bool ShowCheckResult(string message, bool reusable = false)
     {
         PreparedState = reusable && UncertainEffect is not null
             ? "The check found no changes to the preparation. " + UncertainPreparation
             : message;
         if (UncertainEffect is not null) ShowNotice(UncertainNotice);
         else if (!reusable) ShowNotice(message);
-        return reusable && CanSubmit;
+        return reusable && UncertainEffect is null;
     }
 
     /// <summary>Sends the review as it stood when requested.</summary>
@@ -1059,7 +1158,7 @@ public sealed class ReviewWorkspace : Document
     private async Task SubmitAsync(IEstateApi api, string type, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(api);
-        if (sending || UncertainEffect is not null) return;
+        if (sending || !CanSend(type)) return;
         Submission request = Capture(api, type);
         sending = true;
         try
@@ -1117,11 +1216,15 @@ public sealed class ReviewWorkspace : Document
         if (written is not null)
         {
             WrittenId = written.Id;
+            receipt = AssignmentComposer.WithProblem(result, outcome.Problem);
+            (request.Type == "review" ? reviewEdits : acceptanceEdits).Acknowledge(submission.Edits);
+            NotifyCanSubmitChanged();
             Prepared = submission.Pin with { Facts = IncludeFacts(submission.Pin.Facts, [written.Id]) };
             if (request.Type == "review")
             {
                 seenReviews = new Dictionary<string, string>(submission.SeenReviews, StringComparer.Ordinal) { [written.Id] = written.Hash };
                 ownReview = ToReview(written.Id, written.Hash, request.By, request.Body);
+                ownReview.PropertyChanged += BasisChanged;
                 Reviews.Add(ownReview);
             }
         }
@@ -1150,6 +1253,7 @@ public sealed class ReviewWorkspace : Document
             if (await HasStoredSignatureAsync(api, written, token).ConfigureAwait(true))
                 result = $"Written: {request.Type} {written.Id}. The stored record is signed.";
             result = AssignmentComposer.WithProblem(result, outcome.Problem);
+            receipt = result;
         }
 
         if (laterNotice.Length != 0) result += "\n" + laterNotice;
@@ -1197,11 +1301,13 @@ public sealed class ReviewWorkspace : Document
     private void ShowReviews(IReadOnlyList<ReviewRow> latest, IReadOnlyDictionary<string, string> seen)
     {
         var displayed = Reviews.ToDictionary(row => row.Id, StringComparer.Ordinal);
+        foreach (ReviewRow review in Reviews) review.PropertyChanged -= BasisChanged;
         Reviews.Clear();
         foreach (ReviewRow fresh in latest)
         {
             ReviewRow row = displayed.TryGetValue(fresh.Id, out ReviewRow? previous) && previous.Hash == fresh.Hash ? previous : fresh;
             row.IsNew = !IsSeen(row, seen);
+            row.PropertyChanged += BasisChanged;
             Reviews.Add(row);
         }
     }
