@@ -14,10 +14,10 @@ using Vericairn.Sdk;
 namespace Vericairn.Remote;
 
 /// <summary>One ready operator item and the person's choice for it: sign it, leave it waiting, or, for a request, dismiss it with a reason.</summary>
-public sealed class RemoteActChoice(OperatorActItem item) : Observable
+public sealed class RemoteActChoice(OperatorActItem item, bool waitForReview = false) : Observable
 {
-    // Answers and action requests start chosen to sign. Acceptances and publication requests start waiting.
-    private string choice = item.IsAcceptance || item.PublicationDestination is not null ? "wait" : "sign";
+    // Answers and action requests start chosen to sign. Acceptances, publication requests and release approvals start waiting.
+    private string choice = item.IsAcceptance || item.PublicationDestination is not null || waitForReview ? "wait" : "sign";
     private string reason = string.Empty;
 
     /// <summary>The item as the runtime listed it, with what its signature records and its exact subject and basis.</summary>
@@ -201,7 +201,8 @@ public sealed partial class RemoteViewModel
         foreach (RemoteActChoice old in ActChoices) old.PropertyChanged -= ChoiceChanged;
         RemoteActChoice[] choices = [.. items.Select(item =>
             (retainChoices ? ActChoices.FirstOrDefault(choice => SameActItem(item, choice.Item)) : null)
-            ?? new RemoteActChoice(item))];
+            ?? new RemoteActChoice(item, ReleaseExposureStops.Any(stop => stop.ReleaseRequest is { } request
+                && item.SubjectType == request.Type && item.Subject.Id == request.Id && item.Subject.Hash == request.Hash)))];
         foreach (RemoteActChoice choice in choices) choice.PropertyChanged += ChoiceChanged;
         actChoices = choices;
         RepositoryPublicationGuidance = listing is null ? string.Empty : string.Join("\n\n", listing.Held

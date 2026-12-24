@@ -200,7 +200,7 @@ public sealed class ReleaseFlowFixture : IDisposable
     /// <summary>release submit's intent, recorded before its dispatch.</summary>
     public RecordEnvelope Intent(string version = Version) => Add("operation", new JsonObject
     {
-        ["provider"] = "test-releases", ["action"] = "dispatch-release-workflow", ["identity"] = $"test-releases:{Repository}:v{version}",
+        ["provider"] = "github-releases", ["action"] = "dispatch-release-workflow", ["identity"] = $"github-releases:{Repository}:v{version}",
         ["intent"] = $"Build release {version} into a draft; publication stays the operator's manual step.",
         ["target"] = new JsonObject { ["repository"] = Repository, ["version"] = version, ["product"] = Product.Id }, ["status"] = "not-started", ["evidence"] = new JsonArray(),
     });
@@ -244,7 +244,7 @@ public sealed class ReleaseFlowFixture : IDisposable
         string version = body["version"]!.GetValue<string>();
         RecordEnvelope intent = Add("operation", new JsonObject
         {
-            ["provider"] = "test-releases", ["action"] = "delete-release-draft", ["identity"] = $"test-releases:{Repository}:v{version}:delete-draft",
+            ["provider"] = "github-releases", ["action"] = "delete-release-draft", ["identity"] = $"github-releases:{Repository}:v{version}:delete-draft",
             ["intent"] = $"Delete the draft of release {version}; deletion stays the operator's manual step.",
             ["target"] = new JsonObject { ["repository"] = Repository, ["version"] = version, ["product"] = Product.Id }, ["status"] = "not-started",
             ["evidence"] = new JsonArray(new JsonObject { ["summary"] = "The candidate is replaced.", ["hash"] = candidate.ComputedHash }),

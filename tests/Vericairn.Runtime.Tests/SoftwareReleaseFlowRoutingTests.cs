@@ -80,7 +80,7 @@ public class SoftwareReleaseFlowRoutingTests
         using var run = new RunEstate(recordFormat: 3, keepOperatorKey: true);
         string op = run.Estate.OperatorId;
         (string goal, RecordWritten candidate) = ToReview(run);
-        ReleaseResponse withdrawn = run.Service.ReleaseWithdraw(new ReleaseWithdrawRequest(candidate.Id, op, candidate.Hash, "test-releases", "The candidate is replaced.",
+        ReleaseResponse withdrawn = run.Service.ReleaseWithdraw(new ReleaseWithdrawRequest(candidate.Id, op, candidate.Hash, "github-releases", "The candidate is replaced.",
             new Dictionary<string, string>(StringComparer.Ordinal) { ["repository"] = Repository }));
         Assert.True(withdrawn.Ok, withdrawn.Message);
 
@@ -160,7 +160,7 @@ public class SoftwareReleaseFlowRoutingTests
         WorkStep(run, carrier, "docs-set", ("manifest", FlowFixture.Hash('1'), "application/json"), ("notes", FlowFixture.Hash('2'), "text/markdown"));
         WorkStep(run, carrier, "release-commit", ("frozen-index", FlowFixture.Hash('3'), "application/json"));
         RecordWritten intent = RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("operation", op, RunEstate.Json($$"""
-            {"provider":"test-releases","action":"dispatch-release-workflow","identity":"test-releases:{{Repository}}:v{{Version}}","intent":"Build the release into a draft.","target":{"repository":"{{Repository}}","version":"{{Version}}","product":"{{product.Id}}"},"status":"not-started","evidence":[]}
+            {"provider":"github-releases","action":"dispatch-release-workflow","identity":"github-releases:{{Repository}}:v{{Version}}","intent":"Build the release into a draft.","target":{"repository":"{{Repository}}","version":"{{Version}}","product":"{{product.Id}}"},"status":"not-started","evidence":[]}
             """))));
         JsonObject dispatched = JsonNode.Parse(run.Estate.Load().ById[intent.Id].Body.GetRawText())!.AsObject();
         dispatched["status"] = "dispatched";

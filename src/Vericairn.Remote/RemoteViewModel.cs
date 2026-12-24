@@ -376,6 +376,18 @@ public sealed partial class RemoteViewModel : Observable
     /// <summary>Whether the last observation contains an exposure stop.</summary>
     public bool HasExposureStops => ExposureStops.Count > 0;
 
+    private IReadOnlyList<ExposureStopView> releaseExposureStops = [];
+
+    /// <summary>Held releases and the serving runtime's recovery guidance.</summary>
+    public IReadOnlyList<ExposureStopView> ReleaseExposureStops
+    {
+        get => releaseExposureStops;
+        private set { if (Set(ref releaseExposureStops, value)) Raise(nameof(HasReleaseExposureStops)); }
+    }
+
+    /// <summary>Whether the last observation holds any release exposure stops.</summary>
+    public bool HasReleaseExposureStops => ReleaseExposureStops.Count > 0;
+
     /// <summary>
     /// From 0.9.4 (GOAL-07), the estate's standing agents from the last observation: each one's state, next occurrence, deferrals and
     /// period spend. Remote shows them; it carries no occurrence, which goal step does through the runtime that serves the estate.
@@ -681,7 +693,8 @@ public sealed partial class RemoteViewModel : Observable
             WaitingStepsAsOf = recordedAt is null ? "Historical rows from the estate's newest record."
                 : $"Historical as of {recordedAt}, the estate's newest record.";
         }
-        ExposureStops = view?.ExposureStops ?? [];
+        ExposureStops = view?.ExposureStops.Where(stop => stop.Recovery is null).ToArray() ?? [];
+        ReleaseExposureStops = view?.ExposureStops.Where(stop => stop.Recovery is not null).ToArray() ?? [];
         ReadingRuns = view?.ReadingRuns ?? [];
         Standing = view?.Standing ?? [];
         PossibleTodos = view?.PossibleTodos ?? [];

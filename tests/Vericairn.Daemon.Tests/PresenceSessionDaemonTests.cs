@@ -117,6 +117,20 @@ public sealed class PresenceSessionDaemonTests
         Assert.DoesNotContain("DOTNET_EnableDiagnostics", ServiceInstaller.Plan("linux", root, "01ESTATE", launcher, "/home/someone", "/home/someone/vericairn", 1000).UnitContent, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void InstalledReleaseRuntimeStartsWithoutDiagnosticsOrStartupTracing()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "estate");
+        string[] launcher = ["/opt/vericairn/vericairn"];
+        ServicePlan mac = ServiceInstaller.PlanForInstall("macos", root, "01ESTATE", launcher, "/home/someone", "/home/someone/vericairn", 501);
+        ServicePlan linux = ServiceInstaller.PlanForInstall("linux", root, "01ESTATE", launcher, "/home/someone", "/home/someone/vericairn", 1000);
+
+        Assert.Contains("<key>DOTNET_EnableDiagnostics</key><string>0</string>", mac.UnitContent, StringComparison.Ordinal);
+        Assert.Contains("<key>DOTNET_EnableEventPipe</key><string>0</string>", mac.UnitContent, StringComparison.Ordinal);
+        Assert.Contains("Environment=\"DOTNET_EnableDiagnostics=0\"", linux.UnitContent, StringComparison.Ordinal);
+        Assert.Contains("Environment=\"DOTNET_EnableEventPipe=0\"", linux.UnitContent, StringComparison.Ordinal);
+    }
+
     private sealed class Accepting : IPresenceHelperRequirement
     {
         public string? Problem(string helperPath, string requirement) => null;

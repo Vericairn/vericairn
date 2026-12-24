@@ -188,7 +188,7 @@ public class SoftwareJourneyTests
             Assert.Equal(0, registered.Code);
             string resource = registered.Id;
 
-            // The operator dispatches the workflow. The builder records the provider's observations.
+            // The operator dispatches the workflow and records the release observations.
             CliHarness.Outcome submitted = ReleaseJourney.OkHeld(provider.HeadSha, "--estate", root, "--json", "release", "submit", "--provider", "github-releases", "--product", product, "--version", "0.2.0", "--repository", "Example/widget", "--by", op);
             Assert.Equal("dispatched", submitted.Json.GetProperty("status").GetString());
             string run = submitted.Json.GetProperty("run").GetString()!;
@@ -198,19 +198,19 @@ public class SoftwareJourneyTests
             Assert.Single(submitted.Json.GetProperty("basisEvidence").EnumerateArray());
             Assert.Contains("github-releases:Example/widget:v0.2.0  dispatched", CliHarness.Ok("--estate", root, "status").Out, StringComparison.Ordinal);
 
-            string observer = CliHarness.Ok("--estate", root, "--json", "devices", "create", "--principal", builder,
-                "--name", "Release observation fixture", "--custody", "file").Id;
-            CliHarness.Ok("--estate", root, "devices", "admit", observer, "--by", op, "--note", "Admit the fixture observer.");
+            string verifier = CliHarness.Ok("--estate", root, "--json", "devices", "create", "--principal", builder,
+                "--name", "Provider verification fixture", "--custody", "file").Id;
+            CliHarness.Ok("--estate", root, "devices", "admit", verifier, "--by", op, "--note", "Admit the fixture verifier.");
 
             // A delayed decision leaves it pending: nothing new is recorded, and a second submit is refused until reconciled.
-            CliHarness.Outcome pending = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", builder);
+            CliHarness.Outcome pending = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", op);
             Assert.Contains("in progress", pending.Json.GetProperty("pending").GetString(), StringComparison.Ordinal);
             Assert.Equal(2, Directory.EnumerateFiles(Path.Combine(root, "records", "operation"), "*.json", SearchOption.AllDirectories).Count());
             Assert.Equal(2, ReleaseJourney.RunHeld(provider.HeadSha, "--estate", root, "release", "submit", "--provider", "github-releases", "--product", product, "--version", "0.2.0", "--repository", "Example/widget", "--by", op).Code);
 
             // The run succeeds and the draft appears: the operation is observed-success and the candidate is recorded with every distributable by hash.
             provider.CompleteRun("Example/widget", run, true, "0.2.0");
-            CliHarness.Outcome built = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", builder, "--qualified", "linux-x64", "--limitation", "Nothing signed.");
+            CliHarness.Outcome built = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", op, "--qualified", "linux-x64", "--limitation", "Nothing signed.");
             Assert.Equal("observed-success", built.Json.GetProperty("status").GetString());
             Assert.Contains("--draft=false", built.Json.GetProperty("publish").GetString(), StringComparison.Ordinal);
             string candidateId = built.Json.GetProperty("candidate").GetProperty("id").GetString()!;
@@ -227,17 +227,17 @@ public class SoftwareJourneyTests
             Assert.Contains("\"observer\": \"provider\"", reported, StringComparison.Ordinal);
 
             // Still a draft: observing records nothing; publication is the operator's manual step after accepting the candidate.
-            Assert.Contains("a draft", CliHarness.Ok("--estate", root, "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", builder).Out, StringComparison.Ordinal);
+            Assert.Contains("a draft", CliHarness.Ok("--estate", root, "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", op).Out, StringComparison.Ordinal);
             provider.Publish("Example/widget", "v0.2.0");
-            CliHarness.Outcome unaccepted = CliHarness.Run("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", builder);
+            CliHarness.Outcome unaccepted = CliHarness.Run("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", op);
             Assert.Equal(1, unaccepted.Code);
             Assert.Contains("release.unaccepted", unaccepted.Out, StringComparison.Ordinal);
-            CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidateId}:{candidateHash}", "--body", CliHarness.WriteJson(scratch, "accept.json", """{"statement":"Accepted 0.2.0 from the recorded evidence.","basis":[],"self":false}"""));
-            CliHarness.Outcome published = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", builder);
+            CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidateId}:{candidateHash}", "--body", CliHarness.WriteJson(scratch, "accept.json", """{"statement":"Accepted 0.2.0 from the recorded evidence.","basis":[],"self":true}"""));
+            CliHarness.Outcome published = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", op);
             Assert.Equal("published", published.Json.GetProperty("status").GetString());
             Assert.Contains("0.2.0  published", CliHarness.Ok("--estate", root, "release", "list").Out, StringComparison.Ordinal);
             Assert.Contains("would upgrade", CliHarness.Ok("--estate", root, "estate", "upgrade", "--to", "0.2.0", "--check").Out, StringComparison.Ordinal);
-            Assert.Contains("is published", CliHarness.Ok("--estate", root, "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", builder).Out, StringComparison.Ordinal);
+            Assert.Contains("is published", CliHarness.Ok("--estate", root, "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", op).Out, StringComparison.Ordinal);
 
             // The 0.3.0 release notes classify the results of work placed in that release's plan.
             string NotesOrder(string key, string fields)
@@ -293,32 +293,45 @@ public class SoftwareJourneyTests
                 Assert.Contains(earlier, history, StringComparison.Ordinal);
             }
 
-            // A missing account blocks that destination, not local work; the refusal is a known failure and a retry names its reconciliation.
+            // A verified authentication refusal precedes the provider effect. Retry names the reconciliation.
+            int beforeAuthenticationRefusal = provider.Dispatches.Count;
             provider.NextDispatch = FakeReleaseProvider.DispatchBehavior.RefuseAuthentication;
             CliHarness.Outcome refused = ReleaseJourney.RunHeld(provider.HeadSha, "--estate", root, "--json", "release", "submit", "--provider", "github-releases", "--product", product, "--version", "0.3.0", "--repository", "Example/widget", "--by", op);
             Assert.Equal(1, refused.Code);
             Assert.Equal("known-failure", refused.Json.GetProperty("status").GetString());
+            Assert.Equal("provider", refused.Json.GetProperty("problem").GetProperty("code").GetString());
+            Assert.Contains("gh auth login", CliHarness.Unfold(refused.Err), StringComparison.Ordinal);
+            Assert.Equal(beforeAuthenticationRefusal, provider.Dispatches.Count);
             Assert.Equal(0, CliHarness.Run("--estate", root, "estate", "check").Code);
             Assert.Equal(2, ReleaseJourney.RunHeld(provider.HeadSha, "--estate", root, "release", "submit", "--provider", "github-releases", "--product", product, "--version", "0.3.0", "--repository", "Example/widget", "--by", op).Code);
             int beforeRetry = Directory.EnumerateFiles(Path.Combine(root, "records", "operation"), "*.json", SearchOption.AllDirectories).Count();
             CliHarness.Outcome retried = ReleaseJourney.OkHeld(provider.HeadSha, "--estate", root, "--json", "release", "submit", "--provider", "github-releases", "--product", product, "--version", "0.3.0", "--repository", "Example/widget", "--by", op, "--reconciliation", "Logged in; the refused attempt had no effect.");
             Assert.Equal("dispatched", retried.Json.GetProperty("status").GetString());
+            Assert.Equal(beforeAuthenticationRefusal + 1, provider.Dispatches.Count);
             Assert.Single(retried.Json.GetProperty("basisEvidence").EnumerateArray());
             Assert.Equal(beforeRetry + 2, Directory.EnumerateFiles(Path.Combine(root, "records", "operation"), "*.json", SearchOption.AllDirectories).Count());
 
-            // An uncertain dispatch stays uncertain until reconciled; cancellation settles it once no effect is found.
+            // A missing run receipt requires exact provider proof. A reason alone cannot reopen dispatch.
+            int beforeUncertainDispatch = provider.Dispatches.Count;
             provider.NextDispatch = FakeReleaseProvider.DispatchBehavior.Uncertain;
             CliHarness.Outcome uncertain = ReleaseJourney.RunHeld(provider.HeadSha, "--estate", root, "--json", "release", "submit", "--provider", "github-releases", "--product", product, "--version", "0.4.0", "--repository", "Example/widget", "--by", op);
             Assert.Equal(1, uncertain.Code);
             Assert.Equal("uncertain", uncertain.Json.GetProperty("status").GetString());
-            Assert.Contains("no run is identified", CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.4.0", "--repository", "Example/widget", "--by", builder).Json.GetProperty("pending").GetString(), StringComparison.Ordinal);
-            CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.4.0", "--repository", "Example/widget", "--by", builder, "--cancel", "GitHub shows no run and no release for v0.4.0.");
-            Assert.Contains("github-releases:Example/widget:v0.4.0  canceled", CliHarness.Ok("--estate", root, "status").Out, StringComparison.Ordinal);
-            int beforeCanceledRetry = Directory.EnumerateFiles(Path.Combine(root, "records", "operation"), "*.json", SearchOption.AllDirectories).Count();
-            CliHarness.Outcome canceledRetry = ReleaseJourney.OkHeld(provider.HeadSha, "--estate", root, "--json", "release", "submit", "--provider", "github-releases", "--product", product, "--version", "0.4.0", "--repository", "Example/widget", "--by", op, "--reconciliation", "The canceled intent was confirmed to have no effect.");
-            Assert.Equal("dispatched", canceledRetry.Json.GetProperty("status").GetString());
-            Assert.Single(canceledRetry.Json.GetProperty("basisEvidence").EnumerateArray());
-            Assert.Equal(beforeCanceledRetry + 2, Directory.EnumerateFiles(Path.Combine(root, "records", "operation"), "*.json", SearchOption.AllDirectories).Count());
+            CliHarness.Outcome proofPending = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.4.0", "--repository", "Example/widget", "--by", op);
+            Assert.Equal("held", proofPending.Json.GetProperty("status").GetString());
+            Assert.Equal("provider reconciliation", proofPending.Json.GetProperty("pending").GetString());
+            Assert.Equal(JsonValueKind.Null, proofPending.Json.GetProperty("candidate").ValueKind);
+
+            int beforeCancellation = Directory.EnumerateFiles(Path.Combine(root, "records", "operation"), "*.json", SearchOption.AllDirectories).Count();
+            CliHarness.Outcome canceled = CliHarness.Run("--estate", root, "--json", "release", "observe", "--version", "0.4.0", "--repository", "Example/widget", "--by", op, "--cancel", "GitHub showed no run and no release for v0.4.0.");
+            Assert.Equal(2, canceled.Code);
+            Assert.Equal("release.reconcile", canceled.Json.GetProperty("problem").GetProperty("code").GetString());
+            Assert.Contains("github-releases:Example/widget:v0.4.0  uncertain", CliHarness.Ok("--estate", root, "status").Out, StringComparison.Ordinal);
+            CliHarness.Outcome blockedRetry = ReleaseJourney.RunHeld(provider.HeadSha, "--estate", root, "--json", "release", "submit", "--provider", "github-releases", "--product", product, "--version", "0.4.0", "--repository", "Example/widget", "--by", op, "--reconciliation", "I believe the earlier attempt had no effect.");
+            Assert.Equal(2, blockedRetry.Code);
+            Assert.Contains("observe and reconcile", CliHarness.Unfold(blockedRetry.Err), StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(beforeUncertainDispatch + 1, provider.Dispatches.Count);
+            Assert.Equal(beforeCancellation, Directory.EnumerateFiles(Path.Combine(root, "records", "operation"), "*.json", SearchOption.AllDirectories).Count());
             Assert.Equal(0, CliHarness.Run("--estate", root, "estate", "check").Code);
         }
         finally
@@ -343,15 +356,15 @@ public class SoftwareJourneyTests
             string decision = CliHarness.Ok("--estate", root, "--json", "records", "new", "decision", "--by", builder, "--body", CliHarness.WriteJson(scratch, "decision.json", $$"""{"title":"Delegate","stake":"low","notAuthorized":[],"statement":"Engineer.","summary":"Delegation.","synthesis":"Standing delegation.","effects":["builder engineers"],"affects":[],"decidedBy":"{{op}}","decidedAt":"2026-10-13T12:00:00Z"}""")).Id;
             CliHarness.Ok("--estate", root, "--json", "records", "new", "authority", "--by", op, "--body", CliHarness.WriteJson(scratch, "authority.json", $$"""{"grantee":"{{builder}}","scope":["local-engineering"],"reserved":["publication"],"conditions":["label self-review"],"basis":"{{decision}}"}"""));
 
-            // A product with nothing declared and a request naming no provider: refused before anything is recorded.
+            // The delegated read-only check reports which provider settings are missing.
             string bare = CliHarness.Ok("--estate", root, "--json", "records", "new", "product", "--by", op, "--body", CliHarness.WriteJson(scratch, "bare.json", Product)).Id;
-            CliHarness.Outcome unselected = ReleaseJourney.Run(provider.HeadSha, "--estate", root, "release", "submit", "--product", bare, "--version", "1.0.0", "--repository", "Example/widget", "--by", builder);
+            CliHarness.Outcome unselected = ReleaseJourney.Run(provider.HeadSha, "--estate", root, "release", "submit", "--check", "--product", bare, "--version", "1.0.0", "--repository", "Example/widget", "--by", builder);
             Assert.Equal(2, unselected.Code);
             Assert.Contains("No release provider is selected", CliHarness.Unfold(unselected.Err), StringComparison.Ordinal);
-            CliHarness.Outcome unknown = ReleaseJourney.Run(provider.HeadSha, "--estate", root, "release", "submit", "--provider", "gitlab-releases", "--product", bare, "--version", "1.0.0", "--repository", "Example/widget", "--by", builder);
+            CliHarness.Outcome unknown = ReleaseJourney.Run(provider.HeadSha, "--estate", root, "release", "submit", "--check", "--provider", "gitlab-releases", "--product", bare, "--version", "1.0.0", "--repository", "Example/widget", "--by", builder);
             Assert.Equal(2, unknown.Code);
             Assert.Contains("'gitlab-releases' has no implementation", CliHarness.Unfold(unknown.Err), StringComparison.Ordinal);
-            CliHarness.Outcome incomplete = ReleaseJourney.Run(provider.HeadSha, "--estate", root, "release", "submit", "--provider", "github-releases", "--product", bare, "--version", "1.0.0", "--by", builder);
+            CliHarness.Outcome incomplete = ReleaseJourney.Run(provider.HeadSha, "--estate", root, "release", "submit", "--check", "--provider", "github-releases", "--product", bare, "--version", "1.0.0", "--by", builder);
             Assert.Equal(2, incomplete.Code);
             Assert.Contains("needs the settings repository", CliHarness.Unfold(incomplete.Err), StringComparison.Ordinal);
             Assert.False(Directory.Exists(Path.Combine(root, "records", "operation")));
@@ -376,10 +389,10 @@ public class SoftwareJourneyTests
 
             // A draft that lacks a declared artifact is not settled; the complete one becomes the candidate with the declared platforms and roles.
             provider.CompleteRun("Example/gadget", run, true, "1.0.0", ["gadget-1.0.0-linux-x64.zip", "gadget-1.0.0.spdx.json", "LICENSES-1.0.0.txt"], "CHECKSUMS.txt");
-            CliHarness.Outcome waiting = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--product", gadget, "--version", "1.0.0", "--by", builder);
+            CliHarness.Outcome waiting = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--product", gadget, "--version", "1.0.0", "--by", op);
             Assert.Contains("gadget-1.0.0-win-x64.zip", waiting.Json.GetProperty("pending").GetString(), StringComparison.Ordinal);
             provider.CompleteRun("Example/gadget", run, true, "1.0.0", ["gadget-1.0.0-linux-x64.zip", "gadget-1.0.0-win-x64.zip", "gadget-1.0.0.spdx.json", "LICENSES-1.0.0.txt"], "CHECKSUMS.txt");
-            CliHarness.Outcome built = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--product", gadget, "--version", "1.0.0", "--by", builder);
+            CliHarness.Outcome built = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--product", gadget, "--version", "1.0.0", "--by", op);
             Assert.Equal("observed-success", built.Json.GetProperty("status").GetString());
             string candidateId = built.Json.GetProperty("candidate").GetProperty("id").GetString()!;
             JsonElement candidate = JsonDocument.Parse(File.ReadAllBytes(Directory.EnumerateFiles(Path.Combine(root, "records", "release"), candidateId + ".json", SearchOption.AllDirectories).Single())).RootElement.GetProperty("body");

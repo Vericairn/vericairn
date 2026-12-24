@@ -81,9 +81,6 @@ public class LivingDocumentJourneyTests
         try
         {
             string op = CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Example", "--slug", "example", "--purpose", "Living documents.", "--operator-name", "Operator", "--organization", "Example", "--commit", Commit).Json.GetProperty("operator").GetString()!;
-            string builder = CliHarness.Ok("--estate", root, "--json", "records", "new", "principal", "--by", op, "--body", CliHarness.WriteJson(scratch, "builder.json", """{"kind":"agent","name":"Builder","roles":["builder"],"agent":{"vendor":"Example","product":"Example Agent"}}""")).Id;
-            string decision = CliHarness.Ok("--estate", root, "--json", "records", "new", "decision", "--by", builder, "--body", CliHarness.WriteJson(scratch, "decision.json", $$"""{"title":"Delegate","stake":"low","notAuthorized":[],"statement":"Engineer.","summary":"Delegation.","synthesis":"Standing delegation.","effects":["builder engineers"],"affects":[],"decidedBy":"{{op}}","decidedAt":"2026-10-13T12:00:00Z"}""")).Id;
-            CliHarness.Ok("--estate", root, "--json", "records", "new", "authority", "--by", op, "--body", CliHarness.WriteJson(scratch, "authority.json", $$"""{"grantee":"{{builder}}","scope":["local-engineering"],"reserved":["publication"],"conditions":["label self-review"],"basis":"{{decision}}"}"""));
             string product = CliHarness.Ok("--estate", root, "--json", "records", "new", "product", "--by", op, "--body", CliHarness.WriteJson(scratch, "product.json", Product)).Id;
 
             // The operator declares the overview living: each publication of the widget makes it due, at refuse.
@@ -99,12 +96,11 @@ public class LivingDocumentJourneyTests
 
             // Release 0.2.0 runs through intent, effect, acceptance and publication.
             string run = ReleaseJourney.Ok(provider.HeadSha, "--estate", root, "--json", "release", "submit", "--provider", "github-releases", "--product", product, "--version", "0.2.0", "--repository", "Example/widget", "--by", op).Json.GetProperty("run").GetString()!;
-            ReleaseJourney.AdmitSigner(root, op, builder);
             provider.CompleteRun("Example/widget", run, true, "0.2.0");
-            JsonElement candidate = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", builder, "--qualified", "linux-x64", "--limitation", "Nothing signed.").Json.GetProperty("candidate");
-            CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidate.GetProperty("id").GetString()}:{candidate.GetProperty("hash").GetString()}", "--body", CliHarness.WriteJson(scratch, "accept.json", """{"statement":"Accepted 0.2.0.","basis":[],"self":false}"""));
+            JsonElement candidate = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", op, "--qualified", "linux-x64", "--limitation", "Nothing signed.").Json.GetProperty("candidate");
+            CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidate.GetProperty("id").GetString()}:{candidate.GetProperty("hash").GetString()}", "--body", CliHarness.WriteJson(scratch, "accept.json", """{"statement":"Accepted 0.2.0.","basis":[],"self":true}"""));
             provider.Publish("Example/widget", "v0.2.0");
-            Assert.Equal("published", CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", builder).Json.GetProperty("status").GetString());
+            Assert.Equal("published", CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", op).Json.GetProperty("status").GetString());
 
             // The publication makes the overview due: status says why, the estate check warns, and 0.3.0 is refused before any intent.
             string status = CliHarness.Ok("--estate", root, "status").Out;
@@ -236,9 +232,6 @@ public class LivingDocumentJourneyTests
             string first = GitOutput(repo, "rev-parse", "HEAD");
 
             string op = CliHarness.Ok("--estate", root, "--json", "estate", "init", "--name", "Example", "--slug", "example", "--purpose", "Living documents.", "--operator-name", "Operator", "--organization", "Example", "--commit", Commit).Json.GetProperty("operator").GetString()!;
-            string builder = CliHarness.Ok("--estate", root, "--json", "records", "new", "principal", "--by", op, "--body", CliHarness.WriteJson(scratch, "builder.json", """{"kind":"agent","name":"Builder","roles":["builder"],"agent":{"vendor":"Example","product":"Example Agent"}}""")).Id;
-            string decision = CliHarness.Ok("--estate", root, "--json", "records", "new", "decision", "--by", builder, "--body", CliHarness.WriteJson(scratch, "decision.json", $$"""{"title":"Delegate","stake":"low","notAuthorized":[],"statement":"Engineer.","summary":"Delegation.","synthesis":"Standing delegation.","effects":["builder engineers"],"affects":[],"decidedBy":"{{op}}","decidedAt":"2026-10-13T12:00:00Z"}""")).Id;
-            CliHarness.Ok("--estate", root, "--json", "records", "new", "authority", "--by", op, "--body", CliHarness.WriteJson(scratch, "authority.json", $$"""{"grantee":"{{builder}}","scope":["local-engineering"],"reserved":["publication"],"conditions":["label self-review"],"basis":"{{decision}}"}"""));
             string product = CliHarness.Ok("--estate", root, "--json", "records", "new", "product", "--by", op, "--body", CliHarness.WriteJson(scratch, "product.json", Product)).Id;
             string resource = CliHarness.Ok("--estate", root, "--json", "sources", "adopt", repo, "--by", op, "--name", "Widget", "--role", "source of the widget", "--visibility", "private").Json.GetProperty("resource").GetProperty("id").GetString()!;
             Assert.Contains("Registered this machine's clone", CliHarness.Ok("--estate", root, "sources", "clone", repo, "--resource", resource).Out, StringComparison.Ordinal);
@@ -267,14 +260,13 @@ public class LivingDocumentJourneyTests
             // Release 0.2.0: the intent records that the README at the commit being released is what its review cleared.
             provider.HeadSha = second;
             string run = ReleaseJourney.Ok(provider.HeadSha, "--estate", root, "--json", "release", "submit", "--provider", "github-releases", "--product", product, "--version", "0.2.0", "--repository", "Example/widget", "--by", op).Json.GetProperty("run").GetString()!;
-            ReleaseJourney.AdmitSigner(root, op, builder);
             string intent = Directory.EnumerateFiles(Path.Combine(root, "records", "operation"), "*.json", SearchOption.AllDirectories).Select(File.ReadAllText).Single(t => t.Contains("\"not-started\"", StringComparison.Ordinal));
             Assert.Contains($"README.md at {second[..12]} is the content its review", intent, StringComparison.Ordinal);
             provider.CompleteRun("Example/widget", run, true, "0.2.0");
-            JsonElement candidate = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", builder, "--qualified", "linux-x64", "--limitation", "Nothing signed.").Json.GetProperty("candidate");
-            CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidate.GetProperty("id").GetString()}:{candidate.GetProperty("hash").GetString()}", "--body", CliHarness.WriteJson(scratch, "accept.json", """{"statement":"Accepted 0.2.0.","basis":[],"self":false}"""));
+            JsonElement candidate = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", op, "--qualified", "linux-x64", "--limitation", "Nothing signed.").Json.GetProperty("candidate");
+            CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidate.GetProperty("id").GetString()}:{candidate.GetProperty("hash").GetString()}", "--body", CliHarness.WriteJson(scratch, "accept.json", """{"statement":"Accepted 0.2.0.","basis":[],"self":true}"""));
             provider.Publish("Example/widget", "v0.2.0");
-            CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", builder);
+            CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", op);
             Assert.Contains("README.md  due at refuse", CliHarness.Ok("--estate", root, "docs", "living").Out, StringComparison.Ordinal);
             CliHarness.Ok("--estate", root, "--json", "docs", "review", "README.md", "--by", op, "--outcome", "current", "--summary", "Holds after 0.2.0.", "--commit", second);
 
@@ -352,11 +344,12 @@ public class LivingDocumentJourneyTests
                 CliHarness.Ok("--estate", root, "--json", "docs", "review", path, "--by", op, "--outcome", "current", "--summary", "Checked the initial documentation.", "--commit", provider.HeadSha);
             }
 
-            Publish(root, scratch, provider, op, builder, product, "0.2.0");
+            Publish(root, scratch, provider, op, product, "0.2.0");
             JsonElement due = CliHarness.Ok("--estate", root, "--json", "status").Json.GetProperty("documents");
             Assert.Equal(2, due.EnumerateArray().Count(d => d.GetProperty("state").GetString() == "due" && d.GetProperty("reasons")[0].GetProperty("summary").GetString()!.StartsWith("release 0.2.0 was published", StringComparison.Ordinal)));
 
             // The builder revises the README at the release commit and records its own review; the operator clears the index as current.
+            ReleaseJourney.AdmitSigner(root, op, builder);
             File.WriteAllText(Path.Combine(repo, "docs", "releases", "README.md"), "# Documentation sets\n\n- 0.1.0\n- 0.2.0\n");
             File.AppendAllText(Path.Combine(repo, "README.md"), "Release 0.2.0 is out.\n");
             Git(repo, "commit", "-q", "-am", "Documents for 0.2.0");
@@ -552,15 +545,14 @@ public class LivingDocumentJourneyTests
         return record.RootElement.GetProperty("body").GetProperty("independence").GetString()!;
     }
 
-    private static void Publish(string root, string scratch, FakeReleaseProvider provider, string op, string builder, string product, string version)
+    private static void Publish(string root, string scratch, FakeReleaseProvider provider, string op, string product, string version)
     {
         string run = ReleaseJourney.Ok(provider.HeadSha, "--estate", root, "--json", "release", "submit", "--provider", "github-releases", "--product", product, "--version", version, "--repository", "Example/widget", "--by", op).Json.GetProperty("run").GetString()!;
-        ReleaseJourney.AdmitSigner(root, op, builder);
         provider.CompleteRun("Example/widget", run, true, version);
-        JsonElement candidate = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", version, "--repository", "Example/widget", "--by", builder, "--qualified", "linux-x64", "--limitation", "Nothing signed.").Json.GetProperty("candidate");
-        CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidate.GetProperty("id").GetString()}:{candidate.GetProperty("hash").GetString()}", "--body", CliHarness.WriteJson(scratch, $"accept-{version}.json", $$"""{"statement":"Accepted {{version}}.","basis":[],"self":false}"""));
+        JsonElement candidate = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", version, "--repository", "Example/widget", "--by", op, "--qualified", "linux-x64", "--limitation", "Nothing signed.").Json.GetProperty("candidate");
+        CliHarness.Ok("--estate", root, "--json", "records", "new", "acceptance", "--by", op, "--subject", $"release:{candidate.GetProperty("id").GetString()}:{candidate.GetProperty("hash").GetString()}", "--body", CliHarness.WriteJson(scratch, $"accept-{version}.json", $$"""{"statement":"Accepted {{version}}.","basis":[],"self":true}"""));
         provider.Publish("Example/widget", "v" + version);
-        Assert.Equal("published", CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", version, "--repository", "Example/widget", "--by", builder).Json.GetProperty("status").GetString());
+        Assert.Equal("published", CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", version, "--repository", "Example/widget", "--by", op).Json.GetProperty("status").GetString());
     }
 
     private static void Git(string repo, params string[] arguments) => Assert.Equal(0, RunGit(repo, out _, arguments));

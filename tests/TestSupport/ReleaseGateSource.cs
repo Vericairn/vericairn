@@ -25,7 +25,7 @@ internal sealed class ReleaseGateSource(string commit, Func<string, byte[]?>? fi
     public CommitPublications? Publications(string path, IReadOnlyCollection<string> commits) => publications?.Invoke(path, commits);
 
     internal static void Prepare(EstateService service, string repository, string commit, Func<string, byte[]?>? files = null,
-        Func<string, IReadOnlyList<SourceFile>?>? trees = null, Func<string, IReadOnlyCollection<string>, CommitPublications?>? publications = null)
+        Func<string, IReadOnlyList<SourceFile>?>? trees = null, Func<string, IReadOnlyCollection<string>, CommitPublications?>? publications = null, bool installReleaseAdmission = true)
     {
         var model = service.Session.Load();
         var resource = model.Current("resource").FirstOrDefault(r => EstateModel.BodyString(r, "kind") == "repository" &&
@@ -48,6 +48,8 @@ internal sealed class ReleaseGateSource(string commit, Func<string, byte[]?>? fi
         else id = resource.Id;
         RepositoryClones.Register(model.Manifest!.Estate, id, service.Root);
         service.Providers.Register(new ReleaseGateSource(commit, files, trees, publications));
+        if (installReleaseAdmission) SoftwareEffectReviews.Register(service.Providers);
+        else SoftwareEffectReviews.RegisterCheckedCompatibility(service.Providers);
     }
 
     internal static ProviderRegistry RegistrationProviders(string repository)

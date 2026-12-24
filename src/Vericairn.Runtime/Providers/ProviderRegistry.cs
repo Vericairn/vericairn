@@ -82,6 +82,8 @@ public sealed class ProviderRegistry
         }
     }
 
+    internal Func<ProviderDescriptor, Release.IReleaseAdmissionCheck?>? ReleaseSource { get; set; }
+
     internal Func<CheckedChangeSettings, GuardRules>? CheckedChangeGuardRules { get; set; }
 
     /// <summary>Registers the installed Domain Pack's review provider if the action does not already have one.</summary>

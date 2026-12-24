@@ -85,7 +85,10 @@ internal static partial class StandingAgents
     /// <param name="Assignment">The assignment that holds its key, when one does.</param>
     /// <param name="Run">Its latest run, when it has one.</param>
     /// <param name="Result">Its latest result, when it has one.</param>
-    public sealed record OccurrenceState(Occurrence Occurrence, string State, string Reason, RecordEnvelope? Assignment, AgentRuns.Run? Run, RecordEnvelope? Result);
+    public sealed record OccurrenceState(Occurrence Occurrence, string State, string Reason, RecordEnvelope? Assignment, AgentRuns.Run? Run, RecordEnvelope? Result)
+    {
+        internal RecordEnvelope? ReturningReview { get; init; }
+    }
 
     /// <summary>A UTC-anchored period and what a standing agent's runs spent in it.</summary>
     /// <param name="Unit">days or months.</param>
@@ -649,7 +652,8 @@ internal static partial class StandingAgents
                         : $"its result {result.Id} on assignment {holder.Id} waits for review; it reruns only when a review returns it", holder, run, result);
                 }
 
-                return Gate(new(occurrence, "due", $"review {returned.Id} returned its result {result.Id}: assignment {holder.Id} goes on with another attempt", holder, run, result));
+                return Gate(new(occurrence, "due", $"review {returned.Id} returned its result {result.Id}: assignment {holder.Id} goes on with another attempt", holder, run, result)
+                    { ReturningReview = returned });
             }
 
             if (GoalRules.IsPerson(model, EstateModel.BodyString(holder, "contributor")))
@@ -718,13 +722,13 @@ internal static partial class StandingAgents
         return agent with { Occurrences = [.. agent.Occurrences, state] };
     }
 
-    /// <summary>The latest review by another principal than its author that returns a result, unless a later acceptance or passing review stands.</summary>
+    /// <summary>The latest review by another principal when it returns a result without a current acceptance.</summary>
     private static RecordEnvelope? Returned(EstateModel model, RecordEnvelope result)
     {
         IReadOnlyList<string> chain = model.Chain(result);
         RecordEnvelope? latest = model.Current("review").Where(r => r.Subject is not null && chain.Contains(r.Subject.Id) && r.By != result.By)
             .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault();
-        return latest is not null && EstateModel.BodyString(latest, "outcome") is "findings" or "fail" && WorkView.ResultState(model, result) == "awaiting review" ? latest : null;
+        return latest is not null && EstateModel.BodyString(latest, "outcome") is "findings" or "fail" && WorkView.ResultState(model, result) != "accepted" ? latest : null;
     }
 
     /// <summary>True when the latest review of a result by another principal than its author passes it.</summary>
@@ -1128,7 +1132,7 @@ internal static partial class StandingAgents
     /// <summary>
     /// The result that settles the occurrence an assignment holds, judged from the records before a record when one is given: the latest
     /// result recorded on any assignment of its key, whichever holds it now or was withdrawn, completed or partial, unless a review by
-    /// another principal than its author returns it (findings or fail) and no later acceptance stands; null while nothing settles it.
+    /// another principal than its author returns it (findings or fail) and no acceptance of that exact revision stands; null while nothing settles it.
     /// </summary>
     internal static RecordEnvelope? Settled(EstateModel model, RecordEnvelope assignment, RecordEnvelope? before = null)
     {
@@ -1151,8 +1155,8 @@ internal static partial class StandingAgents
         IReadOnlyList<string> chain = model.Chain(result);
         RecordEnvelope? review = model.OfType("review").Where(r => r.Subject is not null && chain.Contains(r.Subject.Id) && r.By != result.By && Counts(r))
             .OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal).LastOrDefault();
-        bool accepted = chain.SelectMany(id => model.About(id, "acceptance")).Any(Counts);
-        return review is not null && EstateModel.BodyString(review, "outcome") is "findings" or "fail" && !accepted ? null : result;
+        return review is not null && EstateModel.BodyString(review, "outcome") is "findings" or "fail" && !HasExactAcceptance(model, result, before)
+            ? null : result;
     }
 
     /// <summary>
@@ -1172,13 +1176,19 @@ internal static partial class StandingAgents
             .Count(key => Settled(model, key, before) is RecordEnvelope result && Awaiting(model, result, before));
     }
 
-    /// <summary>True when a settling result awaits review: no review by another principal than its author, and no acceptance, before the record.</summary>
+    /// <summary>A settling result awaits review when the cutoff has no review by another principal and no standing acceptance of the exact revision.</summary>
     private static bool Awaiting(EstateModel model, RecordEnvelope result, RecordEnvelope? before)
     {
         bool Counts(RecordEnvelope record) => before is null || GoalRules.Before(record, before);
         IReadOnlyList<string> chain = model.Chain(result);
         return !model.OfType("review").Any(r => r.Subject is not null && chain.Contains(r.Subject.Id) && r.By != result.By && Counts(r))
-            && !chain.SelectMany(id => model.About(id, "acceptance")).Any(Counts);
+            && !HasExactAcceptance(model, result, before);
+    }
+
+    private static bool HasExactAcceptance(EstateModel model, RecordEnvelope result, RecordEnvelope? before)
+    {
+        RecordReference subject = result.Reference;
+        return model.About(result.Id, "acceptance").Any(a => a.Subject == subject && model.IsCurrentAt(a, before));
     }
 
     /// <summary>The results awaiting review that hold a standing agent's dispatch: its plan's awaitingReview, or three.</summary>

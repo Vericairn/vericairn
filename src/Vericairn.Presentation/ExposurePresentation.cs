@@ -95,11 +95,37 @@ public sealed record ExposureStopView(string Heading, string Detail)
     /// <summary>The command that reads the complete exact rendering, on a surface that keeps held-change commands.</summary>
     public string? CompleteReviewCommand { get; init; }
 
+    /// <summary>The exact operation that can be opened in a release handoff.</summary>
+    public AttentionReference? ReleaseOperation { get; init; }
+
+    /// <summary>The exact request revision, when the runtime supplied one for release recovery.</summary>
+    public AttentionReference? ReleaseRequest { get; init; }
+
+    /// <summary>The runtime's current release recovery decision.</summary>
+    public ReleaseRecovery? Recovery { get; init; }
+
+    /// <summary>Whether there is a checked recovery task to open on the desktop.</summary>
+    public bool ReleaseHandoffAvailable => ReleaseOperation is not null && Recovery is { NextAction: "review" or "resume" or "reconcile" };
+
+    /// <summary>Whether an exact release approval is waiting for operator review.</summary>
+    public bool ReleaseReviewAvailable => ReleaseRequest is not null && Recovery is { NextAction: "review" };
+
+    /// <summary>Human-facing recovery guidance common to Workbench and Remote.</summary>
+    public static string DescribeRecovery(ReleaseRecovery recovery) => recovery.NextAction switch
+    {
+        "review" => "Review the exact release and authorize it with operator presence.",
+        "resume" => "Resume the approved release on the runtime's machine.",
+        "reconcile" => "Observe and reconcile the original provider run and draft before any further dispatch.",
+        _ => "No release dispatch action is available.",
+    };
+
     internal static IReadOnlyList<ExposureStopView> From(JsonElement status, bool heldCommands) => ExposurePresentation.Items(status, "exposureStops")
         .Select(stop =>
         {
-            string? operation = ExposurePresentation.Reference(ExposurePresentation.Property(stop, "operation"));
-            string? request = ExposurePresentation.Reference(ExposurePresentation.Property(stop, "request"));
+            JsonElement operationPin = ExposurePresentation.Property(stop, "operation");
+            JsonElement requestPin = ExposurePresentation.Property(stop, "request");
+            string? operation = ExposurePresentation.Reference(operationPin);
+            string? request = ExposurePresentation.Reference(requestPin);
             string? state = ExposurePresentation.Text(stop, "state");
             if (operation is null || ExposurePresentation.Text(ExposurePresentation.Property(stop, "operation"), "hash") is null)
                 return new ExposureStopView("Exposure stop could not render", "Refresh status or inspect the effect in the runtime.");
@@ -119,10 +145,36 @@ public sealed record ExposureStopView(string Heading, string Detail)
                 recover is null ? null : "Recover: " + recover,
                 review is null ? null : "Read the complete rendering on the runtime's desktop: " + review,
                 ExposurePresentation.Describe(ExposurePresentation.Property(stop, "exposure")) }.Where(line => !string.IsNullOrEmpty(line)));
-            return new ExposureStopView(heading, detail)
+            var view = new ExposureStopView(heading, detail)
             {
                 State = state, Reason = reason, NextStep = next, NextStepKind = nextKind,
                 RecoveryCommand = recover, CompleteReviewCommand = review,
             };
+
+            JsonElement recoveryJson = ExposurePresentation.Property(stop, "recovery");
+            if (ExposurePresentation.Text(stop, "action") != "dispatch-release-workflow"
+                || Pin(operationPin) is not { Type: "operation" } releaseOperation
+                || releaseOperation.Id != ExposurePresentation.Text(recoveryJson, "stopOperation")
+                || ExposurePresentation.Text(recoveryJson, "evidence") is not { } evidence
+                || ExposurePresentation.Text(recoveryJson, "nextAction") is not { } action)
+                return view;
+
+            var recovery = new ReleaseRecovery(releaseOperation.Id, ExposurePresentation.Text(recoveryJson, "request"), evidence, action);
+            JsonElement effect = ExposurePresentation.Items(status, "operations")
+                .FirstOrDefault(row => ExposurePresentation.Text(row, "id") == releaseOperation.Id);
+            if (ExposurePresentation.Text(effect, "identity") is { } identity) detail = $"{identity}\n{detail}";
+            return view with
+            {
+                Heading = "Held release · " + evidence,
+                Detail = detail + "\n" + DescribeRecovery(recovery),
+                ReleaseOperation = releaseOperation,
+                ReleaseRequest = Pin(requestPin) is { Type: "operator-request" } releaseRequest
+                    && releaseRequest.Id == recovery.Request ? releaseRequest : null,
+                Recovery = recovery,
+            };
         }).ToArray();
+
+    private static AttentionReference? Pin(JsonElement value) =>
+        ExposurePresentation.Text(value, "type") is { } type && ExposurePresentation.Text(value, "id") is { } id
+            && ExposurePresentation.Text(value, "hash") is { } hash ? new(type, id, hash) : null;
 }

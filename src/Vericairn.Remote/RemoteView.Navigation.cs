@@ -512,6 +512,13 @@ public partial class RemoteView
         selected.AcknowledgeCommand.Execute(null);
     }
 
+    private void OpenReleaseRecoveryHandoff(object? sender, RoutedEventArgs args)
+    {
+        if (model is not { Busy: false } selected || sender is not Button { CommandParameter: ExposureStopView stop } button) return;
+        RememberOrigin(button);
+        selected.ComposeReleaseRecoveryHandoff(stop);
+    }
+
     private void OpenWorkRow(object? sender, RoutedEventArgs args)
     {
         if (model is not { Busy: false } selected || sender is not Button { CommandParameter: WorkOrderRow item } button || !selected.Work.Contains(item)) return;

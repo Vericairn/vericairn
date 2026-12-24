@@ -29,20 +29,14 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
         string root = Seed.Temp("wb-release");
         string scratch = Seed.Temp("wb-release-scratch");
         string op = Seed.Init(root);
-        string builder = Seed.Admit(root, op, scratch, "Builder", "agent", "builder");
-        string decision = Seed.Id(Seed.Cli("--estate", root, "--json", "records", "new", "decision", "--by", builder, "--body", Seed.Write(scratch, "decision.json", $$"""{"title":"Delegate","stake":"low","notAuthorized":[],"statement":"Engineer.","summary":"Delegation.","synthesis":"Standing delegation.","effects":["builder engineers"],"affects":[],"decidedBy":"{{op}}","decidedAt":"2026-10-13T12:00:00Z"}""")));
-        Seed.Cli("--estate", root, "--json", "records", "new", "authority", "--by", op, "--body", Seed.Write(scratch, "authority.json", $$"""{"grantee":"{{builder}}","scope":["local-engineering"],"reserved":["publication"],"conditions":["label self-review"],"basis":"{{decision}}"}"""));
         Seed.Cli("--estate", root, "--json", "records", "new", "product", "--by", op, "--body", Seed.Write(scratch, "product.json", Product));
-        foreach ((string principal, string name) in new[] { (op, "Release operator"), (builder, "Release builder") })
-        {
-            string device = Seed.Id(Seed.Cli("--estate", root, "--json", "devices", "create", "--principal", principal, "--name", name, "--custody", "file"));
-            Seed.Cli("--estate", root, "--json", "devices", "admit", device, "--by", op, "--note", "Admitted for the release journey.");
-        }
+        string device = Seed.Id(Seed.Cli("--estate", root, "--json", "devices", "create", "--principal", op, "--name", "Release operator", "--custody", "file"));
+        Seed.Cli("--estate", root, "--json", "devices", "admit", device, "--by", op, "--note", "Admitted for the release journey.");
 
         var provider = new FakeReleaseProvider();
         IReleaseProvider? previous = ProviderRegistry.Current.Register(provider);
         ServiceConnection? connection = null;
-        // The operator's device submits and accepts. The builder's device records the provider observations.
+        // The operator's device submits, records the provider observations, and accepts the candidate.
         var shell = new ShellViewModel(r => connection = new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-prefs-release"))) { ActingOverride = op };
         MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell); w.Show(); return w; });
         try
@@ -63,7 +57,7 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
             ReleaseWorkspace workspace = Assert.IsType<ReleaseWorkspace>(shell.SelectedDocument);
             Assert.Equal("Widget", workspace.Product?.Name);
             Assert.Equal("github-releases", workspace.SelectedProvider?.Provider);
-            Assert.Equal(["repository", "workflow", "ref", "checksums"], workspace.Settings.Select(s => s.Name));
+            Assert.Equal(["repository", "workflow", "ref", "checksums", "proof-profile"], workspace.Settings.Select(s => s.Name));
             Assert.Equal("release.yml", workspace.Settings.Single(s => s.Name == "workflow").Value);
             Assert.Equal("ref (default main when empty)", workspace.Settings.Single(s => s.Name == "ref").Label);
             // The keyboard lands in the first field of the workspace.
@@ -128,8 +122,6 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
             Assert.Single(provider.Dispatches);
 
             // Observing while the run is in progress records nothing; after the run succeeds the draft becomes a candidate with its hash.
-            shell.ActingOverride = builder;
-            await fixture.UiAsync(() => shell.RefreshAsync(cancellationToken: TestContext.Current.CancellationToken));
             await ObserveWithKeyboardAsync(workspace);
             Assert.Contains("pending", workspace.Status, StringComparison.Ordinal);
             Assert.Empty(shell.Api!.Records("release"));
@@ -145,9 +137,7 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
             Assert.Equal("draft observed; candidate recorded, not published", destination.Availability);
             Assert.Equal(workspace.LastResponse.Candidate!.Id, destination.ReleaseId);
 
-            // The operator acts now: Enter on the destination opens the candidate in the review workspace; the acceptance is typed and sent with Ctrl+Shift+Enter.
-            shell.ActingOverride = op;
-            await fixture.UiAsync(() => shell.RefreshAsync(cancellationToken: TestContext.Current.CancellationToken));
+            // Enter on the destination opens the candidate in the review workspace. Ctrl+Shift+Enter records the acceptance.
             Assert.Equal("Operator (device Release operator)", shell.ActingPrincipal);
             await fixture.UiAsync(async () =>
             {
@@ -160,8 +150,8 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
             });
             ReviewWorkspace review = Assert.IsType<ReviewWorkspace>(shell.SelectedDocument);
             Assert.Equal(destination.ReleaseId, review.SubjectId);
-            Assert.Equal("operator", review.Independence);
-            Assert.False(review.SelfAcceptance);
+            Assert.Equal("self", review.Independence);
+            Assert.True(review.SelfAcceptance);
             await fixture.UiAsync(async () =>
             {
                 window.UpdateLayout();
@@ -172,9 +162,7 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
             });
             Assert.StartsWith("Written: acceptance", review.Status, StringComparison.Ordinal);
 
-            // The operator publishes by hand; the builder observes again and the publication is recorded. Workbench published nothing itself.
-            shell.ActingOverride = builder;
-            await fixture.UiAsync(() => shell.RefreshAsync(cancellationToken: TestContext.Current.CancellationToken));
+            // The operator publishes by hand, then observes again to record the publication.
             await fixture.UiAsync(async () =>
             {
                 CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -302,7 +290,7 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
                 providers.SelectedItem = workspace.Providers.Single(p => p.Provider == "github-releases");
                 await shell.PendingOperation;
             });
-            Assert.Equal(["repository", "workflow", "ref", "checksums"], workspace.Settings.Select(s => s.Name));
+            Assert.Equal(["repository", "workflow", "ref", "checksums", "proof-profile"], workspace.Settings.Select(s => s.Name));
             Assert.Equal(string.Empty, workspace.Settings.Single(s => s.Name == "workflow").Value);
             Assert.True(await fixture.Ui(() => SettingFieldShown(window, "repository")));
 

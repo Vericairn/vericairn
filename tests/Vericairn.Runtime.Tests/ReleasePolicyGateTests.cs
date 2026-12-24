@@ -15,6 +15,7 @@ using Vericairn.Runtime.Policies;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Store;
 using Vericairn.Sdk;
 
 namespace Vericairn.Runtime.Tests;
@@ -1029,6 +1030,11 @@ public sealed partial class ReleasePolicyGateTests
             RecordEnvelope canceled = Records.Add("operation", ReleaseFlow.Canceled(original.Body, "No provider was called."),
                 subject: Product.Reference, supersedes: original.Id);
             Records.AssertValid();
+            // The fixture never hands this intent to a provider. Supply that exact local proof
+            // so these cases exercise retry policy and history after the non-dispatch gate.
+            using var authority = Api.Session.HoldWriteLock();
+            Assert.Equal(0, Provider.Calls);
+            Assert.True(new ReleaseDispatchJournal(Api.Session).RecordOrdinaryRefusal(canceled));
             return canceled;
         }
 

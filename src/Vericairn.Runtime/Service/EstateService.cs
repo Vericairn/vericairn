@@ -22,6 +22,7 @@ using Vericairn.Runtime.Objects;
 using Vericairn.Runtime.Policies;
 using Vericairn.Runtime.Portability;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Upgrade;
 using Vericairn.Runtime.Workers;
@@ -60,19 +61,22 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         runAdmission = new RunAdmissionService(recordAccess, () => Providers, () => WorkerOptions,
             (model, files, order, goal, maxBytes, recipient, assignment, promptUse, searches, agent) =>
                 BriefLocked(model, files, order, checkBatches: false, maxBytes: maxBytes, profile: Communication(recipient, recipient is null ? null : assignment), promptUse: promptUse, progressGoal: goal, searches: searches, principal: agent, assigned: assignment),
-            PreparePrompt, McpSessionWrites);
+            PreparePrompt, McpSessionWrites, ReadCutEvidence);
         session.VerifyRecordedCut = RecordedCutCounts;
         session.VerifyProposedCut = ProposedCutCounts;
         session.VerifyStoppedChangeCancellation = CountsEffectCancellation;
         session.DescribeHeldOperatorRequest = HeldOperatorRequestDisposition;
         session.DescribePendingEffects = PendingEffectDispositions;
         session.MatchExternalEvidence = (name, record, criteria, reads) => Providers.MatchExternalEvidence(name, record, criteria, reads);
-        runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
         recordAccess.Sessions = PresenceSessions;
-        releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecord,
+        releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecordWith,
             (draft, current, checks) => WriteLocked(draft, current, publicationObservation: checks),
             AssessReleasePolicies, SerializeReleaseBasis, RetainReleaseBasis, () => PolicyClock.GetUtcNow(), boundary => ReleaseBoundary?.Invoke(boundary),
-            SecurityReportObjections, () => ReleaseBasisBound, SetOutwardExposure, EnsureOutwardExposureRequest);
+            SecurityReportObjections, () => ReleaseBasisBound, SetPreparedOutwardExposure, EnsureOutwardExposureRequest,
+            ReleaseRecoveryOperator, CurrentOutwardStopRequest,
+            (model, stopped, by) => CurrentOutwardStopApproval(model, stopped, by), RenderReleaseRecovery, ReleaseBasis);
+        runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions,
+            releaseCoordination.StatusRecovery);
     }
 
     /// <summary>
@@ -185,7 +189,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             RunExposureRow[] exposures = origins is null ? [] : (includeRunHistory ? runs : origins.OpenRunIntervals())
                 .Select(RunExposureStatus.Summary).ToArray();
             IReadOnlyList<ReadingRunsRow> reading = origins is null ? [] : RunExposureStatus.ReadingRuns(origins);
-            IReadOnlyList<ExposureStopRow> stops = origins is null ? [] : RunExposureStatus.Stops(model, origins);
+            IReadOnlyList<ExposureStopRow> stops = origins is null ? [] : RunExposureStatus.Stops(model, origins, releaseCoordination.StatusRecovery);
             var developmentBuilds = model.Current("device").Where(device => HasRecordedDevelopmentBuild(model, device) && SignatureChecks.IsAdmitted(model, device))
                 .Select(device => new { id = model.Chain(device)[0], name = EstateModel.BodyString(device, "name") })
                 .OrderBy(device => device.id, StringComparer.Ordinal).ToArray();
@@ -451,18 +455,48 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             var rows = new List<RecordResponse>();
             if (runMcpTicket.Value is string ticket && (RunMcpBinding.Authenticate(model, session.Manifest.Estate, ticket) is not { } bound
                 || RunMcpBinding.BriefOnly(bound.Run))) return rows;
+            // The release workspace consumes this projection. Scoped MCP reads keep the original record list and its visibility rules.
+            bool releaseDestinations = type == "operation" && session.Manifest.RecordFormat >= 3 && !McpActive;
+            ReleaseEditionAuthority? editions = releaseDestinations ? ReleaseEditionAuthority.Read(model) : null;
+            ILookup<string, RecordEnvelope>? releases = releaseDestinations
+                ? model.Current("release").ToLookup(r => EstateModel.BodyString(r, "version") ?? string.Empty, StringComparer.Ordinal)
+                : null;
             foreach (RecordEnvelope record in ReportedCurrent(model, type).Where(record => McpCanServe(model, record)).OrderBy(r => r.Id, StringComparer.Ordinal))
             {
                 using JsonDocument document = JsonDocument.Parse(session.LoadedFile(record.ExpectedPath)?.Bytes ?? []);
-                rows.Add(new RecordResponse(record.ExpectedPath, record.Id, record.Type, record.ComputedHash, true, document.RootElement.Clone()));
+                rows.Add(new RecordResponse(record.ExpectedPath, record.Id, record.Type, record.ComputedHash, true, document.RootElement.Clone())
+                {
+                    ReleaseDestination = editions is not null && releases is not null && EstateModel.BodyString(record, "action") == ReleaseFlow.DispatchAction
+                        ? DescribeReleaseDestination(model, record, releases, editions) : null,
+                });
             }
 
             return rows;
         }
     }
 
+    private static ReleaseDestinationStatus DescribeReleaseDestination(EstateModel model, RecordEnvelope operation,
+        ILookup<string, RecordEnvelope> releases, ReleaseEditionAuthority editions)
+    {
+        ReleaseDestinationBinding? binding = ReleaseDestinationBinding.FromOperation(operation);
+        RecordEnvelope? release = binding is null ? null : releases[binding.Version].FirstOrDefault(r => binding.Matches(model, r));
+        string? releaseStatus = release is null ? null : EstateModel.BodyString(release, "status");
+        JsonElement target = PolicyRecords.Property(operation.Body, "target");
+        ReleaseEditionAuthority.Edition? edition = editions.For(PolicyRecords.Text(target, "product"), PolicyRecords.Text(target, "version"));
+        string? observation = releaseStatus == "published"
+            ? $"Publication observed at {EstateModel.BodyString(release!, "url")}."
+            : model.Chain(operation).Reverse().Select(id => model.ById[id]).Where(model.Counts)
+                .Select(r => r.Body.TryGetProperty("observed", out JsonElement observed) && observed.ValueKind == JsonValueKind.Object
+                    && observed.TryGetProperty("summary", out JsonElement summary) && summary.ValueKind == JsonValueKind.String ? summary.GetString() : null)
+                .FirstOrDefault(summary => summary is not null);
+        return new(binding?.Destination, release?.Id, releaseStatus, observation, edition?.State, edition?.ActiveVersion);
+    }
+
     /// <inheritdoc />
-    public WriteOutcome NewRecord(NewRecordRequest request)
+    public WriteOutcome NewRecord(NewRecordRequest request) => NewRecordWith(request, []);
+
+    // From 0.9.7 (FIX-201) a record that pins evidence the Runtime observed carries that evidence with it, so both are stored or neither is.
+    private WriteOutcome NewRecordWith(NewRecordRequest request, ImmutableArray<byte[]> objects)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (SuppliesPairingEvidence(request.Type, request.Body)) return Refuse(PairingEvidenceOnly);
@@ -503,7 +537,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return Refuse("An explicit id must be a ULID.");
         }
 
-        var draft = new RecordDraft(request.Type, request.By, request.Body, subject, request.Supersedes, at, request.Id);
+        var draft = new RecordDraft(request.Type, request.By, request.Body, subject, request.Supersedes, at, request.Id) { Objects = objects };
         if (request.Type == "history-checkpoint" && (request.At is not null || request.Id is not null))
         {
             return Refuse("A history checkpoint is written at the runtime's time with a fresh identity; it states no earlier time.");
@@ -3106,6 +3140,9 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return WriteOutcome.Fail(unread);
         }
 
+        // The judgments of this write read the objects the draft pins. They are stored with the record, and only then (FIX-201).
+        using IDisposable? staged = session.Stage(draft.Objects);
+
         // A write outside an operator action states its own batch's presence prompts before the first (FIX-124): the record, and the
         // checkpoint or closing it carries. Inside an action, the action has stated them.
         using IDisposable? counted = presence.Counting ? null : presence.Action("Writing the " + draft.Type + " record", PresenceOfWrite(draft, current, signers));
@@ -3359,9 +3396,17 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             draft = draft with { Format = Math.Min(current.Manifest?.RecordFormat ?? session.Manifest.RecordFormat, RecordFormats.Current) };
         }
 
+        if (draft.Format >= 3 && draft.Type == "release" && PolicyRecords.Text(draft.Body, "status") == "published"
+            && draft.Supersedes is string candidateId && current.ById.GetValueOrDefault(candidateId) is { Type: "release" } candidate
+            && !PolicyRecords.ReleaseMatchesProduct(current, candidate, draft.Subject?.Id))
+            return Refused("Publication keeps the accepted candidate's product.");
+
+        string? statedRevisionAt = null;
         // A successor is never older than the record it supersedes, even when clocks or fast scripts put them in the same second.
         if (draft.Supersedes is not null && current.ById.TryGetValue(draft.Supersedes, out RecordEnvelope? predecessor) && (draft.At ?? DateTimeOffset.UtcNow) < predecessor.AtTime)
         {
+            if (draft.Type == "work-order" && draft.At is { } stated)
+                statedRevisionAt = RecordParser.FormatTimestamp(stated);
             draft = draft with { At = predecessor.AtTime };
         }
 
@@ -3397,6 +3442,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             return Refused(exception.Message);
         }
+
+        // Authoring assigns the identifier used to break time ties. Check the caller's stated time even if predecessor dating
+        // moved the record forward, and refuse before the device is asked to sign.
+        if (WorkOrderRevisionTimeRefusal(current, unsigned.Envelope, statedAt: statedRevisionAt) is { } backdated)
+            return (null, backdated);
 
         // FIX-158: a single-record write checks its own bytes before signing. Batch writes scan the signed bytes under the
         // write lock, where the refusal includes findings for every affected record.
@@ -3497,6 +3547,32 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
 
         static (AuthoredRecord?, Problem?) Refused(string message) => (null, new Problem("refused", message, []));
+    }
+
+    private static Problem? WorkOrderRevisionTimeRefusal(EstateModel model, RecordEnvelope revision, EstateModel? recorded = null, string? statedAt = null)
+    {
+        if (revision.Type != "work-order" || revision.Supersedes is not { } prior ||
+            model.ById.GetValueOrDefault(prior) is not { Type: "work-order" } predecessor ||
+            WorkOrderRevisions.SameContent(revision, predecessor))
+            return null;
+
+        recorded ??= model;
+        string at = statedAt ?? revision.At;
+        IReadOnlyList<string> chain = model.Chain(predecessor);
+        bool revisesMilestone = EstateModel.BodyString(predecessor, "kind") == "milestone"
+            && EstateModel.BodyString(revision, "kind") == "milestone";
+        // A result's acceptance does not settle a milestone. An ordinary order on either side of a kind change can inherit it.
+        IEnumerable<string> subjects = revisesMilestone
+            ? chain
+            : chain.Concat(EstateStatus.Results(recorded, chain).Select(result => result.Id));
+        // Replacement changes the standing judgment. Its recorded position still bounds new content revisions.
+        RecordEnvelope? acceptance = subjects.SelectMany(id => recorded.About(id, "acceptance"))
+            .Where(record => GoalRules.Before(at, revision.Id, record))
+            .OrderByDescending(record => record.At, StringComparer.Ordinal).ThenByDescending(record => record.Id, StringComparer.Ordinal).FirstOrDefault();
+        if (acceptance is null) return null;
+
+        string message = $"Not written: this work order's content revision at {at} precedes acceptance {acceptance.Id} at {acceptance.At} in record order. Record the revision after that acceptance.";
+        return new Problem("refused", message, [new("error", "work-order.revision-before-acceptance", revision.ExpectedPath, message)]);
     }
 
     private static Problem? CheckRecordBody(EstateModel model, AuthoredRecord record, bool scanContent)
@@ -3990,6 +4066,16 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             foreach (AuthoredRecord record in parsed)
             {
                 RecordEnvelope envelope = record.Envelope;
+                // Recheck under the write lock, including batches whose records were authored elsewhere.
+                if (envelope is { Type: "work-order", Supersedes: not null })
+                {
+                    current ??= session.Load();
+                    if (WorkOrderRevisionTimeRefusal(proposed, envelope, recorded: current) is { } backdated)
+                    {
+                        Keep(backdated);
+                        basisRefusal ??= backdated;
+                    }
+                }
                 string? instructionProblem = null;
                 Validate("checking instruction closure", record.RelativePath,
                     () => instructionProblem = InstructionClosureProblem(proposed, envelope));

@@ -178,7 +178,22 @@ public sealed record FindingsResponse(string Summary, int Errors, int Warnings, 
 /// <param name="Hash">Content hash.</param>
 /// <param name="Current">Whether no later record supersedes it.</param>
 /// <param name="Envelope">The whole record.</param>
-public sealed record RecordResponse(string Path, string Id, string Type, string Hash, bool Current, JsonElement Envelope);
+public sealed record RecordResponse(string Path, string Id, string Type, string Hash, bool Current, JsonElement Envelope)
+{
+    /// <summary>Derived status on format-3 release operations in the record list. The original envelope is unchanged.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ReleaseDestinationStatus? ReleaseDestination { get; init; }
+}
+
+/// <summary>Release evidence and edition authority for the product, provider and destination of one operation.</summary>
+/// <param name="Destination">The operation's original provider destination, when the binding can be resolved.</param>
+/// <param name="ReleaseId">The current release record for this operation, when its evidence matches.</param>
+/// <param name="ReleaseStatus">The matched release record's status.</param>
+/// <param name="ProviderObservation">The last recorded observation under this operation's identity.</param>
+/// <param name="EditionStatus">The decision-backed edition status, if any.</param>
+/// <param name="ActiveVersion">The version selected by the operator, if any.</param>
+public sealed record ReleaseDestinationStatus(string? Destination, string? ReleaseId, string? ReleaseStatus, string? ProviderObservation,
+    string? EditionStatus, string? ActiveVersion);
 
 /// <summary>A request to author a record; the runtime signs it with the author's admitted device on its machine.</summary>
 /// <param name="Type">Record type.</param>
@@ -844,6 +859,17 @@ public sealed record ReleaseObserveRequest(string Version, string? Repository, s
 {
     /// <summary>Draft-deletion intent id to observe after the operator records dispatch; observes no build or publication.</summary>
     public string? Withdrawal { get; init; }
+
+    /// <summary>Claim the exact stopped release as the operator after rendered approval and verified non-dispatch.</summary>
+    public string? Resume { get; init; }
+
+    /// <summary>Show the recovery state and authorized rendering without signing, recording or calling a provider.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PreviewRecovery { get; init; }
+
+    /// <summary>Fence local resumption and check the original provider when an external dispatch may have occurred.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Reconcile { get; init; }
 }
 
 /// <summary>A setting a provider declares.</summary>
@@ -896,6 +922,24 @@ public sealed record ReleaseResponse(string Identity, string Status, string Mess
     /// <summary>The history checkpoint with trigger release that the submission wrote before its check, in an estate that adopted checkpoints (0.9.2); absent otherwise.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public TriggeredCheckpoint? Checkpoint { get; init; }
+
+    /// <summary>The release's exact exposure stop and its authorized next action.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ReleaseRecovery? Recovery { get; init; }
+}
+
+/// <summary>The exact release stop, current request and recovery decision of the runtime.</summary>
+/// <param name="StopOperation">Original stopped operation id.</param>
+/// <param name="Request">Current operator request id, when visible and available.</param>
+/// <param name="Evidence">Verified non-dispatch, possible dispatch, claimed, canceled, or settled.</param>
+/// <param name="NextAction">Review, resume, reconcile, or none.</param>
+public sealed record ReleaseRecovery(string StopOperation, string? Request, string Evidence, string NextAction)
+{
+    /// <summary>The exact hash of the current operator request, when available.</summary>
+    public string? RequestHash { get; init; }
+
+    /// <summary>The exact proposed operator approval, returned by an authorized recovery preview.</summary>
+    public JsonElement? Rendering { get; init; }
 }
 
 /// <summary>

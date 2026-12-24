@@ -490,7 +490,7 @@ public sealed partial class VericairnClient
 
     /// <summary>The cancellable ReleaseObserve operation, with a deadline covering the complete response.</summary>
     public Task<ReleaseResponse> ReleaseObserveAsync(ReleaseObserveRequest request, CancellationToken cancellationToken = default) =>
-        RunOperationAsync<ReleaseResponse>(nameof(ReleaseObserve), async token => (await PostAsync<ReleaseObserveRequest, ReleaseResponse>("/v1/releases/observe", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(ReleaseObserve)), cancellationToken);
+        RunOperationAsync<ReleaseResponse>(nameof(ReleaseObserve), async token => (await PostAsync<ReleaseObserveRequest, ReleaseResponse>("/v1/releases/observe", request, cancellationToken: token).ConfigureAwait(false))!, !request.PreviewRecovery, OperationTimeout?.Invoke(nameof(ReleaseObserve)), cancellationToken);
 
     /// <summary>The cancellable ChangesPush operation, with a deadline covering the complete response.</summary>
     public Task<ChangeResponse> ChangesPushAsync(ChangesPushRequest request, CancellationToken cancellationToken = default) =>

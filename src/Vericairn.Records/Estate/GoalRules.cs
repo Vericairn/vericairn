@@ -525,19 +525,18 @@ public static class GoalRules
     }
 
     /// <summary>
-    /// The acceptance that achieved the exact goal revision: the first acceptance of it that no rule refuses, before a record when one
-    /// is given; null when none did.
+    /// The first valid acceptance of the exact goal revision that still stands, judged just before a record when one is given.
     /// </summary>
     public static RecordEnvelope? Achievement(EstateModel model, RecordEnvelope goal, RecordEnvelope? before = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(goal);
-        return Ordered(model.About(goal.Id, "acceptance").Where(a => a.Subject?.Hash == goal.ComputedHash && (before is null || Before(a, before))))
+        return Ordered(model.About(goal.Id, "acceptance").Where(a => a.Subject?.Hash == goal.ComputedHash && model.IsCurrentAt(a, before)))
             .FirstOrDefault(a => AcceptanceRefusals(model, goal, a.By, Basis(a), a).Count == 0);
     }
 
     /// <summary>
-    /// The goal's status: achieved once an acceptance no rule refuses is recorded, otherwise the latest status of its exact revision,
+    /// The goal's status: achieved while a valid acceptance stands, otherwise the latest status of its exact revision,
     /// and proposed before any; a revision starts again from proposed. Judged from the records before a record when one is given.
     /// </summary>
     public static string Status(EstateModel model, RecordEnvelope goal, RecordEnvelope? before = null)
@@ -556,8 +555,13 @@ public static class GoalRules
     {
         ArgumentNullException.ThrowIfNull(a);
         ArgumentNullException.ThrowIfNull(b);
-        int byTime = string.CompareOrdinal(a.At, b.At);
-        return byTime < 0 || (byTime == 0 && string.CompareOrdinal(a.Id, b.Id) < 0);
+        return Before(a.At, a.Id, b);
+    }
+
+    internal static bool Before(string at, string id, RecordEnvelope other)
+    {
+        int byTime = string.CompareOrdinal(at, other.At);
+        return byTime < 0 || (byTime == 0 && string.CompareOrdinal(id, other.Id) < 0);
     }
 
     private static List<RecordEnvelope> Ordered(IEnumerable<RecordEnvelope> records) =>
