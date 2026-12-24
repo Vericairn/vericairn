@@ -443,6 +443,43 @@ public sealed partial class GitHubProductReleaseProofTests
         Assert.Equal(1, fixture.Dispatches);
     }
 
+    [Fact]
+    public void AMissingWorkflowFileIsAConfirmedRefusalAndTheVersionCanBeSubmittedAgain()
+    {
+        using var fixture = new Fixture();
+        fixture.DispatchRefusal = HttpStatusCode.NotFound;
+
+        ReleaseResponse refused = fixture.Service.ReleaseSubmit(fixture.Submit);
+
+        Assert.Equal("known-failure", refused.Status);
+        Assert.Equal("Nothing was dispatched. GitHub refused the dispatch with HTTP 404, and its list of dispatched runs at commit "
+            + $"{Commit[..12]} shows no run of {Workflow}. Fix the cause, then use release submit with --reconciliation to retry.", refused.Message);
+        Assert.Equal(0, fixture.Dispatches);
+
+        // The run list that cannot be read keeps the next attempt held, and the answer says so.
+        fixture.RunListUnreadable = true;
+        ReleaseResponse held = fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "The workflow file is there now." });
+        Assert.Equal("uncertain", held.Status);
+        Assert.Contains($"its list of dispatched runs at commit {Commit[..12]} could not be read in full", held.Message, StringComparison.Ordinal);
+        Assert.False(fixture.Service.ReleaseObserve(fixture.Observe with { Cancel = "It never left." }).Ok);
+        Assert.False(fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "It never left." }).Ok);
+        Assert.Equal(0, fixture.Dispatches);
+    }
+
+    [Fact]
+    public void ARefusedSubmissionIsRepeatedOnceTheWorkflowIsThere()
+    {
+        using var fixture = new Fixture();
+        fixture.DispatchRefusal = HttpStatusCode.NotFound;
+        Assert.Equal("known-failure", fixture.Service.ReleaseSubmit(fixture.Submit).Status);
+        fixture.DispatchRefusal = null;
+
+        ReleaseResponse dispatched = fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "The workflow file is there now." });
+
+        Assert.True(dispatched.Ok, dispatched.Message);
+        Assert.Equal(1, fixture.Dispatches);
+    }
+
     private static bool IsRunLookup(string path) => path.Contains("/runs", StringComparison.Ordinal);
 
     public sealed partial class Fixture : IDisposable
@@ -462,6 +499,8 @@ public sealed partial class GitHubProductReleaseProofTests
         private bool unreadableReleaseListing;
         private bool runMissing;
         public bool RedirectChecksum { get; set; }
+        public HttpStatusCode? DispatchRefusal { get; set; }
+        public bool RunListUnreadable { get; set; }
         private string tagCommit = Commit;
         private string? manifest = Manifest;
         private JsonArray Assets => Draft["assets"]!.AsArray();
@@ -640,6 +679,7 @@ public sealed partial class GitHubProductReleaseProofTests
                 using JsonDocument payload = JsonDocument.Parse(http.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
                 Assert.Equal(DispatchRef, payload.RootElement.GetProperty("ref").GetString());
                 Assert.Equal(Version, payload.RootElement.GetProperty("inputs").GetProperty("version").GetString());
+                if (DispatchRefusal is { } refusal) return new(refusal);
                 Dispatches++;
                 return receipt
                     ? GitHubReleaseStandIn.Ok($$"""{"workflow_run_id":{{ReceiptRun}},"html_url":"https://github.com/{{Repository}}/actions/runs/{{ReceiptRun}}"}""")
@@ -660,6 +700,8 @@ public sealed partial class GitHubProductReleaseProofTests
 
             return path switch
             {
+                RepoPath + "/actions/runs?event=workflow_dispatch&head_sha=" + Commit + "&per_page=100" when !RunListUnreadable =>
+                    GitHubReleaseStandIn.Ok("""{"total_count":0,"workflow_runs":[]}"""),
                 RepoPath => GitHubReleaseStandIn.Ok($$$"""{"full_name":"{{{Repository}}}","permissions":{"push":true}}"""),
                 RunPath when runMissing => GitHubReleaseStandIn.Missing(),
                 RunPath => GitHubReleaseStandIn.Ok(Run.ToJsonString()),

@@ -69,17 +69,78 @@ public sealed class GitHubReleaseTagTests
     }
 
     [Theory]
-    [InlineData(401, "empty", true)]
-    [InlineData(403, "empty", true)]
-    [InlineData(404, "empty", true)]
-    [InlineData(422, "empty", true)]
-    [InlineData(422, "found", false)]
-    [InlineData(422, "unreadable", false)]
-    [InlineData(422, "incomplete", false)]
-    [InlineData(409, "empty", false)]
-    public void ADispatchRefusalNeedsAReadableRunListWithNoRunForTheRelease(int status, string runs, bool refused)
+    [InlineData(401, "none", "shows no run of release.yml")]
+    [InlineData(403, "none", "shows no run of release.yml")]
+    // The workflow's own list answers 404 when its file is missing. The repository's list answers.
+    [InlineData(404, "none", "shows no run of release.yml")]
+    [InlineData(422, "none", "shows no run of release.yml")]
+    [InlineData(422, "another workflow", "shows no run of release.yml")]
+    public void AClearRefusalIsConfirmedByEveryDispatchedRunOfTheReleaseCommit(int status, string runs, string answer)
     {
-        int dispatches = 0, listings = 0;
+        var (failure, listings) = RefusedDispatch(status, runs);
+
+        var refused = Assert.IsType<ProviderRefusedException>(failure);
+        Assert.True(refused.VerifiedNonDispatch);
+        Assert.Contains($"HTTP {status}", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("list of dispatched runs at commit 0123456789ab " + answer, refused.Message, StringComparison.Ordinal);
+        Assert.Equal([RunList], listings);
+    }
+
+    [Theory]
+    [InlineData(422, "own run", "shows run 123 of release.yml")]
+    [InlineData(404, "own run", "shows run 123 of release.yml")]
+    [InlineData(422, "own run on another ref", "shows run 123 of release.yml")]
+    [InlineData(422, "own run without a number", "shows a run of release.yml")]
+    [InlineData(422, "own run on a page of more", "shows run 123 of release.yml")]
+    [InlineData(422, "more rows than read", "could not be read in full")]
+    [InlineData(422, "fewer rows than counted", "could not be read in full")]
+    [InlineData(422, "no count", "could not be read in full")]
+    [InlineData(422, "no list", "could not be read in full")]
+    [InlineData(422, "unknown workflow", "could not be read in full")]
+    [InlineData(422, "another commit", "could not be read in full")]
+    [InlineData(422, "not JSON", "could not be read in full")]
+    [InlineData(422, "missing", "could not be read in full")]
+    [InlineData(422, "failing", "could not be read in full")]
+    public void ARefusalStaysAPossibleStartWhenAnOwnRunIsListedOrTheListIsNotReadInFull(int status, string runs, string answer)
+    {
+        var (failure, listings) = RefusedDispatch(status, runs);
+
+        var uncertain = Assert.IsType<ProviderUncertainException>(failure);
+        Assert.Contains("list of dispatched runs at commit 0123456789ab " + answer, uncertain.Message, StringComparison.Ordinal);
+        Assert.Contains("reconcile before any retry", uncertain.Message, StringComparison.Ordinal);
+        Assert.Equal([RunList], listings);
+    }
+
+    [Theory]
+    [InlineData(400)]
+    [InlineData(409)]
+    [InlineData(500)]
+    public void AnotherAnswerThanAClearRefusalIsNotConfirmedByAnyList(int status)
+    {
+        var (failure, listings) = RefusedDispatch(status, "none");
+
+        Assert.IsType<ProviderUncertainException>(failure);
+        Assert.Empty(listings);
+    }
+
+    [Theory]
+    [InlineData("77", "own run", false)]
+    [InlineData("88", "own run", true)]
+    [InlineData("88", "own run without a workflow number", false)]
+    public void AWorkflowNamedByItsNumberIsFoundByItsNumber(string workflow, string runs, bool confirmed)
+    {
+        var (failure, _) = RefusedDispatch(422, runs, workflow);
+
+        Assert.Equal(confirmed, failure is ProviderRefusedException { VerifiedNonDispatch: true });
+        Assert.Equal(!confirmed, failure is ProviderUncertainException);
+    }
+
+    private const string RunList = $"repos/{Repository}/actions/runs?event=workflow_dispatch&head_sha={CommitA}&per_page=100";
+
+    private static (Exception? Failure, List<string> Listings) RefusedDispatch(int status, string runs, string? workflow = null)
+    {
+        List<string> listings = [];
+        int dispatches = 0;
         var provider = new GitHubReleaseStandIn(request =>
         {
             string endpoint = GitHubReleaseStandIn.Path(request);
@@ -89,27 +150,46 @@ public sealed class GitHubReleaseTagTests
                 return new HttpResponseMessage((System.Net.HttpStatusCode)status);
             }
 
-            if (!endpoint.Contains("/runs?", StringComparison.Ordinal)) return ApprovedTagRead(request);
-            listings++;
-            return runs switch
-            {
-                "unreadable" => GitHubReleaseStandIn.Missing(),
-                "found" => GitHubReleaseStandIn.Ok("""{"total_count":1,"workflow_runs":[{"id":123,"head_branch":"reviewed-1.0.0"}]}"""),
-                "incomplete" => GitHubReleaseStandIn.Ok("""{"total_count":1,"workflow_runs":[]}"""),
-                _ => GitHubReleaseStandIn.Ok("""{"total_count":0,"workflow_runs":[]}"""),
-            };
+            if (!endpoint.Contains("/runs", StringComparison.Ordinal)) return ApprovedTagRead(request);
+            listings.Add(endpoint);
+            return endpoint == RunList ? ListedRuns(runs) : GitHubReleaseStandIn.Missing();
         }).Provider();
+        DispatchRequest dispatch = Request();
+        if (workflow is not null)
+            dispatch = dispatch with { Settings = new Dictionary<string, string>(dispatch.Settings) { ["workflow"] = workflow } };
 
-        Exception? failure = Record.Exception(() => provider.Dispatch(Request()));
+        Exception? failure = Record.Exception(() => provider.Dispatch(dispatch));
 
         Assert.Equal(1, dispatches);
-        if (refused)
+        return (failure, listings);
+    }
+
+    private static HttpResponseMessage ListedRuns(string runs)
+    {
+        const string own = $$"""{"id":123,"workflow_id":77,"path":".github/workflows/release.yml","head_branch":"reviewed-1.0.0","head_sha":"{{CommitA}}"}""";
+        const string other = $$"""{"id":124,"workflow_id":78,"path":".github/workflows/nightly.yml@refs/heads/main","head_sha":"{{CommitA}}"}""";
+        return runs switch
         {
-            Assert.IsType<ProviderRefusedException>(failure);
-            Assert.Contains("no run", failure!.Message, StringComparison.Ordinal);
-        }
-        else Assert.IsType<ProviderUncertainException>(failure);
-        Assert.Equal(status == 409 ? 0 : 1, listings);
+            "none" => Listed(0),
+            "another workflow" => Listed(1, other),
+            "own run" => Listed(2, other, own),
+            "own run on another ref" => Listed(1, own.Replace("release.yml", "release.yml@refs/heads/main", StringComparison.Ordinal).Replace("reviewed-1.0.0", "main", StringComparison.Ordinal)),
+            "own run without a number" => Listed(1, own.Replace("\"id\":123,", "", StringComparison.Ordinal)),
+            "own run without a workflow number" => Listed(1, own.Replace("\"workflow_id\":77,", "", StringComparison.Ordinal)),
+            "own run on a page of more" => Listed(101, other, own),
+            "more rows than read" => Listed(101, other),
+            "fewer rows than counted" => Listed(1),
+            "no count" => GitHubReleaseStandIn.Ok("""{"workflow_runs":[]}"""),
+            "no list" => GitHubReleaseStandIn.Ok("""{"total_count":0}"""),
+            "unknown workflow" => Listed(2, other, $$"""{"id":125,"head_sha":"{{CommitA}}"}"""),
+            "another commit" => Listed(1, other.Replace(CommitA, CommitB, StringComparison.Ordinal)),
+            "not JSON" => GitHubReleaseStandIn.Ok("<html>"),
+            "missing" => GitHubReleaseStandIn.Missing(),
+            _ => new HttpResponseMessage(System.Net.HttpStatusCode.BadGateway),
+        };
+
+        static HttpResponseMessage Listed(int count, params string[] rows) =>
+            GitHubReleaseStandIn.Ok($$"""{"total_count":{{count}},"workflow_runs":[{{string.Join(',', rows)}}]}""");
     }
 
     internal static HttpResponseMessage ApprovedTagRead(HttpRequestMessage request) => new Host("protected").Run(request);

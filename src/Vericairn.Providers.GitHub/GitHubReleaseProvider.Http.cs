@@ -160,9 +160,9 @@ public sealed partial class GitHubReleaseProvider
             return pages;
         }
 
-        public byte[]? Dispatch(string path, string json, Action handedOff, string runsPath)
+        public byte[]? Dispatch(string repository, string workflow, string commit, string json, Action handedOff)
         {
-            Uri uri = new Uri(Api, path);
+            Uri uri = new Uri(Api, $"repos/{repository}/actions/workflows/{workflow}/dispatches");
             RequireAuthority(uri);
             Hop hop = Send(uri, HttpMethod.Post, JsonMediaType, MaximumJsonBytes, json, handedOff);
             if (IsRedirect(hop.Status))
@@ -178,27 +178,51 @@ public sealed partial class GitHubReleaseProvider
                     throw new ProviderUncertainException($"{failure.Message} The workflow request may have been sent; observe and reconcile before any retry.");
                 }
             }
-            if (hop.Status is 401 or 403 or 404 or 422 && NoDispatchRun(runsPath))
-                throw new ProviderRefusedException($"GitHub refused the dispatch with HTTP {hop.Status}, and its workflow run list shows no run for the release ref.")
-                {
-                    VerifiedNonDispatch = true,
-                };
+            if (hop.Status is 401 or 403 or 404 or 422)
+            {
+                string runs = $"list of dispatched runs at commit {commit[..12]}";
+                (bool read, string? run) = ReadDispatchedRuns(repository, workflow, commit);
+                if (read && run is null)
+                    throw new ProviderRefusedException($"GitHub refused the dispatch with HTTP {hop.Status}, and its {runs} shows no run of {workflow}.")
+                    {
+                        VerifiedNonDispatch = true,
+                    };
+                throw new ProviderUncertainException($"GitHub refused the dispatch with HTTP {hop.Status}, but its {runs} "
+                    + (run is null ? "could not be read in full" : $"shows {run} of {workflow}, which can be this release")
+                    + "; observe and reconcile before any retry.");
+            }
             if (hop.Bytes is not { } result)
                 throw new ProviderUncertainException($"The GitHub dispatch at {uri.IdnHost} returned HTTP {hop.Status} after handoff; observe and reconcile before any retry.");
             return result;
         }
 
-        private bool NoDispatchRun(string path)
+        // A run of the release's own workflow at its commit can be this dispatch, whatever ref it names. GitHub answers this list also when
+        // the workflow file itself is missing. It counts as read only when every row is here and each one tells its commit and workflow.
+        private (bool Read, string? Run) ReadDispatchedRuns(string repository, string workflow, string commit)
         {
             try
             {
-                return GetJson(path, out int status) is { ValueKind: JsonValueKind.Object } page && status == 200
-                    && Number(page, "total_count") == 0 && page.TryGetProperty("workflow_runs", out JsonElement runs)
-                    && runs.ValueKind == JsonValueKind.Array && runs.GetArrayLength() == 0;
+                if (GetJson($"repos/{repository}/actions/runs?event=workflow_dispatch&head_sha={commit}&per_page=100", out int status)
+                        is not { ValueKind: JsonValueKind.Object } page || status != 200
+                    || !page.TryGetProperty("workflow_runs", out JsonElement listed) || listed.ValueKind != JsonValueKind.Array)
+                    return (false, null);
+
+                bool read = Number(page, "total_count") == listed.GetArrayLength();
+                foreach (JsonElement run in listed.EnumerateArray())
+                {
+                    // The setting names the workflow by its file or by GitHub's number for it.
+                    string? file = Text(run, "path")?.Split('@')[0].Split('/')[^1];
+                    string? number = Number(run, "workflow_id")?.ToString(CultureInfo.InvariantCulture);
+                    if (string.Equals(file, workflow, StringComparison.OrdinalIgnoreCase) || number == workflow)
+                        return (read, Number(run, "id") is { } id ? "run " + id.ToString(CultureInfo.InvariantCulture) : "a run");
+                    read &= !string.IsNullOrWhiteSpace(file) && (number is not null || !workflow.All(char.IsAsciiDigit))
+                        && (Text(run, "head_sha") ?? commit) == commit;
+                }
+                return (read, null);
             }
             catch (ProviderRefusedException)
             {
-                return false;
+                return (false, null);
             }
         }
 
