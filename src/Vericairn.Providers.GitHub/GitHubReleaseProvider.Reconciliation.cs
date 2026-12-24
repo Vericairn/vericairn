@@ -285,7 +285,7 @@ public sealed partial class GitHubReleaseProvider
         if (checksumNames.Length == 0)
             return (null, $"The checksum file {checksumName} lists no release files.", ReleaseDraftMismatch.Assets);
 
-        return (new(tag, true, ExactHtmlUrl(Text(draft, "html_url"), $"/{repository}/releases/tag/{tag}"), commit, null,
+        return (new(tag, true, ReleaseHtmlUrl(draft, repository, tag), commit, null,
             observed.OrderBy(asset => asset.Name, StringComparer.Ordinal).ToList(), RecordParser.FormatTimestamp(DateTimeOffset.UtcNow))
         {
             ChecksumNames = checksumNames,

@@ -464,7 +464,7 @@ public sealed class ProviderReleaseReconciliationTests
 
         Assert.Null(evidence.Proof);
         Assert.Contains("recorded release build run", evidence.Pending, StringComparison.Ordinal);
-        Assert.DoesNotContain(reads, read => read.Contains("/actions/runs/", StringComparison.Ordinal));
+        Assert.DoesNotContain(Run, reads);
     }
 
     [Theory]
@@ -544,7 +544,7 @@ public sealed class ProviderReleaseReconciliationTests
         [Draft] = $$"""
             {
               "id":250, "draft":true, "tag_name":"v{{Version}}", "target_commitish":"{{Commit}}",
-              "html_url":"https://github.com/{{Repository}}/releases/tag/v{{Version}}",
+              "html_url":"https://github.com/{{Repository}}/releases/tag/untagged-x250",
               "body":"Vericairn {{Version}} (unsigned developer build)\n\nCommit: {{Commit}}\nEvidence: workflow run 100 built and tested on ubuntu-latest.",
               "assets":[
                 {"id":500,"state":"uploaded","name":"SHA256SUMS","size":{{ManifestText.Length}},"digest":"{{ManifestHash}}"},

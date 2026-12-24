@@ -228,7 +228,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
         }
         string? publishedAt = Time(Text(release, "published_at")) is { } at ? RecordParser.FormatTimestamp(at) : null;
         return new ReleaseObservation(tag, Field(release, "draft").GetBoolean(),
-            ExactHtmlUrl(Text(release, "html_url"), $"/{destination}/releases/tag/{tag}"), target, publishedAt,
+            ReleaseHtmlUrl(release, destination, tag), target, publishedAt,
             assets.OrderBy(asset => asset.Name, StringComparer.Ordinal).ToList(), RecordParser.FormatTimestamp(DateTimeOffset.UtcNow))
         { ChecksumNames = names, Redirects = requests.Redirects };
     }
@@ -264,7 +264,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
             throw new ProviderRefusedException($"GitHub returned ambiguous release presence at {ApiHost}.");
         JsonElement found = matches[0];
         return new ReleaseObservation(tag, Field(found, "draft").GetBoolean(),
-            ExactHtmlUrl(Text(found, "html_url"), $"/{destination}/releases/tag/{tag}"), null, null, [], RecordParser.FormatTimestamp(DateTimeOffset.UtcNow))
+            ReleaseHtmlUrl(found, destination, tag), null, null, [], RecordParser.FormatTimestamp(DateTimeOffset.UtcNow))
         { Redirects = requests.Redirects };
     }
 
@@ -343,9 +343,26 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
     }
 
     private static string? ExactHtmlUrl(string? value, string path) =>
+        GitHubHtmlUri(value) is { } url && url.AbsolutePath.Equals(path, StringComparison.OrdinalIgnoreCase) ? url.AbsoluteUri : null;
+
+    private static string? ReleaseHtmlUrl(JsonElement release, string repository, string tag)
+    {
+        const string untagged = "untagged-";
+        string path = $"/{repository}/releases/tag/";
+        if (GitHubHtmlUri(Text(release, "html_url")) is not { } url || !url.AbsolutePath.StartsWith(path, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        string suffix = url.AbsolutePath[path.Length..];
+        return suffix.Equals(tag, StringComparison.OrdinalIgnoreCase) ||
+            Field(release, "draft").ValueKind == JsonValueKind.True &&
+            suffix.StartsWith(untagged, StringComparison.Ordinal) && suffix.Length > untagged.Length &&
+            suffix[untagged.Length..].All(char.IsAsciiLetterOrDigit)
+            ? url.AbsoluteUri : null;
+    }
+
+    private static Uri? GitHubHtmlUri(string? value) =>
         Uri.TryCreate(value, UriKind.Absolute, out Uri? url) && url.Scheme == Uri.UriSchemeHttps && url.IdnHost == Host &&
-        url.IsDefaultPort && url.UserInfo.Length == 0 && url.Query.Length == 0 && url.Fragment.Length == 0 &&
-        url.AbsolutePath.Equals(path, StringComparison.OrdinalIgnoreCase) ? url.AbsoluteUri : null;
+        url.IsDefaultPort && url.UserInfo.Length == 0 && url.Query.Length == 0 && url.Fragment.Length == 0 ? url : null;
 
     private static void RequireRepository(string destination)
     {
