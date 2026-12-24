@@ -95,7 +95,7 @@ public sealed partial class EstateService
         {
             Step($"Optional recovery. From the estate folder {root}, run this separately to bring back one wanted record with its generated page, if it has one. Enter paths relative to that folder. Run the earlier release's estate check before committing. Leave any record that it cannot read on its saved branch.",
                 RestoreWantedRecord(git, windows));
-            Step($"Optional recovery. From the estate folder {root}, run this separately to bring back wanted records from sibling branches. Enter the sibling tip and the commit where it branched. Press Enter at the tip prompt to list what is available. The list covers every branch the return saved. To recover a record from it, enter its branch and path in the one-record step. Run the earlier release's estate check before committing.",
+            Step($"Optional recovery. From the estate folder {root}, run this separately to bring back wanted records from sibling branches. Enter the sibling tip and the commit where it branched. Press Enter at the tip prompt to list what is available. The list covers every branch the return saved. To recover a record from it, enter its branch and path in the one-record step. A page that stays on a saved branch is listed with the command that brings it back. Run the earlier release's estate check before committing.",
                 RestoreSiblingRecords(git, windows));
         }
 

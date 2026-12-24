@@ -571,6 +571,7 @@ public sealed partial class EstateService
                 $point = Read-Host 'Restore point directory'
                 $id = Split-Path $point -Leaf
                 $savedRef = "refs/heads/vericairn-after-upgrade-$id"
+                $returnGit = {{ReturnQuote(git, windows)}}
                 $mark = "Returned from restore point $id"
                 $returned = G log --format='%H %s' --fixed-strings "--grep=$mark" HEAD |
                     Where-Object { ($_ -split ' ', 2)[1] -ceq $mark } | Select-Object -First 1
@@ -596,11 +597,22 @@ public sealed partial class EstateService
                 $restores = [Collections.Generic.List[object]]::new()
                 foreach ($savedRef in $savedRefs) {
                     $savedBranch = $savedRef.Substring('refs/heads/'.Length)
+                    $pages = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                    foreach ($line in (G grep -h -I -e '^[[:space:]]*.path.[[:space:]]*:' $savedRef '--' records/document-revision)) {
+                        if ($line -cmatch '^\s*"path"\s*:\s*(?<page>".*"),?\s*$') { [void]$pages.Add((ConvertFrom-Json -InputObject "{`"path`":$($Matches.page)}").path) }
+                    }
                     $selected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-                    foreach ($name in (G diff --relative --name-only --no-renames --diff-filter=A $returned $savedRef '--' records)) {
-                        if (!$seen.Add($name)) { continue }
-                        if ($eligible.Contains($name)) { [void]$selected.Add($name) }
-                        else { Write-Output "Left on $savedBranch. To recover by name: $name" }
+                    foreach ($line in (G diff --relative --raw --no-abbrev --no-renames --diff-filter=AM $returned $savedRef)) {
+                        $fields, $name = $line -split "`t", 2
+                        $fields = $fields -split ' '
+                        if ($name.StartsWith('records/', [StringComparison]::Ordinal)) {
+                            if ($fields[4] -cne 'A' -or !$seen.Add($name)) { continue }
+                            if ($eligible.Contains($name)) { [void]$selected.Add($name) }
+                            else { Write-Output "Left on $savedBranch. To recover by name: $name" }
+                        } elseif ($pages.Contains($name) -and $seen.Add($fields[3] + $name)) {
+                            Write-Output "Left on $savedBranch. To bring back the page $name, copy aside any version of it that you want to keep, then run:"
+                            Write-Output ("    $returnGit restore --source=$savedRef --staged --worktree '--' '" + ($name -replace "(['\u2018-\u201B])", '$1$1') + "'")
+                        }
                     }
                     if (!$selected.Count) { continue }
                     $registers = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -652,6 +664,7 @@ public sealed partial class EstateService
                     point="${point%/}"
                     id="${point##*/}"
                     savedRef="refs/heads/vericairn-after-upgrade-$id"
+                    returnGit={{ReturnQuote(git, windows)}}
                     mark="Returned from restore point $id"
                     commits=$(G log --format='%H %s' --fixed-strings --grep="$mark" HEAD)
                     returned=$(printf '%s\n' "$commits" | awk -v mark="$mark" 'substr($0,index($0," ")+1)==mark {print $1; exit}')
@@ -680,16 +693,32 @@ public sealed partial class EstateService
                     : > "$scratch/seen"
                     while IFS= read -r savedRef; do
                         savedBranch="${savedRef#refs/heads/}"
-                        G diff --relative --name-only --no-renames --diff-filter=A "$returned" "$savedRef" -- records > "$scratch/left"
+                        G diff --relative --raw --no-abbrev --no-renames --diff-filter=AM "$returned" "$savedRef" > "$scratch/left"
+                        G grep -h -I -e '^[[:space:]]*"path"[[:space:]]*:' "$savedRef" -- records/document-revision > "$scratch/revisions" || test "$?" -eq 1
+                        sed -n 's/^[[:space:]]*"path"[[:space:]]*:[[:space:]]*"\([^"\\]*\)"[,]\{0,1\}[[:space:]]*$/\1/p' "$scratch/revisions" > "$scratch/pages"
                         : > "$scratch/selected"
-                        RETURN_RECOVERY="$scratch" awk -v branch="$savedBranch" '
+                        RETURN_RECOVERY="$scratch" RETURN_GIT="$returnGit" awk -v ref="$savedRef" -v branch="$savedBranch" '
                             FILENAME==ARGV[1] {seen[$0]=1; next}
                             FILENAME==ARGV[2] {eligible[$0]=1; next}
-                            $0 in seen {next}
-                            {print >> (ENVIRON["RETURN_RECOVERY"] "/seen")}
-                            $0 in eligible {print >> (ENVIRON["RETURN_RECOVERY"] "/selected"); next}
-                            {print "Left on " branch ". To recover by name: " $0}
-                        ' "$scratch/seen" "$scratch/eligible" "$scratch/left"
+                            FILENAME==ARGV[3] {pages[$0]=1; next}
+                            {
+                                tab=index($0,"\t")
+                                path=substr($0,tab+1)
+                                split(substr($0,1,tab-1),field," ")
+                                record=path ~ /^records\//
+                                if (record ? field[5]!="A" : !(path in pages)) next
+                                key=record ? path : field[4] path
+                                if (key in seen) next
+                                print key >> (ENVIRON["RETURN_RECOVERY"] "/seen")
+                                if (!record) {
+                                    print "Left on " branch ". To bring back the page " path ", copy aside any version of it that you want to keep, then run:"
+                                    quoted=path
+                                    gsub("\047","\047\"\047\"\047",quoted)
+                                    print "    " ENVIRON["RETURN_GIT"] " restore --source=" ref " --staged --worktree -- \047" quoted "\047"
+                                } else if (path in eligible) print path >> (ENVIRON["RETURN_RECOVERY"] "/selected")
+                                else print "Left on " branch ". To recover by name: " path
+                            }
+                        ' "$scratch/seen" "$scratch/eligible" "$scratch/pages" "$scratch/left"
                         paths="$scratch/$savedBranch"
                         cp "$scratch/selected" "$paths"
                         if ! test -s "$paths"; then continue; fi

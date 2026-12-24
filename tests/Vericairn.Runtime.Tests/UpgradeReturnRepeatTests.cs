@@ -191,6 +191,9 @@ public sealed class UpgradeReturnRepeatTests
 
         ProcessResult list = await RunPrintedSiblingRecovery(commands, applied, string.Empty, string.Empty);
         Assert.True(list.ExitCode == 0, list.Error + list.Output);
+        // Both later versions of the page are named, each on its own branch.
+        Assert.Equal(1, Occurrences(list, $"Left on {saved}. To bring back the page docs/guide.md,"));
+        Assert.Equal(1, Occurrences(list, $"Left on {saved}-2. To bring back the page docs/guide.md,"));
         Assert.Equal(1, Occurrences(list, $"Left on {saved}-2. To recover by name: {third.Path}"));
         Assert.Equal(1, Occurrences(list, $"Left on {saved}-2. To recover by name: "));
         Assert.Equal(0, Occurrences(list, note));
