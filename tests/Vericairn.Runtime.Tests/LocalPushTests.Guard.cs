@@ -3,10 +3,12 @@
 
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json.Nodes;
 using Vericairn.Adapters.Git;
-using Vericairn.Protocol;
-using Vericairn.Records.Estate;
 using Vericairn.Packs.Software;
+using Vericairn.Protocol;
+using Vericairn.Providers.GitHub;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
@@ -257,6 +259,69 @@ public sealed partial class LocalPushTests
         Assert.Equal("1", observed.Environment["GIT_CONFIG_NOSYSTEM"]);
         Assert.Equal("", observed.Environment["GIT_CONFIG_GLOBAL"]);
         Assert.Equal("ssh -o BatchMode=yes", observed.Environment["GIT_SSH_COMMAND"]);
+    }
+
+    [Theory]
+    [InlineData("git@github.com:Example/widget.git")]
+    [InlineData("ssh://git@github.com/Example/widget.git")]
+    public void GuardComparesFirstPublicPushReceiptWithTheBoundSshAdvertisement(string address)
+    {
+        (string basis, string first, string head) = GuardHistory();
+        using var fixture = new ChangesFlowTests.Fixture(visibility: "public", clone: repository);
+        JsonObject declaration = JsonNode.Parse(fixture.Estate.Load().ById[fixture.Product].Body.GetRawText())!.AsObject();
+        JsonObject entry = declaration["changes"]!.AsObject();
+        entry["provider"] = "github-pull-requests";
+        string resource = entry["repository"]!.GetValue<string>();
+        string product = fixture.Estate.Add("product", fixture.Estate.OperatorId, declaration.ToJsonString(), supersedes: fixture.Product).Id;
+        fixture.Estate.AdmitFileSigner();
+        var provider = new GitHubPullRequestProvider(info =>
+        {
+            Assert.Contains("github.com/Example/widget", info.ArgumentList);
+            return new(ProcessOutcome.Exited, true, 0, """{"nameWithOwner":"Example/widget","visibility":"PUBLIC"}""", "");
+        });
+        fixture.Service.Providers.Register(provider);
+        SoftwareGuardDestinations.Register(fixture.Service.Providers);
+        string digest = Adapter().ObserveHistory(remote);
+        fixture.Adapter.HistorySnapshot = new(digest, new("scanner", "1.2.3", digest, "passed", 0), []);
+        ChangeResponse scan = fixture.Service.ChangesScan(new(product, fixture.Estate.OperatorId));
+        Assert.True(scan.Ok, scan.Problem is { } problem
+            ? string.Join(", ", problem.Findings.Select(finding => finding.Code))
+            : scan.Message);
+
+        var historyReads = new List<string>();
+        fixture.Service.Providers.PushAdapter = new GitPushAdapter(info =>
+        {
+            Assert.DoesNotContain("push", info.ArgumentList);
+            if (info.ArgumentList.Contains("config")) return new(ProcessOutcome.Exited, true, 1, "", "");
+            if (!info.ArgumentList.Contains("ls-remote")) return BoundedProcess.Run(info, TestTiming.HangTimeout);
+
+            string[] endpoint = info.ArgumentList.SkipWhile(argument => argument != "--").Skip(1).ToArray();
+            Assert.Equal(address, endpoint[0]);
+            Assert.Contains("protocol.allow=never", info.ArgumentList);
+            Assert.Contains("protocol.ssh.allow=always", info.ArgumentList);
+            Assert.Equal("ssh -o BatchMode=yes", info.Environment["GIT_SSH_COMMAND"]);
+            if (endpoint.Length == 1) historyReads.Add(info.WorkingDirectory);
+            string advertisement = Git(repository, ["ls-remote", "--", remote, .. endpoint.Skip(1)]);
+            return new(ProcessOutcome.Exited, true, 0, advertisement.Length == 0 ? "" : advertisement + "\n", "");
+        });
+        int rangeScans = 0;
+        fixture.Scanner.BeforeScan = () => rangeScans++;
+        using EstateService readOnly = EstateService.OpenReadOnly(fixture.Estate.Root);
+        readOnly.Providers = fixture.Service.Providers;
+        GuardUpdate update = RefUpdate("refs/heads/topic", head, first);
+        int records = fixture.Estate.Load().Records.Count;
+
+        Assert.Empty(readOnly.ChangesGuard(resource, repository, address, [update], TestContext.Current.CancellationToken));
+        Assert.Single(historyReads);
+
+        Git(remote, "update-ref", "refs/tags/outside", basis);
+        GuardRefusedException refusal = Assert.Throws<GuardRefusedException>(() =>
+            readOnly.ChangesGuard(resource, repository, address, [update], TestContext.Current.CancellationToken));
+        Assert.Equal("change.public-unscanned", refusal.Code);
+        Assert.Equal(2, historyReads.Count);
+        Assert.All(historyReads, directory => Assert.False(Directory.Exists(directory)));
+        Assert.Equal(2, rangeScans);
+        Assert.Equal(records, fixture.Estate.Load().Records.Count);
     }
 
     [Fact]

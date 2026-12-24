@@ -73,6 +73,20 @@ public sealed class BoundedProcessTests
     }
 
     [Theory]
+    [InlineData("stderr", 0, "done")]
+    [InlineData("nonzero", 7, "")]
+    public void SensitiveCaptureReturnsOnlySuccessfulStandardOutput(string scenario, int exitCode, string expected)
+    {
+        ProcessResult result = BoundedProcess.Run(ProcessHarness.Command(scenario), TestTiming.HangTimeout,
+            outputLimit: 300_000, sensitiveOutput: true, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(ProcessOutcome.Exited, result.Outcome);
+        Assert.Equal(exitCode, result.ExitCode);
+        Assert.True(result.StandardOutput == expected, "The sensitive capture returned unexpected standard output.");
+        Assert.True(result.StandardError.Length == 0, "The sensitive capture retained standard error.");
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void CancellationReportsWhetherAChildWasStarted(bool beforeStart)

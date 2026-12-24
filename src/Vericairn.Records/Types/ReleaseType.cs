@@ -57,9 +57,10 @@ public sealed class ReleaseType : IRecordType
             return false;
         }
 
-        var build = ReleaseDestinationBinding.BuildEvidence(candidate).Take(2).ToArray();
+        // A candidate that pins its build in the earlier form alone can have been published without an observation of its own.
+        var build = ReleaseDestinationBinding.BuildEvidence(candidate);
         var publication = ReleaseDestinationBinding.PublicationEvidence(latest).Take(2).ToArray();
-        bool bound = build.Length > 0 || publication.Length > 0 || ReleaseDestinationBinding.BuildEvidence(latest).Any();
+        bool bound = latest.Format >= 3 && (publication.Length > 0 || ReleaseDestinationBinding.PinsBuild(candidate) || ReleaseDestinationBinding.PinsBuild(latest));
         if (bound && (candidate.Subject != latest.Subject || build.Length != 1 || publication.Length != 1
             || !PublicationEvidenceMatches(model, candidate, latest, build[0], publication[0])))
         {
@@ -124,9 +125,9 @@ public sealed class ReleaseType : IRecordType
         }
     }
 
-    private static bool HasOperatorAcceptance(EstateModel model, RecordEnvelope candidate) => model.OfType("acceptance").Any(
-        acceptance => acceptance.Subject?.Id == candidate.Id && acceptance.Subject.Hash == candidate.ComputedHash
-            && model.HasRoleAt(acceptance.By, Roles.Operator, acceptance));
+    private static bool HasOperatorAcceptance(EstateModel model, RecordEnvelope candidate, RecordEnvelope publication) =>
+        model.About(candidate.Id, "acceptance").Any(acceptance => acceptance.Subject == candidate.Reference
+            && model.IsCurrentAt(acceptance, publication) && model.HasRoleAt(acceptance.By, Roles.Operator, acceptance));
 
     /// <summary>
     /// True when <paramref name="latest"/>, the latest revision of the release record <paramref name="earlier"/> is a revision of,
@@ -231,7 +232,7 @@ public sealed class ReleaseType : IRecordType
         body.Text("url", status == "published", 500);
         ReleaseLines.ValidateRelease(context, publishedAt);
         // The operation and release can be stamped by different clocks. The counted operation and its exact hash establish the evidence.
-        var buildPins = ReleaseDestinationBinding.BuildEvidence(context.Record).ToArray();
+        var buildPins = ReleaseDestinationBinding.PinsBuild(context.Record) ? ReleaseDestinationBinding.BuildEvidence(context.Record) : [];
         if (buildPins.Length > 1 || (buildPins.Length == 1
             && (ReleaseDestinationBinding.Resolve(context.Model, buildPins[0]) is not { } operation
                 || ReleaseDestinationBinding.FromOperation(operation) is not { } binding
@@ -269,11 +270,11 @@ public sealed class ReleaseType : IRecordType
                 return;
             }
 
-            if (!HasOperatorAcceptance(context.Model, candidate))
+            if (!HasOperatorAcceptance(context.Model, candidate, context.Record))
             {
-                context.Error("release.unaccepted", "Publication follows the operator's acceptance of the exact candidate; none is recorded.");
+                context.Error("release.unaccepted", "Publication requires an operator's acceptance of the exact candidate that stood when the publication was recorded.");
             }
-            else if ((ReleaseDestinationBinding.BuildEvidence(candidate).Any() || buildPins.Length > 0 || publicationPin)
+            else if ((ReleaseDestinationBinding.PinsBuild(candidate) || buildPins.Length > 0 || publicationPin)
                 && !IsPublicationOf(context.Model, candidate, context.Record))
             {
                 context.BodyError("release.build-operation", "Publication keeps the accepted candidate, its exact build operation and the retained publication observation.");

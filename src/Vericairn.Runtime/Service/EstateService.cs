@@ -61,19 +61,22 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         runAdmission = new RunAdmissionService(recordAccess, () => Providers, () => WorkerOptions,
             (model, files, order, goal, maxBytes, recipient, assignment, promptUse, searches, agent) =>
                 BriefLocked(model, files, order, checkBatches: false, maxBytes: maxBytes, profile: Communication(recipient, recipient is null ? null : assignment), promptUse: promptUse, progressGoal: goal, searches: searches, principal: agent, assigned: assignment),
-            PreparePrompt, McpSessionWrites);
+            PreparePrompt, McpSessionWrites, ReadCutEvidence);
         session.VerifyRecordedCut = RecordedCutCounts;
         session.VerifyProposedCut = ProposedCutCounts;
         session.VerifyStoppedChangeCancellation = CountsEffectCancellation;
         session.DescribeHeldOperatorRequest = HeldOperatorRequestDisposition;
         session.DescribePendingEffects = PendingEffectDispositions;
         session.MatchExternalEvidence = (name, record, criteria, reads) => Providers.MatchExternalEvidence(name, record, criteria, reads);
-        runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions);
         recordAccess.Sessions = PresenceSessions;
         releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecordWith,
             (draft, current, checks) => WriteLocked(draft, current, publicationObservation: checks),
             AssessReleasePolicies, SerializeReleaseBasis, RetainReleaseBasis, () => PolicyClock.GetUtcNow(), boundary => ReleaseBoundary?.Invoke(boundary),
-            SecurityReportObjections, () => ReleaseBasisBound, SetOutwardExposure, EnsureOutwardExposureRequest);
+            SecurityReportObjections, () => ReleaseBasisBound, SetPreparedOutwardExposure, EnsureOutwardExposureRequest,
+            ReleaseRecoveryOperator, CurrentOutwardStopRequest,
+            (model, stopped, by) => CurrentOutwardStopApproval(model, stopped, by), RenderReleaseRecovery, ReleaseBasis);
+        runDispatch = new RunDispatchService(recordAccess, runAdmission, () => Providers, () => WorkerOptions,
+            releaseCoordination.StatusRecovery);
     }
 
     /// <summary>
@@ -186,7 +189,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             RunExposureRow[] exposures = origins is null ? [] : (includeRunHistory ? runs : origins.OpenRunIntervals())
                 .Select(RunExposureStatus.Summary).ToArray();
             IReadOnlyList<ReadingRunsRow> reading = origins is null ? [] : RunExposureStatus.ReadingRuns(origins);
-            IReadOnlyList<ExposureStopRow> stops = origins is null ? [] : RunExposureStatus.Stops(model, origins);
+            IReadOnlyList<ExposureStopRow> stops = origins is null ? [] : RunExposureStatus.Stops(model, origins, releaseCoordination.StatusRecovery);
             var developmentBuilds = model.Current("device").Where(device => HasRecordedDevelopmentBuild(model, device) && SignatureChecks.IsAdmitted(model, device))
                 .Select(device => new { id = model.Chain(device)[0], name = EstateModel.BodyString(device, "name") })
                 .OrderBy(device => device.id, StringComparer.Ordinal).ToArray();
@@ -3331,6 +3334,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     private (AuthoredRecord? Record, Problem? Problem) AuthorCheckedLocked(RecordDraft draft, EstateModel current, IReadOnlyList<IRecordSigner>? signers, bool scanContent = true,
         bool batchReconciliation = false, bool permitCheckedChangeInventory = false, string? verifiedRemoteCutSigner = null)
     {
+        RecordWriteRequirement? required = WriteRequirement(draft.Type, draft.Body);
+        if (required is not null &&
+            (!admittedDrafts.TryGetValue(draft, out RecordWriteRequirement? admitted) || !ReferenceEquals(required, admitted)))
+            return (null, required.DedicatedActionRequired);
         if (!batchReconciliation && IsBatchLivenessObservation(draft.Type, draft.Body))
             return Refused("Use run reconcile to observe process liveness and prepare a batch reconciliation.");
         // Every record authorized on this machine passes the same unread-record check.
@@ -3394,9 +3401,12 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             && !PolicyRecords.ReleaseMatchesProduct(current, candidate, draft.Subject?.Id))
             return Refused("Publication keeps the accepted candidate's product.");
 
+        string? statedRevisionAt = null;
         // A successor is never older than the record it supersedes, even when clocks or fast scripts put them in the same second.
         if (draft.Supersedes is not null && current.ById.TryGetValue(draft.Supersedes, out RecordEnvelope? predecessor) && (draft.At ?? DateTimeOffset.UtcNow) < predecessor.AtTime)
         {
+            if (draft.Type == "work-order" && draft.At is { } stated)
+                statedRevisionAt = RecordParser.FormatTimestamp(stated);
             draft = draft with { At = predecessor.AtTime };
         }
 
@@ -3432,6 +3442,11 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         {
             return Refused(exception.Message);
         }
+
+        // Authoring assigns the identifier used to break time ties. Check the caller's stated time even if predecessor dating
+        // moved the record forward, and refuse before the device is asked to sign.
+        if (WorkOrderRevisionTimeRefusal(current, unsigned.Envelope, statedAt: statedRevisionAt) is { } backdated)
+            return (null, backdated);
 
         // FIX-158: a single-record write checks its own bytes before signing. Batch writes scan the signed bytes under the
         // write lock, where the refusal includes findings for every affected record.
@@ -3482,6 +3497,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         if (acknowledgesGitDeletion && !signers.Any(signer => NeedsPresence(signer, draft, current)))
             return Refused("Not written: a Git deletion acknowledgment requires the root operator's presence at signing on this machine.");
 
+        if (required is not null && signers.Count == 0) return (null, required.SigningDeviceRequired);
         if (signers.Count == 0) return (unsigned, null);
         if (PerRunReconciliationSignerProblem(current, unsigned.Envelope, signers.Select(signer => signer.DeviceId)) is Problem listed)
             return (null, listed);
@@ -3522,6 +3538,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return (null, InstructionInventoryPresenceRefusal());
 
             if (reviewed is not null) renderedCuts.Add(authored.Envelope, reviewed);
+            if (required is not null) admittedWrites.Add(authored, required);
             return (authored, null);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or CanonicalJsonException)
@@ -3530,6 +3547,32 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         }
 
         static (AuthoredRecord?, Problem?) Refused(string message) => (null, new Problem("refused", message, []));
+    }
+
+    private static Problem? WorkOrderRevisionTimeRefusal(EstateModel model, RecordEnvelope revision, EstateModel? recorded = null, string? statedAt = null)
+    {
+        if (revision.Type != "work-order" || revision.Supersedes is not { } prior ||
+            model.ById.GetValueOrDefault(prior) is not { Type: "work-order" } predecessor ||
+            WorkOrderRevisions.SameContent(revision, predecessor))
+            return null;
+
+        recorded ??= model;
+        string at = statedAt ?? revision.At;
+        IReadOnlyList<string> chain = model.Chain(predecessor);
+        bool revisesMilestone = EstateModel.BodyString(predecessor, "kind") == "milestone"
+            && EstateModel.BodyString(revision, "kind") == "milestone";
+        // A result's acceptance does not settle a milestone. An ordinary order on either side of a kind change can inherit it.
+        IEnumerable<string> subjects = revisesMilestone
+            ? chain
+            : chain.Concat(EstateStatus.Results(recorded, chain).Select(result => result.Id));
+        // Replacement changes the standing judgment. Its recorded position still bounds new content revisions.
+        RecordEnvelope? acceptance = subjects.SelectMany(id => recorded.About(id, "acceptance"))
+            .Where(record => GoalRules.Before(at, revision.Id, record))
+            .OrderByDescending(record => record.At, StringComparer.Ordinal).ThenByDescending(record => record.Id, StringComparer.Ordinal).FirstOrDefault();
+        if (acceptance is null) return null;
+
+        string message = $"Not written: this work order's content revision at {at} precedes acceptance {acceptance.Id} at {acceptance.At} in record order. Record the revision after that acceptance.";
+        return new Problem("refused", message, [new("error", "work-order.revision-before-acceptance", revision.ExpectedPath, message)]);
     }
 
     private static Problem? CheckRecordBody(EstateModel model, AuthoredRecord record, bool scanContent)
@@ -3603,7 +3646,8 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         UnderWriteLock(() => StoreTogetherUnderLock(records, purpose, workOrder, precondition, additionalOutputs, permitCheckedChangeInventory: permitCheckedChangeInventory), problem => ((IReadOnlyList<RecordWritten>)[], (Problem?)problem));
 
     private (IReadOnlyList<RecordWritten> Written, Problem? Problem) StoreTogetherUnderLock(IReadOnlyList<AuthoredRecord> records, string purpose, string? workOrder,
-        Func<EstateModel, Problem?>? precondition, IReadOnlyList<DocumentOutputChange>? additionalOutputs, bool permitCheckedChangeForks = false, bool permitCheckedChangeInventory = false)
+        Func<EstateModel, Problem?>? precondition, IReadOnlyList<DocumentOutputChange>? additionalOutputs, bool permitCheckedChangeForks = false,
+        bool permitCheckedChangeInventory = false)
     {
         EstateModel current = session.Load();
         if (RequestDeviceRefusal(current) is Problem denied)
@@ -3937,14 +3981,16 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     /// proposed model and its content are judged under the caller's instance gate, which stays held until commit; this is not a
     /// transaction with other service instances or processes, nor a snapshot of externally edited files.
     /// </summary>
-    private Problem? JudgeProposedLocked(IReadOnlyList<AuthoredRecord> records, bool permitCheckedChangeForks = false, bool permitCheckedChangeInventory = false) =>
-        JudgeProposedLocked(records, out _, permitCheckedChangeForks, permitCheckedChangeInventory);
+    private Problem? JudgeProposedLocked(IReadOnlyList<AuthoredRecord> records, bool permitCheckedChangeForks = false,
+        bool permitCheckedChangeInventory = false, bool runWriteJudgments = true) =>
+        JudgeProposedLocked(records, out _, permitCheckedChangeForks, permitCheckedChangeInventory, runWriteJudgments);
 
     private Problem? JudgeProposedLocked(IReadOnlyList<AuthoredRecord> records, out FindingList findings, bool permitCheckedChangeForks = false,
-        bool permitCheckedChangeInventory = false)
+        bool permitCheckedChangeInventory = false, bool runWriteJudgments = true)
     {
         var relevant = new FindingList();
         findings = relevant;
+        if (RuntimeRecordStoreRefusal(records) is Problem runtimeOnly) return runtimeOnly;
         // Every store judges its records here first: under device signing only the requesting device's signed record passes.
         if (DeviceSignedStoreRefusal(records) is Problem unsigned)
         {
@@ -4020,6 +4066,16 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             foreach (AuthoredRecord record in parsed)
             {
                 RecordEnvelope envelope = record.Envelope;
+                // Recheck under the write lock, including batches whose records were authored elsewhere.
+                if (envelope is { Type: "work-order", Supersedes: not null })
+                {
+                    current ??= session.Load();
+                    if (WorkOrderRevisionTimeRefusal(proposed, envelope, recorded: current) is { } backdated)
+                    {
+                        Keep(backdated);
+                        basisRefusal ??= backdated;
+                    }
+                }
                 string? instructionProblem = null;
                 Validate("checking instruction closure", record.RelativePath,
                     () => instructionProblem = InstructionClosureProblem(proposed, envelope));
@@ -4061,12 +4117,37 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 });
             }
 
+            Problem? writeRefusal = null;
+            if (!relevant.HasErrors && basisRefusal is null && interrupted is null)
+            {
+                IReadOnlyList<RecordWriteJudgment> judgments = Providers.WriteJudgments;
+                bool hasPublicationJudgment = judgments.Any(judgment => judgment.Contract == RepositoryPublication.HostWriteContract);
+                foreach (AuthoredRecord record in parsed)
+                {
+                    Validate("checking runtime write judgments", record.RelativePath, () =>
+                    {
+                        writeRefusal = PublicationWriteCustody(proposed, record.Envelope, hasPublicationJudgment);
+                        if (writeRefusal is not null || !runWriteJudgments) return;
+                        foreach (RecordWriteJudgment judgment in judgments)
+                        {
+                            if (judgment.Applies(record.Envelope)
+                                && judgment.Judge(this, current ??= session.Load(), proposed, record.Envelope) is Problem denied)
+                            {
+                                writeRefusal = denied;
+                                return;
+                            }
+                        }
+                    });
+                    if (writeRefusal is not null || interrupted is not null) break;
+                }
+            }
+
             bool errorsBeforePolicy = relevant.HasErrors;
             Problem? policy = JudgePolicySources(parsed, proposed, Validate);
             if (policy is not null) Keep(policy);
             AttachAdvisories(proposed, records, relevant);
 
-            Problem? named = instructionRefusal ?? basisRefusal ?? interrupted ?? (errorsBeforePolicy ? null : policy);
+            Problem? named = instructionRefusal ?? basisRefusal ?? interrupted ?? writeRefusal ?? (errorsBeforePolicy ? null : policy);
             if (named is not null) return WithValidationFindings(named, relevant);
             return relevant.HasErrors
                 ? WithValidationFindings(new Problem("rejected",

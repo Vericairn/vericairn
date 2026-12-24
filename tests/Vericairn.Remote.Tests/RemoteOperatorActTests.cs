@@ -42,6 +42,34 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
     }
 
     [Fact]
+    public async Task ARepositoryPublicationNamesItsSeparateCloseCommandWithoutAnActChoice()
+    {
+        using TestEstate estate = RemoteFixtures.Seeded(3);
+        RecordEnvelope publication = estate.AddRepositoryPublicationRequest();
+        using var connections = new FakeConnections(estate.Root);
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = RemoteViewModel.AttentionArea;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                view.GetControl<RemoteExpander>("ReadyDisclosure").IsExpanded = true;
+                await model.ReadActCommand.ExecuteAsync();
+                RemotePhoneLayoutTests.Settle(window);
+                Assert.Empty(model.ActChoices);
+                Assert.False(model.SignActCommand.CanExecute(null));
+                var guidance = view.GetControl<SelectableTextBlock>("RepositoryPublicationGuidanceText");
+                Assert.True(guidance.IsEffectivelyVisible);
+                Assert.Contains($"operator done {publication.Id}", guidance.Text, StringComparison.Ordinal);
+                Assert.Equal(0, connections.SignedWrites);
+                return true;
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
     public async Task ReadyItemErrorsClearTheReviewedAct()
     {
         using TestEstate estate = RemoteFixtures.Seeded(3);
@@ -411,6 +439,20 @@ public sealed class RemoteOperatorActTests(HeadlessFixture fixture)
         Assert.Equal("wait", choice.Choice);
         Assert.Equal("sign", new RemoteActChoice(acceptance with { Id = "answer:x", Kind = "answer", RecordType = "decision" }).Choice);
         Assert.Contains($"Review {review.Id} at {review.Hash} by {review.By}: pass, independent-agent, of {review.SubjectHash}", choice.Label, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("acceptance", null, false, "wait")]
+    [InlineData("operator-request-close", "Book catalog", false, "wait")]
+    [InlineData("operator-request-close", null, true, "wait")]
+    [InlineData("operator-request-close", null, false, "sign")]
+    public void AnAcceptanceAPublicationRequestAndAReleaseApprovalEachStartWaiting(string recordType, string? destination,
+        bool releaseApproval, string starts)
+    {
+        var item = new OperatorActItem("item:1", "request", "op", "An item", "its record", recordType, "operator-request",
+            new("01M7ZZZZZZZZZZZZZZZZZZZZZ4", "sha256:" + new string('a', 64)), [], false, true) { PublicationDestination = destination };
+
+        Assert.Equal(starts, new RemoteActChoice(item, waitForReview: releaseApproval).Choice);
     }
 
     private static RecordEnvelope Ask(TestEstate estate, string question, string recommendation, RecordReference? subject = null) =>

@@ -155,8 +155,18 @@ public static class ReleaseFlow
             evidence.Add(new JsonObject { ["summary"] = receipt.Summary });
         }
 
+        AddRedirectEvidence(body, receipt.Redirects);
         return body;
     }
+
+    internal static void AddRedirectEvidence(JsonObject body, IEnumerable<ProviderRedirect> redirects)
+    {
+        JsonArray evidence = body["evidence"]!.AsArray();
+        foreach (ProviderRedirect hop in redirects)
+            evidence.Add(new JsonObject { ["summary"] = DescribeRedirect(hop) });
+    }
+
+    internal static string DescribeRedirect(ProviderRedirect hop) => $"Provider followed HTTP {hop.Status} from {hop.From} to {hop.To}.";
 
     /// <summary>The revision after the provider refused before any effect.</summary>
     public static JsonObject AfterRefusal(JsonElement previous, string reason) => Observed(previous, "known-failure", $"Refused before any dispatch: {reason}", null, null);
@@ -221,23 +231,33 @@ public static class ReleaseFlow
         ArgumentNullException.ThrowIfNull(profile);
         if (run is not null && run.Status == "completed" && run.Conclusion != "success")
         {
-            return Observed(previous, "known-failure", $"Run {run.RunId} completed with conclusion {run.Conclusion ?? "none"}; no release was produced.", run.Url, run.RunId);
+            return WithRedirects(Observed(previous, "known-failure", $"Run {run.RunId} completed with conclusion {run.Conclusion ?? "none"}; no release was produced.", run.Url, run.RunId));
         }
 
         IReadOnlyList<string> unattached = release is null ? [] : ReleaseProfile.Unattached(release, checksums);
         if (release is not null && unattached.Count > 0 && run is { Status: "completed", Conclusion: "success" })
         {
-            return Observed(previous, "known-failure", $"Run {run.RunId} succeeded, but draft release {release.Tag} does not attach {Unattached(unattached, checksums)}. No candidate was recorded: a release attaches every file its checksum file names.", release.Url, run.RunId);
+            return WithRedirects(Observed(previous, "known-failure", $"Run {run.RunId} succeeded, but draft release {release.Tag} does not attach {Unattached(unattached, checksums)}. No candidate was recorded: a release attaches every file its checksum file names.", release.Url, run.RunId));
         }
 
-        if (release is not null && unattached.Count == 0 && profile.Missing(release, version, checksums).Count == 0 && (run is null || (run.Status == "completed" && run.Conclusion == "success")))
+        if (release is not null && CanObserveCandidate(run, release, version, profile, checksums))
         {
             string complete = profile.DeclaresArtifacts ? "every declared artifact named in its checksum file" : $"every asset named in {checksums}";
-            return Observed(previous, "observed-success", $"Draft release {release.Tag} observed with {release.Assets.Count} assets and {complete}{(run is null ? string.Empty : $"; run {run.RunId} succeeded")}.", release.Url, run?.RunId);
+            return WithRedirects(Observed(previous, "observed-success", $"Draft release {release.Tag} observed with {release.Assets.Count} assets and {complete}{(run is null ? string.Empty : $"; run {run.RunId} succeeded")}.", release.Url, run?.RunId));
         }
 
         throw new InvalidOperationException("Nothing settled yet: the run is still in progress or the draft release is incomplete.");
+
+        JsonObject WithRedirects(JsonObject result)
+        {
+            AddRedirectEvidence(result, (run?.Redirects ?? []).Concat(release?.Redirects ?? []));
+            return result;
+        }
     }
+
+    internal static bool CanObserveCandidate(RunObservation? run, ReleaseObservation release, string version, ReleaseProfile profile, string checksums) =>
+        (run is null or { Status: "completed", Conclusion: "success" })
+        && ReleaseProfile.Unattached(release, checksums).Count == 0 && profile.Missing(release, version, checksums).Count == 0;
 
     /// <summary>
     /// The candidate release record body from the observed draft, with the record formats the release states, or this build's when

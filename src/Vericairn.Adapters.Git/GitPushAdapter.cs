@@ -18,7 +18,7 @@ namespace Vericairn.Adapters.Git;
 /// hooks cannot change where or how a checked push goes. Only the declared remote's protocol is allowed, and the user's own
 /// configuration contributes only its credential helpers and the installation's TLS trust settings.
 /// </remarks>
-public sealed partial class GitPushAdapter : IPushGuardAdapter, IEffectHandoffProvider<IPushAdapter>, IPushPolicySource
+public sealed partial class GitPushAdapter : IPushGuardAdapter, IEffectHandoffProvider<IPushAdapter>, IPushPolicySource, IRepositoryHistoryAdapter
 {
     // Canonical names, as git config --get-regexp matches them: section and variable names in lower case.
     private const string Carried = @"^credential\.|^http\.(sslbackend|sslcainfo|sslcapath|schannelcheckrevoke|schannelusesslcainfo)$";
@@ -760,25 +760,21 @@ public sealed partial class GitPushAdapter : IPushGuardAdapter, IEffectHandoffPr
 
     // Remote access from a private bare repository with only the declared remote's protocol. It loads none of the clone's
     // configuration, attributes or hooks; a push reads the clone's objects through the object directory alone.
-    private ProcessResult Remote(string remote, string? objects, string[] arguments, bool allowSsh = false, Action? handoff = null)
+    private ProcessResult Remote(string remote, string? objects, string[] arguments, bool allowSsh = false, Action? handoff = null) =>
+        WithRemoteRepository(remote, (control, protocol, settings) =>
+            RunRemote(control, protocol, settings, arguments, objects, handoff), allowSsh);
+
+    private T WithRemoteRepository<T>(string remote, Func<string, string, List<KeyValuePair<string, string>>, T> action,
+        bool allowSsh = false)
     {
         string protocol = Protocol(remote, allowSsh);
         string control = Path.Combine(Path.GetTempPath(), "vericairn-push-" + Guid.NewGuid().ToString("N"));
         try
         {
+            if (!OperatingSystem.IsWindows())
+                Directory.CreateDirectory(control, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             PreparePrivateRepository(control);
-            List<KeyValuePair<string, string>> settings = Settings(control);
-            ProcessStartInfo info = Start(control, ["--git-dir=" + control, "-c", "core.hooksPath=" + Path.Combine(control, "hooks"),
-                "-c", "protocol.allow=never", "-c", "protocol." + protocol + ".allow=always", "-c", "http.followRedirects=false", .. arguments]);
-            Isolate(info, settings);
-            if (protocol == "ssh")
-            {
-                info.Environment["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes";
-                info.Environment["GIT_SSH_VARIANT"] = "ssh";
-            }
-            if (objects is not null) info.Environment["GIT_OBJECT_DIRECTORY"] = objects;
-            handoff?.Invoke();
-            return run(info);
+            return action(control, protocol, Settings(control));
         }
         finally
         {
@@ -792,6 +788,22 @@ public sealed partial class GitPushAdapter : IPushGuardAdapter, IEffectHandoffPr
         Directory.CreateDirectory(Path.Combine(control, "refs"));
         File.WriteAllText(Path.Combine(control, "HEAD"), "ref: refs/heads/unused\n");
         File.WriteAllText(Path.Combine(control, "config"), "[core]\nrepositoryformatversion = 0\nbare = true\n");
+    }
+
+    private ProcessResult RunRemote(string control, string protocol, List<KeyValuePair<string, string>> settings,
+        string[] arguments, string? objects = null, Action? handoff = null)
+    {
+        ProcessStartInfo info = Start(control, ["--git-dir=" + control, "-c", "core.hooksPath=" + Path.Combine(control, "hooks"),
+            "-c", "protocol.allow=never", "-c", "protocol." + protocol + ".allow=always", "-c", "http.followRedirects=false", .. arguments]);
+        Isolate(info, settings);
+        if (protocol == "ssh")
+        {
+            info.Environment["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes";
+            info.Environment["GIT_SSH_VARIANT"] = "ssh";
+        }
+        if (objects is not null) info.Environment["GIT_OBJECT_DIRECTORY"] = objects;
+        handoff?.Invoke();
+        return run(info);
     }
 
     // A checked push goes to GitHub over https or, for local work and tests, to a repository on this machine.

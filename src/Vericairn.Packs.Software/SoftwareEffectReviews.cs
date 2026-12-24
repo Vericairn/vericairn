@@ -24,6 +24,8 @@ public static class SoftwareEffectReviews
     {
         ArgumentNullException.ThrowIfNull(registry);
         RegisterCheckedCompatibility(registry);
+        registry.ReleaseSource ??= descriptor => descriptor.ServedLocations.Contains("github", StringComparer.Ordinal)
+            ? new SoftwareReleaseAdmission() : null;
         PushEffectReview push = StandalonePush.GetValue(registry, static _ => new());
         if (registry.PushAdapter is { } adapter && inspectOutgoing is not null)
             push.DeclareInspection(adapter, inspectOutgoing, checkout);
@@ -37,6 +39,7 @@ public static class SoftwareEffectReviews
     public static void RegisterCheckedCompatibility(ProviderRegistry registry)
     {
         ArgumentNullException.ThrowIfNull(registry);
+        SoftwareRepositoryPublication.Register(registry);
         registry.CheckedChanges ??= new(ChangeExposure.ReadCheckedIntent, ChangePayload.PutOpening,
             (home, estate, hash) => ChangePayload.ReadOpening(home, estate, hash), CheckedEffectCompatibility.MergeRangeHoldMessage)
         {

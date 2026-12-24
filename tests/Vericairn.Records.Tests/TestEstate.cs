@@ -105,6 +105,22 @@ public sealed class TestEstate : IDisposable
         return signer;
     }
 
+    /// <summary>Seeds an open request pinned to a private repository for testing the operator's list.</summary>
+    public RecordEnvelope AddRepositoryPublicationRequest()
+    {
+        RecordEnvelope repository = Add("resource", OperatorId, """
+            {"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"private"}
+            """);
+        const string action = "Make the widget repository public.";
+        return Add("operator-request", BuilderId, JsonSerializer.Serialize(new
+        {
+            to = OperatorId, askedBy = BuilderId, action,
+            why = "The repository is ready to be shared.", recommendation = action, consequence = "Publication waits.",
+            kind = "publication", destination = "Example/widget",
+            content = new[] { new { kind = "text", text = action, hash = Hashing.ContentHash.Sha256(System.Text.Encoding.UTF8.GetBytes(action)) } },
+        }), repository.Reference);
+    }
+
     public void WriteFile(string relativePath, string content)
     {
         string path = Path.Combine(Root, relativePath.Replace('/', Path.DirectorySeparatorChar));

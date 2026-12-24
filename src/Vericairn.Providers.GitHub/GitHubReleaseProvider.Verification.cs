@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -16,6 +17,8 @@ namespace Vericairn.Providers.GitHub;
 
 public sealed partial class GitHubReleaseProvider
 {
+    private readonly Func<ProcessStartInfo, ProcessResult> run;
+
     private const string VerificationOrigin = "https://api.github.com/";
     private const string DispatchEvent = "workflow_dispatch";
     private const string ReviewedWorkflow = ".github/workflows/ci.yml";
@@ -38,14 +41,130 @@ public sealed partial class GitHubReleaseProvider
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
         ArgumentException.ThrowIfNullOrWhiteSpace(runId);
         if (!Patterns.GitHubRepository.IsMatch(destination) || !SoftwareVerificationSource.IsGitHubId(runId))
-            return ObserveRun(destination, runId);
+            return ObserveCliRun(destination, runId);
 
         string repository = destination.ToLowerInvariant();
-        return ReadVerificationRun(ReadCliVerificationApi, repository, runId, null, [], out _) ?? ObserveRun(destination, runId);
+        return ReadGeneralVerificationRun(ReadCliVerificationApi, repository, runId) ?? ObserveCliRun(destination, runId);
     }
 
-    // Gate evaluation reads GitHub directly over TLS. The authenticated CLI is useful for recording, but
-    // neither a local executable's response nor a previously kept receipt confirms the provider's result.
+    private static RunObservation? ReadGeneralVerificationRun(Func<string, JsonElement?> read, string repository, string runId)
+    {
+        string origin = "https://github.com/" + repository;
+        string runPath = $"repos/{repository}/actions/runs/{runId}";
+        JsonElement run = read(runPath) ?? default;
+        string? attempt = PositiveId(run, "run_attempt");
+        if (PositiveId(run, "id") != runId || PositiveId(run, "workflow_id") is not string workflow
+            || Text(run, "html_url") is not string url || SoftwareVerificationSource.GitHubRunRepository(url, runId) != origin
+            || Text(run, "head_sha") is not string head || !Patterns.Commit.IsMatch(head))
+        {
+            return null;
+        }
+
+        string status = Text(run, "status") ?? "unknown";
+        string? conclusion = Text(run, "conclusion");
+        string? runEvent = Text(run, "event");
+        var environment = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["runner"] = "github-actions",
+            ["runWorkflow"] = workflow,
+            ["checkSource"] = workflow,
+            ["repository"] = origin,
+        };
+        if (runEvent is not null)
+            environment["runEvent"] = runEvent;
+        if (attempt is not null)
+            environment["runAttempt"] = attempt;
+
+        // A dispatch selects its workflow at the event commit. Job head metadata alone is not a checkout.
+        if (status == "completed" && conclusion == "success" && runEvent == DispatchEvent && attempt is not null
+            && Text(run, "updated_at") is string completedAt && RecordParser.IsTimestamp(completedAt)
+            && Text(Field(run, "head_commit"), "id") == head && SameRepository(run, repository))
+        {
+            string? workflowHash = WorkflowHash(read, run, repository, head, requireReviewedCheckout: false);
+            if (workflowHash is not null)
+            {
+                environment["runWorkflowHash"] = workflowHash;
+                environment["runCompletedAt"] = completedAt;
+            }
+        }
+
+        return new RunObservation(runId, status, conclusion, head, url, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), "github-actions", environment);
+    }
+
+    // The release observer uses a separate REST path. The general check keeps its CLI fallback.
+    private RunObservation? ObserveCliRun(string destination, string runId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        ArgumentException.ThrowIfNullOrWhiteSpace(runId);
+        if (Gh(out string output, "run", "view", runId, "-R", destination, "--json", "databaseId,status,conclusion,headSha,url,workflowDatabaseId") != 0)
+        {
+            return null;
+        }
+
+        using JsonDocument document = JsonDocument.Parse(output);
+        JsonElement root = document.RootElement;
+        if (!root.TryGetProperty("databaseId", out JsonElement id) || id.ValueKind != JsonValueKind.Number
+            || !id.TryGetInt64(out long databaseId) || databaseId.ToString(CultureInfo.InvariantCulture) != runId
+            || !SoftwareVerificationSource.IsGitHubId(runId))
+        {
+            return null;
+        }
+
+        string? conclusion = root.TryGetProperty("conclusion", out JsonElement c) && c.ValueKind == JsonValueKind.String && c.GetString()!.Length > 0 ? c.GetString() : null;
+        string url = root.GetProperty("url").GetString() ?? string.Empty;
+        var environment = new Dictionary<string, string>(StringComparer.Ordinal) { ["runner"] = "github-hosted" };
+        if (root.TryGetProperty("workflowDatabaseId", out JsonElement workflow) && workflow.ValueKind == JsonValueKind.Number
+            && workflow.TryGetInt64(out long workflowId) && workflowId > 0
+            && SoftwareVerificationSource.GitHubRunRepository(url, runId) is string repository)
+        {
+            string observedWorkflow = workflowId.ToString(CultureInfo.InvariantCulture);
+            environment["runWorkflow"] = observedWorkflow;
+            environment["checkSource"] = observedWorkflow;
+            environment["repository"] = repository;
+        }
+        return new RunObservation(runId, root.GetProperty("status").GetString() ?? "unknown", conclusion, root.GetProperty("headSha").GetString() ?? string.Empty,
+            url, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), "github-actions", environment);
+    }
+
+    private JsonElement? ReadCliVerificationApi(string endpoint)
+    {
+        try
+        {
+            if (Gh(out string output, "api", "--hostname", "github.com", endpoint) != 0) return null;
+            using JsonDocument document = JsonDocument.Parse(output);
+            return document.RootElement.Clone();
+        }
+        catch (Exception exception) when (exception is ProviderRefusedException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private int Gh(out string output, params string[] arguments)
+    {
+        var info = new ProcessStartInfo("gh") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        foreach (string argument in arguments)
+        {
+            info.ArgumentList.Add(argument);
+        }
+
+        info.Environment["GH_PROMPT_DISABLED"] = "1";
+        info.Environment["NO_COLOR"] = "1";
+        ProcessResult result = run(info);
+        if (result.Outcome != ProcessOutcome.Exited)
+        {
+            string message = result.Outcome == ProcessOutcome.NotStarted
+                ? "The GitHub CLI (gh) could not be started; install it on the PATH and log in yourself."
+                : $"gh {result.Description}.";
+            throw new ProviderRefusedException(message);
+        }
+
+        output = result.ExitCode == 0 ? result.StandardOutput : result.StandardError + result.StandardOutput;
+        return result.ExitCode!.Value;
+    }
+
+    // Gate evaluation reads GitHub directly over TLS without an operator login. Recording a provider report
+    // or keeping its receipt does not confirm the declared release check.
     internal (RunObservation? Run, string? Reason) ConfirmVerificationRun(string destination, string runId, string attempt,
         IReadOnlyList<string> requiredJobs, CancellationToken cancellationToken)
     {
@@ -71,7 +190,7 @@ public sealed partial class GitHubReleaseProvider
             return (null, exception.Message);
         }
 
-        JsonDocument? ReadProvider(string endpoint)
+        JsonElement? ReadProvider(string endpoint)
         {
             if (++requests > MaxVerificationReads || cancellationToken.IsCancellationRequested)
                 throw new VerificationReadRefusedException("GitHub Actions confirmation exceeded its read budget. Retry goal next.");
@@ -90,7 +209,9 @@ public sealed partial class GitHubReleaseProvider
                 if ((int)response.StatusCode >= 500)
                     throw new VerificationReadRefusedException("GitHub's public API is unavailable. Retry goal next.");
 
-                return response.IsSuccessStatusCode ? JsonDocument.Parse(response.Content.ReadAsStream(cancellationToken)) : null;
+                if (!response.IsSuccessStatusCode) return null;
+                using JsonDocument document = JsonDocument.Parse(response.Content.ReadAsStream(cancellationToken));
+                return document.RootElement.Clone();
             }
             catch (Exception exception) when (exception is HttpRequestException or IOException or OperationCanceledException)
             {
@@ -108,20 +229,20 @@ public sealed partial class GitHubReleaseProvider
     {
     }
 
-    private static RunObservation? ReadVerificationRun(Func<string, JsonDocument?> read, string repository, string runId,
+    private static RunObservation? ReadVerificationRun(Func<string, JsonElement?> read, string repository, string runId,
         string? requiredAttempt, IReadOnlyList<string> requiredJobs, out string? reason)
     {
         reason = null;
         string origin = "https://github.com/" + repository;
         string runPath = $"repos/{repository}/actions/runs/{runId}";
         string attemptPath = requiredAttempt is null ? runPath : $"{runPath}/attempts/{requiredAttempt}";
-        using JsonDocument? observation = read(attemptPath);
-        JsonElement run = observation?.RootElement ?? default;
+        JsonElement run = read(attemptPath) ?? default;
         string? attempt = PositiveId(run, "run_attempt");
-        if (PositiveId(run, "id") != runId || PositiveId(run, "workflow_id") is not string workflow
-            || Text(run, "html_url") is not string url || SoftwareVerificationSource.GitHubRunRepository(url, runId) != origin
+        string? workflow = PositiveId(run, "workflow_id");
+        if (PositiveId(run, "id") != runId || Text(run, "html_url") is not string url
+            || SoftwareVerificationSource.GitHubRunRepository(url, runId) is not string reportedOrigin
             || Text(run, "head_sha") is not string head || !Patterns.Commit.IsMatch(head)
-            || requiredAttempt is not null && attempt != requiredAttempt)
+            || requiredAttempt is not null && (attempt != requiredAttempt || workflow is null || reportedOrigin != origin))
         {
             return null;
         }
@@ -129,23 +250,28 @@ public sealed partial class GitHubReleaseProvider
         string status = Text(run, "status") ?? "unknown";
         string? conclusion = Text(run, "conclusion");
         string? runEvent = Text(run, "event");
+        // Recording preserves the reported workflow and repository. Only a matching source can carry checkout evidence.
+        bool matchingSource = reportedOrigin == origin && workflow is not null;
         var environment = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["runner"] = "github-actions",
-            ["runWorkflow"] = workflow,
-            ["checkSource"] = workflow,
-            ["repository"] = origin,
+            ["runner"] = matchingSource ? "github-actions" : "github-hosted",
         };
-        if (runEvent is not null)
+        if (workflow is not null)
+        {
+            environment["runWorkflow"] = workflow;
+            environment["checkSource"] = workflow;
+            environment["repository"] = reportedOrigin;
+        }
+        if (matchingSource && runEvent is not null)
             environment["runEvent"] = runEvent;
-        if (attempt is not null)
+        if (matchingSource && attempt is not null)
             environment["runAttempt"] = attempt;
 
         // A dispatch selects its workflow at the event commit. Job head metadata alone is not a checkout.
         // Live confirmation also requires the reviewed workflow definitions that fix the checkout.
-        if (status == "completed" && conclusion == "success" && runEvent == DispatchEvent && attempt is not null
+        if (matchingSource && status == "completed" && conclusion == "success" && runEvent == DispatchEvent && attempt is not null
             && Text(run, "updated_at") is string completedAt && RecordParser.IsTimestamp(completedAt)
-            && Text(Property(run, "head_commit"), "id") == head && SameRepository(run, repository))
+            && Text(Field(run, "head_commit"), "id") == head && SameRepository(run, repository))
         {
             if (requiredAttempt is not null && !VerifyJobs(read, attemptPath, runId, requiredAttempt, head, completedAt, requiredJobs))
             {
@@ -153,7 +279,15 @@ public sealed partial class GitHubReleaseProvider
                 return null;
             }
 
-            string? workflowHash = WorkflowHash(read, run, repository, head, requireReviewedCheckout: requiredAttempt is not null);
+            string? workflowHash = null;
+            try
+            {
+                workflowHash = WorkflowHash(read, run, repository, head, requireReviewedCheckout: requiredAttempt is not null);
+            }
+            catch (ProviderRefusedException) when (requiredAttempt is null)
+            {
+                // General verification can record the run report when supplemental checkout evidence is unavailable.
+            }
             if (workflowHash is not null)
             {
                 environment["runWorkflowHash"] = workflowHash;
@@ -169,7 +303,7 @@ public sealed partial class GitHubReleaseProvider
         return new RunObservation(runId, status, conclusion, head, url, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow), "github-actions", environment);
     }
 
-    private static bool VerifyJobs(Func<string, JsonDocument?> read, string attemptPath, string runId, string attempt,
+    private static bool VerifyJobs(Func<string, JsonElement?> read, string attemptPath, string runId, string attempt,
         string commit, string completedAt, IReadOnlyList<string> requiredJobs)
     {
         var required = requiredJobs.ToHashSet(StringComparer.Ordinal);
@@ -178,10 +312,9 @@ public sealed partial class GitHubReleaseProvider
         int? total = null;
         for (int page = 1; page <= MaxJobs / JobsPerPage; page++)
         {
-            using JsonDocument? response = read($"{attemptPath}/jobs?per_page={JobsPerPage}&page={page}");
-            JsonElement root = response?.RootElement ?? default;
-            JsonElement jobs = Property(root, "jobs");
-            if (Property(root, "total_count") is not { ValueKind: JsonValueKind.Number } count
+            JsonElement root = read($"{attemptPath}/jobs?per_page={JobsPerPage}&page={page}") ?? default;
+            JsonElement jobs = Field(root, "jobs");
+            if (Field(root, "total_count") is not { ValueKind: JsonValueKind.Number } count
                 || !count.TryGetInt32(out int expected) || expected < required.Count || expected > MaxJobs
                 || total is not null && total != expected
                 || jobs.ValueKind != JsonValueKind.Array || jobs.GetArrayLength() != Math.Min(JobsPerPage, expected - ids.Count))
@@ -198,7 +331,7 @@ public sealed partial class GitHubReleaseProvider
                 string? name = Text(job, "name");
                 if (name is not null && required.Contains(name)
                     && (!found.Add(name) || PositiveId(job, "run_id") != runId || Text(job, "head_sha") != commit
-                        || Property(job, "run_attempt").ValueKind != JsonValueKind.Undefined && PositiveId(job, "run_attempt") != attempt
+                        || Field(job, "run_attempt").ValueKind != JsonValueKind.Undefined && PositiveId(job, "run_attempt") != attempt
                         || Text(job, "status") != "completed" || Text(job, "conclusion") != "success"
                         || Text(job, "completed_at") is not string jobEnd || !RecordParser.IsTimestamp(jobEnd)
                         || string.CompareOrdinal(jobEnd, completedAt) > 0))
@@ -216,21 +349,21 @@ public sealed partial class GitHubReleaseProvider
 
     private static bool SameRepository(JsonElement run, string repository)
     {
-        JsonElement runRepository = Property(run, "repository");
-        JsonElement headRepository = Property(run, "head_repository");
+        JsonElement runRepository = Field(run, "repository");
+        JsonElement headRepository = Field(run, "head_repository");
         return PositiveId(runRepository, "id") is string id && PositiveId(headRepository, "id") == id
             && string.Equals(Text(runRepository, "full_name"), repository, StringComparison.OrdinalIgnoreCase)
             && string.Equals(Text(headRepository, "full_name"), repository, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string? WorkflowHash(Func<string, JsonDocument?> read, JsonElement run, string repository, string head,
+    private static string? WorkflowHash(Func<string, JsonElement?> read, JsonElement run, string repository, string head,
         bool requireReviewedCheckout)
     {
         if (WorkflowPath(Text(run, "path")) is not string workflow)
             return null;
 
         var paths = new HashSet<string>(StringComparer.Ordinal) { workflow };
-        JsonElement references = Property(run, "referenced_workflows");
+        JsonElement references = Field(run, "referenced_workflows");
         if (references.ValueKind == JsonValueKind.Array)
         {
             string prefix = repository + "/";
@@ -254,17 +387,15 @@ public sealed partial class GitHubReleaseProvider
         if (requireReviewedCheckout && (workflow != ReviewedWorkflow || paths.Count != 2 || !paths.Contains(ReviewedReusableWorkflow)))
             return null;
 
-        using JsonDocument? commit = read($"repos/{repository}/git/commits/{head}");
-        JsonElement exact = commit?.RootElement ?? default;
-        if (Text(exact, "sha") != head || Text(Property(exact, "tree"), "sha") is not string tree || !Patterns.Commit.IsMatch(tree))
+        JsonElement exact = read($"repos/{repository}/git/commits/{head}") ?? default;
+        if (Text(exact, "sha") != head || Text(Field(exact, "tree"), "sha") is not string tree || !Patterns.Commit.IsMatch(tree))
             return null;
 
         // The tree covers scripts, local actions, build inputs and any other file in the event checkout.
         var pins = new Dictionary<string, string>(StringComparer.Ordinal) { ["checkoutTree"] = tree };
         foreach (string path in paths)
         {
-            using JsonDocument? response = read($"repos/{repository}/contents/{path}?ref={head}");
-            JsonElement file = response?.RootElement ?? default;
+            JsonElement file = read($"repos/{repository}/contents/{path}?ref={head}") ?? default;
             if (Text(file, "type") != "file" || Text(file, "path") != path
                 || Text(file, "encoding") != "base64" || Text(file, "content") is not string content)
             {
@@ -290,18 +421,6 @@ public sealed partial class GitHubReleaseProvider
         return ContentHash.Sha256(CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(pins)));
     }
 
-    private JsonDocument? ReadCliVerificationApi(string endpoint)
-    {
-        try
-        {
-            return Gh(out string output, "api", "--hostname", "github.com", endpoint) == 0 ? JsonDocument.Parse(output) : null;
-        }
-        catch (Exception exception) when (exception is ProviderRefusedException or JsonException)
-        {
-            return null;
-        }
-    }
-
     private static string? WorkflowPath(string? path)
     {
         const string directory = ".github/workflows/";
@@ -315,13 +434,7 @@ public sealed partial class GitHubReleaseProvider
             ? file : null;
     }
 
-    private static JsonElement Property(JsonElement element, string name) =>
-        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out JsonElement value) ? value : default;
-
-    private static string? Text(JsonElement element, string name) =>
-        Property(element, name) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
-
     private static string? PositiveId(JsonElement element, string name) =>
-        Property(element, name) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt64(out long id) && id > 0
+        Field(element, name) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt64(out long id) && id > 0
             ? id.ToString(CultureInfo.InvariantCulture) : null;
 }

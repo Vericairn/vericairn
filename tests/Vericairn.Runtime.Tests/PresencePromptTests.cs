@@ -778,9 +778,10 @@ public sealed class PresencePromptTests
         custody.DeclineAt = 3;
         ReleaseResponse submitted = Submit(f, product, provider);
         Assert.False(submitted.Ok);
-        Assert.Single(provider.Dispatches);
+        DispatchRequest dispatchedBuild = Assert.Single(provider.Dispatches);
         Assert.Equal("not-started", EstateModel.BodyString(Assert.Single(f.Api.Session.Load().Current("operation")), "status"));
-        provider.CompleteRun("Example/widget", "1000", success: true, "1.1.0");
+        const string runId = "1000";
+        provider.CompleteRun(dispatchedBuild.Destination, runId, success: true, dispatchedBuild.Inputs["version"]);
         List<PresenceNotice> asked = NewestAtEachSignature(custody, f.Api);
         HashSet<string> before = [.. f.Api.Session.Load().Records.Select(r => r.Id)];
         long start = f.Api.PresencePrompts(new()).Cursor;
@@ -789,6 +790,7 @@ public sealed class PresencePromptTests
         ReleaseResponse candidate = f.Api.ReleaseObserve(new("1.1.0", "Example/widget", f.Records.Estate.OperatorId, [], [], "unsigned developer build", Product: product.Id));
 
         Assert.True(candidate.Candidate is not null, candidate.Message);
+        Assert.Single(provider.Dispatches);
         IReadOnlyList<PresenceNotice> notices = Since(f.Api, start);
         AssertAnnouncedBeforeAsked(notices, asked);
         Assert.Equal(["announced", "prompt", "prompt", "prompt", "finished"], notices.Select(n => n.Kind));

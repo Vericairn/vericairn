@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Runtime.Providers;
@@ -24,7 +25,7 @@ internal sealed class ReleaseGateSource(string commit, Func<string, byte[]?>? fi
     public CommitPublications? Publications(string path, IReadOnlyCollection<string> commits) => publications?.Invoke(path, commits);
 
     internal static void Prepare(EstateService service, string repository, string commit, Func<string, byte[]?>? files = null,
-        Func<string, IReadOnlyList<SourceFile>?>? trees = null, Func<string, IReadOnlyCollection<string>, CommitPublications?>? publications = null)
+        Func<string, IReadOnlyList<SourceFile>?>? trees = null, Func<string, IReadOnlyCollection<string>, CommitPublications?>? publications = null, bool installReleaseAdmission = true)
     {
         var model = service.Session.Load();
         var resource = model.Current("resource").FirstOrDefault(r => EstateModel.BodyString(r, "kind") == "repository" &&
@@ -34,12 +35,49 @@ internal sealed class ReleaseGateSource(string commit, Func<string, byte[]?>? fi
         {
             string by = EstateModel.BodyString(model.CurrentEstate!, "operator")!;
             var body = JsonSerializer.SerializeToElement(new { kind = "repository", name = "Fixture release source", role = "Release fixture source.", location = new { github = repository }, visibility = "public" });
-            WriteOutcome result = service.NewRecord(new("resource", by, body));
-            Assert.True(result.Ok, result.Problem?.Message + " " + string.Join("; ", result.Problem?.Findings.Select(f => f.Code + ": " + f.Message) ?? []));
-            id = result.Written!.Id;
+            ProviderRegistry providers = service.Providers;
+            try
+            {
+                service.Providers = RegistrationProviders(repository);
+                WriteOutcome result = service.NewRecord(new("resource", by, body));
+                Assert.True(result.Ok, result.Problem?.Message);
+                id = result.Written!.Id;
+            }
+            finally { service.Providers = providers; }
         }
         else id = resource.Id;
         RepositoryClones.Register(model.Manifest!.Estate, id, service.Root);
         service.Providers.Register(new ReleaseGateSource(commit, files, trees, publications));
+        if (installReleaseAdmission) SoftwareEffectReviews.Register(service.Providers);
+        else SoftwareEffectReviews.RegisterCheckedCompatibility(service.Providers);
+    }
+
+    internal static ProviderRegistry RegistrationProviders(string repository)
+    {
+        var providers = new ProviderRegistry();
+        SoftwareEffectReviews.RegisterCheckedCompatibility(providers);
+        SoftwareGuardDestinations.Register(providers);
+        providers.Register(new ReleaseSourceHost(repository));
+        return providers;
+    }
+
+    private sealed class ReleaseSourceHost(string repository) : IPullRequestProvider
+    {
+        public string Provider => "github-pull-requests";
+        public ProviderDescriptor Descriptor { get; } =
+            new("fixture-release-source-host", IPullRequestProvider.Contract, "implemented", ["observe-visibility"], [], Locations: ["github"]);
+
+        public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Assert.Equal(repository, destination);
+            return RepositoryVisibility.Public;
+        }
+
+        public string PushRemote(string destination) => throw new NotSupportedException();
+        public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body) => throw new NotSupportedException();
+        public PullRequestObservation? Observe(string destination, string numberOrBranch) => throw new NotSupportedException();
+        public ChangeReceipt Merge(string destination, string number, string head) => throw new NotSupportedException();
+        public TargetObservation ObserveTarget(string destination, string branch, string commit) => throw new NotSupportedException();
     }
 }

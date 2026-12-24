@@ -17,7 +17,18 @@ public abstract class Document(string title, string kind) : Observable
     private ClientFailure? uncertainEffect;
 
     /// <summary>An interrupted effect on this editor, retained until its original operation is reconciled outside the editor.</summary>
-    public ClientFailure? UncertainEffect { get => uncertainEffect; internal set { if (Set(ref uncertainEffect, value)) Raise(nameof(CanSubmit)); } }
+    public ClientFailure? UncertainEffect
+    {
+        get => uncertainEffect;
+        internal set
+        {
+            if (!Set(ref uncertainEffect, value)) return;
+            Raise(nameof(CanSubmit));
+            OnUncertainEffectChanged();
+        }
+    }
+
+    internal virtual void OnUncertainEffectChanged() { }
 
     /// <summary>Whether the editor may submit; an uncertain previous effect must be reconciled before another submission.</summary>
     public bool CanSubmit => UncertainEffect is null;
@@ -27,6 +38,17 @@ public abstract class Document(string title, string kind) : Observable
 
     /// <summary>The kind of document, for tests and the shell.</summary>
     public string Kind { get; } = kind;
+
+    internal virtual string PageIdentity => Title;
+
+    internal bool IsBoundDraft => this is AssignmentComposer or ReviewWorkspace;
+    internal IEstateConnection? OpenedConnection { get; set; }
+    internal object? OpenedRuntime { get; set; }
+    internal object? OpenedDraftTarget { get; set; }
+    internal string? OpenedPrincipal { get; set; }
+    internal string? OpenedPrincipalName { get; set; }
+
+    internal virtual void TakeDraft(Document previous) { }
 }
 
 /// <summary>Plain text: observations, plans, records.</summary>
@@ -547,6 +569,8 @@ public sealed class AssignmentDocument : Document
     /// <summary>Assignment id.</summary>
     public string Id { get; }
 
+    internal override string PageIdentity => Id;
+
     /// <summary>Assignment hash.</summary>
     public string Hash { get; }
 
@@ -628,6 +652,25 @@ public sealed class AssignmentComposer(string workOrderKey, IReadOnlyList<Contri
 
     /// <summary>The assignment id once written.</summary>
     public string? WrittenId { get; private set; }
+
+    internal override string PageIdentity => WorkOrderKey;
+
+    internal override void TakeDraft(Document previous)
+    {
+        if (previous is not AssignmentComposer before) return;
+        Contributor = Contributors.FirstOrDefault(candidate => candidate.Id == before.Contributor?.Id);
+        Outcome = before.Outcome;
+        PermittedChanges = before.PermittedChanges;
+        ProhibitedEffects = before.ProhibitedEffects;
+        Workspace = before.Workspace;
+        Limits = before.Limits;
+        ExpectedOutputs = before.ExpectedOutputs;
+        ReviewCriteria = before.ReviewCriteria;
+        Recovery = before.Recovery;
+        Note = before.Note;
+        UncertainEffect = before.UncertainEffect;
+        if (UncertainEffect is not null) Status = before.Status;
+    }
 
     /// <summary>The brief as the runtime wants it.</summary>
     public JsonElement Brief()
@@ -718,9 +761,13 @@ public sealed class ResultInboxDocument(IReadOnlyList<InboxRow> rows) : Document
 }
 
 /// <summary>An existing review of the subject, selectable as the basis of an acceptance.</summary>
-public sealed class ReviewRow(string id, string by, string independence, string outcome, string summary, JsonElement findings = default) : Observable
+public sealed class ReviewRow(string id, string by, string independence, string outcome, string summary, JsonElement findings = default, string hash = "") : Observable
 {
     private bool selected;
+    private bool isNew;
+
+    internal string Hash { get; } = hash;
+    internal bool IsNew { get => isNew; set { if (Set(ref isNew, value)) Raise(nameof(Display)); } }
 
     /// <summary>Record id.</summary>
     public string Id { get; } = id;
@@ -729,7 +776,7 @@ public sealed class ReviewRow(string id, string by, string independence, string 
     public string By { get; } = by;
 
     /// <summary>Display.</summary>
-    public string Display => $"{Id[..Math.Min(12, Id.Length)]} {independence} {outcome}: {summary}";
+    public string Display => $"{(IsNew ? "New review: " : string.Empty)}{Id[..Math.Min(12, Id.Length)]} {independence} {outcome}: {summary}";
 
     /// <summary>Every recorded finding, with its severity and location, independent of presentation depth.</summary>
     public string Findings { get; } = DescribeFindings(findings);
@@ -762,22 +809,31 @@ public sealed class ReviewRow(string id, string by, string independence, string 
 /// </summary>
 public sealed class ReviewWorkspace : Document
 {
-    private readonly string subjectType;
+    private const string UncertainPreparation = "The previous send's outcome is unknown. Check the original runtime before starting a fresh submission.";
+    private const string ReviewRoleUnavailable = "The acting principal's role details are unavailable. Refresh and reopen the subject before sending a review.";
+    private static readonly string[] FactTypes = ["acceptance", "amendment", "work-status", "verification", "retirement", "attempt", "result"];
+    private Dictionary<string, string> seenReviews;
+    private bool sending;
     private PreparedAction prepared;
     private string reviewOutcome = "pass", reviewSummary = string.Empty, reviewFindings = string.Empty, acceptanceStatement = string.Empty, status = "Nothing sent.", preparedState = string.Empty;
 
     /// <summary>A workspace over a record (a result or a work order), pinned to its hash and to the facts about it now.</summary>
-    public ReviewWorkspace(RecordResponse subject, string facts, string heading, string summaryText, IReadOnlyList<ReviewRow> reviews, string actingPrincipal, string actingRole) : base(heading, "review")
+    public ReviewWorkspace(RecordResponse subject, string facts, string heading, string summaryText, IReadOnlyList<ReviewRow> reviews, string actingPrincipal, string? actingRole) : base(heading, "review")
     {
-        subjectType = subject.Type;
         SubjectId = subject.Id;
         prepared = new PreparedAction("review-and-acceptance", subject.Type, subject.Id, subject.Hash, facts);
         Heading = heading;
         SummaryText = summaryText;
         Reviews = new ObservableCollection<ReviewRow>(reviews);
+        seenReviews = reviews.ToDictionary(review => review.Id, review => review.Hash, StringComparer.Ordinal);
         string author = subject.Envelope.TryGetProperty("by", out JsonElement by) ? by.GetString() ?? string.Empty : string.Empty;
-        Independence = author == actingPrincipal ? "self" : actingRole == "operator" ? "operator" : "independent-agent";
         SelfAcceptance = author == actingPrincipal;
+        Independence = SelfAcceptance ? "self" : actingRole switch
+        {
+            null => null,
+            "operator" => "operator",
+            _ => "independent-agent",
+        };
         ActingPrincipal = actingPrincipal;
     }
 
@@ -788,9 +844,18 @@ public sealed class ReviewWorkspace : Document
     public string SubjectId { get; }
 
     /// <summary>What the client will declare to the runtime; the runtime verifies both against the records.</summary>
-    public string Declaration => ActingPrincipal.Length == 0
-        ? "No acting principal: this machine holds no admitted device, so nothing can be sent from here."
-        : $"Acting as {ActingPrincipal}. The review will state independence '{Independence}' and the acceptance self = {(SelfAcceptance ? "true" : "false")}, both derived from who authored the subject; the runtime checks them.";
+    public string Declaration
+    {
+        get
+        {
+            if (ActingPrincipal.Length == 0)
+                return "No acting principal: this machine holds no admitted device, so nothing can be sent from here.";
+            string self = SelfAcceptance ? "true" : "false";
+            return Independence is null
+                ? $"Acting as {ActingPrincipal}. {ReviewRoleUnavailable} The acceptance will state self = {self}."
+                : $"Acting as {ActingPrincipal}. The review will state independence '{Independence}' and the acceptance self = {self}, both derived from who authored the subject; the runtime checks them.";
+        }
+    }
 
     /// <summary>The pinned subject and facts; re-pinned after a write of this workspace's own, which the person has just seen.</summary>
     public PreparedAction Prepared { get => prepared; private set => Set(ref prepared, value); }
@@ -804,8 +869,8 @@ public sealed class ReviewWorkspace : Document
     /// <summary>Reviews of the subject on record.</summary>
     public ObservableCollection<ReviewRow> Reviews { get; }
 
-    /// <summary>The independence the client will declare, derived from who acts and who authored; the runtime verifies it.</summary>
-    public string Independence { get; }
+    /// <summary>The review independence the runtime will verify, or null when the role needed to determine it is unavailable.</summary>
+    public string? Independence { get; }
 
     /// <summary>Whether the acceptance would be a self-acceptance, derived the same way.</summary>
     public bool SelfAcceptance { get; }
@@ -828,114 +893,348 @@ public sealed class ReviewWorkspace : Document
     /// <summary>What the runtime answered last.</summary>
     public string Status { get => status; internal set => Set(ref status, value); }
 
-    /// <summary>The prepared action's state on the last check.</summary>
-    public string PreparedState { get => preparedState; private set => Set(ref preparedState, value); }
+    /// <summary>The prepared action's state, including any unresolved send.</summary>
+    public string PreparedState
+    {
+        get => preparedState;
+        private set => Set(ref preparedState, value);
+    }
+
+    internal override void OnUncertainEffectChanged()
+    {
+        if (UncertainEffect is not null) PreparedState = UncertainPreparation;
+    }
 
     /// <summary>Last written record id.</summary>
     public string? WrittenId { get; private set; }
+
+    internal override string PageIdentity => SubjectId;
+    internal bool NeedsAttention { get; private set; }
+
+    internal override void TakeDraft(Document previous)
+    {
+        if (previous is not ReviewWorkspace before) return;
+        ReviewOutcome = before.ReviewOutcome;
+        ReviewSummary = before.ReviewSummary;
+        ReviewFindings = before.ReviewFindings;
+        AcceptanceStatement = before.AcceptanceStatement;
+        CopyBasis(before.Reviews, Reviews);
+        UncertainEffect = before.UncertainEffect;
+        if (UncertainEffect is not null) ShowNotice(before.Status);
+    }
+
+    internal string UncertainNotice => UncertainEffect?.Message
+        + " Look for the submitted review or acceptance on this exact subject in the original runtime.";
+
+    internal void ShowNotice(string message)
+    {
+        NeedsAttention = true;
+        Status = message;
+    }
+
+    internal sealed record Submission(NewRecordRequest Record, IEstateApi Api, IEstateConnection? Connection,
+        PreparedAction Pin, IReadOnlyDictionary<string, string> SeenReviews);
+
+    internal Submission Capture(IEstateApi api, string type)
+    {
+        JsonObject body;
+        if (type == "review")
+        {
+            var findings = new JsonArray();
+            foreach (string line in ReviewFindings.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0))
+            {
+                string severity = "info";
+                string text = line;
+                foreach (string prefix in new[] { "error", "warning", "info" })
+                {
+                    if (line.StartsWith(prefix + ":", StringComparison.OrdinalIgnoreCase))
+                    {
+                        severity = prefix;
+                        text = line[(prefix.Length + 1)..].Trim();
+                    }
+                }
+
+                findings.Add(new JsonObject { ["severity"] = severity, ["summary"] = text });
+            }
+
+            body = new JsonObject { ["independence"] = Independence, ["outcome"] = ReviewOutcome, ["summary"] = ReviewSummary.Trim(), ["findings"] = findings };
+        }
+        else
+        {
+            body = new JsonObject
+            {
+                ["statement"] = AcceptanceStatement.Trim(),
+                ["basis"] = new JsonArray(Reviews.Where(review => review.Selected).Select(review => (JsonNode)review.Id).ToArray()),
+                ["self"] = SelfAcceptance,
+            };
+        }
+
+        return new Submission(new NewRecordRequest(type, ActingPrincipal, JsonSerializer.SerializeToElement(body), Prepared.Subject),
+            api, OpenedConnection, Prepared, seenReviews);
+    }
 
     /// <summary>Checks the pinned subject against the runtime; false when the draft must not be sent.</summary>
     public async Task<bool> CheckPreparedAsync(IEstateApi api, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(api);
-        PreparedState state = PreparedAction.Check(Prepared, (await api.RecordAsync(SubjectId, cancellationToken: cancellationToken).ConfigureAwait(true)), (await SubjectFacts.AboutAsync(api, SubjectId, cancellationToken: cancellationToken).ConfigureAwait(true)));
-        PreparedState = PreparedAction.Label(state);
-        return state == Presentation.PreparedState.Reusable;
+        return await RecheckAsync(api, Prepared, seenReviews, cancellationToken).ConfigureAwait(true);
     }
 
-    /// <summary>Sends the review.</summary>
-    public async Task SubmitReviewAsync(IEstateApi api, CancellationToken cancellationToken = default)
+    internal Task<bool> CheckSubmissionAsync(Submission submission, CancellationToken token)
     {
-        ArgumentNullException.ThrowIfNull(api);
-        if (!(await CheckPreparedAsync(api, cancellationToken: cancellationToken).ConfigureAwait(true)))
+        if (submission.Record.Type == "review" && submission.Record.By.Length != 0 && Independence is null)
         {
-            Status = PreparedState;
-            return;
+            ShowNotice(ReviewRoleUnavailable + " Your draft is kept and nothing was sent.");
+            return Task.FromResult(false);
         }
 
-        var findings = new JsonArray();
-        foreach (string line in ReviewFindings.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0))
-        {
-            string severity = "info";
-            string text = line;
-            foreach (string s in new[] { "error", "warning", "info" })
-            {
-                if (line.StartsWith(s + ":", StringComparison.OrdinalIgnoreCase))
-                {
-                    severity = s;
-                    text = line[(s.Length + 1)..].Trim();
-                }
-            }
-
-            findings.Add(new JsonObject { ["severity"] = severity, ["summary"] = text });
-        }
-
-        var body = new JsonObject { ["independence"] = Independence, ["outcome"] = ReviewOutcome, ["summary"] = ReviewSummary.Trim(), ["findings"] = findings };
-        await SendAsync(api, "review", body, cancellationToken: cancellationToken).ConfigureAwait(true);
+        return RecheckAsync(submission.Api, submission.Pin, submission.SeenReviews, token);
     }
 
-    /// <summary>Sends the acceptance with the selected reviews as its basis.</summary>
-    public async Task SubmitAcceptanceAsync(IEstateApi api, CancellationToken cancellationToken = default)
+    private async Task<bool> RecheckAsync(IEstateApi api, PreparedAction pin, IReadOnlyDictionary<string, string> seen, CancellationToken token)
     {
-        ArgumentNullException.ThrowIfNull(api);
-        if (!(await CheckPreparedAsync(api, cancellationToken: cancellationToken).ConfigureAwait(true)))
-        {
-            Status = PreparedState;
-            return;
-        }
-
-        var body = new JsonObject
-        {
-            ["statement"] = AcceptanceStatement.Trim(),
-            ["basis"] = new JsonArray(Reviews.Where(r => r.Selected).Select(r => (JsonNode)r.Id).ToArray()),
-            ["self"] = SelfAcceptance,
-        };
-        await SendAsync(api, "acceptance", body, cancellationToken: cancellationToken).ConfigureAwait(true);
-    }
-
-    private async Task SendAsync(IEstateApi api, string type, JsonObject body, CancellationToken cancellationToken = default)
-    {
-        if (ActingPrincipal.Length == 0)
-        {
-            Status = "No acting principal: this machine holds no admitted device, so nothing can be authored here.";
-            return;
-        }
-
+        NeedsAttention = false;
+        string kept = UncertainEffect is null ? "Your draft is kept and nothing was sent" : "Your draft is kept";
+        RecordResponse? current;
+        string facts;
         try
         {
-            using JsonDocument document = JsonDocument.Parse(body.ToJsonString());
-            WriteOutcome outcome = (await api.NewRecordAsync(new NewRecordRequest(type, ActingPrincipal, document.RootElement.Clone(), Prepared.Subject), cancellationToken: cancellationToken).ConfigureAwait(true));
-            if (outcome.Written is { } written)
-            {
-                WrittenId = written.Id;
-                Status = AssignmentComposer.WithProblem($"Written: {type} {written.Id}, signed by the runtime with the acting principal's device.", outcome.Problem);
-                Prepared = Prepared with { Facts = (await SubjectFacts.AboutAsync(api, SubjectId, cancellationToken: cancellationToken).ConfigureAwait(true)) };
-                PreparedState = PreparedAction.Label(Presentation.PreparedState.Reusable);
-                if (type == "review")
-                {
-                    Reviews.Add(new ReviewRow(written.Id, ActingPrincipal, Independence, ReviewOutcome, ReviewSummary.Trim(), document.RootElement.GetProperty("findings")));
-                }
-            }
-            else
-            {
-                Status = AssignmentComposer.Refusal(outcome.Problem);
-            }
+            current = await api.RecordAsync(SubjectId, cancellationToken: token).ConfigureAwait(true);
+            facts = await ReadFactsAsync(api, SubjectId, token).ConfigureAwait(true);
         }
-        catch (Exception exception) when (ClientFailure.FromException(exception) is not null)
+        catch (Exception exception) when (IsReadFailure(exception))
         {
-            Status = ClientFailure.FromException(exception)!.Message;
+            return ShowCheckResult($"The subject or its facts could not be checked. Check the subject again. {kept}.");
+        }
+
+        IReadOnlyList<ReviewRow> latest;
+        try
+        {
+            latest = await ReadReviewsAsync(api, SubjectId, token).ConfigureAwait(true);
+        }
+        catch (Exception exception) when (IsReadFailure(exception))
+        {
+            return ShowCheckResult($"The reviews could not be read. Check the subject again. {kept}.");
+        }
+
+        PreparedState state = PreparedAction.Check(pin, current, IncludeFacts(facts, latest.Select(row => row.Id)));
+        bool reviewsChanged = latest.Count != seen.Count || latest.Any(row => !IsSeen(row, seen));
+        if (reviewsChanged)
+        {
+            ShowReviews(latest, seen);
+            if (state == Presentation.PreparedState.Reusable) state = Presentation.PreparedState.NeedsReview;
+        }
+
+        string label = state switch
+        {
+            Presentation.PreparedState.NeedsReview when reviewsChanged => $"needs review: the reviews on record changed. {kept}",
+            Presentation.PreparedState.NeedsReview when UncertainEffect is not null => $"needs review: new records about the subject appeared since this was prepared. {kept}",
+            _ => PreparedAction.Label(state),
+        };
+        if (state == Presentation.PreparedState.NeedsReview)
+            label += ". Review what changed and reopen the subject before sending.";
+        if (state == Presentation.PreparedState.Withdrawn)
+            label += ". Open the current subject to start a new draft.";
+        return ShowCheckResult(label, reusable: state == Presentation.PreparedState.Reusable);
+    }
+
+    private bool ShowCheckResult(string message, bool reusable = false)
+    {
+        PreparedState = reusable && UncertainEffect is not null
+            ? "The check found no changes to the preparation. " + UncertainPreparation
+            : message;
+        if (UncertainEffect is not null) ShowNotice(UncertainNotice);
+        else if (!reusable) ShowNotice(message);
+        return reusable && CanSubmit;
+    }
+
+    /// <summary>Sends the review as it stood when requested.</summary>
+    public Task SubmitReviewAsync(IEstateApi api, CancellationToken cancellationToken = default) =>
+        SubmitAsync(api, "review", cancellationToken);
+
+    /// <summary>Sends the acceptance with the reviews selected when requested.</summary>
+    public Task SubmitAcceptanceAsync(IEstateApi api, CancellationToken cancellationToken = default) =>
+        SubmitAsync(api, "acceptance", cancellationToken);
+
+    private async Task SubmitAsync(IEstateApi api, string type, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(api);
+        if (sending || UncertainEffect is not null) return;
+        Submission request = Capture(api, type);
+        sending = true;
+        try
+        {
+            if (await CheckSubmissionAsync(request, token).ConfigureAwait(true))
+                await SendAsync(request, token).ConfigureAwait(true);
+        }
+        finally { sending = false; }
+    }
+
+    internal async Task SendAsync(Submission submission, CancellationToken token)
+    {
+        NeedsAttention = false;
+        NewRecordRequest request = submission.Record;
+        IEstateApi api = submission.Api;
+        if (request.By.Length == 0)
+        {
+            ShowNotice("No acting principal. Select an admitted principal and reopen the subject. Your draft is kept and nothing was sent.");
+            return;
+        }
+
+        token.ThrowIfCancellationRequested();
+        WriteOutcome outcome;
+        try
+        {
+            outcome = await api.NewRecordAsync(request, cancellationToken: token).ConfigureAwait(true);
+        }
+        catch (Exception exception) when (IsReadFailure(exception))
+        {
+            ClientFailure? failure = ClientFailure.FromException(exception);
+            if (exception is not IClientOperationFailure && failure?.Code != "refused")
+            {
+                var unknown = new ClientUnavailableException(true, exception);
+                UncertainEffect = ClientFailure.FromException(unknown);
+                ShowNotice(UncertainNotice);
+                throw unknown;
+            }
+
+            if (failure?.OutcomeUnknown == true) UncertainEffect = failure;
+            ShowNotice(UncertainEffect is not null ? UncertainNotice : failure?.Message ?? exception.Message);
             throw;
         }
-        catch (Exception exception) when ((exception is IOException or InvalidOperationException or HttpRequestException or JsonException) && ClientFailure.FromException(exception) is null)
+
+        RecordWritten? written = outcome.Written;
+        if (written is null && outcome.Problem is null)
         {
-            Status = "The runtime did not answer: " + exception.Message;
+            var unknown = new ClientUnavailableException(true, new InvalidOperationException("The write returned no receipt or refusal."));
+            UncertainEffect = ClientFailure.FromException(unknown);
+            ShowNotice(UncertainNotice);
+            throw unknown;
         }
+
+        string result = written is null ? AssignmentComposer.Refusal(outcome.Problem) : $"Written: {request.Type} {written.Id}.";
+        ReviewRow? ownReview = null;
+        if (written is not null)
+        {
+            WrittenId = written.Id;
+            Prepared = submission.Pin with { Facts = IncludeFacts(submission.Pin.Facts, [written.Id]) };
+            if (request.Type == "review")
+            {
+                seenReviews = new Dictionary<string, string>(submission.SeenReviews, StringComparer.Ordinal) { [written.Id] = written.Hash };
+                ownReview = ToReview(written.Id, written.Hash, request.By, request.Body);
+                Reviews.Add(ownReview);
+            }
+        }
+
+        string laterNotice = string.Empty;
+        try
+        {
+            IReadOnlyList<ReviewRow> latest = await ReadReviewsAsync(api, SubjectId, token).ConfigureAwait(true);
+            if (latest.Any(review => !IsSeen(review, seenReviews)))
+            {
+                if (ownReview is not null && !latest.Any(row => row.Id == ownReview.Id))
+                    latest = [.. latest, ownReview];
+                ShowReviews(latest, seenReviews);
+                laterNotice = "A new review arrived while the request was on its way. Review it and reopen the subject before sending again.";
+                PreparedState = "needs review: the review list changed while this request was on its way";
+            }
+        }
+        catch (Exception exception) when (IsReadFailure(exception))
+        {
+            laterNotice = "Later reviews could not be read. Check the subject to see the latest reviews.";
+            PreparedState = "The review list is unknown until the next check.";
+        }
+
+        if (written is not null)
+        {
+            if (await HasStoredSignatureAsync(api, written, token).ConfigureAwait(true))
+                result = $"Written: {request.Type} {written.Id}. The stored record is signed.";
+            result = AssignmentComposer.WithProblem(result, outcome.Problem);
+        }
+
+        if (laterNotice.Length != 0) result += "\n" + laterNotice;
+        if (written is null || outcome.Problem is not null || laterNotice.Length != 0) ShowNotice(result);
+        else Status = result;
+    }
+
+    internal static string IncludeFacts(string facts, IEnumerable<string> ids) =>
+        string.Join(",", facts.Split(',', StringSplitOptions.RemoveEmptyEntries).Concat(ids).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
+
+    internal static async Task<string> ReadFactsAsync(IEstateApi api, string subjectId, CancellationToken token)
+    {
+        var ids = new List<string>();
+        foreach (string type in FactTypes)
+        {
+            IReadOnlyList<RecordResponse> records = await api.RecordsAsync(type, cancellationToken: token).ConfigureAwait(true);
+            ids.AddRange(records.Where(record => NamesSubject(record, subjectId)).Select(record => record.Id));
+        }
+
+        return IncludeFacts(string.Empty, ids);
+    }
+
+    internal static async Task<IReadOnlyList<ReviewRow>> ReadReviewsAsync(IEstateApi api, string subjectId, CancellationToken token)
+    {
+        IReadOnlyList<RecordResponse> records = await api.RecordsAsync("review", cancellationToken: token).ConfigureAwait(true);
+        return records.Where(record => NamesSubject(record, subjectId))
+            .Select(record => ToReview(record.Id, record.Hash, Field(record.Envelope, "by"),
+                record.Envelope.TryGetProperty("body", out JsonElement body) ? body : default)).ToArray();
+    }
+
+    private static bool NamesSubject(RecordResponse record, string subjectId) =>
+        record.Envelope.TryGetProperty("subject", out JsonElement subject) && Field(subject, "id") == subjectId;
+
+    private static string Field(JsonElement node, string key) =>
+        node.ValueKind == JsonValueKind.Object && node.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()! : string.Empty;
+
+    private static ReviewRow ToReview(string id, string hash, string by, JsonElement body) =>
+        new(id, by, Field(body, "independence"), Field(body, "outcome"), Field(body, "summary"),
+            body.ValueKind == JsonValueKind.Object && body.TryGetProperty("findings", out JsonElement findings) ? findings : default, hash);
+
+    private static bool IsSeen(ReviewRow row, IReadOnlyDictionary<string, string> seen) =>
+        seen.TryGetValue(row.Id, out string? hash) && hash == row.Hash;
+
+    private void ShowReviews(IReadOnlyList<ReviewRow> latest, IReadOnlyDictionary<string, string> seen)
+    {
+        var displayed = Reviews.ToDictionary(row => row.Id, StringComparer.Ordinal);
+        Reviews.Clear();
+        foreach (ReviewRow fresh in latest)
+        {
+            ReviewRow row = displayed.TryGetValue(fresh.Id, out ReviewRow? previous) && previous.Hash == fresh.Hash ? previous : fresh;
+            row.IsNew = !IsSeen(row, seen);
+            Reviews.Add(row);
+        }
+    }
+
+    private static void CopyBasis(IEnumerable<ReviewRow> from, IEnumerable<ReviewRow> to)
+    {
+        var selected = from.Where(row => row.Selected).ToDictionary(row => row.Id, row => row.Hash, StringComparer.Ordinal);
+        foreach (ReviewRow row in to) row.Selected = IsSeen(row, selected);
+    }
+
+    internal static bool IsReadFailure(Exception exception) =>
+        exception is OperationCanceledException or TimeoutException or IOException or HttpRequestException
+            or InvalidOperationException or UnauthorizedAccessException or JsonException or ArgumentException;
+
+    private static async Task<bool> HasStoredSignatureAsync(IEstateApi api, RecordWritten receipt, CancellationToken token)
+    {
+        try
+        {
+            RecordResponse? record = await api.RecordAsync(receipt.Id, cancellationToken: token).ConfigureAwait(true);
+            return record is not null && record.Hash == receipt.Hash && record.Envelope.TryGetProperty("signatures", out JsonElement signatures)
+                && signatures.ValueKind == JsonValueKind.Array && signatures.GetArrayLength() > 0;
+        }
+        catch (Exception exception) when (IsReadFailure(exception)) { return false; }
     }
 }
 
 /// <summary>Two records side by side with their difference; the raw sides are the alternative inspection path.</summary>
 public sealed class ComparisonDocument(string title, string leftTitle, string leftText, string rightTitle, string rightText) : Document(title, "comparison")
 {
+    internal (string? Left, string Right)? ComparedRecords { get; init; }
+
+    internal override string PageIdentity => ComparedRecords is { } records ? $"{records.Left}:{records.Right}" : base.PageIdentity;
+
     /// <summary>Left heading.</summary>
     public string LeftTitle { get; } = leftTitle;
 
@@ -1002,6 +1301,9 @@ public sealed class RuntimeDocument : Document
 /// <summary>One destination of a release as the records show it, with the four stages the design keeps apart.</summary>
 public sealed record DestinationRow(string Identity, string Version, string Repository, string OperationId, string OperationStatus, string? Run, string? ReleaseId, string? ReleaseStatus, string Preparation, string Submission, string ExternalReview, string Availability, string Provider = "", string? Product = null)
 {
+    /// <summary>The runtime's disposition and available next step for an exposure stop.</summary>
+    public ExposureStopView? ExposureStop { get; init; }
+
     /// <summary>The runtime's format-3 destination evidence and edition authority.</summary>
     public ReleaseDestinationStatus? Evidence { get; init; }
 
@@ -1059,7 +1361,7 @@ public sealed class SettingField(ProviderSettingRow setting, string? declared) :
 /// the draft, the publication), accept the exact candidate, and the operator's manual publication shown as a command the client
 /// never runs.
 /// </summary>
-public sealed class ReleaseWorkspace : Document
+public sealed partial class ReleaseWorkspace : Document
 {
     private string version = string.Empty, commit = string.Empty, reconciliation = string.Empty, qualified = string.Empty, limitations = string.Empty, signing = "unsigned developer build", cancelReason = string.Empty, status = "Nothing sent.", publish = string.Empty;
     private ProductRow? product;
@@ -1091,6 +1393,13 @@ public sealed class ReleaseWorkspace : Document
         set
         {
             if (!Set(ref selected, value)) return;
+            ClearRecoveryPreview();
+            Raise(nameof(HasRecovery));
+            Raise(nameof(RecoveryDetails));
+            Raise(nameof(CanPreviewRecovery));
+            Raise(nameof(NeedsRecoveryHandoff));
+            Raise(nameof(CanResumeRelease));
+            Raise(nameof(CanReconcileRelease));
             Raise(nameof(Publish));
             Raise(nameof(CanAcceptDestination));
         }
@@ -1261,10 +1570,12 @@ public sealed class ReleaseWorkspace : Document
         ReleaseObserveRequest request = Selected is not null
             ? new ReleaseObserveRequest(targetVersion, Selected.Repository, by, Lines(Qualified), Lines(Limitations), signingState, cancel, Selected.Product, Selected.Provider)
             : new ReleaseObserveRequest(targetVersion, null, by, Lines(Qualified), Lines(Limitations), signingState, cancel, Product!.Id);
-        PublicationTarget? target = Selected?.UsesDestinationBinding == true || Destinations.Any(row => row.UsesDestinationBinding)
-            ? CurrentPublicationTarget() : null;
-        await AnswerAsync(() => api.ReleaseObserveAsync(request, cancellationToken: cancellationToken), target).ConfigureAwait(true);
+        await AnswerAsync(() => api.ReleaseObserveAsync(request, cancellationToken: cancellationToken), BoundPublicationTarget()).ConfigureAwait(true);
     }
+
+    // The destination a command belongs to, wherever the rows are bound to their destinations. It shows for that selection alone.
+    private PublicationTarget? BoundPublicationTarget() => Selected?.UsesDestinationBinding == true || Destinations.Any(row => row.UsesDestinationBinding)
+        ? CurrentPublicationTarget() : null;
 
     private const string MissingDestinationEvidenceStatus =
         "The runtime did not supply the destination evidence. Refresh the estate or connect to a runtime that can identify this release operation.";
@@ -1299,10 +1610,10 @@ public sealed class ReleaseWorkspace : Document
 
     private async Task AnswerAsync(Func<Task<ReleaseResponse>> call, PublicationTarget? target = null)
     {
+        SetPublication(string.Empty, target, null);
         try
         {
             LastResponse = null;
-            if (target is not null) SetPublication(string.Empty, target, null);
             ReleaseResponse response = await call().ConfigureAwait(true);
             LastResponse = response;
             string message = response.Problem is null ? response.Message : AssignmentComposer.Refusal(response.Problem);
@@ -1318,10 +1629,7 @@ public sealed class ReleaseWorkspace : Document
                     $"\nBasis size: {check.BasisBytes} bytes; nothing retained.";
             if (response.Policies is { } policies) Status += "\n" + policies.Text;
             foreach (string hash in response.BasisEvidence ?? []) Status += "\nRetained evidence: vericairn release basis " + hash;
-            if (response.Publish is not null)
-            {
-                SetPublication(response.Publish, target, response.Candidate?.Id ?? response.ReleaseId);
-            }
+            if (response.Ok) SetPublication(response.Publish, target, response.Candidate?.Id ?? response.ReleaseId);
         }
         catch (Exception exception) when (ClientFailure.FromException(exception) is not null)
         {
@@ -1345,9 +1653,9 @@ public sealed class ReleaseWorkspace : Document
         Status = string.Empty;
     }
 
-    private void SetPublication(string command, PublicationTarget? target, string? candidate)
+    private void SetPublication(string? command, PublicationTarget? target, string? candidate)
     {
-        publish = command;
+        publish = command ?? string.Empty;
         publicationTarget = target;
         publicationCandidate = candidate;
         Raise(nameof(Publish));

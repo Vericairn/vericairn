@@ -228,6 +228,65 @@ public sealed class RemoteFlowStopsTests(HeadlessFixture fixture)
         });
     }
 
+    [Theory]
+    [InlineData("verified-non-dispatch", "review", true)]
+    [InlineData("possible-dispatch", "reconcile", false)]
+    public async Task HeldReleaseShowsTheRuntimeRouteAndHandsOffItsExactPins(string evidence, string next, bool canReview)
+    {
+        using var estate = new FlowFixture();
+        estate.Estate.AdmitFileSigner(issuer: estate.Policies.OperatorSigner);
+        (RecordEnvelope operation, RecordEnvelope request) = ExposureStopFixture.Record(estate.Policies);
+        using var connections = new FakeConnections(estate.Estate.Root)
+        {
+            RewriteStatus = status =>
+            {
+                JsonObject json = JsonNode.Parse(status.Json.GetRawText())!.AsObject();
+                JsonObject stop = Assert.IsType<JsonObject>(Assert.Single(json["exposureStops"]!.AsArray()));
+                stop["action"] = "dispatch-release-workflow";
+                stop["recovery"] = JsonSerializer.SerializeToNode(new ReleaseRecovery(operation.Id, request.Id, evidence, next), ProtocolJson.Options);
+                return status with { Json = JsonSerializer.SerializeToElement(json, ProtocolJson.Options) };
+            },
+        };
+
+        await fixture.UiAsync(async () =>
+        {
+            RemoteViewModel model = await RemoteInspectionSeed.Pair(connections, new InspectionClock());
+            model.SelectedArea = 0;
+            (Window window, RemoteView view) = RemoteFixtures.Show(model);
+            try
+            {
+                ListBox list = Assert.Single(view.GetLogicalDescendantsOfType<ListBox>().Distinct(),
+                    control => Avalonia.Automation.AutomationProperties.GetName(control) == "Held releases");
+                Assert.True(list.IsEffectivelyVisible);
+                var row = Assert.IsType<ExposureStopView>(Assert.Single(list.Items));
+                Assert.Contains(evidence, row.Heading, StringComparison.Ordinal);
+                Assert.Contains(operation.ComputedHash, row.Detail, StringComparison.Ordinal);
+                Assert.Contains(request.ComputedHash, row.Detail, StringComparison.Ordinal);
+                Assert.Equal(canReview, row.ReleaseReviewAvailable);
+
+                if (canReview)
+                {
+                    await model.ReadActCommand.ExecuteAsync();
+                    RemoteActChoice choice = Assert.Single(model.ActChoices, item => item.Item.Subject.Id == request.Id);
+                    Assert.Equal("wait", choice.Choice);
+                }
+
+                model.ComposeReleaseRecoveryHandoff(row);
+                Assert.True(model.HasHandoffForm);
+                Assert.Contains(operation.ComputedHash, model.HandoffSubject, StringComparison.Ordinal);
+                await model.PrepareHandoffCommand.ExecuteAsync();
+                DesktopHandoff handoff = Assert.Single(connections.Service.DesktopHandoffs(estate.Estate.OperatorId).Handoffs);
+                Assert.Equal(new AttentionReference("operation", operation.Id, operation.ComputedHash), handoff.Subject);
+                Assert.Equal(new AttentionReference("operator-request", request.Id, request.ComputedHash), Assert.Single(handoff.Evidence));
+                Assert.Equal(0, connections.SignedWrites);
+            }
+            finally
+            {
+                window.Close();
+            }
+            return true;
+        });
+    }
 }
 
 internal static class LogicalTree

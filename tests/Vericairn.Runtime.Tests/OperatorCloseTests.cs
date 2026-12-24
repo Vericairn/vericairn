@@ -54,6 +54,28 @@ public sealed class OperatorCloseTests
         Assert.DoesNotContain(new ToolRegistry(f.Api, f.Estate.OperatorId).All, t => t.Name.StartsWith("operator_", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void AResultIsOfferedAgainWhenItsAcceptanceIsReplaced()
+    {
+        using var f = new OperatorCloseFixture();
+        var first = f.Add("STEP-1");
+        var second = f.Add("STEP-2");
+
+        const string acceptance = """{"statement":"I accept this result.","basis":[],"self":false}""";
+        RecordEnvelope replaced = f.Estate.Add("acceptance", f.Estate.OperatorId, acceptance, first.Result.Reference);
+        Assert.Equal(["STEP-2"], f.Api.OperatorCloseCandidates().Items.Select(i => i.Key));
+        f.Estate.Add("acceptance", f.Estate.OperatorId, acceptance, second.Result.Reference, supersedes: replaced.Id);
+        EstateModel model = f.Estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join("\n", model.Findings));
+
+        OperatorCloseItem reopened = Assert.Single(f.Api.OperatorCloseCandidates().Items);
+        Assert.Equal(first.Result.Id, reopened.Result.Id);
+        Assert.Equal(first.Review.Id, Assert.Single(reopened.Reviews).Id);
+        OperatorCloseResponse closed = f.Api.OperatorClose(f.Request(), TestContext.Current.CancellationToken);
+        Assert.True(closed.Ok, closed.Problem?.Message);
+        Assert.Empty(f.Api.OperatorCloseCandidates().Items);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -4,6 +4,7 @@
 using System.CommandLine;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Vericairn.Adapters.Git;
 using Vericairn.Cli;
 using Vericairn.Protocol;
@@ -20,7 +21,7 @@ namespace Vericairn.Cli.Tests;
 [Collection("cli")]
 public sealed class ChangesCommandTests
 {
-    private static readonly string[] Actions = ["audit", "guard", "merge", "observe", "open", "push"];
+    private static readonly string[] Actions = ["audit", "guard", "merge", "observe", "open", "push", "scan"];
 
     [Fact]
     public void ObserveHelpDisclosesTheRemoteStatusWrite()
@@ -114,6 +115,64 @@ public sealed class ChangesCommandTests
         ParseResult worktree = root.Parse([.. required, "--worktree", "linked"]);
         if (action == "push") Assert.Empty(worktree.Errors);
         else Assert.NotEmpty(worktree.Errors);
+    }
+
+    [Fact]
+    public void HistoryScanRequiresAnExplicitProductPrincipalAndHistoryFlag()
+    {
+        RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
+        Command scan = root.Subcommands.Single(c => c.Name == "changes").Subcommands.Single(c => c.Name == "scan");
+        Option<string?> repository = Assert.IsType<Option<string?>>(scan.Options.Single(o => o.Name == "--repository"));
+        Assert.False(repository.Required);
+        Assert.DoesNotContain(scan.Options, option => option.Name is "--worktree" or "--branch" or "--head");
+
+        Assert.NotEmpty(root.Parse(["changes", "scan", "--product", "product", "--by", "operator"]).Errors);
+        Assert.NotEmpty(root.Parse(["changes", "scan", "--history", "false", "--product", "product", "--by", "operator"]).Errors);
+        Assert.NotEmpty(root.Parse(["changes", "scan", "--history", "--by", "operator"]).Errors);
+        Assert.NotEmpty(root.Parse(["changes", "scan", "--history", "--product", "product"]).Errors);
+        ParseResult selected = root.Parse(["changes", "scan", "--history", "--product", "product", "--by", "operator", "--repository", "tools"]);
+        Assert.Empty(selected.Errors);
+        Assert.Equal("tools", selected.GetValue(repository));
+    }
+
+    [Fact]
+    public void HistoryScanAcceptsARepositoryRecordIdWithoutAProduct()
+    {
+        RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
+        ParseResult parsed = root.Parse(["changes", "scan", "--history", "--repository", "repository-record", "--by", "operator"]);
+        Assert.Empty(parsed.Errors);
+
+        parsed = root.Parse(["changes", "scan", "--history", "--by", "operator"]);
+        Assert.Contains(parsed.Errors, error => error.Message.Contains("repository resource ID", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HistoryScanPrintsEachFindingLocationAndRule(bool json)
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var context = new CommandContext(output, error);
+        var location = new HistoryScanFinding(new string('a', 40), "file name", "scanner-rule");
+        var response = new ChangeResponse("scan", "known-failure", "Review the findings.", false) { HistoryFindings = [location] };
+
+        Assert.Equal(CommandContext.HasErrors, ChangesOutput.Write(context, response, json));
+
+        Assert.Empty(error.ToString());
+        if (json)
+        {
+            using JsonDocument result = JsonDocument.Parse(output.ToString());
+            JsonElement finding = Assert.Single(result.RootElement.GetProperty("historyFindings").EnumerateArray());
+            Assert.Equal(location, finding.Deserialize<HistoryScanFinding>(ProtocolJson.Options));
+        }
+        else
+        {
+            string answer = CliHarness.Unfold(output.ToString());
+            Assert.Contains(location.ObjectId, answer, StringComparison.Ordinal);
+            Assert.Contains(location.Kind, answer, StringComparison.Ordinal);
+            Assert.Contains(location.Rule, answer, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

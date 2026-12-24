@@ -180,6 +180,10 @@ public sealed partial class EstateService
             "observation" when BodyText(body, "kind") == "release" && draft.Subject?.Type == "release"
                 && BodyText(TJson.Object(body, "facts"), "event") == ReleasePublicationObservations.Event =>
                 PublicationObservationSignature(subject ?? "release"),
+            "observation" when draft.Subject?.Type == "release" && BodyText(body, "kind") == "release"
+                && body.TryGetProperty("facts", out JsonElement releaseFacts) && releaseFacts.ValueKind == JsonValueKind.Object
+                && releaseFacts.TryGetProperty("redirects", out _) =>
+                new("observation", subject ?? "publication", "records the redirects followed while observing the exact publication"),
             "observation" when BodyText(body, "kind") == ObservationType.RunReconciliation
                 && body.TryGetProperty("facts", out JsonElement facts) && facts.ValueKind == JsonValueKind.Object
                 && facts.TryGetProperty("settlements", out JsonElement settlements) && settlements.ValueKind == JsonValueKind.Array =>

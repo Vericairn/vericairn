@@ -1501,7 +1501,8 @@ public sealed class ChangesFlowTests
 
         internal Fixture(IReadOnlyList<string>? required = null, string visibility = "private", string? clone = null, bool rangeEvidence = true,
             bool renderAndHold = false, long recordFormat = 3, bool checkedCompatibility = true,
-            (IPushAdapter Adapter, PushReviewInspector Inspect)? pushReview = null, ControlledProvider? provider = null)
+            (IPushAdapter Adapter, PushReviewInspector Inspect)? pushReview = null, ControlledProvider? provider = null,
+            (string Key, string Value)? repositoryLocation = null)
         {
             Provider = provider ?? new();
             Estate = new(recordFormat);
@@ -1509,7 +1510,13 @@ public sealed class ChangesFlowTests
             this.renderAndHold = renderAndHold;
             this.checkedCompatibility = checkedCompatibility;
             this.pushReview = pushReview;
-            RecordEnvelope repository = Estate.Add("resource", Estate.OperatorId, $$"""{"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"{{visibility}}"}""");
+            (string locationKey, string destination) = repositoryLocation ?? ("github", "Example/widget");
+            Provider.Locations = [locationKey];
+            var location = new JsonObject { [locationKey] = destination };
+            string repositoryBody = $$"""{"kind":"repository","name":"Widget","role":"Source","location":{{location.ToJsonString()}},"visibility":"{{visibility}}"}""";
+            RecordEnvelope repository = visibility == "public"
+                ? RegisterPublicRepository(repositoryBody, destination)
+                : Estate.Add("resource", Estate.OperatorId, repositoryBody);
             JsonObject product = JsonNode.Parse($$"""
                 {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
                  "changes":{"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":{{JsonSerializer.Serialize(required ?? Required)}} } }
@@ -1519,7 +1526,17 @@ public sealed class ChangesFlowTests
             RepositoryClones.Register(Estate.Estate.Id, repository.Id, clone ?? Estate.Root);
             Service = OpenService();
             Provider.Memory.Checks = Checks(Head);
-            Provider.Memory.SetTarget("Example/widget", new("main", Merged, Checks(Merged)));
+            Provider.Memory.SetTarget(destination, new("main", Merged, Checks(Merged)));
+        }
+
+        private RecordEnvelope RegisterPublicRepository(string body, string destination)
+        {
+            using EstateService registration = OpenService();
+            RepositoryPublicationPolicyTests.RegisterGitHubHost(registration.Providers, destination, "PUBLIC");
+            using JsonDocument document = JsonDocument.Parse(body);
+            WriteOutcome written = registration.NewRecord(new("resource", Estate.OperatorId, document.RootElement));
+            Assert.True(written.Ok, written.Problem?.Message);
+            return Estate.Load().ById[written.Written!.Id];
         }
 
         internal JsonObject Entry(string key)
@@ -1596,8 +1613,27 @@ public sealed class ChangesFlowTests
         public SecretScan Scan(string directory, PushPlan plan) { BeforeScan?.Invoke(); return Result ?? new("scanner", "1.2.3", plan.Range, "passed", 0); }
     }
 
-    internal sealed class TestPushAdapter : IPushGuardAdapter, IPushPolicySource
+    internal sealed class TestPushAdapter : IPushGuardAdapter, IPushPolicySource, IRepositoryHistoryAdapter
     {
+        internal RepositoryHistoryScan? HistorySnapshot { get; set; }
+        internal string? ObservedHistory { get; set; }
+        internal Action? BeforeHistoryObservation { get; set; }
+        internal List<string> HistoryScans { get; } = [];
+        internal List<string> HistoryObservations { get; } = [];
+
+        public RepositoryHistoryScan ScanHistory(string directory, string remote, ISecretScanner scanner)
+        {
+            HistoryScans.Add(remote);
+            return HistorySnapshot ?? throw new ProviderRefusedException("No advertised-history snapshot is available.");
+        }
+
+        public string ObserveHistory(string remote)
+        {
+            HistoryObservations.Add(remote);
+            BeforeHistoryObservation?.Invoke();
+            return ObservedHistory ?? throw new ProviderRefusedException("The remote advertisement is unavailable.");
+        }
+
         internal Action? BeforePrepare { get; set; }
         internal Action? BeforePush { get; set; }
         internal Action? AfterObserve { get; set; }
@@ -1789,12 +1825,13 @@ public sealed class ChangesFlowTests
         internal string? ObservedTarget { get; private set; }
         public string Provider => Memory.Provider;
         internal Action? BeforeDescriptor { get; set; }
+        internal IReadOnlyList<string>? Locations { get; set; }
         public ProviderDescriptor Descriptor
         {
             get
             {
                 BeforeDescriptor?.Invoke();
-                return Memory.Descriptor;
+                return Memory.Descriptor with { Locations = Locations ?? Memory.Descriptor.Locations };
             }
         }
         // A remote, when set, takes the place of the memory provider's address, such as a bare repository on this machine.
@@ -1817,6 +1854,14 @@ public sealed class ChangesFlowTests
         }
         public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) =>
             CheckedPushRules ?? new(false, [], false);
+        internal List<string> VisibilityReads { get; } = [];
+        internal bool VisibilityReadFails { get; set; }
+        public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default)
+        {
+            VisibilityReads.Add(destination);
+            if (VisibilityReadFails) throw new ProviderRefusedException("Visibility observation unavailable.");
+            return Memory.ObserveRepositoryVisibility(destination, cancellationToken);
+        }
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body)
         { Effect("change-open"); return Memory.Open(destination, branch, target, head, title, body); }
         public PullRequestObservation? Observe(string destination, string numberOrBranch)

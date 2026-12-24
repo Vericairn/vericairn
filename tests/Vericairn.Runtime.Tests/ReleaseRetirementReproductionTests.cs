@@ -116,7 +116,7 @@ public sealed class ReleaseRetirementReproductionTests
 
         if (format == 2)
         {
-            // Preserve the full legacy path, including its product-version lookup and retry of the old operation.
+            // Preserve the legacy path, including its product-version lookup. The checked path dispatches a version once (CODE-179).
             Assert.Equal(nextCandidate.Id, nextBetaBuild.ReleaseId);
             Assert.Equal("published", activeBeta.Status);
             Assert.Equal(Assert.IsType<RecordWritten>(published.Release).Id, activeBeta.ReleaseId);
@@ -124,9 +124,9 @@ public sealed class ReleaseRetirementReproductionTests
             Assert.Equal(earlierCandidate.Id, historicalAlpha.ReleaseId);
             Assert.NotNull(historicalAlpha.Publish);
             Assert.Equal("known-failure", historicalBeta.Status);
-            Assert.True(retry.Ok, retry.Message);
-            Assert.Equal("dispatched", retry.Status);
-            Assert.Equal(beforeRetry + 1, fixture.Provider.Dispatches.Count);
+            Assert.False(retry.Ok, retry.Message);
+            Assert.Contains(retry.Problem!.Findings, finding => finding.Code == "release.reconcile");
+            Assert.Equal(beforeRetry, fixture.Provider.Dispatches.Count);
             Assert.NotNull(fixture.Api.Record(Assert.IsType<RecordWritten>(betaFailure.Operation).Id));
             return;
         }

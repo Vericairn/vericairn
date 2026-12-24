@@ -5,11 +5,13 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Templates;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Policies;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Service;
 
 namespace Vericairn.Workbench.Tests;
@@ -27,7 +29,7 @@ public partial class ReleaseJourneyTests
     [Fact]
     public async Task DestinationRowsShowPublicationOnlyForTheirOwnProductAndDestination()
     {
-        (string root, _, _, _, _) = PrepareDestinationRows(publishAlpha: true);
+        (string root, _, _, _) = PrepareDestinationRows(publishAlpha: true);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         using var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(DestinationTemp("prefs-destinations")));
         await fixture.UiAsync(async () =>
@@ -49,10 +51,11 @@ public partial class ReleaseJourneyTests
     [Fact]
     public async Task ARecoveredPublicationRemainsOnItsOwnWorkbenchDestinationRow()
     {
-        (string root, string op, _, string product, FakeReleaseProvider provider) = PrepareDestinationRows(publishAlpha: true);
+        (string root, string op, string product, FakeReleaseProvider provider) = PrepareDestinationRows(publishAlpha: false);
         using (var setup = new ServiceConnection(root))
         {
             EstateService api = setup.Service!;
+            RecordPublicationAsBuilder(api, op, provider);
             JsonObject flow = FlowFixture.Gate();
             flow["subject"]!["fields"] = new JsonArray(
                 new JsonObject { ["name"] = "product", ["type"] = "record", ["recordType"] = "product" },
@@ -127,7 +130,7 @@ public partial class ReleaseJourneyTests
     [Fact]
     public async Task ObservingADestinationWithoutAPublicationCommandClearsThePriorDestinationsCommand()
     {
-        (string root, _, string builder, _, FakeReleaseProvider provider) = PrepareDestinationRows(publishAlpha: false);
+        (string root, string op, _, FakeReleaseProvider provider) = PrepareDestinationRows(publishAlpha: false);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         using var shell = new ShellViewModel(r =>
         {
@@ -140,13 +143,13 @@ public partial class ReleaseJourneyTests
             await shell.OpenEstateAsync(root, cancellationToken);
             ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
             page.Selected = page.Destinations.Single(row => row.Repository == AlphaDestination);
-            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            await page.ObserveAsync(shell.Api!, op, cancellationToken);
             Assert.Equal("candidate", page.LastResponse?.Status);
             Assert.Contains(AlphaDestination, page.Publish, StringComparison.Ordinal);
 
             page.Selected = page.Destinations.Single(row => row.Repository == BetaDestination);
             Assert.Empty(page.Publish);
-            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            await page.ObserveAsync(shell.Api!, op, cancellationToken);
             Assert.Equal("dispatched", page.LastResponse?.Status);
             Assert.Null(page.LastResponse?.Publish);
             Assert.True(page.Publish.Length == 0, $"Beta response has no publication command. Workbench retained: {page.Publish}");
@@ -156,7 +159,7 @@ public partial class ReleaseJourneyTests
     [Fact]
     public async Task AnOlderFormatThreeRuntimeCannotSupplyOrObserveDestinationEvidence()
     {
-        (string root, _, string builder, _, FakeReleaseProvider provider) = PrepareDestinationRows(publishAlpha: true);
+        (string root, string op, _, FakeReleaseProvider provider) = PrepareDestinationRows(publishAlpha: true);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
             new Preferences(DestinationTemp("prefs-older-runtime")));
@@ -169,7 +172,7 @@ public partial class ReleaseJourneyTests
             Assert.Equal("destination evidence unavailable", beta.Availability);
             Assert.Null(beta.ReleaseId);
 
-            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            await page.ObserveAsync(shell.Api!, op, cancellationToken);
             Assert.Contains("did not supply the destination evidence", page.Status, StringComparison.Ordinal);
             Assert.Null(page.LastResponse);
             Assert.DoesNotContain(((OlderReleaseApi)shell.Api!).Calls, call => call.Name == "ReleaseObserve");
@@ -181,7 +184,7 @@ public partial class ReleaseJourneyTests
     [InlineData(true)]
     public async Task AnOlderFormatThreeRuntimeCanObserveAnUnambiguousSingleDestination(bool recordCandidate)
     {
-        (string root, _, string builder, string product, FakeReleaseProvider provider) =
+        (string root, string op, string product, FakeReleaseProvider provider) =
             PrepareDestinationRows(publishAlpha: false, singleDestination: true, recordCandidate: recordCandidate);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
@@ -193,7 +196,7 @@ public partial class ReleaseJourneyTests
             DestinationRow alpha = Assert.Single(page.Destinations);
             page.Selected = alpha;
             Assert.Null(alpha.Evidence);
-            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            await page.ObserveAsync(shell.Api!, op, cancellationToken);
 
             var api = (OlderReleaseApi)shell.Api!;
             ReleaseObserveRequest request = Assert.IsType<ReleaseObserveRequest>(api.Observation);
@@ -214,7 +217,7 @@ public partial class ReleaseJourneyTests
     [InlineData("2.0.0-rc.1", "Keep. Then preserve the drafts.")]
     public async Task AnOlderFormatThreeRuntimeCannotAdvanceAnEditionTheRecordsRetire(string successor, string following)
     {
-        (string root, string op, string builder, string product, FakeReleaseProvider provider) =
+        (string root, string op, string product, FakeReleaseProvider provider) =
             PrepareDestinationRows(publishAlpha: false, singleDestination: true);
         using (var setup = new ServiceConnection(root))
         {
@@ -234,7 +237,7 @@ public partial class ReleaseJourneyTests
             ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
             DestinationRow retired = page.Destinations.Single(row => row.Version == DestinationVersion);
             page.Selected = retired;
-            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            await page.ObserveAsync(shell.Api!, op, cancellationToken);
             Assert.Null(api.Observation);
             Assert.Null(page.LastResponse);
             Assert.Empty(page.Publish);
@@ -245,7 +248,7 @@ public partial class ReleaseJourneyTests
             // The edition the decision selected is an ordinary single destination.
             page.Selected = page.Destinations.Single(row => row.Version == successor);
             Assert.True(page.CanAcceptDestination);
-            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            await page.ObserveAsync(shell.Api!, op, cancellationToken);
             Assert.Equal(successor, Assert.IsType<ReleaseObserveRequest>(api.Observation).Version);
             Assert.True(page.LastResponse?.Ok, page.Status);
         });
@@ -258,7 +261,7 @@ public partial class ReleaseJourneyTests
     [InlineData(true, false)]
     public async Task RetiringAnEditionWithdrawsTheCommandAnOlderFormatThreeRuntimeNamed(bool refresh, bool selected)
     {
-        (string root, string op, string builder, string product, FakeReleaseProvider provider) =
+        (string root, string op, string product, FakeReleaseProvider provider) =
             PrepareDestinationRows(publishAlpha: false, singleDestination: true);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
@@ -269,7 +272,7 @@ public partial class ReleaseJourneyTests
             var api = (OlderReleaseApi)shell.Api!;
             ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
             page.Selected = Assert.Single(page.Destinations);
-            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            await page.ObserveAsync(shell.Api!, op, cancellationToken);
             Assert.Contains(AlphaDestination, page.Publish, StringComparison.Ordinal);
             Assert.NotNull(api.Observation);
             api.Observation = null;
@@ -286,7 +289,7 @@ public partial class ReleaseJourneyTests
             }
 
             if (!selected) page.Selected = null;
-            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            await page.ObserveAsync(shell.Api!, op, cancellationToken);
             Assert.Null(api.Observation);
             Assert.Empty(page.Publish);
             Assert.Contains("did not supply the destination evidence", page.Status, StringComparison.Ordinal);
@@ -302,11 +305,11 @@ public partial class ReleaseJourneyTests
     [InlineData("cancelled", true)]
     public async Task AnObservationWhoseReadingFailsLeavesNoCommandFromAnOlderFormatThreeRuntime(string failure, bool throughShell)
     {
-        (string root, string op, string builder, string product, FakeReleaseProvider provider) =
+        (string root, string op, string product, FakeReleaseProvider provider) =
             PrepareDestinationRows(publishAlpha: false, singleDestination: true);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
-            new Preferences(DestinationTemp("prefs-failed-reading"))) { ActingOverride = builder };
+            new Preferences(DestinationTemp("prefs-failed-reading"))) { ActingOverride = op };
         await fixture.UiAsync(async () =>
         {
             using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -349,7 +352,7 @@ public partial class ReleaseJourneyTests
                     return shell.LastFailure;
                 }
 
-                Exception? exception = await Record.ExceptionAsync(() => page.ObserveAsync(shell.Api!, builder, request.Token));
+                Exception? exception = await Record.ExceptionAsync(() => page.ObserveAsync(shell.Api!, op, request.Token));
                 return exception is null ? null : ClientFailure.FromException(exception);
             }
         });
@@ -358,11 +361,11 @@ public partial class ReleaseJourneyTests
     [Fact]
     public async Task AnObservationThroughTheShellWithoutARuntimeLeavesNoEarlierCommand()
     {
-        (string root, _, string builder, _, FakeReleaseProvider provider) = PrepareDestinationRows(publishAlpha: false, singleDestination: true);
+        (string root, string op, _, FakeReleaseProvider provider) = PrepareDestinationRows(publishAlpha: false, singleDestination: true);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         OlderReleaseConnection? connection = null;
         using var shell = new ShellViewModel(r => connection = new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
-            new Preferences(DestinationTemp("prefs-no-runtime"))) { ActingOverride = builder };
+            new Preferences(DestinationTemp("prefs-no-runtime"))) { ActingOverride = op };
         await fixture.UiAsync(async () =>
         {
             await shell.OpenEstateAsync(root, cancellationToken);
@@ -383,7 +386,7 @@ public partial class ReleaseJourneyTests
     [Fact]
     public async Task AnObservationWhoseReadingFailsLeavesNoCommandInTheStatusOfAnEarlierAnswer()
     {
-        (string root, _, string builder, string product, FakeReleaseProvider provider) =
+        (string root, string op, string product, FakeReleaseProvider provider) =
             PrepareDestinationRows(publishAlpha: false, singleDestination: true, recordCandidate: false);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
@@ -398,7 +401,7 @@ public partial class ReleaseJourneyTests
             page.Destinations.Clear();
             page.Product = page.Products.Single(row => row.Id == product);
             page.Version = DestinationVersion;
-            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            await page.ObserveAsync(shell.Api!, op, cancellationToken);
             string command = page.Publish;
             Assert.Contains(AlphaDestination, command, StringComparison.Ordinal);
             await shell.RefreshAsync(cancellationToken);
@@ -407,7 +410,7 @@ public partial class ReleaseJourneyTests
 
             var api = (OlderReleaseApi)shell.Api!;
             api.FailReading = () => new ClientTimeoutException(false);
-            await Assert.ThrowsAsync<ClientTimeoutException>(() => page.ObserveAsync(shell.Api!, builder, cancellationToken));
+            await Assert.ThrowsAsync<ClientTimeoutException>(() => page.ObserveAsync(shell.Api!, op, cancellationToken));
             api.FailReading = null;
             Assert.DoesNotContain(command, page.Status, StringComparison.Ordinal);
             Assert.Empty(page.Publish);
@@ -419,11 +422,11 @@ public partial class ReleaseJourneyTests
     [InlineData(true)]
     public async Task AFreshCommandStaysAfterItsObservationAndTheRefreshThatFollows(bool askAgainMeanwhile)
     {
-        (string root, _, string builder, _, FakeReleaseProvider provider) =
+        (string root, string op, _, FakeReleaseProvider provider) =
             PrepareDestinationRows(publishAlpha: false, singleDestination: true, recordCandidate: false);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
-            new Preferences(DestinationTemp("prefs-fresh-command"))) { ActingOverride = builder };
+            new Preferences(DestinationTemp("prefs-fresh-command"))) { ActingOverride = op };
         await fixture.UiAsync(async () =>
         {
             await shell.OpenEstateAsync(root, cancellationToken);
@@ -457,7 +460,7 @@ public partial class ReleaseJourneyTests
     [InlineData("carrier")]
     public async Task AnOlderFormatThreeRuntimeHoldsWhenItsEditionRecordsCannotBeRead(string unreadable)
     {
-        (string root, string op, string builder, string product, FakeReleaseProvider provider) =
+        (string root, string op, string product, FakeReleaseProvider provider) =
             PrepareDestinationRows(publishAlpha: false, singleDestination: true);
         using (var setup = new ServiceConnection(root)) RetireEdition(setup.Service!, op, product, "2.0.0");
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -470,7 +473,7 @@ public partial class ReleaseJourneyTests
             api.Unreadable = unreadable == "statuses" ? "work-status" : "work-order";
             ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
             page.Selected = Assert.Single(page.Destinations);
-            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            await page.ObserveAsync(shell.Api!, op, cancellationToken);
             Assert.Null(api.Observation);
             Assert.Empty(page.Publish);
             Assert.True(page.Selected.EvidenceUnavailable);
@@ -485,7 +488,7 @@ public partial class ReleaseJourneyTests
     [InlineData("other product")]
     public async Task AnOlderFormatThreeRuntimeStillObservesWhenNoEditionIsRetired(string statuses)
     {
-        (string root, string op, string builder, string product, FakeReleaseProvider provider) =
+        (string root, string op, string product, FakeReleaseProvider provider) =
             PrepareDestinationRows(publishAlpha: false, singleDestination: true);
         using (var setup = new ServiceConnection(root))
         {
@@ -503,7 +506,7 @@ public partial class ReleaseJourneyTests
             var api = (OlderReleaseApi)shell.Api!;
             ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
             page.Selected = Assert.Single(page.Destinations);
-            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            await page.ObserveAsync(shell.Api!, op, cancellationToken);
             Assert.NotNull(api.Observation);
             Assert.Equal("candidate", page.LastResponse?.Status);
             Assert.Contains(AlphaDestination, page.Publish, StringComparison.Ordinal);
@@ -513,7 +516,7 @@ public partial class ReleaseJourneyTests
     [Fact]
     public async Task ARetirementStaysInForceForAnOlderFormatThreeRuntimeAfterItsStatusIsSuperseded()
     {
-        (string root, string op, string builder, string product, FakeReleaseProvider provider) =
+        (string root, string op, string product, FakeReleaseProvider provider) =
             PrepareDestinationRows(publishAlpha: false, singleDestination: true);
         using (var setup = new ServiceConnection(root))
         {
@@ -529,7 +532,7 @@ public partial class ReleaseJourneyTests
             }
 
             // The Runtime that reads edition authority keeps the retirement, so the fallback keeps it too.
-            Assert.Equal("retired", service.ReleaseObserve(new ReleaseObserveRequest(DestinationVersion, AlphaDestination, builder,
+            Assert.Equal("retired", service.ReleaseObserve(new ReleaseObserveRequest(DestinationVersion, AlphaDestination, op,
                 Product: product, Provider: provider.Provider)).Status);
         }
 
@@ -541,7 +544,7 @@ public partial class ReleaseJourneyTests
             await shell.OpenEstateAsync(root, cancellationToken);
             ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
             page.Selected = Assert.Single(page.Destinations);
-            await page.ObserveAsync(shell.Api!, builder, cancellationToken);
+            await page.ObserveAsync(shell.Api!, op, cancellationToken);
             Assert.Null(((OlderReleaseApi)shell.Api!).Observation);
             Assert.Empty(page.Publish);
         });
@@ -551,7 +554,7 @@ public partial class ReleaseJourneyTests
     public async Task DestinationRowsKeepTheEarlierEditionHistoricalAlongsideTheAuthorizedEdition()
     {
         const string successor = "2.0.0";
-        (string root, string op, string builder, string product, FakeReleaseProvider provider) = PrepareDestinationRows(publishAlpha: false);
+        (string root, string op, string product, FakeReleaseProvider provider) = PrepareDestinationRows(publishAlpha: false);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         using var shell = new ShellViewModel(r =>
         {
@@ -565,7 +568,7 @@ public partial class ReleaseJourneyTests
             EstateService service = Assert.IsType<EstateService>(shell.Api);
             ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
             page.Selected = Row(DestinationVersion, AlphaDestination);
-            await page.ObserveAsync(service, builder, cancellationToken);
+            await page.ObserveAsync(service, op, cancellationToken);
             Assert.Contains(AlphaDestination, page.Publish, StringComparison.Ordinal);
 
             string betaRun = Assert.IsType<string>(Row(DestinationVersion, BetaDestination).Run);
@@ -602,7 +605,7 @@ public partial class ReleaseJourneyTests
 
             DestinationRow Row(string version, string destination) => page.Destinations.Single(row => row.Version == version && row.Repository == destination);
             ReleaseResponse Observe(string version, string destination) =>
-                service.ReleaseObserve(new ReleaseObserveRequest(version, destination, builder, Product: product, Provider: provider.Provider));
+                service.ReleaseObserve(new ReleaseObserveRequest(version, destination, op, Product: product, Provider: provider.Provider));
             void PrepareSuccessor(string destination, string artifact)
             {
                 string run = SubmitDestination(service, provider, product, op, successor, destination);
@@ -668,28 +671,18 @@ public partial class ReleaseJourneyTests
         }
     }
 
-    private static (string Root, string Operator, string Builder, string Product, FakeReleaseProvider Provider) PrepareDestinationRows(
+    private static (string Root, string Operator, string Product, FakeReleaseProvider Provider) PrepareDestinationRows(
         bool publishAlpha, bool singleDestination = false, bool recordCandidate = true)
     {
         string root = DestinationTemp("estate");
         string scratch = DestinationTemp("estate-inputs");
         string op = Seed.Init(root);
-        string builder = Seed.Admit(root, op, scratch, "Builder", "agent", "builder");
-        string decision = Seed.Id(Seed.Cli("--estate", root, "--json", "records", "new", "decision", "--by", op, "--body", Seed.Write(scratch, "decision.json", $$"""
-            {"title":"Delegate","stake":"low","notAuthorized":[],"statement":"Engineer.","summary":"Delegation.","synthesis":"Standing delegation.","effects":["builder engineers"],"affects":[],"decidedBy":"{{op}}","decidedAt":"2026-10-13T12:00:00Z"}
-            """)));
-        Seed.Cli("--estate", root, "--json", "records", "new", "authority", "--by", op, "--body", Seed.Write(scratch, "authority.json", $$"""
-            {"grantee":"{{builder}}","scope":["local-engineering"],"reserved":["publication"],"conditions":["label self-review"],"basis":"{{decision}}"}
-            """));
         string widget = Seed.Id(Seed.Cli("--estate", root, "--json", "records", "new", "product", "--by", op, "--body", Seed.Write(scratch, "widget.json", Product)));
         string gadget = Seed.Id(Seed.Cli("--estate", root, "--json", "records", "new", "product", "--by", op, "--body", Seed.Write(scratch, "gadget.json", """
             {"name":"Gadget","slug":"gadget","summary":"A gadget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"The command line."}]}
             """)));
-        foreach (string principal in new[] { op, builder })
-        {
-            string device = Seed.Id(Seed.Cli("--estate", root, "--json", "devices", "create", "--principal", principal, "--name", "Release device", "--custody", "file"));
-            Seed.Cli("--estate", root, "--json", "devices", "admit", device, "--by", op, "--note", "Admitted for the destination rows.");
-        }
+        string device = Seed.Id(Seed.Cli("--estate", root, "--json", "devices", "create", "--principal", op, "--name", "Release device", "--custody", "file"));
+        Seed.Cli("--estate", root, "--json", "devices", "admit", device, "--by", op, "--note", "Admitted for the destination rows.");
 
         var provider = new FakeReleaseProvider();
         using var setup = new ServiceConnection(root);
@@ -704,8 +697,8 @@ public partial class ReleaseJourneyTests
         }
 
         provider.CompleteRun(AlphaDestination, run, true, DestinationVersion, ["old-alpha-linux-x64.zip"]);
-        if (!recordCandidate) return (root, op, builder, widget, provider);
-        var observation = new ReleaseObserveRequest(DestinationVersion, AlphaDestination, builder, Product: widget, Provider: provider.Provider);
+        if (!recordCandidate) return (root, op, widget, provider);
+        var observation = new ReleaseObserveRequest(DestinationVersion, AlphaDestination, op, Product: widget, Provider: provider.Provider);
         ReleaseResponse prepared = service.ReleaseObserve(observation);
         Assert.True(prepared.Ok, prepared.Message);
         RecordWritten candidate = Assert.IsType<RecordWritten>(prepared.Candidate);
@@ -716,7 +709,39 @@ public partial class ReleaseJourneyTests
             ReleaseResponse published = service.ReleaseObserve(observation);
             Assert.True(published.Status == "published", published.Message);
         }
-        return (root, op, builder, widget, provider);
+        return (root, op, widget, provider);
+    }
+
+    // An earlier runtime let a builder with a grant record the publication, which a reserved step cannot count.
+    private static void RecordPublicationAsBuilder(EstateService service, string op, FakeReleaseProvider provider)
+    {
+        string builder = Written(new("principal", op, Seed.Json("""{"kind":"agent","name":"Builder","roles":["builder"],"agent":{"vendor":"Example","product":"Example Agent"}}"""))).Id;
+        string decision = Written(new("decision", op, Seed.Json($$"""
+            {"title":"Delegate","stake":"low","notAuthorized":[],"statement":"Engineer.","summary":"Delegation.","synthesis":"Standing delegation.","effects":["builder engineers"],"affects":[],"decidedBy":"{{op}}","decidedAt":"2026-10-13T12:00:00Z"}
+            """))).Id;
+        Written(new("authority", op, Seed.Json($$"""
+            {"grantee":"{{builder}}","scope":["local-engineering"],"reserved":["publication"],"conditions":["label self-review"],"basis":"{{decision}}"}
+            """)));
+        WriteOutcome device = service.DeviceCreate(new(builder, "Release builder", "file"));
+        Assert.True(device.Ok, device.Problem?.Message);
+        WriteOutcome admitted = service.DeviceAdmit(new(device.Written!.Id, op, "Admitted for the earlier publication."));
+        Assert.True(admitted.Ok, admitted.Problem?.Message);
+
+        provider.Publish(AlphaDestination, "v" + DestinationVersion);
+        ReleaseObservation live = provider.ObserveRelease(AlphaDestination, "v" + DestinationVersion, new Dictionary<string, string>(StringComparer.Ordinal))!;
+        EstateModel model = service.Session.Load();
+        RecordEnvelope candidate = Assert.Single(model.Current("release"));
+        RecordEnvelope operation = Assert.IsType<RecordEnvelope>(ReleaseDestinationBinding.Resolve(model, Assert.Single(ReleaseDestinationBinding.BuildEvidence(candidate))));
+        JsonObject published = ReleaseFlow.PublishedBody(model, candidate, operation, live, out byte[]? observation);
+        service.Session.Objects.Put(Assert.IsType<byte[]>(observation));
+        Written(new("release", builder, TemplateFixture.Element(published), $"product:{candidate.Subject!.Id}", candidate.Id, Expected: candidate.ComputedHash));
+
+        RecordWritten Written(NewRecordRequest request)
+        {
+            WriteOutcome outcome = service.NewRecord(request);
+            Assert.True(outcome.Ok, outcome.Problem?.Message);
+            return Assert.IsType<RecordWritten>(outcome.Written);
+        }
     }
 
     private static string SubmitDestination(EstateService service, FakeReleaseProvider provider, string product, string op, string version, string destination)
@@ -731,7 +756,7 @@ public partial class ReleaseJourneyTests
     private static void AcceptDestinationCandidate(EstateService service, string op, RecordWritten candidate)
     {
         WriteOutcome accepted = service.NewRecord(new NewRecordRequest("acceptance", op,
-            Seed.Json("""{"statement":"Accept the Alpha candidate.","basis":[],"self":false}"""), $"release:{candidate.Id}:{candidate.Hash}"));
+            Seed.Json("""{"statement":"Accept the Alpha candidate.","basis":[],"self":true}"""), $"release:{candidate.Id}:{candidate.Hash}"));
         Assert.True(accepted.Ok, accepted.Problem?.Message);
     }
 

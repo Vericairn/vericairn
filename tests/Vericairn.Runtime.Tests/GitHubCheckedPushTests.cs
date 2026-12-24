@@ -347,7 +347,8 @@ public sealed class GitHubCheckedPushTests
         var model = fixture.Estate.Load();
         var product = model.ById[productId];
         ProductChangeDeclaration declaration = Assert.Single(ProductChanges.Read(product.Body)!);
-        return new(product, model.ById[declaration.Repository], provider, Repository, declaration, [Repository]);
+        var resource = model.ById[declaration.Repository];
+        return new(product, resource, resource, provider, Repository, declaration, [Repository], [resource.Id]);
     }
 
     [Fact]

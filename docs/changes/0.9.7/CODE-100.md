@@ -1,0 +1,110 @@
+# CODE-100: Scan advertised history before recording a repository as public
+
+## docs/operator-guide.md
+
+### In "28. Operator records and checked changes", after the paragraph beginning "`changes push`, `open`, `merge` and `observe` require repository-write authority"
+
+> From 0.9.7, request publication against the exact repository resource and name
+> its host destination. Run `vericairn changes scan --history --product <product-id>
+> --repository <key> --by <principal-id>` on the runtime's machine. For any
+> registered repository, use its resource record ID with `--repository` and omit
+> `--product`. A signed `change-scan` operation records an aggregate result for
+> all advertised refs. The scan fetches directly from the remote if the
+> registered clone is shallow or partial. It reports each finding's object ID,
+> kind of place and rule. Use the Git commands in the checked repository changes
+> guide to inspect the object locally.
+>
+> Review the remaining host content, record a resource revision with public
+> visibility, and only then change the host's visibility to public. A revision
+> that makes a repository public or moves a public repository to another
+> destination needs a passing scan of the destination's current refs. Where
+> a visibility reader is available, the runtime asks the host about that
+> destination. The addressed operator closes the request with `operator done`
+> after the provider confirms public visibility. `operator act` lists the
+> separate close command. A public registration requires a public host and
+> public visibility in any existing resource for that destination. For a host
+> without a visibility reader, register the repository as private, scan its
+> history and revise the record directly.
+>
+> The guard and checked dispatch refuse when the host reports public but the
+> resource does not. A checked push also refuses if visibility is unavailable.
+> The public disclosure hold applies when the resource records public visibility
+> or the host reports it. When the guard cannot read visibility, it reports
+> that it applied the public hold. The estate's outside-record check still
+> requires either the record or the host to say public. For a guarded push,
+> public visibility in either the hook resource or the product's declared
+> resource requires a receipt for the public resource.
+>
+> The first guarded or checked push to a repository already public at registration
+> or upgrade needs a passing signed scan of its current advertised refs.
+> `change.public-unscanned` names the scan command whether the repository is
+> declared or undeclared. Until a recorded checked push establishes that first
+> success, a plain guarded push needs a matching receipt. In 0.9.7 only
+> `operator record` makes a checked push, for the record it commits in the estate's
+> own repository. Each guarded push to another repository still subject to this
+> check needs a new scan until it can record a checked push. A repository
+> first made public through the publication write check can use the outgoing-range
+> scan after the refs move.
+>
+> A target audit pins the resource revision used for the visibility comparison.
+> It raises a visibility ask only when the host reports public and the resource
+> records another visibility. Other differences remain in the audit evidence.
+> See [Make a repository public](changes.md#make-a-repository-public-097).
+
+## docs/limitations-and-platforms.md
+
+### In "Checked changes and operator actions", after the paragraph beginning "Checked pushes need an installed Gitleaks scanner"
+
+> From 0.9.7, a repository history scan covers Git objects reachable from
+> advertised refs, including content, file and folder names across history, all
+> commit headers and messages, tag messages, and all advertised ref names.
+> The estate's blocked terms and active disclosure hold keys are also checked
+> in commit messages, branch and tag names, and tag messages. Review objects unreachable
+> from those refs, pull-request, issue and discussion text, release assets,
+> Actions logs and artifacts, and the wiki on the host. Review the repositories
+> that submodules point to, the contents of compressed archives, and files kept
+> in large-file storage separately. The scan does not fetch submodule repositories
+> or large-file payloads, and it does not unpack archives.
+
+## docs/api-v1.md
+
+### In "Checked repository changes (0.8.0)"
+
+> From 0.9.7, `POST /v1/changes/scan` takes `ChangesScanRequest` with the acting
+> principal in `by`. Supply `product` and, when the product has several
+> repositories, a declaration key in `repository`. To scan by registered
+> resource record ID, supply the ID in `repository` and omit `product`. The SDK
+> methods are `ChangesScan` and `ChangesScanAsync`. The shared `ChangeResponse`
+> returns the signed `change-scan` operation when the runtime records an
+> observation. When it finds material to review, `historyFindings` names the
+> `objectId`, `kind` and `rule` of each finding. The record's aggregate evidence
+> includes `tool`, `version`, `verdict`, `refsDigest` and `findingCount` when
+> available. A passing scan of a nonpublic
+> repository also pins that exact resource revision in its target.
+>
+> To close a repository publication, the addressed operator uses
+> `POST /v1/operator/requests/{id}/done` without a link. The runtime confirms
+> public visibility on the host and pins the public resource revision. The ready
+> act response carries separate close guidance for these requests in `held`.
+
+## docs/api-compatibility-0.9.7.md
+
+### Under the 0.9.7 changes
+
+> CODE-100 adds `POST /v1/changes/scan`, its typed SDK methods and the
+> `change-scan` operation action. The scan accepts a declared repository key
+> with its product ID or a registered repository resource ID. A revision that
+> makes a repository public or moves a public repository to another destination
+> needs a signed passing scan matching the current advertised refs.
+> A new public registration must agree with the host's visibility and current
+> records for its destination. A repository publication closes through the
+> existing done route with a live host observation and pins the public revision
+> and hash in `repositoryVisibility`. It appears as held in the ready act
+> response with its separate close command. A checked push observes host
+> visibility before dispatch and can return `change.visibility-mismatch` or
+> `change.visibility-unavailable`. A missing or stale required scan receipt
+> returns `change.public-unscanned`.
+
+## Design
+
+Checked changes § 9, “Push safety.”

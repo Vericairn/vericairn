@@ -129,7 +129,7 @@ public sealed partial class EstateService
         string? at = null;
         ChangeAuditRead result = configuration.Provider.ReadCheckedAudit(
             new(configuration, scope, range, covered, PushObservation(audit) is not null, EstateLayout.MaxFileBytes, Measure), cooperating.Token)
-            ?? AuditProfile.Unavailable(range, configuration.Repository);
+            ?? AuditProfile.Unavailable(range, configuration.EffectiveRepository);
         lock (gate)
         {
             SaveChange(audit, AuditStatus(result), SettledBody(result));

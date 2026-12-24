@@ -99,6 +99,7 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
 {
     private string? by;
     private string stake = "low";
+    private string repositoryPublicationGuidance = string.Empty;
     private bool reviewed;
     private bool current;
     private string note = "Refresh to read the ready items.";
@@ -131,6 +132,9 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
 
     /// <summary>The complete outcome or refusal of the last action.</summary>
     public string Note { get => note; internal set => Set(ref note, value); }
+
+    /// <summary>Separate close commands for repository publications in this listing.</summary>
+    public string RepositoryPublicationGuidance { get => repositoryPublicationGuidance; private set => Set(ref repositoryPublicationGuidance, value); }
 
     /// <summary>The unfinished operator action as last reported by the runtime, when present.</summary>
     public string UnfinishedActionStatus { get => unfinishedActionStatus; private set => Set(ref unfinishedActionStatus, value); }
@@ -167,6 +171,7 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
     public async Task RefreshAsync(CancellationToken cancellationToken = default)
     {
         UnfinishedActionStatus = string.Empty;
+        RepositoryPublicationGuidance = string.Empty;
         InvalidateHeldCommands();
         await ReadAsync(async estate =>
         {
@@ -231,6 +236,8 @@ public sealed class OperatorActDocument(Func<IEstateApi?> api, Func<string?> aut
         By = listing.By;
         current = listing.Ok;
         foreach (OperatorActItem item in listing.Ok ? listing.Items : []) Rows.Add(new OperatorActRow(item, Changed));
+        RepositoryPublicationGuidance = string.Join("\n\n", listing.Held
+            .Where(item => item.Kind == OperatorHeldItem.RepositoryPublication).Select(item => item.Clears));
         OperatorHeldItem[] stops = [.. listing.Held.Where(item => item.Kind == OperatorHeldItem.EffectStop)];
         string? restriction = stops.Any(item => item.LocalPreviewAvailable == true) ? previewRestriction(By) : null;
         foreach (OperatorHeldItem item in stops)

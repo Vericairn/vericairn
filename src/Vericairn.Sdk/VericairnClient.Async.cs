@@ -490,7 +490,7 @@ public sealed partial class VericairnClient
 
     /// <summary>The cancellable ReleaseObserve operation, with a deadline covering the complete response.</summary>
     public Task<ReleaseResponse> ReleaseObserveAsync(ReleaseObserveRequest request, CancellationToken cancellationToken = default) =>
-        RunOperationAsync<ReleaseResponse>(nameof(ReleaseObserve), async token => (await PostAsync<ReleaseObserveRequest, ReleaseResponse>("/v1/releases/observe", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(ReleaseObserve)), cancellationToken);
+        RunOperationAsync<ReleaseResponse>(nameof(ReleaseObserve), async token => (await PostAsync<ReleaseObserveRequest, ReleaseResponse>("/v1/releases/observe", request, cancellationToken: token).ConfigureAwait(false))!, !request.PreviewRecovery, OperationTimeout?.Invoke(nameof(ReleaseObserve)), cancellationToken);
 
     /// <summary>The cancellable ChangesPush operation, with a deadline covering the complete response.</summary>
     public Task<ChangeResponse> ChangesPushAsync(ChangesPushRequest request, CancellationToken cancellationToken = default) =>
@@ -503,6 +503,10 @@ public sealed partial class VericairnClient
     /// <summary>The cancellable ChangesMerge operation, with a deadline covering the complete response.</summary>
     public Task<ChangeResponse> ChangesMergeAsync(ChangesMergeRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<ChangeResponse>(nameof(ChangesMerge), async token => (await PostAsync<ChangesMergeRequest, ChangeResponse>("/v1/changes/merge", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(ChangesMerge)), cancellationToken);
+
+    /// <summary>The cancellable ChangesScan operation, with a deadline covering the complete response.</summary>
+    public Task<ChangeResponse> ChangesScanAsync(ChangesScanRequest request, CancellationToken cancellationToken = default) =>
+        RunOperationAsync<ChangeResponse>(nameof(ChangesScan), async token => (await PostAsync<ChangesScanRequest, ChangeResponse>("/v1/changes/scan", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(ChangesScan)), cancellationToken);
 
     /// <summary>The cancellable ChangesObserve operation, with a deadline covering the complete response.</summary>
     public Task<ChangeResponse> ChangesObserveAsync(ChangesObserveRequest request, CancellationToken cancellationToken = default) =>

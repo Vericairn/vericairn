@@ -859,6 +859,17 @@ public sealed record ReleaseObserveRequest(string Version, string? Repository, s
 {
     /// <summary>Draft-deletion intent id to observe after the operator records dispatch; observes no build or publication.</summary>
     public string? Withdrawal { get; init; }
+
+    /// <summary>Claim the exact stopped release as the operator after rendered approval and verified non-dispatch.</summary>
+    public string? Resume { get; init; }
+
+    /// <summary>Show the recovery state and authorized rendering without signing, recording or calling a provider.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PreviewRecovery { get; init; }
+
+    /// <summary>Fence local resumption and check the original provider when an external dispatch may have occurred.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Reconcile { get; init; }
 }
 
 /// <summary>A setting a provider declares.</summary>
@@ -911,6 +922,24 @@ public sealed record ReleaseResponse(string Identity, string Status, string Mess
     /// <summary>The history checkpoint with trigger release that the submission wrote before its check, in an estate that adopted checkpoints (0.9.2); absent otherwise.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public TriggeredCheckpoint? Checkpoint { get; init; }
+
+    /// <summary>The release's exact exposure stop and its authorized next action.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ReleaseRecovery? Recovery { get; init; }
+}
+
+/// <summary>The exact release stop, current request and recovery decision of the runtime.</summary>
+/// <param name="StopOperation">Original stopped operation id.</param>
+/// <param name="Request">Current operator request id, when visible and available.</param>
+/// <param name="Evidence">Verified non-dispatch, possible dispatch, claimed, canceled, or settled.</param>
+/// <param name="NextAction">Review, resume, reconcile, or none.</param>
+public sealed record ReleaseRecovery(string StopOperation, string? Request, string Evidence, string NextAction)
+{
+    /// <summary>The exact hash of the current operator request, when available.</summary>
+    public string? RequestHash { get; init; }
+
+    /// <summary>The exact proposed operator approval, returned by an authorized recovery preview.</summary>
+    public JsonElement? Rendering { get; init; }
 }
 
 /// <summary>
