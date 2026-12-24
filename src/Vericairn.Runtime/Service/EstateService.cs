@@ -72,6 +72,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
         releaseCoordination = new ReleaseCoordinationService(recordAccess, () => Providers, Record, NewRecordWith,
             (draft, current, checks) => WriteLocked(draft, current, publicationObservation: checks),
             AssessReleasePolicies, SerializeReleaseBasis, RetainReleaseBasis, () => PolicyClock.GetUtcNow(), boundary => ReleaseBoundary?.Invoke(boundary),
+            stage => ReleaseJournalBoundary?.Invoke(stage),
             SecurityReportObjections, () => ReleaseBasisBound, SetPreparedOutwardExposure, EnsureOutwardExposureRequest,
             ReleaseRecoveryOperator, CurrentOutwardStopRequest,
             (model, stopped, by) => CurrentOutwardStopApproval(model, stopped, by), RenderReleaseRecovery, ReleaseBasis);

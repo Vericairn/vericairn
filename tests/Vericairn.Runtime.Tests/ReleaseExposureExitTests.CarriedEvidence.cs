@@ -54,7 +54,7 @@ public sealed partial class ReleaseExposureExitTests
         if (!changeAfterClaim)
         {
             string identity = ReleaseFlow.Identity(fixture.Provider.Provider, fixture.Provider.CanonicalDestination(Repository), Version);
-            Assert.False(new ReleaseDispatchJournal(fixture.Service.Session).HasClaim(identity));
+            Assert.False(new ReleaseDispatchJournal(fixture.Service.Session).HasOpenClaim(identity));
             Assert.DoesNotContain(current.OfType("operation"), operation => operation.Signatures.Count > 0
                 && EstateModel.BodyString(operation, "status") == "uncertain"
                 && operation.Body.TryGetProperty("target", out var target)

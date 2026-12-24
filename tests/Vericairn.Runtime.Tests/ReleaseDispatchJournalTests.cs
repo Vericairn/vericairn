@@ -61,7 +61,7 @@ public sealed class ReleaseDispatchJournalTests
 
         var journal = new ReleaseDispatchJournal(original.Session);
         using (original.Session.HoldWriteLock())
-            Assert.True(journal.RecordNeverDispatched(stop));
+            Assert.True(journal.TakeOver(identity, null, stop, hold: true));
         Assert.True(journal.ProvesNeverDispatched(stop, identity));
 
         // Local-only roots can see the same canonical stores. A second root still has no dispatch proof of its own.

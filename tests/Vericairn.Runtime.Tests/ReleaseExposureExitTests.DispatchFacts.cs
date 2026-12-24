@@ -18,9 +18,10 @@ public sealed partial class ReleaseExposureExitTests
         string identity = ReleaseFlow.Identity(fixture.Provider.Provider, fixture.Provider.CanonicalDestination(Repository), Version);
         var journal = new ReleaseDispatchJournal(fixture.Service.Session);
         Assert.True(journal.Claim(identity, stop));
-        Assert.True(journal.RetireRefusedClaim(identity, stop));
+        // Any other record stands in for the attempt that the approved stop's claim belongs to.
+        Assert.True(journal.SettleClaim(identity, stop, fixture.Product));
 
-        Assert.False(journal.HasClaim(identity));
+        Assert.False(journal.HasOpenClaim(identity));
         Assert.True(journal.HasDispatchClaim(identity));
     }
 

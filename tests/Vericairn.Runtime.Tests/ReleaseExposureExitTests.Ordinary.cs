@@ -57,6 +57,104 @@ public sealed partial class ReleaseExposureExitTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void AnOlderCopyAfterARefusedSubmissionNeitherCancelsNorStartsASecondBuild(bool byTheHost)
+    {
+        using var fixture = new Fixture();
+        ReleaseGateSource.Prepare(fixture.Service, Repository, fixture.Commit);
+        HashSet<string> attempt = [];
+        fixture.Service.Providers.Register(new RefusingProvider(fixture.Provider, byTheHost, () => attempt = RecordIds(fixture)));
+        ReleaseResponse refused = fixture.Service.ReleaseSubmit(fixture.Submit);
+        Assert.Equal("known-failure", refused.Status);
+        fixture.Service.Providers.Register(fixture.Provider);
+        Assert.True(fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "The cause is removed." }).Ok);
+        Assert.Single(fixture.Provider.Builds.Dispatches);
+
+        // The records go back to the first attempt, as a branch switch or a restore puts them. This computer's journal stays.
+        PutBack(fixture, attempt);
+        ReleaseResponse canceled = fixture.Service.ReleaseObserve(fixture.Observe with { Cancel = "It never left." });
+        ReleaseResponse again = fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "It never left." });
+
+        Assert.False(canceled.Ok);
+        Assert.Equal("release.claim", canceled.Problem?.Code);
+        Assert.Contains("older than this computer's release journal", canceled.Message, StringComparison.Ordinal);
+        Assert.False(again.Ok);
+        Assert.Contains(again.Problem!.Findings, finding => finding.Code == "release.claim"
+            && finding.Message.Contains("Put the newest copy of the records back", StringComparison.Ordinal));
+        Assert.Single(fixture.Provider.Builds.Dispatches);
+        Assert.Equal(attempt, RecordIds(fixture));
+    }
+
+    [Fact]
+    public void AnOlderCopyOfARefusedResumptionIsNoProofOnceAnotherClaimExists()
+    {
+        using var fixture = new Fixture();
+        RecordEnvelope stop = fixture.Stop();
+        using var signer = new WritePresenceSigner(fixture.Run.Estate, fixture.Service, "desktop", charterPresence: null);
+        fixture.Approve(stop, signer);
+        fixture.Provider.Builds.NextDispatch = FakeReleaseProvider.DispatchBehavior.RefuseAuthentication;
+        fixture.Provider.AtDispatch = () =>
+        {
+            fixture.Provider.AtDispatch = null;
+            signer.BeforeSign = () => throw new UnauthorizedAccessException("Declined the refusal record signature.");
+        };
+        Assert.False(fixture.Service.ReleaseObserve(Resume(fixture.Observe, stop)).Ok);
+        signer.BeforeSign = null;
+        HashSet<string> refusedAttempt = RecordIds(fixture);
+
+        // The refusal is settled, and the fresh approval starts the build.
+        ReleaseRecovery replaced = Assert.IsType<ReleaseRecovery>(fixture.Service.ReleaseObserve(Resume(fixture.Observe, stop)).Recovery);
+        RecordEnvelope fresh = fixture.Service.Session.Load().ById[replaced.StopOperation];
+        fixture.Approve(fresh, signer);
+        Assert.True(fixture.Service.ReleaseObserve(Resume(fixture.Observe, fresh)).Ok);
+        Assert.Single(fixture.Provider.Builds.Dispatches);
+
+        PutBack(fixture, refusedAttempt);
+        fixture.PrepareNotes();
+        ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
+        ReleaseResponse resumed = fixture.Service.ReleaseObserve(Resume(fixture.Observe, stop));
+        ReleaseResponse canceled = fixture.Service.ReleaseObserve(fixture.Observe with { Cancel = "It never left." });
+
+        Assert.Equal("claimed", Recovery(observed));
+        Assert.All([observed, resumed, canceled], answer => Assert.DoesNotContain("Nothing was dispatched", answer.Message, StringComparison.Ordinal));
+        Assert.False(resumed.Ok);
+        Assert.False(canceled.Ok);
+        Assert.Equal(refusedAttempt, RecordIds(fixture));
+        Assert.Single(fixture.Provider.Builds.Dispatches);
+    }
+
+    private static HashSet<string> RecordIds(Fixture fixture) =>
+        fixture.Service.Session.Load().Records.Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
+
+    private static void PutBack(Fixture fixture, HashSet<string> copy)
+    {
+        foreach (RecordEnvelope record in fixture.Service.Session.Load().Records.Where(record => !copy.Contains(record.Id)))
+            File.Delete(Path.Combine(fixture.Service.Root, record.ExpectedPath));
+        fixture.Run.Reopen();
+    }
+
+    private sealed class RefusingProvider(IReleaseProvider provider, bool byTheHost, Action refusing) : IReleaseProvider
+    {
+        public string Provider => provider.Provider;
+        public ProviderDescriptor Descriptor => provider.Descriptor;
+        public string CanonicalDestination(string destination) => provider.CanonicalDestination(destination);
+        public DispatchReceipt Dispatch(DispatchRequest request) => Dispatch(request, static () => { });
+
+        public DispatchReceipt Dispatch(DispatchRequest request, Action handedOff)
+        {
+            refusing();
+            if (byTheHost) handedOff();
+            throw new ProviderRefusedException("The host refused the request.") { VerifiedNonDispatch = byTheHost };
+        }
+
+        public RunObservation? ObserveRun(string destination, string runId) => provider.ObserveRun(destination, runId);
+        public ReleaseObservation? ObserveRelease(string destination, string tag, IReadOnlyDictionary<string, string> settings) =>
+            provider.ObserveRelease(destination, tag, settings);
+        public string ManualPublicationCommand(string destination, string tag) => provider.ManualPublicationCommand(destination, tag);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void AnOrdinaryRefusalBeforeHandoffCanLeadToOneApprovedRelease(bool exposureAtHandoff)
     {
         using var fixture = new Fixture();

@@ -10,6 +10,7 @@ using Vericairn.Records.Model;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Release;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
 using static Vericairn.Runtime.Service.EstateServiceValues;
 
@@ -74,7 +75,7 @@ internal sealed partial class ReleaseCoordinationService
             identity = originalIdentity;
         }
         string journalIdentity = JournalIdentity(identity);
-        if (dispatchJournal.BlocksDispatch(journalIdentity))
+        if (dispatchJournal.HasOpenClaim(journalIdentity) || dispatchJournal.IsFenced(journalIdentity))
             return new(attempt.Reference, EffectAttemptState.PossibleDispatch);
         return dispatchJournal.ProvesNeverDispatched(attempt, journalIdentity)
             ? new(attempt.Reference, EffectAttemptState.NeverDispatched) : null;
@@ -115,7 +116,7 @@ internal sealed partial class ReleaseCoordinationService
         string evidence = RecordedRecoveredRelease(model, current, stopped) is not null || ReleasedElsewhere(model, current) ? "settled"
             : EstateModel.BodyString(model.Latest(stopped), "status") == "canceled" && !consumed ? "canceled"
             : consumed && RefusedResume(current, stopped) ? VerifiedNonDispatch
-            : consumed || dispatchJournal.HasClaim(JournalIdentity(identity)) ? "claimed"
+            : consumed || dispatchJournal.HasOpenClaim(JournalIdentity(identity)) ? "claimed"
             : status is "dispatched" or "observed-success" or "uncertain" ? PossibleDispatch
             : dispatchJournal.CanResume(stopped, JournalIdentity(identity)) ? VerifiedNonDispatch : PossibleDispatch;
         // A retired edition is neither submitted, resumed nor observed, so its stop offers none of them.
@@ -202,7 +203,8 @@ internal sealed partial class ReleaseCoordinationService
     {
         JsonElement target = attempt.Body.GetProperty("target");
         return ReleasePin(target, "releaseStop") == stopped.Id && ReleasePin(target, "releaseStopHash") == stopped.ComputedHash
-            && dispatchJournal.ProvesOrdinaryRefusal(attempt);
+            && EstateModel.BodyString(attempt, "identity") is { } identity
+            && dispatchJournal.State(JournalIdentity(identity), attempt) == ReleaseClaimState.NothingStarted;
     }
 
     private ReleaseResponse ResumeStoppedRelease(ReleaseObserveRequest request)
@@ -261,7 +263,7 @@ internal sealed partial class ReleaseCoordinationService
 
         var checkpoint = new System.Runtime.CompilerServices.StrongBox<TriggeredCheckpoint?>();
         ReleaseResponse result = Submit(submission, checkOnly: false, checkpoint, resume: resume);
-        if (result.Recovery is null && dispatchJournal.HasClaim(JournalIdentity(result.Identity)))
+        if (result.Recovery is null && dispatchJournal.HasOpenClaim(JournalIdentity(result.Identity)))
             result = result with
             {
                 Recovery = new(resume.Stop.Id, resume.Approval.Subject?.Id, "claimed", "reconcile")
