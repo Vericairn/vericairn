@@ -69,12 +69,66 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
             new HistoryScanText(branch, "ref name", "refs/heads/active"),
             new HistoryScanText(basis, "ref name", "refs/heads/main"),
             new HistoryScanText(tag, "ref name", "refs/tags/reviewed"),
+            new HistoryScanText(tag, "tag name", "reviewed"),
             new HistoryScanText(tag, "message", "Tag annotation\n"),
         }, result.PolicyText);
         Assert.Equal(refs, Git(Clone, "for-each-ref", "--format=%(refname) %(objectname)"));
         Assert.Equal(objects, Git(Clone, "count-objects", "-v"));
         Assert.NotNull(snapshot);
         Assert.False(Directory.Exists(snapshot));
+    }
+
+    [Theory]
+    [InlineData(true, "message", true)]
+    [InlineData(true, "message", false)]
+    [InlineData(true, "tag name", true)]
+    [InlineData(true, "tag name", false)]
+    [InlineData(false, "tag name", true)]
+    [InlineData(false, "tag name", false)]
+    public void TagObjectTextIsCheckedByTheHistoryPolicy(bool merged, string kind, bool held)
+    {
+        const string HeldKey = "FIX-90";
+        const string BlockedTerm = "privatecitrus";
+        string basis = Start();
+        string match = held ? HeldKey : BlockedTerm;
+        string name = kind == "tag name" ? "fixture/" + match : "reviewed";
+        string message = kind == "message" ? "Reviewed " + match : "Tag annotation";
+        string objectId;
+        if (merged)
+        {
+            objectId = MergeWithSignedTag(basis, name, message);
+            Git(Source, "push", "--", Remote, objectId + ":refs/heads/merged");
+        }
+        else
+        {
+            Git(Source, "tag", "-a", name, "-m", message, basis);
+            objectId = Git(Source, "rev-parse", "refs/tags/" + name);
+            // The advertised ref does not carry the name stored inside the tag.
+            Git(Source, "push", "--", Remote, objectId + ":refs/tags/reviewed");
+        }
+
+        using var fixture = new ChangesFlowTests.Fixture(clone: Clone);
+        fixture.Provider.Remote = Remote;
+        fixture.Service.Providers.PushAdapter = Adapter();
+        fixture.Service.Providers.SecretScanner = new HistoryScanner((_, _) => { });
+        var signer = fixture.Estate.AdmitFileSigner();
+        CommitMessageTests.Declare(fixture.Estate, signer, "fixture-terms",
+            CommitMessageTests.Rule("terms", BlockedTerms.Kind, new() { ["terms"] = new JsonArray(BlockedTerm) }));
+        fixture.Estate.Add("work-order", fixture.Estate.OperatorId, $$"""
+            {"key":"{{HeldKey}}","kind":"ordinary","title":"Widget cache","intent":"Review a private widget cache change.",
+             "scope":["Widget cache release"],"exitQuestion":"Is the release ready?","inputs":[],"deliverables":["The change"],"disclosure":"held"}
+            """);
+
+        ChangeResponse scan = fixture.Service.ChangesScan(new(fixture.Product, fixture.Estate.OperatorId));
+
+        Assert.False(scan.Ok);
+        Assert.Null(scan.Problem);
+        Assert.Equal(new HistoryScanFinding(objectId, kind, held ? "disclosure-hold" : "blocked-term"),
+            Assert.Single(scan.HistoryFindings!));
+        Assert.False(JsonSerializer.Serialize(scan).Contains(match, StringComparison.Ordinal));
+        RecordEnvelope observation = fixture.Estate.Load().ById[Assert.IsType<RecordWritten>(scan.Operation).Id];
+        Assert.Equal(1, observation.Body.GetProperty("scan").GetProperty("findingCount").GetInt32());
+        Assert.False(observation.Body.GetRawText().Contains(match, StringComparison.Ordinal));
     }
 
     [Theory]
@@ -347,11 +401,7 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
                 kind = "header";
                 break;
             case "merged signed tag":
-                string parent = CommitFrom(basis, "Tagged parent");
-                commit = CommitWithRawHeader(parent, header => header.Insert(header.IndexOf("\nauthor ", StringComparison.Ordinal),
-                        "\nparent " + parent)
-                    + "\nmergetag object " + parent + "\n type commit\n tag held\n tagger Test <test@example.invalid> 1 +0000\n \n "
-                    + material + "\n -----BEGIN PGP SIGNATURE-----\n fixture-signature\n -----END PGP SIGNATURE-----");
+                commit = MergeWithSignedTag(basis, "held", material);
                 kind = "header";
                 break;
             case "author suffix":
@@ -575,6 +625,15 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         Git(Source, "rm", "--", name);
         Git(Source, "commit", "--quiet", "-m", "Remove historical name");
         return (Git(Source, "rev-parse", "HEAD"), named);
+    }
+
+    private string MergeWithSignedTag(string basis, string name, string message)
+    {
+        string parent = CommitFrom(basis, "Tagged parent");
+        return CommitWithRawHeader(parent, header => header.Insert(header.IndexOf("\nauthor ", StringComparison.Ordinal),
+                "\nparent " + parent)
+            + "\nmergetag object " + parent + "\n type commit\n tag " + name + "\n tagger Test <test@example.invalid> 1 +0000\n \n "
+            + message + "\n -----BEGIN PGP SIGNATURE-----\n fixture-signature\n -----END PGP SIGNATURE-----");
     }
 
     private string CommitWithRawHeader(string basis, Func<string, string> edit)

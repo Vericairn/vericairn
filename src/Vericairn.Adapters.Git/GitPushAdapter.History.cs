@@ -211,6 +211,7 @@ public sealed partial class GitPushAdapter
             if (GitCommitText.Read(source, commit) is not { } text)
                 throw new ProviderRefusedException($"Git could not read the complete metadata for commit {commit}. Check that commit on the remote, then run the history scan again.");
 
+            IncludeMergedTagPolicyText(commit, text.Header.Span, policyText);
             Blob(new(commit, "message"), text.Message.Span);
             Blob(new(commit, "header", text.Author, text.Committer), text.Header.Span);
             commits.Add(new(commit, text.MessageEncoding.GetString(text.Message.Span)));
@@ -313,7 +314,7 @@ public sealed partial class GitPushAdapter
                         ReadOnlySpan<byte> message = bytes.AsSpan(split + 2);
                         Blob(new(id, "header", TaggerLocation(header)), header);
                         Blob(new(id, "message"), message);
-                        policyText.Add(new(id, "message", Encoding.UTF8.GetString(message)));
+                        IncludeTagPolicyText(id, header, message, policyText);
                         id = targetId;
                         ProcessResult target = Invoke(control, ["cat-file", "-t", id]);
                         if (target is not { Outcome: ProcessOutcome.Exited, ExitCode: 0 }) throw UnreadableObject(id);
@@ -363,6 +364,54 @@ public sealed partial class GitPushAdapter
             hash.AddBytes(name);
             return hash.ToHashCode();
         }
+    }
+
+    private static void IncludeMergedTagPolicyText(string commit, ReadOnlySpan<byte> header, List<HistoryScanText> policyText)
+    {
+        // Git embeds the signed tag as a mergetag header, with one space prefixed to each continuation line.
+        ReadOnlySpan<byte> marker = "\nmergetag "u8;
+        int start;
+        while ((start = header.IndexOf(marker)) >= 0)
+        {
+            header = header[(start + marker.Length)..];
+            int end = header.IndexOf((byte)'\n');
+            if (end < 0) return;
+            while (end + 1 < header.Length && header[end + 1] == (byte)' ')
+            {
+                int next = header[(end + 2)..].IndexOf((byte)'\n');
+                if (next < 0) break;
+                end += next + 2;
+            }
+
+            ReadOnlySpan<byte> tag = header[..(end + 1)];
+            ReadOnlySpan<byte> separator = "\n \n"u8;
+            int split = tag.IndexOf(separator);
+            if (split >= 0)
+            {
+                ReadOnlySpan<byte> message = tag[(split + separator.Length)..];
+                if (message.StartsWith(" "u8)) message = message[1..];
+                IncludeTagPolicyText(commit, tag[..(split + 1)], message, policyText, embedded: true);
+            }
+            header = header[end..];
+        }
+    }
+
+    private static void IncludeTagPolicyText(string objectId, ReadOnlySpan<byte> header, ReadOnlySpan<byte> message,
+        List<HistoryScanText> policyText, bool embedded = false)
+    {
+        ReadOnlySpan<byte> marker = embedded ? "\n tag "u8 : "\ntag "u8;
+        int nameStart = header.IndexOf(marker);
+        if (nameStart >= 0)
+        {
+            ReadOnlySpan<byte> name = header[(nameStart + marker.Length)..];
+            int nameEnd = name.IndexOf((byte)'\n');
+            if (nameEnd >= 0) name = name[..nameEnd];
+            policyText.Add(new(objectId, "tag name", Encoding.UTF8.GetString(name)));
+        }
+
+        string text = Encoding.UTF8.GetString(message);
+        if (embedded) text = text.Replace("\n ", "\n", StringComparison.Ordinal);
+        policyText.Add(new(objectId, "message", text));
     }
 
     private static GitIdentityLocation? TaggerLocation(ReadOnlySpan<byte> header)
