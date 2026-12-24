@@ -115,7 +115,9 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
             !operation.Equals("POST /v1/presence", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/presence/{lease}/heartbeat", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/releases/check", StringComparison.OrdinalIgnoreCase) &&
-            !context.Arguments.OfType<ReleaseObserveRequest>().Any(request => request.PreviewRecovery) &&
+            // Preview reads, and the route refuses a mismatched mode before calling the service.
+            !context.Arguments.OfType<ReleaseObserveRequest>().Any(request => request.PreviewRecovery ||
+                request.IsRecovery != operation.Equals("POST /v1/releases/recover", StringComparison.OrdinalIgnoreCase)) &&
             !operation.Equals("POST /v1/resume", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/templates/render", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/estate-policies/hash", StringComparison.OrdinalIgnoreCase) &&
@@ -415,6 +417,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         ["POST /v1/releases/check"] = typeof(ReleaseSubmitRequest),
         ["POST /v1/releases/submit"] = typeof(ReleaseSubmitRequest),
         ["POST /v1/releases/observe"] = typeof(ReleaseObserveRequest),
+        ["POST /v1/releases/recover"] = typeof(ReleaseObserveRequest),
         ["POST /v1/changes/push"] = typeof(ChangesPushRequest),
         ["POST /v1/changes/open"] = typeof(ChangesOpenRequest),
         ["POST /v1/changes/merge"] = typeof(ChangesMergeRequest),

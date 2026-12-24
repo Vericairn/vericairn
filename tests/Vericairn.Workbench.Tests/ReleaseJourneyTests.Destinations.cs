@@ -206,9 +206,17 @@ public partial class ReleaseJourneyTests
             Assert.Equal(AlphaDestination, request.Repository);
             ReleaseResponse response = Assert.IsType<ReleaseResponse>(page.LastResponse);
             Assert.Equal(recordCandidate ? "candidate" : "observed-success", response.Status);
-            Assert.Contains(AlphaDestination, page.Publish, StringComparison.Ordinal);
             Assert.Equal(recordCandidate ? "draft observed; candidate recorded, not published" : "no candidate recorded", alpha.Availability);
-            if (recordCandidate) Assert.Equal(response.ReleaseId, alpha.ReleaseId);
+            if (recordCandidate)
+            {
+                Assert.Equal(response.ReleaseId, alpha.ReleaseId);
+                Assert.Contains(AlphaDestination, page.Publish, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.NotNull(response.Candidate);
+                Assert.Empty(page.Publish);
+            }
         });
     }
 
@@ -387,7 +395,7 @@ public partial class ReleaseJourneyTests
     public async Task AnObservationWhoseReadingFailsLeavesNoCommandInTheStatusOfAnEarlierAnswer()
     {
         (string root, string op, string product, FakeReleaseProvider provider) =
-            PrepareDestinationRows(publishAlpha: false, singleDestination: true, recordCandidate: false);
+            PrepareDestinationRows(publishAlpha: false, singleDestination: true);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
             new Preferences(DestinationTemp("prefs-status-command")));
@@ -396,7 +404,7 @@ public partial class ReleaseJourneyTests
             await shell.OpenEstateAsync(root, cancellationToken);
             ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
 
-            // A page that was read before the release was submitted lists no destination, and the answer's own text then names the command.
+            // With no destination rows, the operator observes by product and version and the answer's own text names the command.
             page.Selected = null;
             page.Destinations.Clear();
             page.Product = page.Products.Single(row => row.Id == product);
@@ -423,7 +431,7 @@ public partial class ReleaseJourneyTests
     public async Task AFreshCommandStaysAfterItsObservationAndTheRefreshThatFollows(bool askAgainMeanwhile)
     {
         (string root, string op, _, FakeReleaseProvider provider) =
-            PrepareDestinationRows(publishAlpha: false, singleDestination: true, recordCandidate: false);
+            PrepareDestinationRows(publishAlpha: false, singleDestination: true);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         using var shell = new ShellViewModel(r => new OlderReleaseConnection(r, provider), new FakeRuntimeManager(),
             new Preferences(DestinationTemp("prefs-fresh-command"))) { ActingOverride = op };
@@ -433,9 +441,10 @@ public partial class ReleaseJourneyTests
             var api = (OlderReleaseApi)shell.Api!;
             ReleaseWorkspace page = Assert.IsType<ReleaseWorkspace>(await shell.OpenReleaseAsync(cancellationToken));
             page.Selected = Assert.Single(page.Destinations);
-            Assert.Null(page.Selected.ReleaseId);
+            string candidate = Assert.IsType<string>(page.Selected.ReleaseId);
+            Assert.Empty(page.Publish);
 
-            // The first observation still runs its refresh when its command appears, so a second request does not start.
+            // Workbench is still finishing the first observation when its command appears, so a second request does not start.
             int askedAgain = 0;
             page.PropertyChanged += (_, change) =>
             {
@@ -448,8 +457,8 @@ public partial class ReleaseJourneyTests
             Assert.Null(shell.LastFailure);
             Assert.Equal(askAgainMeanwhile, askedAgain > 0);
             Assert.Single(api.Calls, call => call.Name == "ReleaseObserve");
-            RecordWritten candidate = Assert.IsType<RecordWritten>(page.LastResponse?.Candidate);
-            Assert.Equal(candidate.Id, page.Selected?.ReleaseId);
+            Assert.Equal(candidate, page.LastResponse?.ReleaseId);
+            Assert.Equal(candidate, page.Selected?.ReleaseId);
             Assert.Contains(AlphaDestination, page.Publish, StringComparison.Ordinal);
             Assert.Equal(page.LastResponse?.Publish, page.Publish);
         });

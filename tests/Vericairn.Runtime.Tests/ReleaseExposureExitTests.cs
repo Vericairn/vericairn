@@ -427,7 +427,8 @@ public sealed partial class ReleaseExposureExitTests
 
     private static string? Recovery(ReleaseResponse response) => response.Recovery?.Evidence;
 
-    private sealed class Fixture : IDisposable
+    // The test of the claim rule builds its chains on the same estate and stand-in host.
+    internal sealed class Fixture : IDisposable
     {
         private const string Question = "Should the widget keep the old input?";
         private readonly byte[] notes = Encoding.UTF8.GetBytes(Question + "\n");
@@ -524,7 +525,7 @@ public sealed partial class ReleaseExposureExitTests
         public void Dispose() => Run.Dispose();
     }
 
-    private sealed class ProviderStub : IReleaseProvider
+    internal sealed class ProviderStub : IReleaseProvider
     {
         private const string Tag = "v" + Version;
         private static readonly IReadOnlyDictionary<string, string> OutsideSettings = new Dictionary<string, string>

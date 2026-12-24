@@ -23,6 +23,21 @@ namespace Vericairn.Cli.Tests;
 public class DocsTests
 {
     [Theory]
+    [InlineData("software.md")]
+    [InlineData("changes/0.9.7/CODE-179.md")]
+    public void ReleaseGuidesDescribeTheWorkbenchFooterDuringRefresh(string name)
+    {
+        string? root = AppContext.BaseDirectory;
+        while (root is not null && !File.Exists(Path.Combine(root, "Vericairn.slnx"))) root = Path.GetDirectoryName(root);
+        Assert.NotNull(root);
+        string guide = string.Join(' ', File.ReadAllText(Path.Combine(root, "docs", name))
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        Assert.Contains("asking for another check does nothing", guide, StringComparison.Ordinal);
+        Assert.Contains("the footer can show the estate summary during refresh", guide, StringComparison.Ordinal);
+        Assert.Contains("the first answer returns when refresh finishes", guide, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("required-attention.md")]
     [InlineData("cli.md")]
     [InlineData("observers.md")]

@@ -22,7 +22,7 @@ public sealed partial class EstateService
     private sealed record HistoryReceipt(RecordEnvelope Operation, string Digest);
 
     private Problem? FirstPublicPushProblem(EstateModel model, RecordEnvelope repository, string provider, string destination,
-        string selection, string remote, out RecordEnvelope? receipt, bool guarded = false, bool hostPublic = false)
+        string selection, string remote, out RecordEnvelope? receipt, bool guarded = false, bool hostPublic = false, bool onlyDeletes = false)
     {
         receipt = null;
         if (!hostPublic && EstateModel.BodyString(repository, "visibility") != "public") return null;
@@ -36,8 +36,13 @@ public sealed partial class EstateService
         string next = runAdmission.IsEstateRepository(model, repository)
             ? "A checked push through operator record with a recorded observed success establishes the first push."
             : "In 0.9.7 each guarded push needs a new scan for this repository until it can record a checked push.";
+        // The scan reads the refs that exist. A finding on a ref that this push would delete could otherwise never be cleared.
+        string scan = $"vericairn changes scan --history {selection} --by {model.RootOperator ?? "<principal-id>"}";
+        string way = onlyDeletes
+            ? $"The scan reads every ref that exists, including each branch or tag that this push would delete. Delete it at the host, then run {scan}."
+            : $"Run {scan}.";
         return new(PublicUnscanned,
-            $"A passing whole-history scan receipt matching the repository's current advertised refs is required. Run vericairn changes scan --history {selection} --by {model.RootOperator ?? "<principal-id>"}. {next}", []);
+            $"A passing whole-history scan receipt matching the repository's current advertised refs is required. {way} {next}", []);
     }
 
     // Only the protected scan operation pins a revision it observed while nonpublic. Once that lineage first

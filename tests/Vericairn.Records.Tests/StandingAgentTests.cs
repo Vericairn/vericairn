@@ -340,6 +340,56 @@ public class StandingAgentTests
         Assert.Contains(Validate(fixture, "goal-status", new JsonObject { ["status"] = "active", ["note"] = "Activated for the test." }, brief.Reference), f => f.Code == "goal-status.standing" && f.Message.Contains("has passed", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void AStoredActivationKeepsTheGoalStatusThatAdmittedIt()
+    {
+        using var fixture = new StandingFixture();
+        RecordEnvelope activation = ActivateAnotherStandingAgentAfterReplacingTheFirstAgentsAcceptance(fixture);
+
+        EstateModel model = fixture.Estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        Assert.Equal("active", GoalRules.Status(model, model.ById[activation.Subject!.Id]));
+    }
+
+    [Fact]
+    public void AProposedActivationUsesTheFirstStandingAgentsReopenedGoalStatus()
+    {
+        using var fixture = new StandingFixture();
+        RecordEnvelope activation = ActivateAnotherStandingAgentAfterReplacingTheFirstAgentsAcceptance(fixture);
+
+        EstateModel model = JudgeStandingProposal(fixture, activation);
+        Assert.Equal("active", GoalRules.Status(model, fixture.Goal));
+        Assert.Contains(model.Findings, f => f.Severity == Severity.Error && f.Code == "goal-status.standing"
+            && f.Location == activation.ExpectedPath && f.Message.Contains(fixture.Goal.Id, StringComparison.Ordinal));
+    }
+
+    private static RecordEnvelope ActivateAnotherStandingAgentAfterReplacingTheFirstAgentsAcceptance(StandingFixture fixture)
+    {
+        JsonObject markerBody = PolicyFixture.Body(fixture.Work);
+        markerBody["key"] = "RESEARCHED";
+        RecordEnvelope marker = fixture.Add("work-order", markerBody);
+        JsonObject evaluationBody = JsonNode.Parse(GoalEvaluationTests.Evaluation("pass", GoalEvaluationTests.Met(marker)))!.AsObject();
+        RecordEnvelope evaluation = fixture.Add("review", evaluationBody, builder: true, subject: fixture.Goal.Reference);
+        RecordEnvelope accepted = fixture.Add("acceptance", new JsonObject
+        {
+            ["statement"] = "Accept the completed research.",
+            ["basis"] = new JsonArray(evaluation.Id),
+            ["self"] = true,
+        }, subject: fixture.Goal.Reference);
+        EstateModel achieved = fixture.Estate.Load();
+        Assert.False(achieved.Findings.HasErrors, string.Join('\n', achieved.Findings));
+        Assert.Equal(accepted.Id, GoalRules.Achievement(achieved, fixture.Goal)?.Id);
+
+        ReplaceStandingAcceptance(fixture, accepted, marker);
+        JsonObject otherWorkBody = PolicyFixture.Body(fixture.Work);
+        otherWorkBody["key"] = "RES-2";
+        RecordEnvelope otherWork = fixture.Add("work-order", otherWorkBody);
+        JsonObject otherGoalBody = fixture.GoalBody();
+        otherGoalBody["plan"]!["workOrders"] = new JsonArray(otherWork.Id);
+        RecordEnvelope otherGoal = fixture.Add("goal", otherGoalBody);
+        return fixture.Activate(otherGoal);
+    }
+
     // A renewal revision keeps the existing occurrence keys for unchanged triggers.
     [Trait("Journey", "D07-F")]
     [Fact]
@@ -1079,6 +1129,114 @@ public class StandingAgentTests
         Assert.Contains(Validate(fixture, "assignment", StandingFixture.AssignmentBody(late, fixture.Estate.BuilderId), fixture.Work.Reference),
             f => f.Code == "assignment.occurrence" && f.Message.Contains("has passed when this assignment is recorded", StringComparison.Ordinal));
     }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    public void AStoredRunKeepsTheReviewCapThatAdmittedIt(int? explicitCap, bool replaceAcceptance)
+    {
+        using var fixture = new StandingFixture(triggers: RequestTrigger(), activate: false);
+        (RecordEnvelope assignment, _) = FillStandingReviewCap(fixture, explicitCap, replaceAcceptance);
+
+        RecordEnvelope intent = fixture.RunIntent(assignment, "run-retained");
+        EstateModel inFlight = fixture.Estate.Load();
+        Assert.False(inFlight.Findings.HasErrors, string.Join('\n', inFlight.Findings));
+        Assert.True(AgentRuns.All(inFlight).Single(run => run.Id == intent.Id).InFlight);
+
+        RecordEnvelope result = fixture.Result(assignment);
+        RecordEnvelope settlement = fixture.Settle(intent, "observed-success", result: result);
+        EstateModel settled = JudgeStandingProposal(fixture, settlement);
+        Assert.False(settled.Findings.HasErrors, string.Join('\n', settled.Findings));
+        Assert.Equal("observed-success", AgentRuns.All(settled).Single(run => run.Id == intent.Id).Status);
+
+        JsonObject laterWork = PolicyFixture.Body(fixture.Work);
+        laterWork["key"] = "RES-3";
+        RecordEnvelope later = fixture.Add("work-order", laterWork);
+        EstateModel laterWrite = JudgeStandingProposal(fixture, later);
+        Assert.False(laterWrite.Findings.HasErrors, string.Join('\n', laterWrite.Findings));
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(1, true)]
+    public void AProposedRunAndTheLiveCountUseStandingExactAcceptances(int? explicitCap, bool replaceAcceptance)
+    {
+        using var fixture = new StandingFixture(triggers: RequestTrigger(), activate: false);
+        (RecordEnvelope assignment, int cap) = FillStandingReviewCap(fixture, explicitCap, replaceAcceptance);
+        StandingAgents.Agent agent = fixture.Agent(fixture.Estate.Clock);
+        Assert.Equal(cap, agent.Awaiting);
+
+        RecordEnvelope intent = fixture.RunIntent(assignment, "run-proposed");
+        EstateModel proposed = JudgeStandingProposal(fixture, intent);
+        Assert.Contains(proposed.Findings, f => f.Severity == Severity.Error && f.Code == "operation.standing"
+            && f.Location == intent.ExpectedPath && f.Message.Contains("await review, its cap of", StringComparison.Ordinal));
+    }
+
+    private static JsonArray RequestTrigger() => new(new JsonObject { ["key"] = "asked", ["kind"] = "request" });
+
+    private static (RecordEnvelope Assignment, int Cap) FillStandingReviewCap(StandingFixture fixture, int? explicitCap, bool replaceAcceptance)
+    {
+        RecordEnvelope goal = fixture.Goal;
+        if (explicitCap is int cap)
+        {
+            JsonObject body = PolicyFixture.Body(goal);
+            body["plan"]!["standing"]!["awaitingReview"] = cap;
+            goal = fixture.Add("goal", body, supersedes: goal.Id);
+        }
+
+        fixture.Activate(goal);
+        StandingAgents.Trigger trigger = Assert.Single(StandingAgents.Triggers(fixture.Estate.Load(), goal));
+        RecordEnvelope Assign() => fixture.Assign(StandingAgents.Request(fixture.Goal.Id, trigger, fixture.Estate.OperatorId, fixture.Estate.Clock));
+        int reviewCap = explicitCap ?? 3;
+        for (int i = 1; i <= reviewCap; i++)
+        {
+            RecordEnvelope assignment = Assign();
+            RecordEnvelope intent = fixture.RunIntent(assignment, "run-research-" + i.ToString(CultureInfo.InvariantCulture));
+            RecordEnvelope result = fixture.Result(assignment);
+            fixture.Settle(intent, "observed-success", result: result);
+            if (i != reviewCap)
+            {
+                continue;
+            }
+
+            RecordEnvelope accepted = fixture.Add("acceptance", new JsonObject
+            {
+                ["statement"] = "Accept the research findings.",
+                ["basis"] = new JsonArray(),
+                ["self"] = false,
+            }, subject: result.Reference);
+            if (replaceAcceptance)
+            {
+                JsonObject otherWork = PolicyFixture.Body(fixture.Work);
+                otherWork["key"] = "RES-2";
+                ReplaceStandingAcceptance(fixture, accepted, fixture.Add("work-order", otherWork));
+            }
+            else
+            {
+                JsonObject corrected = PolicyFixture.Body(result);
+                corrected["summary"] = "Research findings with a correction.";
+                fixture.Add("result", corrected, builder: true, subject: result.Subject, supersedes: result.Id);
+            }
+        }
+
+        RecordEnvelope next = Assign();
+        EstateModel model = fixture.Estate.Load();
+        Assert.False(model.Findings.HasErrors, string.Join('\n', model.Findings));
+        return (next, reviewCap);
+    }
+
+    private static void ReplaceStandingAcceptance(StandingFixture fixture, RecordEnvelope acceptance, RecordEnvelope order) =>
+        fixture.Add("acceptance", new JsonObject
+        {
+            ["statement"] = "Accept the other work order.",
+            ["basis"] = new JsonArray(),
+            ["self"] = true,
+        }, subject: order.Reference, supersedes: acceptance.Id);
+
+    private static EstateModel JudgeStandingProposal(StandingFixture fixture, RecordEnvelope proposed) =>
+        EstateLoader.Load(fixture.Estate.Root, EstateLoader.EnumerateRecordFiles(fixture.Estate.Root), cache: null,
+            proposedRecords: new HashSet<RecordReference> { proposed.Reference });
 
     // Results awaiting review hold the next dispatch at their cap.
     [Trait("Journey", "D07-E")]

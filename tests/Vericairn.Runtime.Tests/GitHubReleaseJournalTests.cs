@@ -89,7 +89,7 @@ public sealed class GitHubReleaseJournalTests
         {
             connection.Open();
             using SqliteCommand count = connection.CreateCommand();
-            count.CommandText = "SELECT count(*) FROM release_evidence WHERE kind = 'ordinary';";
+            count.CommandText = "SELECT count(*) FROM release_evidence WHERE kind = 'latest-claim';";
             Assert.Equal(1L, count.ExecuteScalar());
         }
 

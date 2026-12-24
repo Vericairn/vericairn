@@ -42,7 +42,9 @@ public class ReleaseChannelTests
         ReleaseResponse candidate = f.Api.ReleaseObserve(observe);
         Assert.True(candidate.Ok, candidate.Message);
         string command = $"gh release edit v1.1.0 -R Example/widget --draft=false {flags}";
-        Assert.Equal(command, candidate.Publish);
+        Assert.Null(candidate.Publish);
+        Assert.Contains("Accept candidate", candidate.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(command, candidate.Message, StringComparison.Ordinal);
         RecordEnvelope recorded = f.Api.Session.Load().ById[candidate.Candidate!.Id];
         Assert.Equal("maintenance", EstateModel.BodyString(recorded, "line"));
         Assert.Equal(channel, EstateModel.BodyString(recorded, "channel"));
@@ -50,7 +52,9 @@ public class ReleaseChannelTests
         Assert.Equal(f.Source.ComputedHash, recorded.Body.GetProperty("backportOf").GetProperty("hash").GetString());
         Assert.Equal(channel == "lts", recorded.Body.TryGetProperty("endOfSupport", out JsonElement end));
         if (request.EndOfSupport is not null) Assert.Equal(request.EndOfSupport, end.GetString());
-        Assert.Equal(command, f.Api.ReleaseObserve(observe).Publish);
+        ReleaseResponse unaccepted = f.Api.ReleaseObserve(observe);
+        Assert.Null(unaccepted.Publish);
+        Assert.Contains("Accept candidate", unaccepted.Message, StringComparison.Ordinal);
 
         // An observation cannot accept or publish the candidate on any channel.
         Assert.DoesNotContain(f.Api.Session.Load().Current("acceptance"), a => a.Subject?.Id == recorded.Id);
@@ -59,6 +63,7 @@ public class ReleaseChannelTests
             PolicyFixture.Element(new JsonObject { ["statement"] = "Accept the channel fixture.", ["basis"] = new JsonArray(), ["self"] = true }),
             $"release:{recorded.Id}:{recorded.ComputedHash}"));
         Assert.True(accepted.Ok, accepted.Problem?.Message);
+        Assert.Equal(command, f.Api.ReleaseObserve(observe).Publish);
         f.Provider.Publish("Example/widget", "v1.1.0");
         ReleaseResponse published = f.Api.ReleaseObserve(observe);
         Assert.True(published.Ok, published.Message);
@@ -70,6 +75,28 @@ public class ReleaseChannelTests
             && finding.Code is "acceptance.unresolved" or "record.subject-stale");
         Assert.Equal(channel, EstateModel.BodyString(publication, "channel"));
         Assert.Equal(0, f.Api.Validate().Errors);
+    }
+
+    [Fact]
+    public void AReplacedAcceptanceStopsThePublishCommand()
+    {
+        using var fixture = new Fixture();
+        (ReleaseObserveRequest observe, RecordEnvelope candidate) = RecordAcceptedCandidate(fixture);
+        Assert.NotNull(fixture.Api.ReleaseObserve(observe).Publish);
+        RecordEnvelope acceptance = Assert.Single(fixture.Api.Session.Load().About(candidate.Id, "acceptance"));
+        RecordEnvelope other = fixture.Source;
+        RunEstate.Ok(fixture.Api.NewRecord(new NewRecordRequest("acceptance", observe.By,
+            PolicyFixture.Element(new JsonObject
+            {
+                ["statement"] = "Accept the other release.",
+                ["basis"] = new JsonArray(),
+                ["self"] = other.By == observe.By,
+            }), $"release:{other.Id}:{other.ComputedHash}", acceptance.Id)));
+
+        ReleaseResponse response = fixture.Api.ReleaseObserve(observe);
+
+        Assert.Null(response.Publish);
+        Assert.Contains($"Accept candidate {candidate.Id} at its exact hash", response.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -345,11 +372,13 @@ public class ReleaseChannelTests
         RecordEnvelope candidate = f.Api.Session.Load().ById[Assert.IsType<RecordWritten>(admitted.Candidate).Id];
         Assert.Equal(request.Commit, EstateModel.BodyString(candidate, "commit"));
 
-        ReleaseResponse observed = laterObservation ? f.Api.ReleaseObserve(observe) : admitted;
+        Assert.Null(admitted.Publish);
+        if (laterObservation) Accept(f, candidate);
+        ReleaseResponse observed = f.Api.ReleaseObserve(observe);
 
         Assert.True(observed.Ok, observed.Message);
-        Assert.Equal(f.Provider.ManualPublicationCommand(repository, tag), observed.Publish);
-        if (branchTarget)
+        Assert.Equal(laterObservation ? f.Provider.ManualPublicationCommand(repository, tag) : null, observed.Publish);
+        if (branchTarget && laterObservation)
         {
             Assert.Contains("does not report the commit it will tag", observed.Message, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("checks the commit after publication", observed.Message, StringComparison.OrdinalIgnoreCase);
@@ -374,12 +403,13 @@ public class ReleaseChannelTests
         var observe = new ReleaseObserveRequest(request.Version, repository, request.By, Provider: f.Provider.Provider);
 
         ReleaseResponse admitted = f.Api.ReleaseObserve(observe);
+        Assert.True(admitted.Ok, admitted.Message);
+        RecordEnvelope candidate = f.Api.Session.Load().ById[Assert.IsType<RecordWritten>(admitted.Candidate).Id];
+        Assert.Null(admitted.Publish);
+        Accept(f, candidate);
         ReleaseResponse observed = f.Api.ReleaseObserve(observe);
 
-        Assert.True(admitted.Ok, admitted.Message);
-        Assert.NotNull(admitted.Candidate);
         string? command = matchingCommit ? f.Provider.ManualPublicationCommand(repository, "v" + request.Version) : null;
-        Assert.Equal(command, admitted.Publish);
         Assert.Equal(command, observed.Publish);
         if (!matchingCommit) Assert.Equal("release.publication-identity", observed.Problem?.Code);
         Assert.Single(f.Provider.Dispatches);
@@ -398,7 +428,8 @@ public class ReleaseChannelTests
         var observe = new ReleaseObserveRequest(submit.Version, submit.Repository, submit.By, Provider: f.Provider.Provider);
         ReleaseResponse admitted = f.Api.ReleaseObserve(observe);
         Assert.True(admitted.Ok, admitted.Message);
-        Assert.NotNull(admitted.Publish);
+        Assert.Null(admitted.Publish);
+        Accept(f, f.Api.Session.Load().ById[Assert.IsType<RecordWritten>(admitted.Candidate).Id]);
 
         EstateModel before = f.Api.Session.Load();
         RecordEnvelope operation = before.ById[Assert.IsType<RecordWritten>(admitted.Operation).Id];
@@ -408,11 +439,16 @@ public class ReleaseChannelTests
         ReleaseResponse observed = f.Api.ReleaseObserve(observe);
 
         Assert.True(observed.Ok, observed.Message);
-        Assert.Equal(admitted.Publish, observed.Publish);
+        Assert.NotNull(observed.Publish);
         Assert.Equal(before.Records.Select(record => (record.Id, record.ComputedHash)).Order(),
             f.Api.Session.Load().Records.Select(record => (record.Id, record.ComputedHash)).Order());
         Assert.Single(f.Provider.Dispatches);
     }
+
+    private static void Accept(Fixture fixture, RecordEnvelope candidate) =>
+        RunEstate.Ok(fixture.Api.NewRecord(new NewRecordRequest("acceptance", fixture.Request.By,
+            RunEstate.Json("""{"statement":"Accept the exact fixture candidate.","basis":[],"self":true}"""),
+            $"release:{candidate.Id}:{candidate.ComputedHash}")));
 
     private static (ReleaseObserveRequest Observe, RecordEnvelope Candidate) RecordAcceptedCandidate(Fixture fixture, bool legacyEvidence = false)
     {
@@ -503,6 +539,10 @@ public class ReleaseChannelTests
         Assert.True(submitted.Ok, submitted.Message);
         f.Provider.CompleteRun("Example/widget", submitted.Run!, true, request.Version);
         var observe = new ReleaseObserveRequest(request.Version, "Example/widget", f.Records.Estate.OperatorId);
+        ReleaseResponse prepared = f.Api.ReleaseObserve(observe);
+        Assert.True(prepared.Ok, prepared.Message);
+        Assert.Null(prepared.Publish);
+        Accept(f, f.Api.Session.Load().ById[Assert.IsType<RecordWritten>(prepared.Candidate).Id]);
         for (int i = 0; i < 2; i++)
         {
             ReleaseResponse response = f.Api.ReleaseObserve(observe);

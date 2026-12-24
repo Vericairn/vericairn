@@ -85,8 +85,12 @@ public sealed partial class ReleaseExposureExitTests
             {
                 ["summary"] = "Another build.", ["location"] = ReleaseDestinationBinding.EarlierEvidenceLocation + stop.Id, ["hash"] = stop.ComputedHash,
             });
-        RunEstate.Ok(fixture.Service.NewRecord(new("release", fixture.Operator, PolicyFixture.Element(body), $"product:{fixture.Product.Id}",
-            candidate.Id, Expected: candidate.Hash)));
+        RecordWritten revised = RunEstate.Ok(fixture.Service.NewRecord(new("release", fixture.Operator, PolicyFixture.Element(body),
+            $"product:{fixture.Product.Id}", candidate.Id, Expected: candidate.Hash)));
+        if (form != "disagree")
+            RunEstate.Ok(fixture.Service.NewRecord(new("acceptance", fixture.Operator,
+                RunEstate.Json("""{"statement":"Accept the recovered candidate.","basis":[],"self":true}"""),
+                $"release:{revised.Id}:{revised.Hash}")));
 
         Assert.Equal(evidence, PreviewOf(fixture).Evidence);
         Assert.Equal(form == "disagree", fixture.Service.ReleaseObserve(fixture.Observe).Publish is null);

@@ -162,7 +162,7 @@ public sealed class ProviderProcessTests
             Assert.Equal(1, handedOff);
             return failure switch
             {
-                "HTTP error" => new HttpResponseMessage(HttpStatusCode.Forbidden) { Content = new StringContent(marker) },
+                "HTTP error" => new HttpResponseMessage(HttpStatusCode.BadGateway) { Content = new StringContent(marker) },
                 "transport error" => throw new HttpRequestException(marker),
                 "deadline" => throw new OperationCanceledException(marker),
                 _ => GitHubReleaseStandIn.Redirect($"https://elsewhere.invalid/dispatch?signature={marker}"),
@@ -182,7 +182,7 @@ public sealed class ProviderProcessTests
         string hash = "sha256:" + new string('a', 64);
         string sums = hash[7..] + "  widget-1.0.0-linux-x64.zip\n" + new string('b', 64) + " *widget-1.0.0-companions.zip\n";
         string view = $$"""
-            {"id":1,"tag_name":"v1.0.0","draft":true,"html_url":"https://github.com/Example/widget/releases/tag/v1.0.0",
+            {"id":1,"tag_name":"v1.0.0","draft":true,"html_url":"https://github.com/Example/widget/releases/tag/untagged-x1",
              "target_commitish":"main","published_at":null,"assets":[
              {"id":2,"name":"widget-1.0.0-linux-x64.zip","size":10,"digest":"{{hash}}","state":"uploaded"},
              {"id":3,"name":"SHA256SUMS","size":{{Encoding.UTF8.GetByteCount(sums)}},"state":"uploaded"}]}

@@ -77,10 +77,12 @@ internal sealed record ReleaseDestinationBinding(string Product, string Version,
     /// The build operations a release's evidence pins, in either form. An operation named in both forms is one pin, so more than one pin
     /// means that the evidence disagrees or repeats itself, and every reader refuses it.
     /// </summary>
-    internal static JsonElement[] BuildEvidence(RecordEnvelope release)
+    internal static JsonElement[] BuildEvidence(RecordEnvelope release) => BuildEvidence(release.Body);
+
+    internal static JsonElement[] BuildEvidence(JsonElement body)
     {
-        JsonElement[] pins = [.. EvidenceAt(release, EvidenceLocation)];
-        return [.. pins, .. EvidenceAt(release, EarlierEvidenceLocation).Where(earlier => !pins.Any(pin =>
+        JsonElement[] pins = [.. EvidenceAt(body, EvidenceLocation)];
+        return [.. pins, .. EvidenceAt(body, EarlierEvidenceLocation).Where(earlier => !pins.Any(pin =>
             OperationOf(pin) == OperationOf(earlier) && PolicyRecords.Text(pin, "hash") == PolicyRecords.Text(earlier, "hash")))];
     }
 
@@ -89,6 +91,10 @@ internal sealed record ReleaseDestinationBinding(string Product, string Version,
     /// stays valid.
     /// </summary>
     internal static bool PinsBuild(RecordEnvelope release) => release.Format >= 3 && EvidenceAt(release, EvidenceLocation).Any();
+
+    internal static bool BuildFormsDisagree(RecordEnvelope release) =>
+        EvidenceAt(release, EvidenceLocation).Any() && EvidenceAt(release, EarlierEvidenceLocation).Any()
+        && BuildEvidence(release).Length > 1;
 
     internal static IEnumerable<JsonElement> PublicationEvidence(RecordEnvelope release) =>
         release.Format < 3 ? [] : EvidenceAt(release, PublicationLocation);
@@ -104,7 +110,10 @@ internal sealed record ReleaseDestinationBinding(string Product, string Version,
         }));
 
     private static IEnumerable<JsonElement> EvidenceAt(RecordEnvelope release, string locationPrefix) =>
-        PolicyRecords.Items(PolicyRecords.Property(release.Body, "evidence")).Where(evidence => At(evidence, locationPrefix));
+        EvidenceAt(release.Body, locationPrefix);
+
+    private static IEnumerable<JsonElement> EvidenceAt(JsonElement body, string locationPrefix) =>
+        PolicyRecords.Items(PolicyRecords.Property(body, "evidence")).Where(evidence => At(evidence, locationPrefix));
 
     private static bool At(JsonElement evidence, string locationPrefix) =>
         PolicyRecords.Text(evidence, "location")?.StartsWith(locationPrefix, StringComparison.Ordinal) == true;

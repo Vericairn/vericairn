@@ -35,7 +35,9 @@
 > history and revise the record directly. If the resource records only a root
 > commit, add the HTTPS address or GitHub name and register the clone first.
 > For a product's GitHub declaration, record the GitHub `owner/name` and point
-> the declaration at the revised private resource before scanning.
+> the declaration at the revised private resource before scanning. If the
+> declared resource holds only the address, the scan and the guard refuse and
+> name the field to record.
 >
 > The guard and checked dispatch refuse when the host reports public but the
 > resource does not. A checked push also refuses if visibility is unavailable.
@@ -55,7 +57,9 @@
 > success, a plain guarded push needs a matching receipt. In 0.9.7 only
 > `operator record` makes a checked push, for the record it commits in the estate's
 > own repository. Each guarded push to another repository still subject to this
-> check needs a new scan until it can record a checked push. A repository
+> check needs a new scan until it can record a checked push. A guarded push that
+> only deletes a branch needs the receipt too, because the scan reads the refs
+> that exist. Delete that branch at the host, then scan again. A repository
 > first made public through the publication write check can use the outgoing-range
 > scan after the refs move.
 >
