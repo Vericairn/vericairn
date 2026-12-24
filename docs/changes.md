@@ -345,7 +345,7 @@ scan and revise the resource directly.
 | --- | --- |
 | `change.history-scan` | The runtime needs a complete scan and an admitted signer on its machine. Use `changes scan --history` and follow the refusal's reason if the observation could not be recorded. |
 | `operation.history-scan` | The record must be a settled observation bound to the selected repository and advertised refs, with aggregate scanner evidence. Record it through the scan command. |
-| `operator-request.repository-publication` | Pin the current private repository revision at a destination whose provider can read visibility. For a host without a reader, scan and revise the resource directly. The addressed operator closes a supported request with `operator done`. |
+| `operator-request.repository-publication` | Pin the current nonpublic repository revision at a destination whose provider can read visibility. For a host without a reader, scan and revise the resource directly. The addressed operator closes a supported request with `operator done`. |
 
 ## Push and open
 
