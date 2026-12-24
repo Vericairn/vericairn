@@ -1516,7 +1516,9 @@ public sealed partial class EstateService
         IReadOnlyList<string> locations = admitted?.ProviderLocations ?? provider.Descriptor.ServedLocations.ToArray();
         JsonElement location = resource.Body.GetProperty("location");
         string[] destinations = locations.Select(k => ChangeText(location, k)).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
-        if (destinations.Length != 1) throw new ProviderRefusedException("The declared provider cannot identify exactly one destination from this repository resource.");
+        if (destinations.Length != 1) throw new ProviderRefusedException("The declared provider cannot identify exactly one destination from this repository resource. "
+            + $"Record the repository in exactly one field that this provider reads: {string.Join(" or ", locations.Select(field => "location." + field))}. "
+            + "Then point the product declaration to the revised resource, register its clone and try again.");
         return new(record, resource, effective, provider, destinations[0], declaration, locations, ChangeCloneResources(model, effective));
     }
 

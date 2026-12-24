@@ -164,7 +164,7 @@ internal static class SoftwareRepositoryPublication
                 "No installed provider can read the repository host's visibility." + registerPrivate, []);
 
         RepositoryVisibility observed = ChangeVisibility.Observe(provider, destination.Name, recordedPublic: true).Host;
-        if (NonpublicRecordProblem(runtime, model, repository) is { } conflict) return conflict;
+        if (NonpublicRecordProblem(runtime, model, repository, destination) is { } conflict) return conflict;
 
         return observed switch
         {
@@ -181,27 +181,42 @@ internal static class SoftwareRepositoryPublication
 
     // A shared field refuses a registration whatever the private record's provider can resolve. Only a revision, with its own
     // destination and scan, makes that record public.
-    private static Problem? NonpublicRecordProblem(EstateService runtime, EstateModel model, RecordEnvelope registration)
+    private static Problem? NonpublicRecordProblem(EstateService runtime, EstateModel model, RecordEnvelope registration,
+        EstateService.HistoryDestination destination)
     {
         IReadOnlyList<IGuardDestinationProvider> providers = runtime.Providers.GuardDestinationProviders;
         JsonElement proposed = RepositoryLocation(registration);
         foreach (RecordEnvelope resource in model.Current("resource"))
         {
-            if (EstateModel.BodyString(resource, "visibility") == "public") continue;
+            // A service, storage or account at the address is no repository. It has no history to scan and no visibility to agree with.
+            if (EstateModel.BodyString(resource, "kind") != "repository" || EstateModel.BodyString(resource, "visibility") == "public")
+                continue;
             JsonElement location = RepositoryLocation(resource);
-            if (RecordedLocations.Matches(providers, location, proposed) is []) continue;
+            if (RecordedLocations.Matches(providers, location, proposed) is not [{ } match, ..]) continue;
 
             if (RecordedLocations.HoldsOnlyRootCommit(location))
                 return Refused("is recorded as nonpublic and holds only a root commit, which this registration shares. "
                     + "A fork has the root commit of its source, so the records do not show whether both are the same repository. "
                     + "Write that resource's own HTTPS address or GitHub repository name into its location, then register this repository again.");
+            if (!NamesDestination(location))
+                return Refused($"is recorded as nonpublic, and its location.{match.First} matches location.{match.Second} of this registration. "
+                    + "The two records name different repositories. Check which record is wrong and correct its location. "
+                    + $"Only if both are the same repository, write this registration's location into resource {resource.Id}, register its clone, "
+                    + "run vericairn changes scan --history and revise that resource to public after a passing scan.");
+            // A public record says that each place it names is public. A field left behind is corrected before that.
+            string? other = RecordedLocations.Places(location).FirstOrDefault(place => !NamesDestination(place.Location)).Name;
             return Refused("already records this destination as nonpublic. "
-                + (HasGitHubAddressWithoutName(resource) && PublicationDestination(runtime, model, resource) is null
+                + (other is null ? "" : $"Its location.{other} is not this destination. Correct that field if it names another repository. ")
+                + (PublicationDestination(runtime, model, resource) is null
                     ? DeclaredAddressRemedy : "Scan its history and revise that resource to public."));
 
             Problem Refused(string reason) => new(ChangeVisibility.MismatchCode, $"Resource {resource.Id} {reason}", []);
         }
         return null;
+
+        // The refusal advises a scan only when the private record's own location is the repository that the person registers.
+        bool NamesDestination(JsonElement location) => runtime.Providers.GuardDestination(destination.ProviderId) is { } provider
+            && provider.Resolve(location) is { } own && provider.MatchGuardAddress(own.Address, destination.Remote) is not null;
     }
 
     private static JsonElement RepositoryLocation(RecordEnvelope repository) =>

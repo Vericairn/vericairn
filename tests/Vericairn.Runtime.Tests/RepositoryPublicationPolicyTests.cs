@@ -167,11 +167,11 @@ public sealed class RepositoryPublicationPolicyTests
         string[] registrations = ["name", "address", "name and address", "name, other address", "other name, address", "root commit", "elsewhere"];
         (string Record, string[] Answers)[] rows =
         [
-            ("name", ["refused", "refused", "refused", "refused", "refused", "no destination", "accepted"]),
-            ("address", ["refused", "refused", "refused", "refused", "refused", "no destination", "accepted"]),
-            ("name and address", ["refused", "refused", "refused", "refused", "refused", "no destination", "accepted"]),
-            ("name, other address", ["refused", "refused", "refused", "refused", "refused", "no destination", "accepted"]),
-            ("other name, address", ["refused", "refused", "refused", "refused", "refused", "no destination", "accepted"]),
+            ("name", ["scan", "scan", "scan", "scan", "which", "no destination", "accepted"]),
+            ("address", ["scan", "scan", "scan", "scan", "which", "no destination", "accepted"]),
+            ("name and address", ["scan", "scan", "scan", "scan", "which", "no destination", "accepted"]),
+            ("name, other address", ["other field", "other field", "other field", "other field", "which", "no destination", "accepted"]),
+            ("other name, address", ["which", "which", "which", "which", "which", "no destination", "accepted"]),
             ("root commit", ["location", "location", "location", "location", "location", "no destination", "location"]),
             ("elsewhere", ["accepted", "accepted", "accepted", "accepted", "accepted", "no destination", "accepted"]),
         ];
@@ -207,7 +207,9 @@ public sealed class RepositoryPublicationPolicyTests
         }, registration.Problem?.Code);
         string? advice = answer switch
         {
-            "refused" => "as nonpublic",
+            "scan" => "already records this destination as nonpublic. Scan its history",
+            "other field" => "already records this destination as nonpublic. Its location.url is not this destination. Correct that field",
+            "which" => "Check which record is wrong",
             "location" => "Write that resource's own HTTPS address or GitHub repository name",
             _ => null,
         };
@@ -240,6 +242,94 @@ public sealed class RepositoryPublicationPolicyTests
     }
 
     private static readonly string Root = new('a', 40);
+
+    [Theory]
+    [InlineData("private record", true)]
+    [InlineData("private record", false)]
+    [InlineData("registration", true)]
+    [InlineData("registration", false)]
+    [InlineData("mirror", true)]
+    [InlineData("mirror", false)]
+    public void ARefusalForASharedFieldAsksWhichRecordIsWrong(string twoRepositories, bool sameRepository)
+    {
+        const string shared = "Example/shared";
+        const string sharedAddress = "https://github.com/Example/shared";
+        const string mirror = "https://git.example.invalid/team/mirror.git";
+        using var fixture = new ChangesFlowTests.Fixture();
+        SoftwareGuardDestinations.Register(fixture.Service.Providers);
+        (JsonObject existing, JsonObject proposed, string field, string registeredField) = twoRepositories switch
+        {
+            "private record" => (new JsonObject { ["github"] = "Example/other", ["url"] = sharedAddress },
+                new JsonObject { ["github"] = shared }, "location.url", "location.github"),
+            "registration" => (new JsonObject { ["github"] = shared },
+                new JsonObject { ["github"] = "Example/new", ["url"] = sharedAddress }, "location.github", "location.url"),
+            _ => (new JsonObject { ["github"] = "Example/other", ["url"] = mirror },
+                new JsonObject { ["github"] = "Example/new", ["url"] = mirror }, "location.url", "location.url"),
+        };
+        string destination = proposed["github"]!.GetValue<string>();
+        RegisterGitHubHost(fixture.Service.Providers, destination, "PUBLIC");
+        WriteOutcome kept = Register(fixture, existing, "private");
+        Assert.True(kept.Ok, kept.Problem?.Message);
+
+        WriteOutcome refused = Register(fixture, proposed.DeepClone().AsObject(), "public");
+
+        string id = kept.Written!.Id;
+        Assert.Equal("change.visibility-mismatch", refused.Problem?.Code);
+        Assert.Equal($"Resource {id} is recorded as nonpublic, and its {field} matches {registeredField} of this registration. "
+            + "The two records name different repositories. Check which record is wrong and correct its location. "
+            + $"Only if both are the same repository, write this registration's location into resource {id}, register its clone, "
+            + "run vericairn changes scan --history and revise that resource to public after a passing scan.", refused.Problem!.Message);
+        Assert.Empty(fixture.Adapter.HistoryScans);
+
+        if (sameRepository)
+        {
+            // The private record's name or address was left behind. Its own scan now reads the repository the person named.
+            WriteOutcome corrected = Repoint(fixture, id, proposed);
+            Assert.True(corrected.Ok, corrected.Problem?.Message);
+            RecordEnvelope scanned = Scan(fixture, corrected.Written!.Id, "https://github.com/" + destination + ".git");
+            WriteOutcome published = Publish(fixture.Service, fixture.Estate.OperatorId, scanned);
+            Assert.True(published.Ok, published.Problem?.Message);
+            return;
+        }
+
+        // The wrong record gives up the field that belongs to the other repository.
+        if (twoRepositories == "private record")
+        {
+            WriteOutcome corrected = Repoint(fixture, id, new JsonObject { ["github"] = "Example/other", ["url"] = "https://github.com/Example/other" });
+            Assert.True(corrected.Ok, corrected.Problem?.Message);
+        }
+        else
+        {
+            proposed["url"] = "https://github.com/Example/new";
+        }
+        WriteOutcome registered = Register(fixture, proposed, "public");
+        Assert.True(registered.Ok, registered.Problem?.Message);
+        Assert.Equal("private", EstateModel.BodyString(
+            fixture.Estate.Load().Latest(fixture.Estate.Load().ById[id]), "visibility"));
+        Assert.Empty(fixture.Adapter.HistoryScans);
+    }
+
+    [Fact]
+    public void ARefusalForTheSameDestinationCorrectsTheOtherFieldBeforeTheRecordBecomesPublic()
+    {
+        const string name = "Example/shared";
+        using var fixture = new ChangesFlowTests.Fixture();
+        SoftwareGuardDestinations.Register(fixture.Service.Providers);
+        RegisterGitHubHost(fixture.Service.Providers, name, "PUBLIC");
+        WriteOutcome kept = Register(fixture, new JsonObject { ["url"] = "https://github.com/Example/other", ["github"] = name }, "private");
+        Assert.True(kept.Ok, kept.Problem?.Message);
+
+        WriteOutcome refused = Register(fixture, "github", name, "public");
+
+        Assert.Equal("change.visibility-mismatch", refused.Problem?.Code);
+        Assert.Equal($"Resource {kept.Written!.Id} already records this destination as nonpublic. Its location.url is not this destination. "
+            + "Correct that field if it names another repository. Scan its history and revise that resource to public.", refused.Problem!.Message);
+        WriteOutcome corrected = Repoint(fixture, kept.Written.Id, "github", name);
+        Assert.True(corrected.Ok, corrected.Problem?.Message);
+        RecordEnvelope scanned = Scan(fixture, corrected.Written!.Id, "https://github.com/Example/shared.git");
+        WriteOutcome published = Publish(fixture.Service, fixture.Estate.OperatorId, scanned);
+        Assert.True(published.Ok, published.Problem?.Message);
+    }
 
     [Theory]
     [InlineData(true)]
@@ -280,6 +370,103 @@ public sealed class RepositoryPublicationPolicyTests
         RecordEnvelope scanned = Scan(fixture, located.Written.Id, "https://github.com/example/shared");
         WriteOutcome published = Publish(fixture.Service, fixture.Estate.OperatorId, scanned);
         Assert.True(published.Ok, published.Problem?.Message);
+    }
+
+    [Theory]
+    [InlineData("service", "private")]
+    [InlineData("account", "n/a")]
+    [InlineData("storage", "private")]
+    [InlineData("repository", "n/a")]
+    public void ARecordOfAnotherKindAtTheAddressDoesNotRefuseAPublicRegistration(string kind, string visibility)
+    {
+        const string address = "https://github.com/Example/shared";
+        using var fixture = new ChangesFlowTests.Fixture();
+        SoftwareGuardDestinations.Register(fixture.Service.Providers);
+        RegisterGitHubHost(fixture.Service.Providers, "Example/shared", "PUBLIC");
+        WriteOutcome kept = fixture.Service.NewRecord(new("resource", fixture.Estate.OperatorId, JsonSerializer.SerializeToElement(new
+        {
+            kind, name = "Build checks", role = "Runs the checks", location = new { url = address }, visibility,
+        })));
+        Assert.True(kept.Ok, kept.Problem?.Message);
+
+        WriteOutcome registration = Register(fixture, "github", "Example/shared", "public");
+
+        Assert.Equal(kind != "repository", registration.Ok);
+        Assert.Equal(kind == "repository" ? "change.visibility-mismatch" : null, registration.Problem?.Code);
+    }
+
+    [Theory]
+    [InlineData("url", "github-pull-requests")]
+    [InlineData("github", "unavailable-provider")]
+    public void ADeclaredPrivateRecordCanFollowThePublicRegistrationRefusal(string field, string declared)
+    {
+        const string provider = "github-pull-requests";
+        const string name = "Example/shared";
+        const string address = "https://github.com/Example/shared.git";
+        using var fixture = new ChangesFlowTests.Fixture();
+        RegisterGitHubHost(fixture.Service.Providers, name, "PUBLIC");
+        WriteOutcome kept = Register(fixture, field, field == "url" ? address : name, "private");
+        Assert.True(kept.Ok, kept.Problem?.Message);
+        string id = kept.Written!.Id;
+        string product = DeclareRepository(fixture, fixture.Product, id, declared);
+
+        WriteOutcome refused = Register(fixture, "github", name, "public");
+
+        Assert.Equal("change.visibility-mismatch", refused.Problem?.Code);
+        Assert.Equal($"Resource {id} already records this destination as nonpublic. "
+            + "Check that the declared provider is installed and record the location field it serves. "
+            + "For a GitHub declaration, set location.github to the repository's owner/name. Then update the product declaration "
+            + "to point to the revised resource and register its clone. "
+            + "Run vericairn changes scan --history and revise its resource to public after a passing scan.", refused.Problem!.Message);
+        if (field == "url")
+        {
+            WriteOutcome named = Repoint(fixture, id, new JsonObject { ["url"] = address, ["github"] = name });
+            Assert.True(named.Ok, named.Problem?.Message);
+            id = named.Written!.Id;
+        }
+        DeclareRepository(fixture, product, id, provider);
+        RecordEnvelope scanned = Scan(fixture, id, address);
+        WriteOutcome published = Publish(fixture.Service, fixture.Estate.OperatorId, scanned);
+        Assert.True(published.Ok, published.Problem?.Message);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheScanOfADeclaredAddressNamesTheFieldThatItsProviderReads(bool byProduct)
+    {
+        const string provider = "github-pull-requests";
+        const string address = "https://github.com/Example/shared.git";
+        using var fixture = new ChangesFlowTests.Fixture();
+        RegisterGitHubHost(fixture.Service.Providers, "Example/shared", "PUBLIC");
+        WriteOutcome kept = Register(fixture, "url", address, "private");
+        Assert.True(kept.Ok, kept.Problem?.Message);
+        string id = kept.Written!.Id;
+        string product = DeclareRepository(fixture, fixture.Product, id, provider);
+        fixture.Estate.AdmitFileSigner();
+        RepositoryClones.Register(fixture.Estate.Estate.Id, id, fixture.Estate.Root);
+
+        ChangeResponse refused = fixture.Service.ChangesScan(byProduct
+            ? new(product, fixture.Estate.OperatorId) : new(null, fixture.Estate.OperatorId, id));
+
+        Assert.False(refused.Ok);
+        Assert.Equal("change.history-scan", refused.Problem?.Code);
+        Assert.StartsWith("The declared provider cannot identify exactly one destination from this repository resource. "
+            + "Record the repository in exactly one field that this provider reads: location.github. "
+            + "Then point the product declaration to the revised resource, register its clone and try again. ",
+            refused.Problem!.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.Adapter.HistoryScans);
+
+        WriteOutcome named = Repoint(fixture, id, new JsonObject { ["url"] = address, ["github"] = "Example/shared" });
+        Assert.True(named.Ok, named.Problem?.Message);
+        product = DeclareRepository(fixture, product, named.Written!.Id, provider);
+        RepositoryClones.Register(fixture.Estate.Estate.Id, named.Written.Id, fixture.Estate.Root);
+        fixture.Adapter.HistorySnapshot = PassingScan([]);
+        fixture.Adapter.ObservedHistory = Refs;
+        ChangeResponse scanned = fixture.Service.ChangesScan(byProduct
+            ? new(product, fixture.Estate.OperatorId) : new(null, fixture.Estate.OperatorId, named.Written.Id));
+        Assert.True(scanned.Ok, scanned.Message);
+        Assert.Equal(address, Assert.Single(fixture.Adapter.HistoryScans));
     }
 
     private static string DeclareRepository(ChangesFlowTests.Fixture fixture, string product, string repository, string provider)
