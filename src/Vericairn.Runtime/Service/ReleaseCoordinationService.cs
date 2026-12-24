@@ -1412,14 +1412,11 @@ internal sealed partial class ReleaseCoordinationService(
 
                 JsonElement candidateRecord = Element(candidateBody);
                 (string Code, string Detail)? draftDifference = DraftDifference(candidateRecord, release, tag, commit, checksums, provider.RequiresDraftProof);
-                string? publish = draftDifference is null
-                    ? PublicationCommand(provider, destination, tag, candidateRecord, commit, release)
-                    : null;
+                string draftAddress = release.Url is { } url ? $" Draft: {url}." : string.Empty;
                 string formatNote = stated ? string.Empty : $" The draft states no record formats, so the candidate carries this runtime's ({formats.Describe()}); a superseding revision corrects them if the release's differ.";
-                string publication = draftDifference is { } difference ? DraftRefusalMessage(difference.Detail)
-                    : publish is null ? UnsupportedPublication(candidateRecord)
-                    : $"Publication is the operator's. Accept candidate {candidate.Written!.Id} at its exact hash, then observe again immediately before publishing. The command for the draft just checked is '{publish}'." + OrdinaryDraftTargetNote(provider, release);
-                return new ReleaseResponse(identity, newStatus, $"{identity}: observed-success; release {request.Version} recorded as a candidate at commit {commit[..12]}.{formatNote} {publication}", true, revision.Written, candidate.Written, Run: run?.RunId, Publish: publish, Url: release.Url);
+                string publication = draftDifference is { } difference ? DraftRefusalMessage(difference.Detail) + " " : string.Empty;
+                publication += AcceptCandidate(candidate.Written!.Id);
+                return new ReleaseResponse(identity, newStatus, $"{identity}: observed-success; release {request.Version} recorded as a candidate at commit {commit[..12]}.{draftAddress}{formatNote} {publication}", true, revision.Written, candidate.Written, Run: run?.RunId, Url: release.Url);
             }
 
             default:
@@ -1774,16 +1771,26 @@ internal sealed partial class ReleaseCoordinationService(
             if (DraftDifference(recorded.Body, draft, tag, commit, checksums, provider.RequiresDraftProof) is { } difference)
                 return RefuseDraft(difference.Code, difference.Detail);
 
-            string? publish = PublicationCommand(provider, destination, tag, recorded.Body, commit, draft);
-            string instruction = publish is null ? UnsupportedPublication(recorded.Body)
-                : $"After accepting the candidate, publish with '{publish}', then observe again to record the publication." + OrdinaryDraftTargetNote(provider, draft);
-            return new ReleaseResponse(identity, status, $"Release {request.Version} is a draft at {draft.Url ?? destination} and matches candidate {recorded.Id}. {instruction}",
-                true, ReleaseId: recorded.Id, Publish: publish, Url: draft.Url);
+            lock (gate)
+            {
+                EstateModel model = session.Load();
+                if (Changed(model) is { } changed) return changed;
+                bool accepted = OperatorActions.Accepted(model, recorded);
+                string? publish = accepted ? PublicationCommand(provider, destination, tag, recorded.Body, commit, draft) : null;
+                string instruction = !accepted ? AcceptCandidate(recorded.Id)
+                    : publish is null ? UnsupportedPublication(recorded.Body)
+                    : $"Publish with '{publish}', then observe again to record the publication." + OrdinaryDraftTargetNote(provider, draft);
+                return new ReleaseResponse(identity, status, $"Release {request.Version} is a draft at {draft.Url ?? destination} and matches candidate {recorded.Id}. {instruction}",
+                    true, ReleaseId: recorded.Id, Publish: publish, Url: draft.Url);
+            }
         }
 
         ReleaseResponse RefuseDraft(string code, string reason) =>
             ReleaseProblem(identity, status, code, DraftRefusalMessage(reason)) with { ReleaseId = recorded.Id };
     }
+
+    private static string AcceptCandidate(string id) =>
+        $"Accept candidate {id} at its exact hash as the operator, then observe again immediately before publishing.";
 
     private static string OrdinaryDraftTargetNote(IReleaseProvider provider, ReleaseObservation draft) =>
         !provider.RequiresDraftProof && draft.TargetCommit is { Length: > 0 } target && !IsExactDraftTarget(target)

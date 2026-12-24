@@ -65,7 +65,9 @@ public sealed class GitHubProductReleaseProofTests
         Assert.True(observed.Ok, observed.Message);
         Assert.Equal(ReceiptRun, observed.Run);
         string command = target == "main" && !tagExists ? PublishCommand + " --target " + Commit : PublishCommand;
-        Assert.Equal(command, observed.Publish);
+        Assert.Null(observed.Publish);
+        Assert.Contains("at its exact hash as the operator", observed.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(command, observed.Message, StringComparison.Ordinal);
         var candidate = fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(observed.Candidate).Id];
         Assert.Equal(Commit, candidate.Body.GetProperty("commit").GetString());
         JsonElement[] artifacts = candidate.Body.GetProperty("artifacts").EnumerateArray().ToArray();
@@ -282,7 +284,7 @@ public sealed class GitHubProductReleaseProofTests
         Assert.True(observed.Ok, observed.Message + " " + string.Join(" ", observed.Problem?.Findings.Select(finding => finding.Message) ?? []));
         Assert.Equal("observed-success", observed.Status);
         Assert.Equal(ReceiptRun, observed.Run);
-        Assert.Equal(PublishCommand, observed.Publish);
+        Assert.Null(observed.Publish);
         var records = fixture.Service.Session.Load();
         RecordEnvelope success = records.Latest(failure);
         Assert.Equal(Assert.IsType<RecordWritten>(observed.Operation).Id, success.Id);
@@ -296,6 +298,9 @@ public sealed class GitHubProductReleaseProofTests
         Assert.Equal([RunPath], fixture.Reads.Skip(firstRead).Where(IsRunLookup));
         Assert.Contains(ChecksumPath, fixture.Reads.Skip(firstRead));
         Assert.Equal(1, fixture.Dispatches);
+
+        fixture.Accept(candidate);
+        Assert.Equal(PublishCommand, fixture.Service.ReleaseObserve(fixture.Observe).Publish);
     }
 
     [Fact]
