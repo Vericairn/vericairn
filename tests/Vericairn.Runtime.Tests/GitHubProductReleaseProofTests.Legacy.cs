@@ -261,6 +261,59 @@ public sealed partial class GitHubProductReleaseProofTests
     }
 
     [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void AReleaseOfAProviderThatIsNotInstalledIsRecordedByHandAndNeverTakenForAnOlderRelease(int format)
+    {
+        using var fixture = new Fixture(recordFormat: format);
+        ProviderRegistry installed = fixture.Service.Providers;
+        fixture.Service.Providers = new ProviderRegistry();
+        RecordEnvelope first = fixture.RecordByHand(fixture.ByHandIntent());
+        RecordEnvelope receipt = fixture.RecordByHand(ReleaseFlow.AfterDispatch(first.Body,
+            new DispatchReceipt(ReceiptRun, RunUrl, "Started at the provider's own page.", first.At)), first.Id);
+
+        // A provider of that name is installed later. Its facts are missing, and the record is no release of 0.9.6.
+        fixture.Service.Providers = installed;
+        fixture.Reopen();
+        var before = fixture.RecordPins();
+        ReleaseResponse[] answers =
+        [
+            fixture.Service.ReleaseObserve(fixture.Observe),
+            fixture.Service.ReleaseObserve(fixture.Observe with { Cancel = "It never left." }),
+            fixture.Service.ReleaseSubmit(fixture.Submit),
+            fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "It never left." }),
+        ];
+
+        const string answer = "Release 1.0.0 was recorded by hand, without the signed releaseCommit and release-authorities that 'github-releases' needs, "
+            + "so this provider neither submits nor observes it. Next: record the outcome by hand in the same operation, or use the next version number.";
+        Assert.All(answers, given =>
+        {
+            Assert.False(given.Ok);
+            Assert.Contains(answer, given.Message, StringComparison.Ordinal);
+        });
+        Assert.Equal(before, fixture.RecordPins());
+        Assert.Empty(fixture.Reads);
+        Assert.Equal(0, fixture.Dispatches);
+
+        // Its outcome is still recorded by hand.
+        fixture.RecordByHand(ReleaseFlow.AfterObservation(receipt.Body, new RunObservation(ReceiptRun, "completed", "failure", Commit, RunUrl, receipt.At),
+            null, Version, ReleaseProfile.None, Checksums), receipt.Id);
+    }
+
+    [Fact]
+    public void ARecordByHandThatStatesItsFactsIsObservedByItsProvider()
+    {
+        using var fixture = new Fixture();
+        RecordEnvelope first = fixture.RecordByHand(fixture.DispatchIntent());
+        fixture.RecordByHand(ReleaseFlow.AfterDispatch(first.Body, new DispatchReceipt(ReceiptRun, RunUrl, "Started at the provider's own page.", first.At)), first.Id);
+
+        ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.True(observed.Ok, observed.Message);
+        Assert.NotNull(observed.Candidate);
+    }
+
+    [Theory]
     [InlineData(2, "refused", "refused")]
     [InlineData(3, "refused", "refused")]
     [InlineData(2, "lost answer", "without a build number")]
@@ -374,6 +427,19 @@ public sealed partial class GitHubProductReleaseProofTests
             JsonObject body = ReleaseFlow.IntentBody(GitHubReleaseProvider.ProviderId, Repository, settings, Version, Submit.Product);
             if (!historical) body["target"]!["releaseCommit"] = Commit;
             return body;
+        }
+
+        public JsonObject ByHandIntent()
+        {
+            JsonObject body = DispatchIntent(historical: true);
+            body["evidence"] = new JsonArray(new JsonObject { ["summary"] = "Started by the operator at the provider." });
+            return body;
+        }
+
+        public RecordEnvelope RecordByHand(JsonObject body, string? supersedes = null)
+        {
+            RecordWritten written = RunEstate.Ok(Service.NewRecord(new("operation", Observe.By, JsonSerializer.SerializeToElement(body), ReleaseSubject, supersedes)));
+            return Service.Session.Load().ById[written.Id];
         }
 
         // `release submit` of every version since 0.8.0 signed the basis of its admission in the first record.

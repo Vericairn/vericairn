@@ -50,8 +50,8 @@ internal sealed partial class ReleaseCoordinationService
     }
 
     /// <summary>
-    /// Why a version cannot go on here at all: an earlier version left it without a build to observe. Null when it can. The answer never
-    /// asks to reconcile a version that may never have started.
+    /// Why a version cannot go on here at all: an earlier version left it without a build to observe, or it was recorded by hand without
+    /// the facts its provider needs. Null when it can. Neither answer asks to reconcile a version that may never have started.
     /// </summary>
     private Problem? EndedVersion(EstateModel model, RecordEnvelope current, string version, string identity, string provider)
     {
@@ -60,6 +60,10 @@ internal sealed partial class ReleaseCoordinationService
         JsonElement target = PolicyRecords.Property(current.Body, "target");
         return Origin(model, current, identity) switch
         {
+            DispatchOrigin.ByHand when facts is not null && !(facts.ValidCommit(ReleasePin(target, IReleaseDispatchRecordFacts.Commit))
+                && facts.ValidAuthorities(ReleasePin(target, IReleaseDispatchRecordFacts.Authorities))) => new("release.dispatch-facts",
+                $"Release {version} was recorded by hand, without the signed {IReleaseDispatchRecordFacts.Commit} and {IReleaseDispatchRecordFacts.Authorities} that '{provider}' needs, "
+                + "so this provider neither submits nor observes it. Next: record the outcome by hand in the same operation, or use the next version number.", []),
             // Without the provider's facts, record format 3 still shows an earlier version. Before it, another computer's runtime looks the same.
             DispatchOrigin.EarlierVersion when status != "observed-success" && ReleasePin(target, "run") is null =>
                 new("release.earlier-version", (facts is not null || current.Format >= 3 ? "Vericairn 0.9.6" : "Vericairn 0.9.6, or a runtime on another computer,")

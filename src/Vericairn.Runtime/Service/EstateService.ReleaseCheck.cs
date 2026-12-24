@@ -54,8 +54,6 @@ public sealed partial class EstateService
             || EstateModel.BodyString(predecessor, "provider") != provider
             || EstateModel.BodyString(predecessor, "action") != ReleaseFlow.DispatchAction
             || EstateModel.BodyString(predecessor, "identity") != PolicyRecords.Text(draft.Body, "identity");
-        if (first && Providers.Release(provider) is null)
-            return $"Install release provider '{provider}' and use release submit to record its dispatch facts.";
         var facts = Providers.Release(provider) as IReleaseDispatchRecordFacts;
         JsonElement target = PolicyRecords.Property(draft.Body, "target");
         JsonElement[] earlier = first ? []
