@@ -49,6 +49,7 @@ public sealed class UpgradeReturnLayoutTests
         UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, op, check: false);
         Assert.Equal(preview.Steps, applied.Steps);
         Assert.Equal(before, applied.RestorePoint!.Commit);
+        Assert.False(applied.RestorePoint.Clean);
         RecordWritten later = WriteOne(root, op, "Written after the upgrade");
         await Commit(checkout, "Commit the upgrade");
         string upgraded = await Git(checkout, "rev-parse", "HEAD");

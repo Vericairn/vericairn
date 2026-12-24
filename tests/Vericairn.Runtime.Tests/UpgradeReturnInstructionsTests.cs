@@ -128,7 +128,9 @@ public sealed partial class UpgradeReturnInstructionsTests
             Assert.Equal(FileMigration.CreatedBytes, File.ReadAllBytes(created));
         }
 
-        string point = applied.RestorePoint!.Directory;
+        // A local-only estate has no working tree that anything saw.
+        Assert.Equal((null, false), (applied.RestorePoint!.Commit, applied.RestorePoint.Clean));
+        string point = applied.RestorePoint.Directory;
         if (legacy)
         {
             // Older restore points held only the state inventory and never copied estate files.

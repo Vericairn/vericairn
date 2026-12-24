@@ -39,6 +39,16 @@ public sealed record UpgradeReadability(string PreviousPin, string Readability, 
 public sealed record RestorePoint(string Id, string CreatedAt, string? Commit, bool Clean, string Directory, string StateDirectory, string StateHash, IReadOnlyList<string> Files)
 {
     internal string? EstateFilesHash { get; init; }
+
+    // What was seen of the working tree beside the commit. Null without a commit.
+    internal string? WorkingTree { get; init; }
+
+    internal static string? DescribeWorkingTree(string? commit, bool? clean) => commit is null ? null : clean switch
+    {
+        true => "clean",
+        false => "uncommitted-changes",
+        null => "not-checked",
+    };
 }
 
 internal sealed record RestoreEstateFile(string Path, long? Bytes, string? Hash)
@@ -218,7 +228,7 @@ public static class UpgradeReturns
     /// another runtime holds the lock, the upgrade is refused before anything is made. Each copy's own check of a change during the copy
     /// stays as a second line, for a process that writes without the lock.
     /// </remarks>
-    internal static RestorePoint Record(EstateSession session, string fromPin, string toPin, string? commit, bool clean, DateTimeOffset now,
+    internal static RestorePoint Record(EstateSession session, string fromPin, string toPin, string? commit, bool? clean, DateTimeOffset now,
         IEnumerable<string>? replacedEstateFiles = null)
     {
         ArgumentNullException.ThrowIfNull(session);
@@ -268,7 +278,7 @@ public static class UpgradeReturns
         }
     }
 
-    private static RestorePoint RecordHeld(EstateSession session, string fromPin, string toPin, string? commit, bool clean, DateTimeOffset now,
+    private static RestorePoint RecordHeld(EstateSession session, string fromPin, string toPin, string? commit, bool? clean, DateTimeOffset now,
         string clone, string id, string directory, string state, IEnumerable<string> replacedEstateFiles)
     {
         OwnerOnlyState.CreateDirectory(Path.Combine(clone, RestorePointsDirectory));
@@ -317,13 +327,16 @@ public static class UpgradeReturns
         using JsonDocument listed = JsonDocument.Parse(inventory.ToJsonString());
         string stateHash = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(CanonicalJson.SerializeUtf8(listed.RootElement)));
         string createdAt = RecordParser.FormatTimestamp(now);
+        string? workingTree = RestorePoint.DescribeWorkingTree(commit, clean);
         var description = new JsonObject
         {
             ["format"] = RestorePointFormat, ["id"] = id, ["createdAt"] = createdAt, ["estate"] = session.Manifest.Estate,
-            ["fromPin"] = fromPin, ["toPin"] = toPin, ["commit"] = commit, ["clean"] = clean, ["state"] = inventory.DeepClone(), ["stateHash"] = stateHash,
+            ["fromPin"] = fromPin, ["toPin"] = toPin, ["commit"] = commit, ["clean"] = clean == true, ["workingTree"] = workingTree,
+            ["state"] = inventory.DeepClone(), ["stateHash"] = stateHash,
         };
         string estateFilesHash = WriteEstateInventory(directory, description, estateFiles);
-        var restore = new RestorePoint(id, createdAt, commit, clean, directory, state, stateHash, names) { EstateFilesHash = estateFilesHash };
+        var restore = new RestorePoint(id, createdAt, commit, clean == true, directory, state, stateHash, names)
+            { EstateFilesHash = estateFilesHash, WorkingTree = workingTree };
         VerifyEstateFiles(restore, session.Root, verifyOriginal: true);
         return restore;
     }

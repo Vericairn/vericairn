@@ -2277,7 +2277,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             RestorePoint? captured = null;
             try
             {
-                captured = UpgradeReturns.Record(session, plan.FromPin, plan.ToPin, restoreRepository?.Commit, restoreRepository?.Clean ?? true,
+                captured = UpgradeReturns.Record(session, plan.FromPin, plan.ToPin, restoreRepository?.Commit, restoreRepository?.Clean,
                     PolicyClock.GetUtcNow(), estateFiles);
                 UpgradeStage?.Invoke("restore-point");
                 UpgradeReturns.VerifyEstateFiles(captured, session.Root, verifyOriginal: true);
@@ -2309,8 +2309,14 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             changes.AddRange(regenerated.GroupBy(m => (m.Destination, m.Earlier, m.Current)).OrderBy(g => g.Key.Destination, StringComparer.Ordinal)
                 .ThenBy(g => g.Key.Earlier, StringComparer.Ordinal).Select(g => $"{g.Key.Destination}: {g.Count()} generated member{(g.Count() == 1 ? string.Empty : "s")} rewritten by {g.Key.Current}; each held exactly the bytes {g.Key.Earlier} wrote for the same sources"));
             string liveStore = restore.Files.Contains(Path.GetFileName(session.Live.Path), StringComparer.Ordinal) ? ", its live store included" : string.Empty;
+            string beside = restore.WorkingTree switch
+            {
+                "clean" => string.Empty,
+                "not-checked" => " with a working tree that could not be checked",
+                _ => " with uncommitted changes beside it",
+            };
             changes.Add(restore.Commit is { } restoreCommit
-                ? $"restore point {restore.Id}: estate commit {restoreCommit}{(restore.Clean ? string.Empty : " with uncommitted changes beside it")} and this machine's local state, inventory {restore.StateHash}, kept on the machine that applied the upgrade; readability by {plan.FromPin}: {readability.Readability}"
+                ? $"restore point {restore.Id}: estate commit {restoreCommit}{beside} and this machine's local state, inventory {restore.StateHash}, kept on the machine that applied the upgrade; readability by {plan.FromPin}: {readability.Readability}"
                 : $"restore point {restore.Id}: this machine's local state{liveStore}, inventory {restore.StateHash}, kept on the machine that applied the upgrade; readability by {plan.FromPin}: {readability.Readability}");
             using JsonDocument body = JsonDocument.Parse(EstateUpgrade.MigrationBody(plan, changes).ToJsonString());
             var migrationDraft = new RecordDraft("migration", request.By, body.RootElement,
@@ -2462,7 +2468,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
                 return (response with { Applied = true, Migration = outcome.Written, Checkpoint = upgradeCheckpoint, Return = response.Return! with
                     {
                         RestorePoint = new UpgradeRestorePoint(restore.Id, restore.CreatedAt, restore.Commit, restore.Clean,
-                            restore.Directory, restore.StateHash, restore.Files),
+                            restore.Directory, restore.StateHash, restore.Files) { WorkingTree = restore.WorkingTree },
                     } },
                     storageProblem is null ? null : WithValidationFindings(storageProblem, validationFindings));
             }

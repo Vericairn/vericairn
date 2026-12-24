@@ -732,6 +732,7 @@ public sealed class UpgradeReturnTests
         Assert.Null(problem);
         UpgradeRestorePoint point = applied!.Return!.RestorePoint!;
         Assert.Equal((commit, false, liveStore), (point.Commit, point.Clean, point.Files.Contains("live.db")));
+        Assert.Equal("uncommitted-changes", (string?)JsonSerializer.SerializeToNode(point, ProtocolJson.Options)!["workingTree"]);
         Assert.Equal(check.Return.Steps, applied.Return.Steps);
         Assert.Contains("The working tree has uncommitted changes.", check.Return.Steps[0], StringComparison.Ordinal);
         Assert.Contains("saved branch", check.Return.Steps[0], StringComparison.OrdinalIgnoreCase);
@@ -851,9 +852,21 @@ public sealed class UpgradeReturnTests
         Assert.NotNull(response);
         Assert.Equal(!check, response.Applied);
         Assert.Contains($"pre-upgrade commit {commit}", response.Return!.Steps[0], StringComparison.Ordinal);
-        if (layout != "nested")
+        bool seen = layout == "nested";
+        if (!seen)
             Assert.Contains("The working tree could not be checked for uncommitted changes.", response.Return.Steps[0], StringComparison.Ordinal);
-        if (!check) Assert.Equal(commit, response.Return.RestorePoint!.Commit);
+        if (check) return;
+
+        // Each place that keeps the answer says clean only when the tree was seen to be clean.
+        UpgradeRestorePoint point = response.Return.RestorePoint!;
+        Assert.Equal((commit, seen), (point.Commit, point.Clean));
+        string tree = seen ? "clean" : "not-checked";
+        Assert.Equal(tree, (string?)JsonSerializer.SerializeToNode(point, ProtocolJson.Options)!["workingTree"]);
+        JsonNode described = JsonNode.Parse(File.ReadAllBytes(Path.Combine(point.Directory, "restore-point.json")))!;
+        Assert.Equal((seen, tree), ((bool)described["clean"]!, (string?)described["workingTree"]));
+        string changes = service.Session.Load().OfType("migration").Single().Body.GetProperty("changes").GetRawText();
+        Assert.Contains(seen ? $"estate commit {commit} and this machine" : $"estate commit {commit} with a working tree that could not be checked and this machine",
+            changes, StringComparison.Ordinal);
     }
 
     [Theory]

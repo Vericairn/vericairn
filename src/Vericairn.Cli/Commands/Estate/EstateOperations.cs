@@ -500,7 +500,16 @@ internal sealed class EstateOperations(CommandContext context)
                     _ => $"previous release unconfirmed: {string.Join("; ", back.Reasons)}",
                 });
                 if (back.RestorePoint is { } point)
-                    context.Output.WriteLine($"restore point {point.Id}: {(point.Commit is null ? "no repository commit" : "commit " + point.Commit + (point.Clean ? string.Empty : " (working tree not confirmed clean)"))}; local state {point.Directory} ({point.StateHash})");
+                {
+                    string tree = point.WorkingTree switch
+                    {
+                        "uncommitted-changes" => " (with uncommitted changes)",
+                        "not-checked" => " (the working tree could not be checked)",
+                        // A daemon from before 0.9.7 does not say what it saw.
+                        _ => point.Clean ? string.Empty : " (working tree not confirmed clean)",
+                    };
+                    context.Output.WriteLine($"restore point {point.Id}: {(point.Commit is null ? "no repository commit" : "commit " + point.Commit + tree)}; local state {point.Directory} ({point.StateHash})");
+                }
                 context.Output.WriteLine(plan.Applied ? $"way back to {back.PreviousPin}:" : "restore point and way back:");
                 for (int step = 0; step < back.Steps.Count; step++)
                     context.Output.WriteLine($"  {step + 1}. {back.Steps[step]}");

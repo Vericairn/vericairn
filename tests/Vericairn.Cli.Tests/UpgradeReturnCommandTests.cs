@@ -80,9 +80,9 @@ public sealed class UpgradeReturnCommandTests
         f.Follow(version: "0.9.3");
         f.Publish("0.9.4");
         string root = f.Estate.Root;
-        await Git("init", "-q", "-b", "main");
-        await Git("add", "-A");
-        await Git("commit", "-q", "-m", "Before the upgrade");
+        await Git(root, "init", "-q", "-b", "main");
+        await Git(root, "add", "-A");
+        await Git(root, "commit", "-q", "-m", "Before the upgrade");
         File.WriteAllText(Path.Combine(root, "uncommitted notes.txt"), "Local work.");
         byte[] original = File.ReadAllBytes(f.ManifestPath);
 
@@ -116,31 +116,59 @@ public sealed class UpgradeReturnCommandTests
 
         Assert.True(warnedBeforeWrite, "The warning must already be visible before the upgrade writes the manifest.");
         Assert.Contains(warning, preview.Out, StringComparison.Ordinal);
+    }
 
-        async Task Git(params string[] arguments)
+    [Theory]
+    [InlineData("clean", "")]
+    [InlineData("changed", " (with uncommitted changes)")]
+    [InlineData("elsewhere", " (the working tree could not be checked)")]
+    public async Task TheRestorePointLineSaysWhatWasSeenOfTheWorkingTree(string tree, string words)
+    {
+        using var f = new EstateLineFixture();
+        f.Follow(version: "0.9.3");
+        f.Publish("0.9.4");
+        using var place = new TestEstate();
+        string root = f.Estate.Root;
+        // A Git folder outside the estate is followed for the pin alone, so nothing says whether the tree is clean.
+        string[] folder = tree == "elsewhere" ? ["--separate-git-dir=" + Path.Combine(place.Root, "git data")] : [];
+        await Git(root, ["init", "-q", "-b", "main", .. folder]);
+        await Git(root, "config", "maintenance.auto", "false");
+        await Git(root, "add", "-A");
+        await Git(root, "commit", "-q", "-m", "Before the upgrade");
+        if (tree == "changed") File.WriteAllText(Path.Combine(root, "uncommitted notes.txt"), "Local work.");
+
+        using EstateService api = EstateService.OpenForUpgrade(root);
+        api.Providers = new();
+        api.Providers.Register(new GitCommandAdapter());
+        CliHarness.Outcome applied = CliHarness.RunWithApi(api, null, "--estate", root, "estate", "upgrade", "--to", "0.9.4", "--by", f.Estate.OperatorId);
+
+        Assert.True(applied.Code == 0, applied.Err);
+        Assert.Matches("restore point [0-9A-Z]{26}: commit [0-9a-f]{40}" + System.Text.RegularExpressions.Regex.Escape(words) + "; local state ", applied.Out);
+    }
+
+    private static async Task Git(string root, params string[] arguments)
+    {
+        var start = new ProcessStartInfo("git")
         {
-            var start = new ProcessStartInfo("git")
-            {
-                WorkingDirectory = root, UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true,
-            };
-            RepositoryProgramProbe.Allowlist(start);
-            foreach (string argument in GitSettings.Concat(arguments))
-                start.ArgumentList.Add(argument);
+            WorkingDirectory = root, UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true,
+        };
+        RepositoryProgramProbe.Allowlist(start);
+        foreach (string argument in GitSettings.Concat(arguments))
+            start.ArgumentList.Add(argument);
 
-            using Process process = Process.Start(start)!;
-            CancellationToken token = TestContext.Current.CancellationToken;
-            Task<string> error = process.StandardError.ReadToEndAsync(token);
-            Task<string> output = process.StandardOutput.ReadToEndAsync(token);
-            try
-            {
-                await process.WaitForExitAsync(token).WaitAsync(TestTiming.HangTimeout, token);
-                await Task.WhenAll(error, output).WaitAsync(TestTiming.HangTimeout, token);
-                Assert.True(process.ExitCode == 0, await error);
-            }
-            finally
-            {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
-            }
+        using Process process = Process.Start(start)!;
+        CancellationToken token = TestContext.Current.CancellationToken;
+        Task<string> error = process.StandardError.ReadToEndAsync(token);
+        Task<string> output = process.StandardOutput.ReadToEndAsync(token);
+        try
+        {
+            await process.WaitForExitAsync(token).WaitAsync(TestTiming.HangTimeout, token);
+            await Task.WhenAll(error, output).WaitAsync(TestTiming.HangTimeout, token);
+            Assert.True(process.ExitCode == 0, await error);
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
         }
     }
 
