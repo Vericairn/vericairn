@@ -432,6 +432,7 @@ public sealed partial class ReleaseExposureExitTests
     {
         private const string Question = "Should the widget keep the old input?";
         private readonly byte[] notes = Encoding.UTF8.GetBytes(Question + "\n");
+        private readonly RecordReference outsideText;
 
         public RunEstate Run { get; } = new(recordFormat: 3, keepOperatorKey: true);
         public ProviderStub Provider { get; } = new();
@@ -452,7 +453,8 @@ public sealed partial class ReleaseExposureExitTests
                 {"to":"{{Operator}}","question":"{{Question}}","recommendation":"Review the input.","consequence":"The input waits.","state":"open"}
                 """))));
             EstateModel model = Service.Session.Load();
-            ReleaseNoteExposure.Remember(Service.Session.Home, model.Manifest!.Estate, notes, [model.ById[outside.Id].Reference]);
+            outsideText = model.ById[outside.Id].Reference;
+            RememberNotes(Service.Session.Home);
             Service.Providers.Register(Provider);
             PrepareNotes();
             RecordWritten product = RunEstate.Ok(Service.NewRecord(new("product", Operator, RunEstate.Json("""
@@ -463,8 +465,14 @@ public sealed partial class ReleaseExposureExitTests
             Product = Service.Session.Load().ById[product.Id];
         }
 
-        public void PrepareNotes() =>
-            ReleaseGateSource.Prepare(Service, Repository, Commit, path => path == NotesPath ? notes : null);
+        public void PrepareNotes() => PrepareRelease(Service, exposed: true);
+
+        /// <summary>The release's source at its commit, with notes that carry outside text or without them, and the state of its registered clone.</summary>
+        public void PrepareRelease(EstateService service, bool exposed, Func<bool>? clean = null) =>
+            ReleaseGateSource.Prepare(service, Repository, Commit, path => exposed && path == NotesPath ? notes : null, clean: clean);
+
+        /// <summary>Lets a Vericairn home know that the notes carry outside text.</summary>
+        public void RememberNotes(string home) => ReleaseNoteExposure.Remember(home, Service.Session.Manifest.Estate, notes, [outsideText]);
 
         public RecordEnvelope Stop()
         {

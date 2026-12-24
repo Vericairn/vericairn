@@ -74,20 +74,36 @@ internal sealed partial class ReleaseCoordinationService
         };
     }
 
-    /// <summary>Why no cancellation may be signed: it says that nothing was started, so it needs the journal's proof of that.</summary>
+    /// <summary>
+    /// Why no cancellation may be signed. It says that nothing was started, so it needs this journal's own proof of that: the record's,
+    /// or that of the stop which the record was about to claim. A journal that knows nothing of the release proves nothing.
+    /// </summary>
     private Problem? CancellationRefusal(EstateModel model, string version, string identity, RecordEnvelope current, string status, RecordEnvelope? stop)
     {
         string journalIdentity = JournalIdentity(identity);
         ReleaseClaimState state = dispatchJournal.State(journalIdentity, current);
+        if (state == ReleaseClaimState.NothingStarted) return null;
         if (state == ReleaseClaimState.LaterStep)
             return new("release.claim", OlderRecords(version) + " " + RestoreNewest, []);
         if (stop is null)
-            return state == ReleaseClaimState.NothingStarted ? null
-                : EndedVersion(model, current, version, identity, EstateModel.BodyString(current, "provider") ?? "") ?? new("release.reconcile", "The runtime has no verified non-dispatch for the original operation. Observe its provider outcome and keep this version held if a run may have started.", []);
+            return EndedVersion(model, current, version, identity, EstateModel.BodyString(current, "provider") ?? "") ?? new("release.reconcile", "The runtime has no verified non-dispatch for the original operation. Observe its provider outcome and keep this version held if a run may have started.", []);
 
-        // The write itself asks for the exact stop's proof (CountsEffectCancellation). An attempt that resumed a stop is no stop, so its claim
-        // is judged here, and a claim that nothing settled gets its own answer.
-        return status is "not-started" or "uncertain" or "known-failure" && dispatchJournal.HasOpenClaim(journalIdentity)
-            ? new("release.reconcile", "A claim is unresolved. Observe and verify the original provider outcome before cancellation.", []) : null;
+        // The caller names a status that no cancellation follows.
+        bool resumed = ResumedStop(current, stop);
+        if (status is not ("not-started" or "uncertain" or "known-failure") || resumed && dispatchJournal.CanResume(stop, journalIdentity)) return null;
+        if (dispatchJournal.HasOpenClaim(journalIdentity) || dispatchJournal.IsFenced(journalIdentity))
+            return new("release.reconcile", "A claim is unresolved. Observe and verify the original provider outcome before cancellation.", []);
+        return new("release.claim", dispatchJournal.Knows(stop) ? OlderRecords(version) + " " + RestoreNewest : resumed
+            ? $"Operation {current.Id} claimed release {version} for the approved stop {stop.Id}. The release journal of this folder has no entry of that claim, so nothing here proves that no build was started, and nothing was canceled. "
+                + "Next: settle the release in the folder and Vericairn home that resumed it, or observe it here to record its build."
+            : $"Stop {stop.Id} holds release {version}. The release journal of this folder has no entry of that stop, so nothing here proves that no build was started, and nothing was canceled. "
+                + "Next: cancel or resume the release in the folder and Vericairn home that held it.", []);
+    }
+
+    /// <summary>Whether a revision of the release was written to claim this exact stop.</summary>
+    private static bool ResumedStop(RecordEnvelope current, RecordEnvelope stop)
+    {
+        JsonElement target = PolicyRecords.Property(current.Body, "target");
+        return ReleasePin(target, "releaseStop") == stop.Id && ReleasePin(target, "releaseStopHash") == stop.ComputedHash;
     }
 }

@@ -1075,7 +1075,9 @@ internal sealed partial class ReleaseCoordinationService(
                 }
                 if (request.Cancel is null && !request.Reconcile && recovery.Evidence is VerifiedNonDispatch or "canceled")
                     return HeldRelease(model, current, releaseStop, identity, request.By);
-                if (request.Cancel is not null && status == "canceled" && model.Latest(releaseStop).Id == releaseStop.Id)
+                // A stop that replaced an earlier intent has a line of its own. While nobody resumed it, the cancellation is the stop's.
+                if (request.Cancel is not null && releaseStop.Id != current.Id && model.Latest(releaseStop).Id == releaseStop.Id
+                    && status is "canceled" or "known-failure" && !ResumedStop(current, releaseStop))
                 {
                     current = releaseStop;
                     body = current.Body;
@@ -1097,12 +1099,14 @@ internal sealed partial class ReleaseCoordinationService(
                     }
 
                     if (withPresence) Presence.Expect([ReleaseOperation(request.Version, "canceled")], "the intent is canceled");
-                    WriteOutcome canceled = WriteRecord(new NewRecordRequest("operation", request.By, Element(ReleaseFlow.Canceled(body, request.Cancel)), $"product:{product}", current.Id));
+                    // A cancellation keeps the subject of the record it follows. A stop with a line of its own pins the exact product revision.
+                    string subject = current.Subject is { } kept ? $"{kept.Type}:{kept.Id}" + (kept.Hash is { } pinned ? ":" + pinned : string.Empty) : $"product:{product}";
+                    WriteOutcome canceled = WriteRecord(new NewRecordRequest("operation", request.By, Element(ReleaseFlow.Canceled(body, request.Cancel)), subject, current.Id));
                     if (!canceled.Ok) return ReleaseProblem(identity, status, canceled.Problem!);
                     // A canceled submission can be submitted again. A canceled stop ends the version, in every copy of its records.
                     RecordEnvelope cancellation = session.Load().ById[canceled.Written!.Id];
                     _ = releaseStop is null ? dispatchJournal.TakeOver(JournalIdentity(identity), current, cancellation)
-                        : dispatchJournal.Spend(JournalIdentity(identity), current, cancellation);
+                        : dispatchJournal.Spend(JournalIdentity(identity), current, cancellation, releaseStop);
                     return new ReleaseResponse(identity, "canceled", $"{identity}: canceled; {request.Cancel}", true, canceled.Written);
                 }
                 catch (WorkingTreeLockException conflict)

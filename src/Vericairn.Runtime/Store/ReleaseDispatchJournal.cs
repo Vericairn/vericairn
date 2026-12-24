@@ -27,7 +27,8 @@ namespace Vericairn.Runtime.Store;
 /// <para>
 /// What each one permits. A version without any claim can be submitted. A standing proof permits one next step from its own record: the
 /// record of the refusal, a cancellation, a stop for approval, or one more claim. An unsettled claim permits nothing, and no record is
-/// signed that says nothing was started. A fence permits no claim. An entry that cannot be read counts as an unsettled claim.
+/// signed that says nothing was started. A fence permits no claim. An entry that cannot be read counts as an unsettled claim. An attempt
+/// that resumes a stop has no proof of its own: until its claim is entered the stop's still stands, and a cancellation can use it.
 /// </para>
 /// <para>
 /// What uses a proof up. The step that goes on from it takes it over, in the same transaction that gives the next record its own. The
@@ -37,6 +38,11 @@ namespace Vericairn.Runtime.Store;
 /// <para>
 /// Another copy of the estate on this computer, in a folder of its own, has a journal of its own. A copy that claims a version keeps it
 /// from the others until the claim is settled. They find that beside their journals, and until then the version permits nothing there.
+/// </para>
+/// <para>
+/// What the journal does not hold. Without any entry a version can be submitted, since each Vericairn home proves its own one build. For
+/// a release whose records are here, no entry proves nothing: another folder, another home or another computer may have gone on with it.
+/// So nothing is claimed from such a record, and no cancellation of it is signed.
 /// </para>
 /// <para>
 /// So a claim is entered only when the one before it is settled, and only the latest claim can be a build. <see cref="Stands"/> is this
@@ -112,6 +118,12 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
     internal bool CanResume(RecordEnvelope stop, string identity) =>
         Judge(DatabasePath, read => read(Held, stop.Id) == stop.ComputedHash && Stands(read, Key(identity), stop), false);
 
+    /// <summary>
+    /// Whether this journal ever held the stop, whatever followed. Without its entry the stop is another folder's, another Vericairn
+    /// home's or another computer's, and nothing here says what became of it.
+    /// </summary>
+    internal bool Knows(RecordEnvelope stop) => Judge(DatabasePath, read => read(Held, stop.Id) == stop.ComputedHash, false);
+
     /// <summary>Whether nothing was started for the version, as far as this stop's own proof and every later claim show.</summary>
     internal bool ProvesNeverDispatched(RecordEnvelope stop, string identity) => Judge(DatabasePath, read =>
         read(Held, stop.Id) == stop.ComputedHash && !Fenced(read, Key(identity)) && !Open(read, Key(identity)), false);
@@ -151,9 +163,13 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
             && write(Settles, to.Id, read(LatestClaim, version) ?? NoClaim, false);
     });
 
-    /// <summary>Uses a proof up without a next step, as the cancellation of a stop does: no copy of it can be resumed.</summary>
-    internal bool Spend(string identity, RecordEnvelope from, RecordEnvelope by) => Commit(DatabasePath, (read, write) =>
-        Stands(read, Key(identity), from) && write(TakenOver, from.Id, by.ComputedHash, false));
+    /// <summary>
+    /// Uses a proof up without a next step, as the cancellation of a stop does: no copy of it can be resumed. The proof stands on the
+    /// record that was canceled, or still on the stop that this record was about to claim.
+    /// </summary>
+    internal bool Spend(string identity, RecordEnvelope from, RecordEnvelope by, RecordEnvelope? stop = null) => Commit(DatabasePath, (read, write) =>
+        new[] { from, stop }.OfType<RecordEnvelope>().FirstOrDefault(record => Stands(read, Key(identity), record)) is { } proven
+        && write(TakenOver, proven.Id, by.ComputedHash, false));
 
     internal bool FenceForReconciliation(string identity, RecordEnvelope stop) => Commit(DatabasePath, (read, write) =>
         read(Held, stop.Id) == stop.ComputedHash && Stands(read, Key(identity), stop)
