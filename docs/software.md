@@ -231,9 +231,9 @@ available, with the settings each declares).
 
 For the [declared-target audit](changes.md#audit-a-declared-target-097), a checked-change provider can implement
 `ITargetHistoryProvider` from the Software Domain Pack. Set `CommitHistoryRead` to say whether the provider read
-all commit links in the interval, independently of its queue workflow observations. Providers may leave it unset
-for a complete, consistent interval. In any other interval with the status unset, the audit reports that the commit
-history could not be read completely and asks the operator about the gap.
+all commit links in the interval, independently of its queue workflow observations. A provider that leaves it unset
+counts as one that could not read the history, whatever interval it gives. The audit then keeps the commits it can
+verify, reports that the commit history could not be read completely, and asks the operator about the gap.
 
 ## Record publication and local recovery (0.7.2)
 

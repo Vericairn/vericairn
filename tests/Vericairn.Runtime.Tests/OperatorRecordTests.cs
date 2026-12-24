@@ -1400,7 +1400,7 @@ public sealed class OperatorRecordTests
         {
             auditReads++;
             Assert.Equal(Merged, through);
-            return new(Merged, [new(Next, false, baseline), new(Merged, false, Next)]);
+            return new(Merged, [new(Next, false, baseline), new(Merged, false, Next)]) { CommitHistoryRead = true };
         };
         f.Service.BeforeSigningRecord = Interrupt;
         var finish = new OperatorFinishRequest(f.Estate.OperatorId, 0);

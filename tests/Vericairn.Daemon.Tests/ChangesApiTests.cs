@@ -293,10 +293,10 @@ public sealed class ChangesApiTests
             {
                 Assert.Equal(Merged, through);
                 Assert.Equal(head, baseline);
-                return new(Merged, [new(Merged, false, head)]);
+                return new(Merged, [new(Merged, false, head)]) { CommitHistoryRead = true };
             }
             Assert.Equal(Basis, baseline);
-            return new(Merged, [new(head, false, Basis), new(Merged, false, head)]);
+            return new(Merged, [new(head, false, Basis), new(Merged, false, head)]) { CommitHistoryRead = true };
         }
     }
 

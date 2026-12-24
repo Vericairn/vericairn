@@ -91,6 +91,7 @@ public sealed class TargetAuditRetentionTests
             Assert.True(fixture.Service.ChangesMerge(fixture.Merge).Ok);
             provider.TargetHistory = (_, _) => new TargetHistoryObservation(Merged, [new(Merged, false, Basis)])
             {
+                CommitHistoryRead = true,
                 AdditionalCommits =
                 [
                     new(Head, Merged, [checkedParent]),
@@ -117,6 +118,7 @@ public sealed class TargetAuditRetentionTests
         ((TargetAuditTests.AuditProvider)fixture.Provider).TargetHistory = (_, _) =>
             new TargetHistoryObservation(uncheckedLanding, [new(Merged, false, Basis), new(uncheckedLanding, false, Merged)])
             {
+                CommitHistoryRead = true,
                 AdditionalCommits = [new(Head, Merged, longParents), new(checkedSide, Merged, [Basis]), new(unknownSide, Merged, [Basis])],
             };
 
@@ -162,7 +164,7 @@ public sealed class TargetAuditRetentionTests
         var provider = new TargetAuditTests.AuditProvider
         {
             TargetHistory = (baseline, _) => new(commits[^1], commits.Select((commit, index) =>
-                new TargetHistoryCommit(commit, false, index == 0 ? baseline : commits[index - 1])).ToArray()),
+                new TargetHistoryCommit(commit, false, index == 0 ? baseline : commits[index - 1])).ToArray()) { CommitHistoryRead = true },
         };
         var fixture = new Fixture(required: required, provider: provider);
         fixture.Estate.AdmitFileSigner();

@@ -31,7 +31,7 @@ public sealed class TargetAuditTests
         {
             Assert.Equal(Basis, baseline);
             Assert.Null(through);
-            return new(OutsideMerge, [new(Merged, false, Basis), new(DirectPush, false, Merged), new(OutsideMerge, true, DirectPush)]);
+            return new(OutsideMerge, [new(Merged, false, Basis), new(DirectPush, false, Merged), new(OutsideMerge, true, DirectPush)]) { CommitHistoryRead = true };
         };
 
         ChangeResponse result = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Basis });
@@ -521,7 +521,7 @@ public sealed class TargetAuditTests
         Provider(fixture).TargetHistory = (baseline, through) =>
         {
             Assert.Equal(Merged, through);
-            return new(Merged, [new(DirectPush, false, baseline), new(Merged, false, DirectPush)]);
+            return new(Merged, [new(DirectPush, false, baseline), new(Merged, false, DirectPush)]) { CommitHistoryRead = true };
         };
         fixture.SeedPull();
 
@@ -559,7 +559,7 @@ public sealed class TargetAuditTests
     public void ObservingAMergeRepairsItsMissingAuditAskDespiteAnotherQuestionAboutTheAudit(bool exactSubject, bool operatorRecipient)
     {
         using var fixture = new Fixture(provider: new AuditProvider());
-        Provider(fixture).TargetHistory = (baseline, _) => new(Merged, [new(DirectPush, false, baseline), new(Merged, false, DirectPush)]);
+        Provider(fixture).TargetHistory = (baseline, _) => new(Merged, [new(DirectPush, false, baseline), new(Merged, false, DirectPush)]) { CommitHistoryRead = true };
         fixture.SeedPull();
         fixture.Service.BeforeValidatingRecords = records =>
         {
@@ -620,7 +620,7 @@ public sealed class TargetAuditTests
         body["target"]!["mergeCommit"] = DirectPush;
         body["observed"] = new JsonObject { ["at"] = at, ["summary"] = "An outside landing was reported under this intent." };
         fixture.Estate.Add("operation", fixture.Estate.OperatorId, body.ToJsonString(), subject: original.Subject, supersedes: uncertain.Id);
-        Provider(fixture).TargetHistory = (baseline, _) => new(DirectPush, [new(Merged, false, baseline), new(DirectPush, false, Merged)]);
+        Provider(fixture).TargetHistory = (baseline, _) => new(DirectPush, [new(Merged, false, baseline), new(DirectPush, false, Merged)]) { CommitHistoryRead = true };
 
         ChangeResponse audited = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Basis });
 
@@ -659,7 +659,7 @@ public sealed class TargetAuditTests
         {
             Assert.Equal(Head, baseline);
             Assert.Null(through);
-            return new(OutsideMerge, [new(DirectPush, false)], Complete: true);
+            return new(OutsideMerge, [new(DirectPush, false)], Complete: true) { CommitHistoryRead = true };
         };
         ChangeResponse failed = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId));
         Assert.False(failed.Ok);
@@ -670,7 +670,7 @@ public sealed class TargetAuditTests
         RecordEnvelope ask = AssertPinnedAsk(fixture, failed, failedReceipt);
         Assert.Contains(Value(failedTarget, "gap"), EstateModel.BodyString(ask, "question"), StringComparison.Ordinal);
 
-        Provider(fixture).TargetHistory = (baseline, _) => new(baseline, []);
+        Provider(fixture).TargetHistory = (baseline, _) => new(baseline, []) { CommitHistoryRead = true };
         ChangeResponse recovered = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId));
         Assert.True(recovered.Ok, recovered.Message);
         Assert.Equal("true", Value(AuditTarget(fixture, recovered.Observation!), "complete"));
@@ -691,7 +691,7 @@ public sealed class TargetAuditTests
         {
             Assert.Equal(Head, baseline);
             Assert.Equal(Merged, through);
-            return new(Merged, [new(Merged, false, baseline)], Complete: firstComplete);
+            return new(Merged, [new(Merged, false, baseline)], Complete: firstComplete) { CommitHistoryRead = firstComplete ? true : null };
         };
         ChangeResponse first = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
         Assert.NotNull(first.Audit);
@@ -710,7 +710,7 @@ public sealed class TargetAuditTests
             {
                 Assert.Equal(DirectPush, baseline);
                 Assert.Null(through);
-                return new(DirectPush, []);
+                return new(DirectPush, []) { CommitHistoryRead = true };
             };
             ChangeResponse audit = fixture.Service.ChangesAudit(new(product, fixture.Estate.OperatorId) { From = DirectPush });
             Assert.True(audit.Ok, audit.Message);
@@ -727,7 +727,7 @@ public sealed class TargetAuditTests
             Assert.Equal(LaterMerge, through);
             return new(LaterMerge, firstComplete
                 ? [new(DirectPush, false, baseline), new(LaterMerge, false, DirectPush)]
-                : [new(Merged, false, baseline), new(DirectPush, false, Merged), new(LaterMerge, false, DirectPush)]);
+                : [new(Merged, false, baseline), new(DirectPush, false, Merged), new(LaterMerge, false, DirectPush)]) { CommitHistoryRead = true };
         };
         ChangeResponse later = fixture.Service.ChangesMerge(fixture.Merge with { Product = product, PullRequest = "2" });
         Assert.True(later.Ok, later.Message);
@@ -753,7 +753,8 @@ public sealed class TargetAuditTests
         {
             Assert.Equal(Head, baseline);
             Assert.Equal(Merged, through);
-            return History(baseline, [DirectPush, Merged]) with { Complete = ++reads is 2 or 3 };
+            bool complete = ++reads is 2 or 3;
+            return History(baseline, [DirectPush, Merged]) with { Complete = complete, CommitHistoryRead = complete };
         };
         ChangeResponse first = fixture.Service.ChangesMerge(fixture.Merge);
         Assert.True(first.Ok, first.Message);
@@ -801,7 +802,7 @@ public sealed class TargetAuditTests
         declaration["requiredChecks"]!.AsArray().Add(CheckedPushStatus.Context);
         declaration["queueChecks"] = new JsonArray(CheckedPushStatus.QueueCheck);
         string product = fixture.Declare(fixture.Product, declaration);
-        Provider(fixture).TargetHistory = (baseline, _) => new(baseline, []);
+        Provider(fixture).TargetHistory = (baseline, _) => new(baseline, []) { CommitHistoryRead = true };
         fixture.Provider.CheckedPushRules = new(true, [CheckedPushStatus.Context], MergeQueueRequired: false);
 
         ChangeResponse audit = fixture.Service.ChangesAudit(new(product, fixture.Estate.OperatorId) { From = Basis });
@@ -825,7 +826,7 @@ public sealed class TargetAuditTests
         Provider(fixture).TargetHistory = (baseline, through) =>
         {
             Assert.Equal(Merged, through);
-            return new(Merged, [new(DirectPush, false, baseline), new(Merged, false, DirectPush)]);
+            return new(Merged, [new(DirectPush, false, baseline), new(Merged, false, DirectPush)]) { CommitHistoryRead = true };
         };
 
         ChangeResponse merged = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
@@ -854,7 +855,7 @@ public sealed class TargetAuditTests
         {
             Assert.Equal(Head, baseline);
             Assert.Equal(Merged, through);
-            return new(Merged, [new(Merged, true, baseline)]);
+            return new(Merged, [new(Merged, true, baseline)]) { CommitHistoryRead = true };
         };
         ChangeResponse enqueued = fixture.Service.ChangesMerge(fixture.Merge with { Product = product });
         Assert.NotNull(enqueued.Operation);
@@ -962,7 +963,7 @@ public sealed class TargetAuditTests
             fixture.Provider.Memory.QueueRequired = true;
             fixture.Provider.Memory.SetQueuedTarget("Example/widget", new("main", Merged, Checks(landing)) { Group = landing });
         }
-        Provider(fixture).TargetHistory = (baseline, _) => new(landing, queued ? [new(Merged, false, baseline), new(landing, false, Merged)] : [new(landing, false, baseline)]);
+        Provider(fixture).TargetHistory = (baseline, _) => new(landing, queued ? [new(Merged, false, baseline), new(landing, false, Merged)] : [new(landing, false, baseline)]) { CommitHistoryRead = true };
         RecordEnvelope? settlement = null;
         fixture.Service.BeforeValidatingRecords = records =>
         {
@@ -1034,7 +1035,7 @@ public sealed class TargetAuditTests
         Provider(fixture).TargetHistory = (baseline, _) =>
         {
             reads++;
-            return reads == 1 ? History(baseline, [DirectPush]) : new(baseline, []);
+            return reads == 1 ? History(baseline, [DirectPush]) : new(baseline, []) { CommitHistoryRead = true };
         };
         var request = new ChangesAuditRequest(fixture.Product, fixture.Estate.OperatorId) { From = Basis };
         fixture.Service.BeforeValidatingRecords = records =>
@@ -1104,7 +1105,7 @@ public sealed class TargetAuditTests
         fixture.SeedPull();
         Assert.True(fixture.Service.ChangesMerge(fixture.Merge).Ok);
         Provider(fixture).TargetHistory = (_, _) => new(OutsideMerge, [new(DirectPush, false, Basis), new(OutsideMerge, false, DirectPush)],
-            Complete: false, BaselineMissing: true);
+            Complete: false, BaselineMissing: true) { CommitHistoryRead = true };
 
         ChangeResponse result = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId));
 
@@ -1146,14 +1147,14 @@ public sealed class TargetAuditTests
     {
         internal string? TargetAuditVisibility { get; set; } = "private";
         internal Func<string, string?, TargetHistoryObservation> TargetHistory { get; set; } =
-            (baseline, through) => through is not null && through != baseline ? History(baseline, [through]) : new(baseline, []);
+            (baseline, through) => through is not null && through != baseline ? History(baseline, [through]) : new(baseline, []) { CommitHistoryRead = true };
         public string? ObserveVisibility(string destination) => TargetAuditVisibility;
         public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through = null,
             CancellationToken cancellationToken = default) => TargetHistory(baseline, through);
     }
 
     private static TargetHistoryObservation History(string baseline, string[] commits) =>
-        new(commits[^1], [.. commits.Select((commit, index) => new TargetHistoryCommit(commit, false, index == 0 ? baseline : commits[index - 1]))]);
+        new(commits[^1], [.. commits.Select((commit, index) => new TargetHistoryCommit(commit, false, index == 0 ? baseline : commits[index - 1]))]) { CommitHistoryRead = true };
 
     private static string DeclareAudit(Fixture fixture)
     {

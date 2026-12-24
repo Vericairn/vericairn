@@ -18,7 +18,8 @@ public sealed class TargetHistoryProviderTests
     [InlineData(false, false, null)]
     [InlineData(false, false, "The branch head is unavailable.")]
     [InlineData(false, true, null)]
-    public void AnUnsetReadStatusForIncompleteOrInconsistentHistoryAsksTheOperator(bool hasLanding, bool complete, string? reason)
+    [InlineData(true, true, null)]
+    public void AnUnsetReadStatusAsksTheOperatorWhateverIntervalTheProviderGives(bool hasLanding, bool complete, string? reason)
     {
         var provider = new TargetAuditTests.AuditProvider();
         using var fixture = new Fixture(provider: provider);
@@ -62,9 +63,9 @@ public sealed class TargetHistoryProviderTests
     }
 
     [Theory]
-    [InlineData(null, true, null)]
-    [InlineData(true, false, "The queue workflow could not be read.")]
-    public void ACompleteConsistentIntervalOrAnExplicitlyReadIntervalKeepsItsReading(bool? read, bool complete, string? reason)
+    [InlineData(true, null)]
+    [InlineData(false, "The queue workflow could not be read.")]
+    public void AnIntervalThatTheProviderSaysItReadKeepsItsReading(bool complete, string? reason)
     {
         var provider = new TargetAuditTests.AuditProvider();
         using var fixture = new Fixture(provider: provider);
@@ -73,7 +74,7 @@ public sealed class TargetHistoryProviderTests
         Assert.True(merge.Ok, merge.Message);
         provider.TargetHistory = (baseline, _) => new(Merged, [new(Merged, false, baseline)], Complete: complete, Reason: reason)
         {
-            CommitHistoryRead = read,
+            CommitHistoryRead = true,
         };
 
         ChangeResponse result = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Basis });

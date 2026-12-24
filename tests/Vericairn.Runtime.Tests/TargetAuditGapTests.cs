@@ -189,7 +189,7 @@ public sealed class TargetAuditGapTests
         bool readable = false;
         var provider = new TargetAuditTests.AuditProvider
         {
-            TargetHistory = (baseline, _) => readable ? new(baseline, [])
+            TargetHistory = (baseline, _) => readable ? new(baseline, []) { CommitHistoryRead = true }
                 : new(baseline, [], Complete: false, Reason: Unreadable) { CommitHistoryRead = false },
         };
         using var fixture = new Fixture(provider: provider);
