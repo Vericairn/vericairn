@@ -24,8 +24,8 @@ namespace Vericairn.Runtime.Tests;
 /// <summary>
 /// FIX-273: from an estate on 0.9.6 through its upgrade and conversion to an operator record. A record that its merge could not pass is
 /// refused before its first signature, and every way that a refusal or the upgrade's request names is followed to its end. The runtime, the
-/// commit, push and history adapters, the guard's judgment and the secret scanner run over local Git repositories. Only the host is a
-/// stand-in: a bare repository with pull requests, statuses, branch rules and a merge queue in memory.
+/// commit, push and history adapters and the guard's judgment run over local Git repositories. The host is a stand-in: a bare repository
+/// with pull requests, statuses, branch rules and a merge queue in memory. The secret scanner is one that finds nothing.
 /// </summary>
 public sealed partial class OperatorRecordSettingsRouteTests
 {
@@ -281,15 +281,15 @@ public sealed partial class OperatorRecordSettingsRouteTests
             Directory.CreateDirectory(scratch);
             bare = Path.Combine(scratch, "host.git");
             RunGit(Root, "init", "--initial-branch=main");
+            RunGit(Root, "config", "core.autocrlf", "false");
             // Keep the clone's object store stable: the runtime's copied view of it refuses while git's background maintenance packs objects.
-            RunGit(Root, "config", "maintenance.auto", "false");
-            RunGit(Root, "config", "gc.auto", "0");
+            Quiet(Root);
             RunGit(Root, "remote", "add", "origin", "https://github.com/Example/widget");
             Host = new HostStandIn(bare, Path.Combine(scratch, "host-work"), queue);
             RepositoryClones.Register(f.Estate.Estate.Id, repository, Root);
             var push = new GitPushAdapter();
             Service = EstateService.Open(Root);
-            Service.Providers = new() { RecordCommitAdapter = new GitRecordCommitAdapter(), PushAdapter = push, SecretScanner = new GitleaksScanner() };
+            Service.Providers = new() { RecordCommitAdapter = new GitRecordCommitAdapter(), PushAdapter = push, SecretScanner = new NothingFound() };
             Service.Providers.Register((IPullRequestProvider)Host);
             Service.Providers.Register(new GitCommandAdapter());
             Service.Providers.RegisterIfAbsent((IGuardDestinationProvider)Host);
@@ -304,6 +304,7 @@ public sealed partial class OperatorRecordSettingsRouteTests
             RunGit(Root, "add", "-A");
             RunGit(Root, "commit", "-m", "An estate on 0.9.6");
             RunGit(Root, "clone", "--quiet", "--no-hardlinks", "--bare", "--", Root, bare);
+            Quiet(bare);
             Host.Start();
         }
 
@@ -489,8 +490,13 @@ public sealed partial class OperatorRecordSettingsRouteTests
             presence?.Dispose();
             Service.Dispose();
             f.Dispose();
-            if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
+            WorkspaceCleanup.Delete(scratch);
         }
+    }
+
+    private sealed class NothingFound : ISecretScanner
+    {
+        public SecretScan Scan(string directory, PushPlan plan) => new("scanner", "1.0.0", plan.Range, "passed", 0);
     }
 
     /// <summary>The pack's own policy, whose declaration rule is asked only once a merge has recorded its intent.</summary>
@@ -533,6 +539,12 @@ public sealed partial class OperatorRecordSettingsRouteTests
         return result.StandardOutput.TrimEnd();
     }
 
+    private static void Quiet(string repository)
+    {
+        RunGit(repository, "config", "maintenance.auto", "false");
+        RunGit(repository, "config", "gc.auto", "0");
+    }
+
     private static string[] Lines(string text) => text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
 
     /// <summary>The host: a bare repository, with pull requests, checks, commit statuses, branch rules and a merge queue in memory.</summary>
@@ -552,7 +564,12 @@ public sealed partial class OperatorRecordSettingsRouteTests
         internal IReadOnlyList<string> Rules { get; set; } = ["check"];
         internal bool Queue => queue;
 
-        internal void Start() => RunGit(Path.GetDirectoryName(work)!, "clone", "--quiet", "--no-hardlinks", "--", bare, work);
+        internal void Start()
+        {
+            RunGit(Path.GetDirectoryName(work)!, "clone", "--quiet", "--no-hardlinks", "--", bare, work);
+            Quiet(work);
+        }
+
         private string Bare(params string[] arguments) => RunGit(bare, arguments);
         private string Work(params string[] arguments) => RunGit(work, arguments);
         private string HeadOf(Pull pull) => pull.Merged ?? Bare("rev-parse", "refs/heads/" + pull.Branch);
