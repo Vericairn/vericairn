@@ -128,11 +128,14 @@ public sealed partial class GitHubPullRequestProvider
     private JsonDocument ReadPinnedCommit(string destination, string sha, CancellationToken cancellationToken = default)
     {
         JsonDocument document = Read(cancellationToken, "api", $"repos/{destination}/git/commits/{sha}");
-        if (document.RootElement.ValueKind == JsonValueKind.Object && Text(document.RootElement, "sha") == sha)
+        if (IsPinnedCommit(document.RootElement, sha))
             return document;
         document.Dispose();
         throw new ProviderRefusedException("The host returned a different commit.");
     }
+
+    private static bool IsPinnedCommit(JsonElement commit, string sha) =>
+        commit.ValueKind == JsonValueKind.Object && Text(commit, "sha") == sha;
 
     private static string PinnedTree(JsonElement commit)
     {
@@ -142,13 +145,16 @@ public sealed partial class GitHubPullRequestProvider
     }
 
     private TreeEntry? WorkflowRevision(string destination, string tree, Dictionary<(string Tree, string Path), TreeEntry?> entries,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        WorkflowRevision(tree, (sha, path) => LookupTreeEntry(destination, sha, path, entries, cancellationToken));
+
+    private static TreeEntry? WorkflowRevision(string tree, Func<string, string, TreeEntry?> lookup)
     {
-        TreeEntry? entry = LookupTreeEntry(destination, tree, QueueWorkflowPath[0], entries, cancellationToken);
+        TreeEntry? entry = lookup(tree, QueueWorkflowPath[0]);
         foreach (string path in QueueWorkflowPath.Skip(1))
         {
             if (entry is not { Type: "tree" }) return null;
-            entry = LookupTreeEntry(destination, entry.Sha, path, entries, cancellationToken);
+            entry = lookup(entry.Sha, path);
         }
         return entry;
     }
@@ -158,10 +164,22 @@ public sealed partial class GitHubPullRequestProvider
     {
         if (entries.TryGetValue((tree, path), out TreeEntry? entry)) return entry;
         using JsonDocument document = Read(cancellationToken, "api", $"repos/{destination}/git/trees/{tree}");
-        JsonElement root = document.RootElement;
+        entry = ReadTreeEntry(PinnedTreeEntries(document.RootElement, tree), path);
+        entries.Add((tree, path), entry);
+        return entry;
+    }
+
+    private static JsonElement PinnedTreeEntries(JsonElement root, string tree)
+    {
         if (Text(root, "sha") != tree || root.GetProperty("truncated").GetBoolean())
             throw new ProviderRefusedException("The host did not return the complete pinned tree.");
-        foreach (JsonElement item in root.GetProperty("tree").EnumerateArray())
+        return root.GetProperty("tree");
+    }
+
+    private static TreeEntry? ReadTreeEntry(JsonElement items, string path)
+    {
+        TreeEntry? entry = null;
+        foreach (JsonElement item in items.EnumerateArray())
         {
             string name = Text(item, "path");
             if (name.Length == 0 || name == path && entry is not null)
@@ -173,7 +191,6 @@ public sealed partial class GitHubPullRequestProvider
                 throw new ProviderRefusedException("The host's tree entry was unreadable.");
             entry = new(sha, mode, type);
         }
-        entries.Add((tree, path), entry);
         return entry;
     }
 

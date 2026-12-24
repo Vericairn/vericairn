@@ -952,11 +952,17 @@ the audit identifies the target and the gap, and the confirmed merge stands.
 An incomplete receipt advances no coverage.
 
 The signed `change-observe` operation of kind `target-history` records the
-range, counts, and findings. It names every unmatched commit in the observed
-history, including a direct push or outside queue landing. It also records
+range, counts, and findings. It names the unmatched commits it can place,
+including direct pushes and outside queue landings. A checked merge gets
+credit only for commits its own branch brought in. The audit also records
 landed changes to the queue job, recorded-versus-host visibility differences,
 and relevant host-rule drift, with each declared requirement that the host
 does not meet. Findings result in one ask pinned to the exact audit.
+
+The GitHub provider retries a failed history request once unless the read is
+stopped. If the commit history read cannot finish, the audit keeps the
+landings and side commits it can place with certainty. The finding gives the
+host's total commit count when available and says when the count is unknown.
 
 A repeat that finds the same gap for the same target, starting commit, and
 endpoint returns the existing receipt and ask, even after the ask is
@@ -982,9 +988,15 @@ the answer shows the earlier audit and ask, says which audit is pending,
 and leaves the action unfinished. Run `operator unfinished --finish` again
 to make it.
 
-The audit detects discrepancies after landing. If a rewrite removes an observed
-basis from the target's first-parent history, the audit reports the continuity
-gap. Its evidence covers what the host can still show at the time of the read.
+The audit detects discrepancies after landing. A rewrite or a push from an
+older copy can leave the starting commit off the target's first-parent line.
+The audit reports the continuity gap and names the newly reachable commits it
+can place. Its findings about the queue job's workflow cover those commits
+only. A rewrite can also put a commit that the earlier history already held
+on the first-parent line, with a workflow change that an earlier merge had
+left out. The audit does not name that change, so after a rewrite, read the
+workflow file at the target's tip. In 0.9.7 the gap keeps coverage open.
+Closing that gap is planned for 0.9.8.
 
 ### Required merge queues (0.9.3)
 
