@@ -281,6 +281,9 @@ public sealed partial class OperatorRecordSettingsRouteTests
             Directory.CreateDirectory(scratch);
             bare = Path.Combine(scratch, "host.git");
             RunGit(Root, "init", "--initial-branch=main");
+            // Keep the clone's object store stable: the runtime's copied view of it refuses while git's background maintenance packs objects.
+            RunGit(Root, "config", "maintenance.auto", "false");
+            RunGit(Root, "config", "gc.auto", "0");
             RunGit(Root, "remote", "add", "origin", "https://github.com/Example/widget");
             Host = new HostStandIn(bare, Path.Combine(scratch, "host-work"), queue);
             RepositoryClones.Register(f.Estate.Estate.Id, repository, Root);
