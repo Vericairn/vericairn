@@ -375,6 +375,35 @@ public sealed partial class GitHubProductReleaseProofTests
     }
 
     [Theory]
+    [InlineData(2, true)]
+    [InlineData(2, false)]
+    [InlineData(3, true)]
+    public void APublishedReleaseWhoseBuildEvidenceDisagreesIsRefused(int format, bool earlierUpgrade)
+    {
+        using var fixture = new Fixture(recordFormat: format);
+        RecordEnvelope receipt = earlierUpgrade ? fixture.StoreHistoricalReceipt() : fixture.StoreReceipt();
+        RecordEnvelope candidate = fixture.StoreHistoricalCandidate(receipt);
+        RecordEnvelope build = fixture.Service.Session.Load().Latest(receipt);
+        JsonObject body = JsonNode.Parse(candidate.Body.GetRawText())!.AsObject();
+        body["status"] = "published";
+        body["publishedAt"] = candidate.At;
+        body["url"] = $"https://github.com/{Repository}/releases/tag/{Tag}";
+        body["evidence"]!.AsArray().Add(new JsonObject { ["summary"] = "The build.", ["location"] = "release-build-operation:" + build.Id, ["hash"] = build.ComputedHash });
+        body["evidence"]!.AsArray().Add(new JsonObject { ["summary"] = "Another build.", ["location"] = "operation:" + receipt.Id, ["hash"] = receipt.ComputedHash });
+        fixture.Store("release", body, candidate.Id);
+        fixture.PublishByHand(PublishCommand, Commit);
+        fixture.Reopen();
+        var before = fixture.RecordPins();
+
+        ReleaseResponse refused = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.False(refused.Ok);
+        Assert.Equal("release.build-operation", refused.Problem?.Code);
+        Assert.Equal("The release's build evidence names different operations.", refused.Message);
+        Assert.Equal(before, fixture.RecordPins());
+    }
+
+    [Theory]
     [InlineData(2)]
     [InlineData(3)]
     public void SubmissionSignsTheDispatchFactsInBothFormats(int format)
@@ -459,6 +488,13 @@ public sealed partial class GitHubProductReleaseProofTests
                 ["hash"] = hash,
             });
             return Store("operation", body, format: format);
+        }
+
+        public RecordEnvelope StoreReceipt()
+        {
+            RecordEnvelope intent = Store("operation", DispatchIntent());
+            return Store("operation", ReleaseFlow.AfterDispatch(intent.Body,
+                new DispatchReceipt(ReceiptRun, RunUrl, $"Workflow {Workflow} dispatched on {DispatchRef}; run {ReceiptRun} started.", intent.At)), intent.Id);
         }
 
         // These fixtures carry the signed facts 0.9.6 wrote. The current runtime's writer is deliberately not used for the imported records.
