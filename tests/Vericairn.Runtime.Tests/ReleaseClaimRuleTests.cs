@@ -33,6 +33,41 @@ public sealed class ReleaseClaimRuleTests
         "es", "ebs", "ehs", "ebhs", "bes", "hebsf", "bebl", "ec", "ebc");
 
     [Theory]
+    // Without any claim, a copy without the version's records starts it.
+    [InlineData("a", 0, true)]
+    [InlineData("e", 0, true)]
+    [InlineData("ec", 0, true)]
+    [InlineData("b", 0, false)]
+    [InlineData("eb", 0, false)]
+    // The proof stands on the last record that took it over.
+    [InlineData("a", 1, true)]
+    [InlineData("b", 1, true)]
+    [InlineData("h", 1, true)]
+    [InlineData("bc", 1, false)]
+    [InlineData("bc", 2, true)]
+    [InlineData("bh", 1, false)]
+    [InlineData("bh", 2, true)]
+    [InlineData("be", 1, false)]
+    [InlineData("be", 2, true)]
+    [InlineData("e", 1, true)]
+    [InlineData("eb", 1, false)]
+    [InlineData("eb", 2, true)]
+    // The cancellation of a stop takes the proof and leaves none.
+    [InlineData("ec", 1, false)]
+    [InlineData("ec", 2, false)]
+    public void OnlyTheRecordThatHoldsTheProofStartsTheBuild(string chain, int step, bool starts)
+    {
+        using var world = new World();
+        List<Copy> copies = world.Run(chain);
+        world.Restore(copies[step], copies[^1], $"{chain}, the copy after step {step}");
+
+        world.Do(Command.SubmitReconciled);
+        world.Do(Command.Resume);
+
+        Assert.Equal(starts ? 1 : 0, world.Builds);
+    }
+
+    [Theory]
     [MemberData(nameof(Chains))]
     public void EveryEarlierCopyWithEveryCommandAndEveryInterruptionKeepsTheRule(string chain)
     {

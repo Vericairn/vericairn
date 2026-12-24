@@ -85,7 +85,8 @@ internal sealed partial class ReleaseCoordinationService
             return state == ReleaseClaimState.NothingStarted ? null
                 : EndedVersion(model, current, version, identity, EstateModel.BodyString(current, "provider") ?? "") ?? new("release.reconcile", "The runtime has no verified non-dispatch for the original operation. Observe its provider outcome and keep this version held if a run may have started.", []);
 
-        // The operator can also close a stop that this journal knows nothing of. A claim that nothing settled contradicts that.
+        // The write itself asks for the exact stop's proof (CountsEffectCancellation). An attempt that resumed a stop is no stop, so its claim
+        // is judged here, and a claim that nothing settled gets its own answer.
         return status is "not-started" or "uncertain" or "known-failure" && dispatchJournal.HasOpenClaim(journalIdentity)
             ? new("release.reconcile", "A claim is unresolved. Observe and verify the original provider outcome before cancellation.", []) : null;
     }
