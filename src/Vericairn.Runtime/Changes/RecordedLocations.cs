@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+using Vericairn.Runtime.Providers;
+
+namespace Vericairn.Runtime.Changes;
+
+/// <summary>The one comparison that answers whether two recorded locations can name the same repository.</summary>
+/// <remarks>
+/// A match can refuse a registration or a push. It never allows a move: a revision still compares the destinations its
+/// locations resolve to.
+/// </remarks>
+internal static class RecordedLocations
+{
+    private const string RootCommit = "rootCommit";
+
+    /// <summary>A field of the first location and the field of the second that names the same repository.</summary>
+    internal readonly record struct Match(string First, string Second);
+
+    /// <summary>Compares each field of one location with each field of the other through the installed providers' own comparison.</summary>
+    internal static IReadOnlyList<Match> Matches(IReadOnlyList<IGuardDestinationProvider> providers, JsonElement first, JsonElement second)
+    {
+        // A fork has the root commit of its source, so a root commit alone does not match two records.
+        (string Name, JsonElement Location)[] left = Fields(first);
+        (string Name, JsonElement Location)[] right = Fields(second);
+        return [.. from one in left
+                   from other in right
+                   where (one.Name != RootCommit || other.Name != RootCommit)
+                       && providers.Any(provider => provider.LocationsMatch(one.Location, other.Location))
+                   select new Match(one.Name, other.Name)];
+    }
+
+    // Each field stands alone, so that a provider which reads one field first still compares the others.
+    private static (string Name, JsonElement Location)[] Fields(JsonElement location) => location.ValueKind != JsonValueKind.Object ? []
+        : [.. location.EnumerateObject().Where(field => field.Value.ValueKind == JsonValueKind.String)
+            .Select(field => (field.Name, JsonSerializer.SerializeToElement(new Dictionary<string, string?> { [field.Name] = field.Value.GetString() })))];
+}

@@ -165,18 +165,7 @@ internal static class SoftwareRepositoryPublication
                 "No installed provider can read the repository host's visibility." + registerPrivate, []);
 
         RepositoryVisibility observed = ChangeVisibility.Observe(provider, destination.Name, recordedPublic: true).Host;
-        JsonElement proposedLocation = RepositoryLocation(repository);
-        IGuardDestinationProvider? locations = runtime.Providers.GuardDestination(destination.ProviderId);
-        RecordEnvelope? conflict = model.Current("resource").FirstOrDefault(resource =>
-            EstateModel.BodyString(resource, "visibility") != "public" && MatchesRegistration(resource));
-        if (conflict is not null)
-        {
-            string remedy = HasGitHubAddressWithoutName(conflict) && PublicationDestination(runtime, model, conflict) is null
-                ? DeclaredAddressRemedy
-                : "Scan its history and revise that resource to public.";
-            return new(ChangeVisibility.MismatchCode,
-                $"Resource {conflict.Id} already records this destination as nonpublic. {remedy}", []);
-        }
+        if (NonpublicRecordProblem(runtime, model, repository) is { } conflict) return conflict;
 
         return observed switch
         {
@@ -187,20 +176,29 @@ internal static class SoftwareRepositoryPublication
                 "The provider could not read the repository host's visibility. Check the provider's sign-in and try again. Register the repository as private if the read remains unavailable.", []),
         };
 
-        bool MatchesRegistration(RecordEnvelope resource)
-        {
-            if (PublicationDestination(runtime, model, resource) is { } existing
-                && SameDestination(runtime.Providers, existing, destination))
-                return true;
-
-            // A shared recorded field can refuse a registration. Revisions still need a resolved destination.
-            JsonElement location = RepositoryLocation(resource);
-            return locations?.LocationsMatch(proposedLocation, location) == true
-                || SoftwareGuardDestinations.SameRecordedSource(proposedLocation, location);
-        }
-
         static Problem NotPublic(string visibility) => new(ChangeVisibility.MismatchCode,
             $"The host reports {visibility} visibility. Register the repository as private, then scan its history before revising it to public.", []);
+    }
+
+    // A shared field refuses a registration whatever the private record's provider can resolve. Only a revision, with its own
+    // destination and scan, makes that record public.
+    private static Problem? NonpublicRecordProblem(EstateService runtime, EstateModel model, RecordEnvelope registration)
+    {
+        IReadOnlyList<IGuardDestinationProvider> providers = runtime.Providers.GuardDestinationProviders;
+        JsonElement proposed = RepositoryLocation(registration);
+        foreach (RecordEnvelope resource in model.Current("resource"))
+        {
+            if (EstateModel.BodyString(resource, "visibility") == "public") continue;
+            JsonElement location = RepositoryLocation(resource);
+            if (RecordedLocations.Matches(providers, location, proposed) is []) continue;
+
+            return Refused("already records this destination as nonpublic. "
+                + (HasGitHubAddressWithoutName(resource) && PublicationDestination(runtime, model, resource) is null
+                    ? DeclaredAddressRemedy : "Scan its history and revise that resource to public."));
+
+            Problem Refused(string reason) => new(ChangeVisibility.MismatchCode, $"Resource {resource.Id} {reason}", []);
+        }
+        return null;
     }
 
     private static JsonElement RepositoryLocation(RecordEnvelope repository) =>

@@ -158,6 +158,86 @@ public sealed class RepositoryPublicationPolicyTests
         Assert.Contains(existing.Written!.Id, registration.Problem!.Message, StringComparison.Ordinal);
     }
 
+    public static TheoryData<string, string, bool, string> RecordPairs()
+    {
+        // Each row is the private record and each column the public registration. "Shared" is the one repository both can name.
+        // The last field says whether both records also hold the same root commit.
+        string[] registrations = ["name", "address", "name and address", "name, other address", "other name, address", "root commit", "elsewhere"];
+        (string Record, string[] Answers)[] rows =
+        [
+            ("name", ["refused", "refused", "refused", "refused", "refused", "no destination", "accepted"]),
+            ("address", ["refused", "refused", "refused", "refused", "refused", "no destination", "accepted"]),
+            ("name and address", ["refused", "refused", "refused", "refused", "refused", "no destination", "accepted"]),
+            ("name, other address", ["refused", "refused", "refused", "refused", "refused", "no destination", "accepted"]),
+            ("other name, address", ["refused", "refused", "refused", "refused", "refused", "no destination", "accepted"]),
+            ("root commit", ["accepted", "accepted", "accepted", "accepted", "accepted", "no destination", "accepted"]),
+            ("elsewhere", ["accepted", "accepted", "accepted", "accepted", "accepted", "no destination", "accepted"]),
+        ];
+        TheoryData<string, string, bool, string> pairs = new();
+        foreach ((string record, string[] answers) in rows)
+        foreach ((string registration, string answer) in registrations.Zip(answers))
+        foreach (bool sameRoot in new[] { true, false })
+            pairs.Add(record, registration, sameRoot, answer);
+        return pairs;
+    }
+
+    [Theory]
+    [MemberData(nameof(RecordPairs))]
+    public void APublicRegistrationComparesEveryFieldOfAPrivateRecord(string existing, string proposed, bool sameRoot, string answer)
+    {
+        using var fixture = new ChangesFlowTests.Fixture();
+        SoftwareGuardDestinations.Register(fixture.Service.Providers);
+        JsonObject registered = Location(proposed, "Example/new");
+        RegisterGitHubHost(fixture.Service.Providers,
+            registered["github"]?.GetValue<string>() ?? "Example/shared", "PUBLIC");
+        WriteOutcome kept = Register(fixture, Location(existing, "Example/other"), "private");
+        Assert.True(kept.Ok, kept.Problem?.Message);
+
+        WriteOutcome registration = Register(fixture, registered, "public");
+
+        string message = registration.Problem?.Message ?? "";
+        Assert.True((answer == "accepted") == registration.Ok, message);
+        Assert.Equal(answer switch
+        {
+            "accepted" => null,
+            "no destination" => "change.visibility-unavailable",
+            _ => "change.visibility-mismatch",
+        }, registration.Problem?.Code);
+        string? advice = answer switch
+        {
+            "refused" => "as nonpublic",
+            _ => null,
+        };
+        if (advice is not null)
+        {
+            Assert.Contains(kept.Written!.Id, message, StringComparison.Ordinal);
+            Assert.Contains(advice, message, StringComparison.Ordinal);
+        }
+        Assert.Empty(fixture.Adapter.HistoryScans);
+
+        JsonObject Location(string fields, string other)
+        {
+            const string shared = "Example/shared";
+            var location = fields switch
+            {
+                "name" => new JsonObject { ["github"] = shared },
+                "address" => new JsonObject { ["url"] = Address(shared) },
+                "name and address" => new JsonObject { ["github"] = shared, ["url"] = Address(shared) },
+                "name, other address" => new JsonObject { ["github"] = shared, ["url"] = Address(other) },
+                "other name, address" => new JsonObject { ["github"] = other, ["url"] = Address(shared) },
+                "elsewhere" => new JsonObject { ["github"] = other },
+                _ => new JsonObject { ["rootCommit"] = Root },
+            };
+            if (sameRoot) location["rootCommit"] = Root;
+            return location;
+        }
+
+        // The spelling of an address differs from the name's own, so that the provider's comparison has to recognize it.
+        static string Address(string name) => "https://github.com/" + name.ToLowerInvariant() + ".git";
+    }
+
+    private static readonly string Root = new('a', 40);
+
     private static string DeclareRepository(ChangesFlowTests.Fixture fixture, string product, string repository, string provider)
     {
         JsonObject body = JsonNode.Parse(fixture.Estate.Load().ById[product].Body.GetRawText())!.AsObject();
