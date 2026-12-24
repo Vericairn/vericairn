@@ -155,7 +155,7 @@ public sealed partial class GitHubReleaseProvider
             return pages;
         }
 
-        public byte[]? Dispatch(string path, string json, Action handedOff)
+        public byte[]? Dispatch(string path, string json, Action handedOff, string runsPath)
         {
             Uri uri = new Uri(Api, path);
             RequireAuthority(uri);
@@ -178,11 +178,30 @@ public sealed partial class GitHubReleaseProvider
             return result;
         }
 
+            if (hop.Status is 401 or 403 or 404 or 422 && NoDispatchRun(runsPath))
+                throw new ProviderRefusedException($"GitHub refused the dispatch with HTTP {hop.Status}, and its workflow run list shows no run for the release ref.")
+                {
+                    VerifiedNonDispatch = true,
+                };
         private Hop Get(Uri next, string accept, int limit, RequestRoute route = RequestRoute.Api)
         {
             var seen = new HashSet<Uri>();
             for (int count = 0; ; count++)
             {
+        private bool NoDispatchRun(string path)
+        {
+            try
+            {
+                return GetJson(path, out int status) is { ValueKind: JsonValueKind.Object } page && status == 200
+                    && Number(page, "total_count") == 0 && page.TryGetProperty("workflow_runs", out JsonElement runs)
+                    && runs.ValueKind == JsonValueKind.Array && runs.GetArrayLength() == 0;
+            }
+            catch (ProviderRefusedException)
+            {
+                return false;
+            }
+        }
+
                 RequireAuthority(next, route);
                 seen.Add(next);
                 Hop response = Send(next, HttpMethod.Get, accept, limit);

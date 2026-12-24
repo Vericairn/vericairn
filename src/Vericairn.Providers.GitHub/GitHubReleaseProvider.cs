@@ -114,7 +114,10 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
         RequireProtectedTag(requests, request.Destination, reference, expected);
         DateTimeOffset dispatchedAt = DateTimeOffset.UtcNow;
         string payload = JsonSerializer.Serialize(new { @ref = reference, inputs = request.Inputs });
-        byte[]? response = requests.Dispatch($"repos/{request.Destination}/actions/workflows/{workflow}/dispatches", payload, handedOff);
+        string endpoint = $"repos/{request.Destination}/actions/workflows/{workflow}";
+        string releaseRef = Uri.EscapeDataString(reference[TagPrefix.Length..]);
+        byte[]? response = requests.Dispatch(endpoint + "/dispatches", payload, handedOff,
+            $"{endpoint}/runs?event=workflow_dispatch&branch={releaseRef}");
         string? url = null;
         long? id = null;
         if (response is { Length: > 0 })

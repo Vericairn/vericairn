@@ -68,6 +68,50 @@ public sealed class GitHubReleaseTagTests
             () => Assert.Equal(0, host.Writes));
     }
 
+    [Theory]
+    [InlineData(401, "empty", true)]
+    [InlineData(403, "empty", true)]
+    [InlineData(404, "empty", true)]
+    [InlineData(422, "empty", true)]
+    [InlineData(422, "found", false)]
+    [InlineData(422, "unreadable", false)]
+    [InlineData(422, "incomplete", false)]
+    [InlineData(409, "empty", false)]
+    public void ADispatchRefusalNeedsAReadableRunListWithNoRunForTheRelease(int status, string runs, bool refused)
+    {
+        int dispatches = 0, listings = 0;
+        var provider = new GitHubReleaseStandIn(request =>
+        {
+            string endpoint = GitHubReleaseStandIn.Path(request);
+            if (request.Method == HttpMethod.Post)
+            {
+                dispatches++;
+                return new HttpResponseMessage((System.Net.HttpStatusCode)status);
+            }
+
+            if (!endpoint.Contains("/runs?", StringComparison.Ordinal)) return ApprovedTagRead(request);
+            listings++;
+            return runs switch
+            {
+                "unreadable" => GitHubReleaseStandIn.Missing(),
+                "found" => GitHubReleaseStandIn.Ok("""{"total_count":1,"workflow_runs":[{"id":123,"head_branch":"reviewed-1.0.0"}]}"""),
+                "incomplete" => GitHubReleaseStandIn.Ok("""{"total_count":1,"workflow_runs":[]}"""),
+                _ => GitHubReleaseStandIn.Ok("""{"total_count":0,"workflow_runs":[]}"""),
+            };
+        }).Provider();
+
+        Exception? failure = Record.Exception(() => provider.Dispatch(Request()));
+
+        Assert.Equal(1, dispatches);
+        if (refused)
+        {
+            Assert.IsType<ProviderRefusedException>(failure);
+            Assert.Contains("no run", failure!.Message, StringComparison.Ordinal);
+        }
+        else Assert.IsType<ProviderUncertainException>(failure);
+        Assert.Equal(status == 409 ? 0 : 1, listings);
+    }
+
     internal static HttpResponseMessage ApprovedTagRead(HttpRequestMessage request) => new Host("protected").Run(request);
 
     internal static DispatchRequest Request(string reference = Tag) => new(Repository,

@@ -114,6 +114,7 @@ internal sealed partial class ReleaseCoordinationService
         // A build reconciled at one destination has nothing more to record when the version's release is another destination's.
         string evidence = RecordedRecoveredRelease(model, current, stopped) is not null || ReleasedElsewhere(model, current) ? "settled"
             : EstateModel.BodyString(model.Latest(stopped), "status") == "canceled" && !consumed ? "canceled"
+            : consumed && RefusedResume(current, stopped) ? VerifiedNonDispatch
             : consumed || dispatchJournal.HasClaim(JournalIdentity(identity)) ? "claimed"
             : status is "dispatched" or "observed-success" or "uncertain" ? PossibleDispatch
             : dispatchJournal.CanResume(stopped, JournalIdentity(identity)) ? VerifiedNonDispatch : PossibleDispatch;
@@ -197,6 +198,13 @@ internal sealed partial class ReleaseCoordinationService
             Problem: preview && reason is null ? null : new(code, reason?.Message ?? message, reason?.Findings ?? [])) { Recovery = view };
     }
 
+    private bool RefusedResume(RecordEnvelope attempt, RecordEnvelope stopped)
+    {
+        JsonElement target = attempt.Body.GetProperty("target");
+        return ReleasePin(target, "releaseStop") == stopped.Id && ReleasePin(target, "releaseStopHash") == stopped.ComputedHash
+            && dispatchJournal.ProvesOrdinaryRefusal(attempt);
+    }
+
     private ReleaseResponse ResumeStoppedRelease(ReleaseObserveRequest request)
     {
         if (!Ulid.IsValid(request.Resume))
@@ -224,8 +232,9 @@ internal sealed partial class ReleaseCoordinationService
                 return RetiredRelease(identity, request.Version, retired, current);
             if (StoppedRelease(model, current, identity) is not { } stopped || stopped.Id != request.Resume || !model.Counts(stopped))
                 return ReleaseProblem(identity, "held", "release.resume", "The selected operation is not the current stop for this release.");
-            if (!dispatchJournal.CanResume(stopped, JournalIdentity(identity)) || model.Latest(stopped).Id != stopped.Id
-                || ReleasePin(current.Body.GetProperty("target"), "releaseStop") == stopped.Id)
+            if (!RefusedResume(current, stopped) && (model.Latest(stopped).Id != stopped.Id
+                || !dispatchJournal.CanResume(stopped, JournalIdentity(identity))
+                || ReleasePin(current.Body.GetProperty("target"), "releaseStop") == stopped.Id))
                 return HeldRelease(model, current, stopped, identity, request.By);
             RecordEnvelope? approved = stopApproval(model, stopped, request.By);
             if (approved is null)
