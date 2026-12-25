@@ -157,6 +157,8 @@ public static class OperatorActions
             if (item["recommendation"] is JsonNode recommendation) text.Append("  Recommendation: ").Append(recommendation.GetValue<string>()).Append('\n');
             text.Append("  Why: ").Append(item["why"]!.GetValue<string>()).Append(" State: ").Append(item["state"]!.GetValue<string>()).Append(".\n");
             if (item["consequence"] is JsonNode consequence) text.Append("  If unanswered: ").Append(consequence.GetValue<string>()).Append('\n');
+            if (item["subjectEvidence"] is JsonArray evidence)
+                foreach (JsonNode? finding in evidence) text.Append("  Pinned evidence: ").Append(finding!.GetValue<string>()).Append('\n');
             foreach (JsonNode? wait in item["waitsOn"]!.AsArray()) text.Append("  Waits on: ").Append(wait!.GetValue<string>()).Append('\n');
             foreach (JsonObject reference in item["references"]!.AsArray().OfType<JsonObject>())
                 text.Append("  Source: ").Append(reference["type"]!.GetValue<string>()).Append(' ').Append(reference["id"]!.GetValue<string>()).Append(" at ").Append(reference["hash"]!.GetValue<string>()).Append('\n');
@@ -209,6 +211,8 @@ public static class OperatorActions
                     "The operator it is addressed to has not answered this ask.", [$"A decision by {delivery.Principal} naming this ask in answers."], [ask]);
                 item["recommendation"] = EstateModel.BodyString(ask, "recommendation");
                 item["consequence"] = EstateModel.BodyString(ask, "consequence");
+                if (Asks.PinnedSubjectEvidence(model, ask) is { } evidence)
+                    item["subjectEvidence"] = new JsonArray(evidence.Select(line => (JsonNode)line).ToArray());
                 AddCommand(item, "decision", delivery.Principal, null, new JsonObject
                 {
                     ["title"] = null, ["statement"] = null, ["summary"] = null, ["synthesis"] = null,
@@ -347,7 +351,7 @@ public static class OperatorActions
     {
         foreach (RecordEnvelope release in Ordered(model.Current("release")).Where(r => EstateModel.BodyString(r, "status") == "candidate" && Accepted(model, r)))
         {
-            List<RecordEnvelope> references = [release, .. model.OfType("acceptance").Where(a => a.Subject == release.Reference && model.HasRoleAt(a.By, Roles.Operator, a))];
+            List<RecordEnvelope> references = [release, .. StandingOperatorAcceptances(model, release)];
             JsonObject item = Item("reserved-action", release, "Publication of release " + EstateModel.BodyString(release, "version"), "publication not recorded",
                 "The operator accepted this candidate, but no publication is recorded. External publication is not inferred from acceptance.",
                 ["The operator's publication and evidence of its observed time and location; reconcile an uncertain effect before any retry."], references);
@@ -475,8 +479,11 @@ public static class OperatorActions
         });
     }
 
-    private static bool Accepted(EstateModel model, RecordEnvelope subject) => model.OfType("acceptance")
-        .Any(a => a.Subject?.Id == subject.Id && a.Subject.Hash == subject.ComputedHash && model.HasRoleAt(a.By, Roles.Operator, a));
+    private static bool Accepted(EstateModel model, RecordEnvelope subject) => StandingOperatorAcceptances(model, subject).Any();
+
+    private static IEnumerable<RecordEnvelope> StandingOperatorAcceptances(EstateModel model, RecordEnvelope subject) =>
+        model.About(subject.Id, "acceptance").Where(a => a.Subject == subject.Reference && model.IsCurrent(a) && model.HasRoleAt(a.By, Roles.Operator, a));
+
     private static JsonObject Reference(RecordEnvelope record) => new() { ["type"] = record.Type, ["id"] = record.Id, ["hash"] = record.ComputedHash };
     private static JsonArray Strings(IEnumerable<string> values) => new(values.Select(v => (JsonNode)JsonValue.Create(v)!).ToArray());
     private static IEnumerable<RecordEnvelope> Ordered(IEnumerable<RecordEnvelope> records) => records.OrderBy(r => r.At, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal);

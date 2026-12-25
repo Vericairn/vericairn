@@ -657,6 +657,12 @@ public sealed partial class CancellationBoundApi(IEstateApi inner, CancellationT
     public Task<ChangeResponse> ChangesObserveAsync(ChangesObserveRequest request, CancellationToken cancellationToken = default) => ForwardAsync(token => inner.ChangesObserveAsync(request, cancellationToken: token), cancellationToken);
 
     /// <inheritdoc />
+    public ChangeResponse ChangesAudit(ChangesAuditRequest request) => inner.ChangesAuditAsync(request, cancellationToken: cancellationToken).GetAwaiter().GetResult();
+
+    /// <inheritdoc />
+    public Task<ChangeResponse> ChangesAuditAsync(ChangesAuditRequest request, CancellationToken cancellationToken = default) => ForwardAsync(token => inner.ChangesAuditAsync(request, cancellationToken: token), cancellationToken);
+
+    /// <inheritdoc />
     public ReleaseResponse ReleaseObserve(ReleaseObserveRequest request) => inner.ReleaseObserveAsync(request, cancellationToken: cancellationToken).GetAwaiter().GetResult();
 
     /// <inheritdoc />

@@ -4,11 +4,13 @@
 using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
+using Vericairn.Records.Signing;
 using Vericairn.Records.Templates;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
@@ -17,6 +19,121 @@ namespace Vericairn.Runtime.Tests;
 
 public sealed class RevisionIdentifierOrderingTests
 {
+    [Theory]
+    [InlineData(-1, false, false)]
+    [InlineData(0, true, false)]
+    [InlineData(0, false, true)]
+    [InlineData(1, false, true)]
+    public void AWorkOrderRevisionRespectsTheOrderOfItsResultAcceptance(int seconds, bool earlierId, bool allowed)
+    {
+        using var f = new OperatorCloseFixture();
+        OperatorCloseFixture.StepRecords work = f.Add("WORK-1");
+        // Leave room for a backdated revision after the authoring device's admission.
+        f.Estate.SetClock(f.Estate.Load().Records.Max(record => record.AtTime).AddSeconds(3));
+        string? revisionId = earlierId ? Ulid.NewUlid(f.Estate.Clock).Value : null;
+        RecordEnvelope accepted = f.Estate.Add("acceptance", f.Estate.OperatorId,
+            """{"statement":"Accept the inspected result.","basis":[],"self":false}""", work.Result.Reference,
+            signer: new StoreSigner(new FileKeyStore(f.Api.Session.Home), f.Device!));
+        JsonObject body = PolicyFixture.Body(work.Order);
+        body["scope"] = new JsonArray("fixture work", "additional work");
+        EstateModel before = f.Estate.Load();
+        Assert.Equal("accepted", EstateStatus.StatusOf(before, work.Order));
+
+        WriteOutcome revised = f.Api.NewRecord(new("work-order", f.Estate.OperatorId, PolicyFixture.Element(body),
+            Supersedes: work.Order.Id, At: RecordParser.FormatTimestamp(accepted.AtTime.AddSeconds(seconds)), Id: revisionId));
+
+        Assert.True(revised.Ok == allowed, JsonSerializer.Serialize(revised.Problem));
+        EstateModel after = f.Estate.Load();
+        Assert.False(after.Findings.HasErrors, string.Join("\n", after.Findings));
+        if (allowed)
+        {
+            RecordEnvelope written = after.ById[revised.Written!.Id];
+            Assert.Equal(accepted.AtTime.AddSeconds(seconds), written.AtTime);
+            Assert.True(GoalRules.Before(accepted, written));
+            Assert.Equal("accepted (earlier revision)", EstateStatus.StatusOf(after, written));
+        }
+        else
+        {
+            Problem refusal = Assert.IsType<Problem>(revised.Problem);
+            Assert.Equal("refused", refusal.Code);
+            Assert.Contains("content revision", refusal.Message, StringComparison.Ordinal);
+            Assert.Contains(accepted.Id, refusal.Message, StringComparison.Ordinal);
+            Assert.Equal(before.Records.Select(record => record.Id), after.Records.Select(record => record.Id));
+        }
+    }
+
+    [Fact]
+    public void AStatedTimeBeforeThePredecessorStillCannotBackdateContentPastAcceptance()
+    {
+        using var f = new OperatorCloseFixture();
+        OperatorCloseFixture.StepRecords work = f.Add("WORK-1");
+        f.Estate.SetClock(f.Estate.Load().Records.Max(record => record.AtTime).AddSeconds(3));
+        var signer = new StoreSigner(new FileKeyStore(f.Api.Session.Home), f.Device!);
+        RecordEnvelope acceptance = f.Estate.Add("acceptance", f.Estate.OperatorId,
+            """{"statement":"Accept the inspected result.","basis":[],"self":false}""", work.Result.Reference, signer: signer);
+        RecordEnvelope predecessor = f.Estate.Add("work-order", f.Estate.OperatorId, work.Order.Body.GetRawText(),
+            supersedes: work.Order.Id, signer: signer);
+        string statedAt = RecordParser.FormatTimestamp(acceptance.AtTime.AddSeconds(-1));
+        JsonObject body = PolicyFixture.Body(predecessor);
+        body["scope"] = new JsonArray("fixture work", "additional work");
+        string[] before = [.. f.Api.Session.Load().Records.Select(record => record.Id)];
+
+        WriteOutcome revised = f.Api.NewRecord(new("work-order", f.Estate.OperatorId, PolicyFixture.Element(body),
+            Supersedes: predecessor.Id, At: statedAt));
+
+        Assert.False(revised.Ok);
+        FindingDto refusal = Assert.Single(Assert.IsType<Problem>(revised.Problem).Findings);
+        Assert.Equal("work-order.revision-before-acceptance", refusal.Code);
+        Assert.Contains(statedAt, refusal.Message, StringComparison.Ordinal);
+        Assert.Contains(acceptance.Id, refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(before, f.Api.Session.Load().Records.Select(record => record.Id));
+    }
+
+    [Theory]
+    [InlineData("milestone", "milestone", false, true)]
+    [InlineData("milestone", "milestone", true, false)]
+    [InlineData("ordinary", "milestone", false, false)]
+    [InlineData("milestone", "ordinary", false, false)]
+    public void OnlyAnAcceptanceOfTheMilestoneItselfSetsItsRevisionCutoff(
+        string previousKind, string revisedKind, bool acceptsOrder, bool allowed)
+    {
+        using var f = new OperatorCloseFixture();
+        OperatorCloseFixture.StepRecords work = f.Add("MILESTONE", kind: previousKind);
+        f.Estate.SetClock(f.Estate.Load().Records.Max(record => record.AtTime).AddSeconds(3));
+        RecordEnvelope subject = acceptsOrder ? work.Order : work.Result;
+        RecordEnvelope accepted = f.Estate.Add("acceptance", f.Estate.OperatorId,
+            JsonSerializer.Serialize(new { statement = "Accept the inspected evidence.", basis = Array.Empty<string>(), self = subject.By == f.Estate.OperatorId }),
+            subject.Reference,
+            signer: new StoreSigner(new FileKeyStore(f.Api.Session.Home), f.Device!));
+        JsonObject body = PolicyFixture.Body(work.Order);
+        body["kind"] = revisedKind;
+        body["scope"] = new JsonArray("fixture work", "additional work");
+        EstateModel before = f.Estate.Load();
+        Assert.False(before.Findings.HasErrors, string.Join("\n", before.Findings));
+        Assert.Equal(acceptsOrder || previousKind == "ordinary" ? "accepted" : "planned", EstateStatus.StatusOf(before, work.Order));
+
+        DateTimeOffset statedAt = accepted.AtTime.AddSeconds(-1);
+        WriteOutcome revised = f.Api.NewRecord(new("work-order", f.Estate.OperatorId, PolicyFixture.Element(body),
+            Supersedes: work.Order.Id, At: RecordParser.FormatTimestamp(statedAt)));
+
+        EstateModel after = f.Estate.Load();
+        Assert.False(after.Findings.HasErrors, string.Join("\n", after.Findings));
+        if (!allowed)
+        {
+            Assert.False(revised.Ok);
+            Problem refusal = Assert.IsType<Problem>(revised.Problem);
+            Assert.Equal("work-order.revision-before-acceptance", Assert.Single(refusal.Findings).Code);
+            Assert.Equal(before.Records.Select(record => record.Id), after.Records.Select(record => record.Id));
+        }
+        else
+        {
+            Assert.True(revised.Ok, JsonSerializer.Serialize(revised.Problem));
+            RecordEnvelope written = after.ById[revised.Written!.Id];
+            Assert.Equal(statedAt, written.AtTime);
+            Assert.Equal("planned", EstateStatus.StatusOf(after, written));
+        }
+    }
+
     [Fact]
     public void APublicationInTheSameSecondAsAnOrderedPinClosesTheGate()
     {

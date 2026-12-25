@@ -93,6 +93,8 @@ public interface IPullRequestProvider
     // A pack provider can supply its checked-change policy to an embedded host.
     internal virtual ICheckedChangeCheckPolicy? CheckedChangePolicy => null;
 
+    internal virtual Vericairn.Records.Types.ChangeAuditRead? ReadCheckedAudit(CheckedAuditInput input, CancellationToken cancellationToken) => null;
+
     /// <summary>The stable provider id recorded with each operation.</summary>
     string Provider { get; }
 

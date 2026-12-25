@@ -254,7 +254,8 @@ public sealed partial class EstateService
         var (messages, warnings) = CheckPushMessages(settings, adapter, directory, plan, guarded: false);
         string? trailerNotice = null;
         if (trailer is not null && RequiresWaivedTrailer(estate, messages))
-            trailerNotice = RecordChangeRelaxation(claim.Body, trailer.Setting, trailer.Reason, trailer.Decision);
+            trailerNotice = RecordChangeRelaxation(claim.Body, trailer.Setting, trailer.Reason, trailer.Decision,
+                location: claim.Configuration.Declaration.Settings.HasExactTrailer ? TrailerReplacementEvidence : null);
         string? warned = MessageWarning(claim.Configuration.Declaration.Key, settings, relaxations, warnings);
         if (settings.Checks)
         {
@@ -309,15 +310,45 @@ public sealed partial class EstateService
             + (warnings.Count > 5 ? $" {warnings.Count - 5} more commits carry one too." : string.Empty);
     }
 
-    private static string RecordChangeRelaxation(JsonObject body, string setting, string? reason, string? decision, string? policy = null)
+    private const string TrailerReplacementEvidence = "settings.messages.trailer";
+
+    private static string RecordChangeRelaxation(JsonObject body, string setting, string? reason, string? decision,
+        string? policy = null, string? location = null)
     {
         reason = SafeChangeRelaxationReason(reason);
         string summary = ChangeRelaxationSummary(setting, decision, policy);
         JsonArray evidence = body["evidence"]!.AsArray();
         // The reason can be as long as an evidence summary by itself.
-        evidence.Add(new JsonObject { ["summary"] = summary });
-        if (reason is not null) evidence.Add(new JsonObject { ["summary"] = reason });
+        Add(summary);
+        if (reason is not null) Add(reason);
         return reason is null ? summary : summary + " " + reason;
+
+        void Add(string text)
+        {
+            var row = new JsonObject { ["summary"] = text };
+            if (location is not null) row["location"] = location;
+            evidence.Add(row);
+        }
+    }
+
+    private static void CarryTrailerReplacements(JsonArray evidence, JsonObject body)
+    {
+        foreach (JsonNode? item in evidence)
+            if (item?["location"]?.GetValue<string>() == TrailerReplacementEvidence && item["summary"]?.GetValue<string>() is { } summary)
+                AddChangeEvidence(body, summary, TrailerReplacementEvidence);
+    }
+
+    private static void CarryCoveringTrailerReplacements(EstateModel model, RecordEnvelope push, JsonObject body)
+    {
+        // Coverage was already verified. Carry the approvals used over that range, including from an earlier declaration.
+        while (true)
+        {
+            var evidence = JsonNode.Parse(push.Body.GetProperty("evidence").GetRawText())!.AsArray();
+            CarryTrailerReplacements(evidence, body);
+            if (ChangeText(push.Body.GetProperty("target"), "basis") is not { } basis
+                || !model.ById.TryGetValue(basis, out RecordEnvelope? continued)) return;
+            push = model.Latest(continued);
+        }
     }
 
     private void RecordCheckRelaxation(ChangeConfiguration configuration, JsonObject evidence)
@@ -566,27 +597,36 @@ public sealed partial class EstateService
             // A retry keeps the route its earlier attempt recorded: a merge pinned to the merge queue goes through it again.
             bool pinnedToQueue = QueuedMerge(claim.Body);
             MergeQueueObservation? queue = null;
+            IReadOnlyList<string> refused = [];
+            string? confirmedMergeCommit = null;
             PullRequestObservation? pull = ObserveChange(claim, "pull-request", observation =>
             {
                 PullRequestObservation? value = claim.Configuration.Provider.Observe(claim.Configuration.Destination, request.PullRequest);
-                if (value is not null)
+                if (value is null)
                 {
-                    StorePullObservation(observation, value);
-                    // The same observation records whether the target branch requires a merge queue, and the pull request's place in it.
-                    queue = claim.Configuration.Provider.ObserveQueue(claim.Configuration.Destination, value.Number);
-                    StoreQueueObservation(observation, queue);
+                    claim.Body["checks"] = new JsonArray();
+                    return null;
+                }
+                StorePullObservation(observation, value);
+                // The same observation records whether the target branch requires a merge queue, and the pull request's place in it.
+                queue = claim.Configuration.Provider.ObserveQueue(claim.Configuration.Destination, value.Number);
+                StoreQueueObservation(observation, queue);
+                IReadOnlyList<ChangeCheck> headChecks = checkPolicy.FilterHeadChecks(claim.Configuration.Declaration,
+                    request.Head, value.Checks, queue is { Required: true });
+                claim.Body["checks"] = JsonSerializer.SerializeToNode(headChecks, ChangeJson);
+                refused = checkPolicy.RefuseHead(claim.Configuration.Declaration, request.Head, headChecks, value.Complete);
+                // A retry can confirm the queue's earlier landing at the pinned head. Carry the dispatch approval before signing that observation.
+                if (pinnedToQueue && value is { Complete: true, State: "merged" } && value.Number == request.PullRequest
+                    && value.Head == request.Head && value.Target == claim.Configuration.Target
+                    && value.MergeCommit is not null && Patterns.Commit.IsMatch(value.MergeCommit) && refused.Count == 0)
+                {
+                    RestorePriorMergeEvidence(claim);
+                    CarryTrailerReplacements(claim.Body["evidence"]!.AsArray(), observation.Body);
+                    confirmedMergeCommit = value.MergeCommit;
                 }
                 return value;
             }, out RecordWritten observed);
-            IReadOnlyList<ChangeCheck> headChecks = pull is null ? []
-                : checkPolicy.FilterHeadChecks(claim.Configuration.Declaration, request.Head, pull.Checks, queue is { Required: true });
-            claim.Body["checks"] = JsonSerializer.SerializeToNode(headChecks, ChangeJson);
-            IReadOnlyList<string> refused = pull is null ? []
-                : checkPolicy.RefuseHead(claim.Configuration.Declaration, request.Head, headChecks, pull.Complete);
-            // A retry of a queued merge whose pull request the queue has merged at the pinned head records that merge, without another effect.
-            if (pinnedToQueue && pull is { Complete: true, State: "merged" } && pull.Number == request.PullRequest && pull.Head == request.Head
-                && pull.Target == claim.Configuration.Target && pull.MergeCommit is not null && Patterns.Commit.IsMatch(pull.MergeCommit) && refused.Count == 0)
-                return RecordQueuedMerge(claim, pull.MergeCommit);
+            if (confirmedMergeCommit is not null) return RecordQueuedMerge(claim, confirmedMergeCommit);
             if (pull is null || pull.Number != request.PullRequest || pull.Head != request.Head || pull.Target != claim.Configuration.Target || pull.State != "open")
                 throw new ProviderRefusedException(pinnedToQueue && pull?.State == "merged"
                     ? "The pull request is already merged; observe the original merge with vericairn changes observe --operation " + claim.Written.Id + ", which records the queue's outcome."
@@ -619,6 +659,7 @@ public sealed partial class EstateService
                             + "Other standalone pushes remain held in 0.9.7.";
                     throw new ProviderRefusedException(coverage + route);
                 }
+                CarryCoveringTrailerReplacements(session.Load(), push, claim.Body);
                 claim.MergeTargetHead = pull.TargetHead is { } observedHead && Patterns.Commit.IsMatch(observedHead) ? observedHead : null;
                 if (claim.MergeTargetHead != claim.Head)
                 {
@@ -747,6 +788,7 @@ public sealed partial class EstateService
     {
         string number = claim.Body["target"]!["pullRequest"]!.GetValue<string>();
         MergeQueueObservation? queue = null;
+        string? mergeCommit = null;
         PullRequestObservation? pull = ObserveChange(claim, "pull-request", observation =>
         {
             // The queue is read first: a merge between the two reads then shows as merged, never as an open change out of the queue.
@@ -758,14 +800,16 @@ public sealed partial class EstateService
             PullRequestObservation? value = claim.Configuration.Provider.ObserveOutcome(claim.Configuration.Destination, number);
             if (value is not null) StorePullObservation(observation, value);
             StoreQueueObservation(observation, queue);
+            mergeCommit = MergeLanding(value, number, claim.Head, claim.Configuration.Target);
+            if (mergeCommit is not null)
+            {
+                RestorePriorMergeEvidence(claim);
+                CarryTrailerReplacements(claim.Body["evidence"]!.AsArray(), observation.Body);
+            }
             return value;
         }, out RecordWritten observation);
         string key = OperationKey(EstateServiceValues.Element(claim.Body));
-        if (MergeLanding(pull, number, claim.Head, claim.Configuration.Target) is string mergeCommit)
-        {
-            RestorePriorMergeEvidence(claim);
-            return RecordQueuedMerge(claim, mergeCommit);
-        }
+        if (mergeCommit is not null) return RecordQueuedMerge(claim, mergeCommit);
         bool complete = pull is { Complete: true } && pull.Number == number && pull.Target == claim.Configuration.Target && WholeQueue(queue);
         bool open = complete && pull!.State == "open";
         bool atHead = open && pull!.Head == claim.Head && queue!.Head == claim.Head;
@@ -830,13 +874,12 @@ public sealed partial class EstateService
         return ObserveChangeTarget(claim, mergeCommit);
     }
 
-    // An interrupted retry can be current without usable checks. A confirmed landing can use the signed evidence of
-    // the latest dispatch of this identity. Keep it out of retry admission, which must check the head again.
+    // A confirmed landing carries the trailer approvals of its dispatch. An interrupted retry can also recover the
+    // dispatch's check inventory if its own is unusable. Retry admission itself must check the head again.
     private void RestorePriorMergeEvidence(ChangeClaim claim)
     {
-        if (claim.Status is not ("known-failure" or "canceled") && claim.Body["checks"] is JsonArray inventory
-            && ChangeOperationRules.PassingMergeChecks(claim.Head, claim.Configuration.Required, JsonSerializer.SerializeToElement(inventory)))
-            return;
+        bool keepChecks = claim.Status is not ("known-failure" or "canceled") && claim.Body["checks"] is JsonArray inventory
+            && ChangeOperationRules.PassingMergeChecks(claim.Head, claim.Configuration.Required, JsonSerializer.SerializeToElement(inventory));
         lock (gate)
         {
             EstateModel model = session.Load();
@@ -844,9 +887,15 @@ public sealed partial class EstateService
             RecordEnvelope? dispatch = ChangeOperationRules.LastMergeDispatch(model, current);
             if (dispatch is null || !dispatch.Body.TryGetProperty("checks", out JsonElement dispatched)
                 || !ChangeOperationRules.PassingMergeChecks(claim.Head, claim.Configuration.Required, dispatched)) return;
+            JsonArray dispatchEvidence = JsonNode.Parse(dispatch.Body.GetProperty("evidence").GetRawText())!.AsArray();
+            if (keepChecks)
+            {
+                CarryTrailerReplacements(dispatchEvidence, claim.Body);
+                return;
+            }
             claim.Body["checks"] = JsonNode.Parse(dispatched.GetRawText());
             JsonArray evidence = claim.Body["evidence"]!.AsArray();
-            foreach (JsonNode? item in JsonNode.Parse(dispatch.Body.GetProperty("evidence").GetRawText())!.AsArray())
+            foreach (JsonNode? item in dispatchEvidence)
                 if (!evidence.Any(recorded => JsonNode.DeepEquals(recorded, item))) evidence.Add(item?.DeepClone());
         }
     }
@@ -1010,6 +1059,7 @@ public sealed partial class EstateService
         CheckedChangeObservation? statusRetry = null;
         try
         {
+            if (ObserveRecordedAudit(request) is { } audit) return audit;
             lock (gate)
             {
                 EstateModel model = session.Load();
@@ -1106,6 +1156,7 @@ public sealed partial class EstateService
             else
             {
                 string identity = claim.Body["target"]!["pullRequest"]?.GetValue<string>() ?? claim.Body["target"]!["branch"]!.GetValue<string>();
+                string? landing = null;
                 PullRequestObservation? pull = ObserveChange(claim, "pull-request", observed =>
                 {
                     PullRequestObservation? value = action == "change-merge"
@@ -1122,11 +1173,19 @@ public sealed partial class EstateService
                         if (action == "change-open") judgeOpeningChecks?.Invoke(checks);
                         StorePullObservation(observed, value with { Checks = checks });
                     }
+                    if (action == "change-merge")
+                    {
+                        landing = MergeLanding(value, identity, claim.Head, claim.Configuration.Target);
+                        if (landing is not null)
+                        {
+                            RestorePriorMergeEvidence(claim);
+                            CarryTrailerReplacements(claim.Body["evidence"]!.AsArray(), observed.Body);
+                        }
+                    }
                     return value;
                 }, out observation);
                 if (action == "change-merge")
                 {
-                    string? landing = MergeLanding(pull, identity, claim.Head, claim.Configuration.Target);
                     confirmed = landing is not null;
                     if (confirmed) claim.Body["target"]!["mergeCommit"] = landing;
                 }
@@ -1138,7 +1197,6 @@ public sealed partial class EstateService
             }
             if (confirmed && claim.Status != "observed-success")
             {
-                if (action == "change-merge") RestorePriorMergeEvidence(claim);
                 if (action == "change-push") RecordPushObservationRequest(claim);
                 string key = OperationKey(EstateServiceValues.Element(claim.Body));
                 ExpectPresence(request.By, claim.Status is "not-started" or "known-failure" or "canceled"
@@ -1748,6 +1806,7 @@ public sealed partial class EstateService
         JsonObject body = ChangeIntent(original.Configuration, "change-observe", original.Identity + ":observe:" + Ulid.NewUlid().Value, original.Head);
         body["target"]!["operation"] = original.Written.Id;
         body["target"]!["observation"] = kind;
+        CarryTrailerReplacements(original.Body["evidence"]!.AsArray(), body);
         return body;
     }
 
@@ -1787,7 +1846,16 @@ public sealed partial class EstateService
         // commit the queue landed inside a group is judged by the runs of the group's head that landed it (CODE-71).
         bool queued = QueuedMerge(claim.Body);
         ICheckedChangeCheckPolicy? checkPolicy = CheckedChangeFacade.ResolveCheckPolicy(Providers, claim.Configuration.Declaration, claim.Configuration.Provider);
-        CheckedChangeTargetObservation targetEvidence = ObserveChange(claim, "target-run", observation =>
+        RecordWritten recorded;
+        CheckedChangeTargetObservation targetEvidence;
+        try { targetEvidence = ObserveChange(claim, "target-run", ReadTarget, out recorded); }
+        catch (Exception exception) when (AuditWriteInterrupted(exception) || exception is ProviderRefusedException)
+        {
+            return WithMergeAudit(claim, ChangeAnswer(claim, false,
+                "The merge is recorded; its target checks could not be observed. Observe this operation again.") with { CheckStatus = "uncertain" });
+        }
+
+        CheckedChangeTargetObservation ReadTarget(ChangeClaim observation)
         {
             observation.Body["target"]!["mergeCommit"] = commit;
             if (queued) observation.Body["target"]!["mergeQueue"] = "required";
@@ -1802,7 +1870,8 @@ public sealed partial class EstateService
             if (queued) observation.Body["target"]!["qualifiedCheck"] = evidence.QualifiedCheck ?? string.Empty;
             observation.Body["target"]!["complete"] = value.Complete && (value.Group is null || queued && Patterns.Commit.IsMatch(value.Group)) ? "true" : "false";
             return evidence;
-        }, out RecordWritten recorded);
+        }
+
         TargetObservation target = targetEvidence.Observation;
         string gate = queued && target.Group is string group && Patterns.Commit.IsMatch(group) ? group : commit;
         bool exact = target.Head == commit && target.Branch == claim.Configuration.Target && target.Complete && (target.Group is null || gate == target.Group);
@@ -1810,6 +1879,10 @@ public sealed partial class EstateService
         bool failed = exact && target.Checks.Any(c => c.Head == gate && c.Status == "completed"
             && c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required" or "stale" or "startup_failure");
         bool unknown = !exact || target.Checks.Any(c => c.Head != gate || c.Status == "unknown" || c.Conclusion == "unknown");
+        ChangeResponse response = WithMergeAudit(claim, ChangeAnswer(claim, passed, passed ? "The pinned merge and its target checks are recorded as successful."
+            : failed ? "The merge is recorded; its target run failed and an operator ask was recorded."
+            : "The merge is recorded; its target checks are incomplete or pending. Observe this operation again.")
+            with { Observation = recorded, CheckStatus = passed ? "passed" : failed ? "failed" : unknown ? "uncertain" : "pending" });
         RecordWritten? ask = null;
         if (failed)
         {
@@ -1830,10 +1903,7 @@ public sealed partial class EstateService
                 }
             }
         }
-        return ChangeAnswer(claim, passed, passed ? "The pinned merge and its target checks are recorded as successful."
-            : failed ? "The merge is recorded; its target run failed and an operator ask was recorded."
-            : "The merge is recorded; its target checks are incomplete or pending. Observe this operation again.")
-            with { Observation = recorded, Ask = ask, CheckStatus = passed ? "passed" : failed ? "failed" : unknown ? "uncertain" : "pending" };
+        return response with { Ask = ask };
     }
 
     private static void StorePullObservation(ChangeClaim claim, PullRequestObservation pull)
@@ -1846,11 +1916,20 @@ public sealed partial class EstateService
         claim.Body["checks"] = JsonSerializer.SerializeToNode(pull.Checks, ChangeJson);
     }
 
-    private void SaveChange(ChangeClaim claim, string status)
+    // The claim takes a settled body only once it is written, so a refused write leaves the recorded status in the answer.
+    private void SaveChange(ChangeClaim claim, string status, JsonObject? settled = null)
     {
-        JsonObject next = claim.Body.DeepClone().AsObject();
+        JsonObject next = settled ?? claim.Body.DeepClone().AsObject();
         next["status"] = status;
-        string subject = claim.Action == "change-observe" ? $"operation:{claim.Body["target"]!["operation"]!.GetValue<string>()}" : $"product:{claim.Configuration.Product.Id}";
+        JsonNode target = claim.Body["target"]!;
+        string subject;
+        if (claim.Action == "change-observe" && target["observation"]?.GetValue<string>() == AuditProfile.Kind)
+        {
+            RecordReference pin = session.Load().ById[claim.Written.Id].Subject!;
+            subject = $"{pin.Type}:{pin.Id}:{pin.Hash}";
+        }
+        else subject = claim.Action == "change-observe"
+            ? $"operation:{target["operation"]!.GetValue<string>()}" : $"product:{claim.Configuration.Product.Id}";
         WriteOutcome saved = NewRecord(new("operation", claim.By, EstateServiceValues.Element(next), subject, claim.Written.Id));
         if (!saved.Ok) throw new ChangeWriteException(saved.Problem!);
         claim.Body = next;

@@ -27,6 +27,10 @@ public sealed record OperatorActItem(string Id, string Kind, string By, string T
     /// </summary>
     public string? Key { get; init; }
 
+    /// <summary>For an answer, evidence shown from the ask's exact pinned subject.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? SubjectEvidence { get; init; }
+
     /// <summary>The intended destination of a publication request. Its done close requires a separately supplied observed link.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? PublicationDestination { get; init; }

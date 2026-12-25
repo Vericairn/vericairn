@@ -474,6 +474,24 @@ public class CommunicationAttentionTests
     }
 
     [Fact]
+    public void ReplacingAnAcceptanceRestoresTheResultsAndReviewsAttention()
+    {
+        var f = new Fixture();
+        RecordResponse result = f.Result("open");
+        RecordResponse review = f.Add("review", "review", """{"outcome":"findings","findings":[{}]}""", result);
+        RecordResponse acceptance = f.Add("acceptance", "acceptance", "{}", result);
+        Assert.Empty(f.Attention());
+
+        RecordResponse other = f.Result("other", "passed");
+        f.Replace(acceptance with { Current = false });
+        f.Add("acceptance", "replacement", "{}", other, supersedes: acceptance.Id);
+        Assert.Equal(new[] { ("failed-check", result.Id), ("required-decision", review.Id) }, f.Attention().Select(a => (a.Kind, a.Record!)));
+
+        f.Add("acceptance", "accepted-again", "{}", result);
+        Assert.Empty(f.Attention());
+    }
+
+    [Fact]
     public void AReadableLaterResultResolvesDespiteAnotherCandidatesUnavailableAttempt()
     {
         var f = new Fixture();

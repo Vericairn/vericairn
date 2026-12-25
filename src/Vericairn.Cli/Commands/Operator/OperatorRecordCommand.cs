@@ -54,6 +54,8 @@ internal sealed class OperatorRecordCommand : Command
                 if (response.Record is RecordWritten record) context.Output.WriteLine($"Record: {record.Id} at {record.Hash}");
                 if (response.Branch is string branch) context.Output.WriteLine($"Branch: {branch}; head: {response.Head ?? "not committed"}");
                 if (response.Change?.PullRequest is string pull) context.Output.WriteLine("Pull request: " + pull);
+                if (response.Change?.Audit is RecordWritten audit) context.Output.WriteLine($"Target audit: {audit.Id} at {audit.Hash}");
+                if (response.Change?.AuditAsk is RecordWritten ask) context.Output.WriteLine($"Target audit ask: {ask.Id} at {ask.Hash}");
                 context.ReportRuntimeFindings(response.Problem);
                 if (problem) CommandContext.WriteRuntime(context.Output, response.NextStep);
                 else context.Output.WriteLine(response.NextStep);

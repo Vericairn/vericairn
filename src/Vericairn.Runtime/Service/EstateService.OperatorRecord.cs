@@ -223,9 +223,12 @@ public sealed partial class EstateService
                         throw new ProviderRefusedException("The original signed record no longer matches this action; inspect it before continuing.");
                     written = new(existing.ExpectedPath, existing.Id, existing.ComputedHash);
                 }
-                if (checkpoint.Completed is ChangeResponse completed)
+                // An older checkpoint can hold the result of a finish that was interrupted before it cleared the active mark.
+                // Recover its audit before clearing that mark. Completed, inactive checkpoints still replay their recorded outcome.
+                if (checkpoint.Completed is ChangeResponse completed
+                    && (completed.Audit is not null || session.Live.Meta(OperatorActive) != identity))
                 {
-                    if (written is null || !OperatorCompletionRecorded(checkpoint, completed))
+                    if (written is null || !OperatorCompletionRecorded(checkpoint, completed, requireAudit: false))
                         throw new ProviderRefusedException("The completed action's recorded evidence is unavailable; restore it before resuming.");
                     adapter.Verify(Root, checkpoint.Head!, checkpoint.Basis.Head, OperatorRecordFiles(written).Files, checkpoint.CarriedFiles);
                     if (session.Live.Meta(OperatorActive) == identity) session.Live.SetMeta(OperatorActive, string.Empty);
@@ -437,6 +440,8 @@ public sealed partial class EstateService
             if (!change.Ok || change.CheckStatus != "passed") return Stopped(change);
             lock (gate)
             {
+                if (!OperatorCompletionRecorded(checkpoint, change))
+                    return Answer("stopped", change.Message, false, FinishAuditStep(request.By, change.Operation), change);
                 SaveOperatorCheckpoint(identity, checkpoint with { Completed = change });
                 session.Live.SetMeta(OperatorActive, string.Empty);
             }
@@ -685,7 +690,7 @@ public sealed partial class EstateService
             return OperatorFinish(request, cooperating.Token);
         }, true, this, cancellationToken);
 
-    /// <summary>Finishes this clone's unfinished operator action from its own records once its recorded merge's target checks pass.</summary>
+    /// <summary>Finishes this clone's unfinished operator action after its recorded merge has passing target checks and durable audit evidence.</summary>
     public OperatorRecordResponse OperatorFinish(OperatorFinishRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -727,9 +732,8 @@ public sealed partial class EstateService
         finally { lock (gate) operatorRecordRunning = false; }
     }
 
-    // Finishes an action whose merge is recorded from its own records: a passing target run at the merge commit, already recorded or
-    // observed now under the merge's original identity, completes it. Nothing is branched, committed, pushed, opened or merged, and the
-    // clone's branch and files stay as they are. Any other action is truly unfinished and is described with what finishing it needs.
+    // Finishes a recorded merge after its target run passes and its follow-up evidence is recorded. Both steps keep the original merge
+    // identity. The clone stays on its current branch and this path requests no new change effect.
     private OperatorRecordResponse FinishMerged(string identity, OperatorCheckpoint checkpoint, string by, int waitSeconds, CancellationToken cancellationToken)
     {
         OperatorProgress progress;
@@ -746,14 +750,17 @@ public sealed partial class EstateService
                 return Answer(false, "refused", OperatorDescription(progress) + "; its recorded product or repository declaration is unavailable.", "Restore the declaration it was merged under, then finish it again.");
         }
         RecordEnvelope merge = progress.Merge!;
-        // Finishing observes the target run at the merge commit, once and again while it runs, each announced before it asks (FIX-124).
+        // Finishing reuses exact passing checks, even when the audit or its ask still needs to be recorded.
         string pull = "pull request " + progress.PullRequest;
+        bool checksPassed = progress.CheckStatus == "passed";
         using IDisposable counted = SessionAction("operator unfinished --finish",
-            progress.CheckStatus == "passed" ? null : PresencePlan(by, () => ObservationPresence(pull, "target-run")), FinishSession(identity, merge, waitSeconds));
-        ChangeResponse change = progress.CheckStatus == "passed"
-            ? new(EstateModel.BodyString(merge, "identity")!, "observed-success", "The pinned merge and its target checks are recorded as successful.", true,
+            checksPassed ? null : PresencePlan(by, () => ObservationPresence(pull, "target-run")),
+            FinishSession(identity, merge, waitSeconds, checksPassed));
+        cancellationToken.ThrowIfCancellationRequested();
+        ChangeResponse change = checksPassed
+            ? RecoverMergeAudit(by, merge, new(EstateModel.BodyString(merge, "identity")!, "observed-success", "The pinned merge and its target checks are recorded as successful.", true,
                 new(merge.ExpectedPath, merge.Id, merge.ComputedHash), new(progress.Target!.ExpectedPath, progress.Target.Id, progress.Target.ComputedHash),
-                PullRequest: progress.PullRequest, Head: checkpoint.Head, MergeCommit: progress.MergeCommit, CheckStatus: "passed")
+                PullRequest: progress.PullRequest, Head: checkpoint.Head, MergeCommit: progress.MergeCommit, CheckStatus: "passed"))
             : ChangesObserve(new(merge.Id, by));
         var watch = Stopwatch.StartNew();
         while (!change.Ok && change.Status == "observed-success" && change.CheckStatus == "pending" && change.Operation is not null)
@@ -773,18 +780,22 @@ public sealed partial class EstateService
         lock (gate)
         {
             if (!OperatorCompletionRecorded(checkpoint, change))
-                return Answer(false, "stopped", "The finishing evidence is incomplete; the action is retained as it was.", OperatorNextStep(progress), change);
+                return Answer(false, "stopped", change.Message + " Finishing evidence is incomplete and the action remains unfinished.", FinishAuditStep(by, change.Operation), change);
             SaveOperatorCheckpoint(identity, checkpoint with { Completed = change });
             if (session.Live.Meta(OperatorActive) == identity) session.Live.SetMeta(OperatorActive, string.Empty);
             session.Live.SetMeta(OperatorFinished, identity);
         }
-        return Answer(true, "completed", $"Finished from its records: {progress.Type} {checkpoint.Id}, merged in pull request {progress.PullRequest} at {progress.MergeCommit}, with its target checks passed.",
+        return Answer(true, "completed", $"Finished from its records: {progress.Type} {checkpoint.Id}, merged in pull request {progress.PullRequest} at {progress.MergeCommit}. {change.Message}",
             "The signed record and checked merge are complete. Nothing was branched or committed; the clone stays on its current branch, and the next operator action carries this action's push and merge trail, still uncommitted here, into its own commit.", change);
 
         OperatorRecordResponse Answer(bool ok, string status, string message, string next, ChangeResponse? latest = null) =>
             new(identity, status, message, ok, next, progress.Record is null ? null : new(progress.Record.ExpectedPath, progress.Record.Id, progress.Record.ComputedHash),
                 checkpoint.Branch, checkpoint.Head, latest);
     }
+
+    private static string FinishAuditStep(string by, RecordWritten? merge) =>
+        $"Run vericairn operator unfinished --finish --by {by} to recover the audit under the recorded merge"
+        + (merge is null ? "." : $" {merge.Id}.");
 
     private OperatorCheckpoint? OperatorCheckpointLocked(string identity) =>
         session.Live.Meta(identity) is string saved && saved.Length > 0 ? JsonSerializer.Deserialize<OperatorCheckpoint>(saved, ProtocolJson.Options) : null;
@@ -1000,7 +1011,7 @@ public sealed partial class EstateService
 
     private void SaveOperatorCheckpoint(string identity, OperatorCheckpoint checkpoint) => session.Live.SetMeta(identity, JsonSerializer.Serialize(checkpoint, ProtocolJson.Options));
 
-    private bool OperatorCompletionRecorded(OperatorCheckpoint checkpoint, ChangeResponse completed)
+    private bool OperatorCompletionRecorded(OperatorCheckpoint checkpoint, ChangeResponse completed, bool requireAudit = true)
     {
         EstateModel model = session.Load();
         if (completed.Operation is null || completed.Observation is null || completed.Head != checkpoint.Head || completed.CheckStatus != "passed"
@@ -1017,7 +1028,9 @@ public sealed partial class EstateService
             && ChangeText(observed, "operation") == merge.Id && ChangeText(observed, "observation") == "target-run"
             && ChangeText(observed, "complete") == "true" && ChangeText(observed, "observedHead") == completed.MergeCommit
             && ChangeText(observed, "observedTarget") == configuration.Target
-            && TargetVerdict(merge, observation, configuration.Declaration) == "passed";
+            && TargetVerdict(merge, observation, configuration.Declaration) == "passed"
+            // Historical completed checkpoints predate audit receipts. New completions must pin their evidence.
+            && (!requireAudit && completed.Audit is null && completed.AuditAsk is null || MergeAuditRecorded(model, merge, completed));
     }
 
     private string PullChecks(RecordWritten observation, ChangeConfiguration configuration, string branch, string pullRequest, string head,

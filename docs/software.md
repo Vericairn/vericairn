@@ -483,7 +483,17 @@ The release as intent, then observed effect:
    whose body states `statement`, `basis` and `self`) and publishes by hand with the command the CLI printed
    (for GitHub, `gh release edit vX -R <owner/name> --draft=false --latest`). Nothing in Vericairn publishes.
 4. `vericairn release observe` again records the observed publication as the `published` revision of the
-   candidate; without the operator's acceptance the runtime rejects it with `release.unaccepted`.
+   candidate. The runtime requires the operator's acceptance (`release.unaccepted`). From 0.9.7 (FIX-210),
+   when an enabled flow step reserves `publish` for this release, the holder records publication even if
+   the step is still waiting on earlier work. The reservation follows the step's resolved inputs and ends
+   if a decision skips the step. A refusal names the holder and the exact observation command. If the
+   release is already published in the estate, the holder can use that command to record fresh evidence
+   against the existing release when the step lacks evidence it can count, including when an early
+   observation's author lost the act before the step was due. Recovery uses the same due time as the
+   flow, including when publication is delayed from a release commit confirmed by its verification provider.
+   An unrelated release cannot use up this release's confirmation time. If a required confirmation is
+   unavailable or the publication evidence changes while the holder is signing, observation reports
+   the problem and records nothing.
 5. `vericairn estate upgrade --to X --by <principal>` pins the estate to the published release (for Vericairn itself; the
    bootstrap fetches `vericairn-<version>-<platform>` by the hash the published record names).
 
@@ -549,15 +559,16 @@ while that judgment remains current. Superseding it with a judgment of the curre
 `record.subject-stale` and `acceptance.unresolved` findings, as in FIX-05. A replacement that still names an earlier
 revision remains flagged, and historical records still have their integrity and authority checked.
 
-Only current results in that window are listed: a result superseded by a later result is omitted, even when the later
-result is outside the window. A current result appears under **Work accepted** when a current acceptance pins either
+For a published release, the progress report and release notes list the results that stood when publication was
+recorded. Draft release notes list the results that stand when the notes are rendered. A listed result appears under
+**Work accepted** when a current acceptance pins either
 that result's exact hash or its work order's current revision and hash. This includes another principal's results with
 no acceptance of their own; it classifies the work and does not accept those result records. An acceptance of an earlier
 work-order revision does not count for the current revision. From 0.7.2, **Work accepted** has one entry per work order,
 naming its latest accepted current result in the window (by recorded time, then identifier) and its acceptance. Earlier
 results and attempts are reachable from the entry with `vericairn work observe <key>`. Later unaccepted results and results
 of other unaccepted work appear under **Work recorded, not yet accepted**. Frozen sets remain unchanged.
-Classification reads current estate state, not an acceptance snapshot at the window's end.
+A published release's rows also keep an acceptance that stood at publication and name the work-order revision it covered.
 The progress report uses the same classification for each published release.
 
 ## The release and upgrade flows (0.9.2)
@@ -1304,9 +1315,17 @@ balanced by each test class's measured duration, with six on Windows, four on ma
 `ci-gate`, the one `ci.yml` check the branch rulesets require beside `secret-scan`, passes only when every job
 the event runs passed, and for every event but a pull request it requires the full gate whatever the run
 planned, with every share the shard plan gives each platform. A run that failed only because GitHub's runners
-did, killed or lost while still setting up, is re-run once by `retry.yml`; a test failure, a timeout or a
-cancellation never is, and the pull request of a queue group that only its runners failed is queued again by
-the builder's queue script instead. This is the repository's own workflow, not a product behavior.
+did, killed or lost while still setting up, is re-run once by `retry.yml`. The builder's queue script queues
+the pull request of a group that failed only because of its runners again. Within a test step, CI retries
+when the run's xUnit reports account for every failure and hold at most five, counting each theory row and a
+timed-out test's own cleanup error. CI runs each affected method once more, including those that reached
+their own time limit. The retry's reports must show that each failed case passed, under a full display name
+that no other row shares. The Windows launcher invoked
+by `ci.yml` bounds its share to 40 minutes from launcher start, including hang diagnostics. A timeout fails
+the job and the gate. The log and job summary show the tests still running and their elapsed times. The
+existing test-reports artifact keeps validated dumps rebuilt from thread stacks, register contexts and
+their debugger metadata for 14 days. See
+[CI workflow details](../.github/workflows/README.md) for the test step and runner retry rules.
 
 The self-contained publishes restore locked from committed runtime-specific lock files:
 `packages.distributable.lock.json` beside each `packages.lock.json` of the projects the command line and

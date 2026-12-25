@@ -37,7 +37,9 @@ public class ContinuousIntegrationTests
 
                 Assert.Contains(properties, line => line.StartsWith("    runs-on:", StringComparison.Ordinal));
                 string timeout = Assert.Single(properties, line => line.StartsWith("    timeout-minutes:", StringComparison.Ordinal));
-                Assert.Matches(@"^    timeout-minutes: (?:[1-5][0-9]|60)$", timeout);
+                // A release is dispatched once, so its test jobs alone have more than an hour.
+                bool releaseTests = Path.GetFileName(file) == "release.yml" && job.TrimStart().StartsWith("verify:", StringComparison.Ordinal);
+                Assert.Matches(releaseTests ? "^    timeout-minutes: 90$" : "^    timeout-minutes: (?:[1-5][0-9]|60)$", timeout);
             }
         }
     }
@@ -53,7 +55,7 @@ public class ContinuousIntegrationTests
     [InlineData("ci.yml", "docs-check:", 30)]
     [InlineData("ci.yml", "ci-gate:", 10)]
     [InlineData("retry.yml", "runner-failures:", 10)]
-    [InlineData("release.yml", "verify:", 60)]
+    [InlineData("release.yml", "verify:", 90)]
     [InlineData("package.yml", "enclave-helper:", 20)]
     [InlineData("package.yml", "package:", 45)]
     [InlineData("package.yml", "published-cli:", 30)]
@@ -91,12 +93,12 @@ public class ContinuousIntegrationTests
             Assert.Contains("shell: pwsh", windows, StringComparison.Ordinal);
             Assert.Contains("run: ./.github/workflows/test-windows.ps1 --share", windows, StringComparison.Ordinal);
         }
-        string setup = Read(Path.Combine(github, "workflows", "test-windows.ps1"));
+        string setup = Read(Path.Combine(github, "workflows", "run-windows-share.ps1"));
         Assert.Contains("-requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64", setup, StringComparison.Ordinal);
         Assert.Contains("Launch-VsDevShell.ps1", setup, StringComparison.Ordinal);
         Assert.Contains("Test-Path -LiteralPath $compiler -PathType Leaf", setup, StringComparison.Ordinal);
         Assert.Contains("$env:VERICAIRN_TEST_NATIVE_C_COMPILER = $compiler", setup, StringComparison.Ordinal);
-        Assert.Contains("python .github/workflows/run-tests-windows.py @args", setup, StringComparison.Ordinal);
+        Assert.Contains("python .github/workflows/run-tests-windows.py --run-tests @args", setup, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -838,12 +840,14 @@ public class ContinuousIntegrationTests
     [Fact]
     public void WindowsCompilerSetupRunsTheContainedShareAndReturnsItsExitCode()
     {
-        string setup = Read(Path.Combine(RepositoryRoot(), ".github", "workflows", "test-windows.ps1"));
-        Assert.Contains("-requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64", setup, StringComparison.Ordinal);
-        Assert.Contains("Launch-VsDevShell.ps1", setup, StringComparison.Ordinal);
-        Assert.Contains("Test-Path -LiteralPath $compiler -PathType Leaf", setup, StringComparison.Ordinal);
+        string workflows = Path.Combine(RepositoryRoot(), ".github", "workflows");
+        string launcher = Read(Path.Combine(workflows, "test-windows.ps1"));
+        Assert.Contains("[Diagnostics.Stopwatch]::GetTimestamp()", launcher, StringComparison.Ordinal);
+        Assert.Contains("python .github/workflows/run-tests-windows.py @args\nexit $LASTEXITCODE", launcher,
+            StringComparison.Ordinal);
+        string setup = Read(Path.Combine(workflows, "run-windows-share.ps1"));
         const string compiler = "$env:VERICAIRN_TEST_NATIVE_C_COMPILER = $compiler";
-        const string run = "python .github/workflows/run-tests-windows.py @args";
+        const string run = "python .github/workflows/run-tests-windows.py --run-tests @args";
         Assert.Contains(compiler + "\n" + run + "\nexit $LASTEXITCODE\n", setup, StringComparison.Ordinal);
         Assert.Single(setup.Split('\n'), line => line.StartsWith("python ", StringComparison.Ordinal));
     }

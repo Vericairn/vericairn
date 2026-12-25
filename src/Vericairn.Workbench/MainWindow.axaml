@@ -91,6 +91,12 @@
       </StackPanel>
       <!-- From 0.9.4 (CODE-80) a status taken from the runtime's own words is shown in the runtime's style, apart from what Workbench derived. -->
       <TextBlock Name="StatusBar" Text="{Binding Status}" Classes.runtime="{Binding Status, Converter={x:Static local:PresenceLineStyle.Runtime}}" TextWrapping="Wrap" AutomationProperties.Name="Status">
+        <TextBlock.IsVisible>
+          <MultiBinding Converter="{x:Static BoolConverters.And}">
+            <Binding Path="!StatusIsRefusal" />
+            <Binding Path="Status" Converter="{x:Static StringConverters.IsNotNullOrEmpty}" />
+          </MultiBinding>
+        </TextBlock.IsVisible>
         <TextBlock.Styles>
           <Style Selector="TextBlock.runtime">
             <Setter Property="FontStyle" Value="Italic" />
@@ -98,6 +104,11 @@
           </Style>
         </TextBlock.Styles>
       </TextBlock>
+      <SelectableTextBlock Name="StatusRefusalNotice" Text="{Binding Status}" IsVisible="{Binding StatusIsRefusal}" Focusable="True"
+                           AutomationProperties.AutomationId="ReviewOpenNotice" AutomationProperties.Name="{Binding Status}"
+                           AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" />
+      <TextBlock Text="{Binding ProgressPollFailure}" IsVisible="{Binding ProgressPollFailure, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                 AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" />
       <SelectableTextBlock Text="{Binding UncertaintyNotice}" IsVisible="{Binding HasUncertainOutcomes}" TextWrapping="Wrap" AutomationProperties.Name="Effects needing reconciliation" />
     </StackPanel>
 
@@ -450,7 +461,7 @@
                     <SelectableTextBlock MinHeight="24" Text="{Binding BriefText}" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" TextWrapping="Wrap" />
                     <Button Content="Review the latest result" MinHeight="28" Click="OnReviewLatestResult" />
                     <TextBlock Text="Attempts (Enter opens the attempt's result for review)" FontWeight="SemiBold" />
-                    <ListBox ItemsSource="{Binding Attempts}" SelectedItem="{Binding SelectedAttempt}" Focusable="True" MaxHeight="320" AutomationProperties.Name="Attempts" DoubleTapped="OnReviewLatestResult">
+                    <ListBox ItemsSource="{Binding Attempts}" SelectedItem="{Binding SelectedAttempt}" Focusable="True" MaxHeight="320" AutomationProperties.Name="Attempts" DoubleTapped="OnReviewAttempt">
                       <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="local:AttemptView">
                           <StackPanel MinHeight="32">
@@ -463,7 +474,7 @@
                   </StackPanel>
                 </ScrollViewer>
               </DataTemplate>
-              <DataTemplate x:DataType="local:AssignmentComposer">
+              <local:FormTemplate x:DataType="local:AssignmentComposer">
                 <ScrollViewer>
                   <StackPanel Margin="8" Spacing="6" MaxWidth="900" HorizontalAlignment="Left">
                     <TextBlock Text="{Binding Title}" FontSize="18" FontWeight="SemiBold" />
@@ -494,11 +505,13 @@
                     <TextBox Text="{Binding Recovery}" MinHeight="28" AutomationProperties.Name="Recovery" />
                     <TextBlock Text="Note" />
                     <TextBox Text="{Binding Note}" MinHeight="28" AutomationProperties.Name="Note" />
-                    <Button Content="Send the assignment" MinHeight="32" IsEnabled="{Binding CanSubmit}" Click="OnSubmitAssignment" />
-                    <SelectableTextBlock MinHeight="24" Text="{Binding Status}" TextWrapping="Wrap" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" />
+                    <Button Content="Send the assignment" MinHeight="32" IsEnabled="{Binding CanSubmit}" Click="OnSubmitAssignment" LostFocus="OnSendLostFocus" />
+                    <SelectableTextBlock MinHeight="24" Text="{Binding Status}" Focusable="True" AutomationProperties.AutomationId="AssignmentStatus"
+                                         AutomationProperties.Name="{Binding Status}" AutomationProperties.LiveSetting="Polite"
+                                         TextWrapping="Wrap" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" />
                   </StackPanel>
                 </ScrollViewer>
-              </DataTemplate>
+              </local:FormTemplate>
               <DataTemplate x:DataType="local:LivingDocumentsWorkspace">
                 <ScrollViewer>
                   <StackPanel Margin="8" Spacing="6" MaxWidth="900" HorizontalAlignment="Left">
@@ -549,41 +562,53 @@
                   <Button Content="Open the review workspace" MinHeight="28" Click="OnInboxOpen" />
                 </StackPanel>
               </DataTemplate>
-              <DataTemplate x:DataType="local:ReviewWorkspace">
+              <local:FormTemplate x:DataType="local:ReviewWorkspace">
                 <ScrollViewer>
                   <StackPanel Margin="8" Spacing="6" MaxWidth="900" HorizontalAlignment="Left">
-                    <TextBlock Text="{Binding Heading}" FontSize="18" FontWeight="SemiBold" />
+                    <StackPanel.Styles>
+                      <Style Selector="Button.review-command">
+                        <Setter Property="Padding" Value="6,1" />
+                        <Setter Property="ContentTemplate">
+                          <DataTemplate x:DataType="sys:String">
+                            <TextBlock Text="{Binding}" TextWrapping="Wrap" />
+                          </DataTemplate>
+                        </Setter>
+                      </Style>
+                    </StackPanel.Styles>
+                    <TextBlock Text="{Binding Heading}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <TextBlock Text="{Binding Prepared.Subject}" FontFamily="{DynamicResource BrandMonoFont}" FontSize="11" TextWrapping="Wrap" />
                     <TextBlock Text="{Binding Declaration}" TextWrapping="Wrap" Opacity="0.8" />
                     <SelectableTextBlock MinHeight="24" Text="{Binding SummaryText}" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" TextWrapping="Wrap" />
-                    <TextBlock Text="Reviews on record (checked ones become the acceptance's basis)" FontWeight="SemiBold" />
-                    <Button Content="Read this exact subject" Click="OnReadExactRecord" MinHeight="32" />
+                    <TextBlock Text="Reviews on record (checked ones become the acceptance's basis)" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <Button Classes="review-command" Content="Read this exact subject" Click="OnReadExactRecord" MinHeight="32" />
                     <ItemsControl ItemsSource="{Binding Reviews}">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="local:ReviewRow">
                           <StackPanel Spacing="4">
-                            <CheckBox IsChecked="{Binding Selected}" Content="{Binding Display}" MinHeight="28" />
+                            <CheckBox IsChecked="{Binding Selected}" MinHeight="28" AutomationProperties.Name="{Binding Display}">
+                              <TextBlock Text="{Binding Display}" TextWrapping="Wrap" />
+                            </CheckBox>
                             <SelectableTextBlock Text="{Binding Findings}" TextWrapping="Wrap" MinHeight="24" Margin="24,0,0,4" />
                           </StackPanel>
                         </DataTemplate>
                       </ItemsControl.ItemTemplate>
                     </ItemsControl>
                     <TextBlock Text="Review" FontWeight="SemiBold" />
-                    <ComboBox ItemsSource="{x:Static local:ReviewWorkspace.Outcomes}" SelectedItem="{Binding ReviewOutcome}" MinHeight="28" MinWidth="160" AutomationProperties.Name="Review outcome" />
+                    <ComboBox ItemsSource="{x:Static local:ReviewWorkspace.Outcomes}" SelectedItem="{Binding ReviewOutcome}" MinHeight="28" AutomationProperties.Name="Review outcome" />
                     <TextBox Text="{Binding ReviewSummary}" AcceptsReturn="True" MinHeight="48" AutomationProperties.Name="Review summary" />
                     <TextBox Text="{Binding ReviewFindings}" AcceptsReturn="True" MinHeight="48" AutomationProperties.Name="Findings, one per line, prefixed error:, warning: or info:" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                      <Button Content="Send the review" MinHeight="32" IsEnabled="{Binding CanSubmit}" Click="OnSubmitReview" />
-                      <Button Content="Check the subject" MinHeight="32" Click="OnCheckPrepared" />
-                    </StackPanel>
+                    <Button Classes="review-command" Content="Send the review" MinHeight="32" IsEnabled="{Binding CanSubmitReview}" Click="OnSubmitReview" LostFocus="OnSendLostFocus" />
+                    <Button Classes="review-command" Content="Check the subject" MinHeight="32" Click="OnCheckPrepared" />
                     <TextBlock Text="Acceptance" FontWeight="SemiBold" />
                     <TextBox Text="{Binding AcceptanceStatement}" AcceptsReturn="True" MinHeight="48" AutomationProperties.Name="Acceptance statement" />
-                    <Button Content="Send the acceptance" MinHeight="32" IsEnabled="{Binding CanSubmit}" Click="OnSubmitAcceptance" />
-                    <SelectableTextBlock MinHeight="24" Text="{Binding Status}" TextWrapping="Wrap" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" />
+                    <Button Classes="review-command" Content="Send the acceptance" MinHeight="32" IsEnabled="{Binding CanSubmitAcceptance}" Click="OnSubmitAcceptance" LostFocus="OnSendLostFocus" />
+                    <SelectableTextBlock MinHeight="24" Text="{Binding Status}" Focusable="True" AutomationProperties.AutomationId="ReviewStatus"
+                                         AutomationProperties.Name="{Binding Status}" AutomationProperties.LiveSetting="Polite"
+                                         TextWrapping="Wrap" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" />
                     <TextBlock Text="{Binding PreparedState}" TextWrapping="Wrap" Opacity="0.8" />
                   </StackPanel>
                 </ScrollViewer>
-              </DataTemplate>
+              </local:FormTemplate>
               <DataTemplate x:DataType="local:RuntimeDocument">
                 <ScrollViewer>
                   <StackPanel Margin="8" Spacing="8" MaxWidth="900" HorizontalAlignment="Left">
@@ -646,7 +671,7 @@
                     <TextBox Text="{Binding Reconciliation}" MinHeight="28" AutomationProperties.Name="Reconciliation" />
                     <Button Content="Check submission (nothing recorded)" MinHeight="32" Click="OnCheckRelease" />
                     <Button Content="Submit the release (intent, then dispatch)" MinHeight="32" IsEnabled="{Binding CanSubmit}" Click="OnSubmitRelease" />
-                    <TextBlock Text="Destinations (Enter opens the candidate for acceptance)" FontWeight="SemiBold" />
+                    <TextBlock Text="Destinations (Enter opens its release evidence)" FontWeight="SemiBold" />
                     <ListBox ItemsSource="{Binding Destinations}" SelectedItem="{Binding Selected}" Focusable="True" MaxHeight="240" AutomationProperties.Name="Release destinations">
                       <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="local:DestinationRow">
@@ -668,7 +693,7 @@
                     <TextBox Text="{Binding CancelReason}" MinHeight="28" AutomationProperties.Name="Cancel reason" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
                       <Button Content="Observe the run, the draft and the publication" MinHeight="32" Click="OnObserveRelease" />
-                      <Button Content="Accept the candidate…" MinHeight="32" Click="OnAcceptCandidate" />
+                      <Button Content="Accept the candidate…" MinHeight="32" IsEnabled="{Binding CanAcceptDestination}" Click="OnAcceptCandidate" />
                     </StackPanel>
                     <TextBlock Text="Publish by hand (Workbench never runs this):" FontWeight="SemiBold" />
                     <SelectableTextBlock MinHeight="24" Text="{Binding Publish}" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" TextWrapping="Wrap" />
