@@ -154,6 +154,36 @@ public sealed class TargetAuditRuntimeTests
         f.Valid();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALastLookThatTheDeadlineCutsShortIsNoReading(bool interrupted)
+    {
+        using var f = new OperatorAction();
+        OperatorRecordResponse waiting = f.Fixture.Run();
+        Assert.Equal("pending", waiting.Change?.CheckStatus);
+        f.Pass();
+        var clock = new ClientClock();
+        OperatorRecordResponse stopped;
+        using (ClientOperationActivity.Serving(TimeSpan.FromMinutes(1), clock))
+        {
+            // The deadline passes while the host answers. What it did not answer in time looks like a part that it could not read.
+            if (interrupted) f.Gap = Later;
+            f.DuringRead = () => clock.Elapse(TimeSpan.FromMinutes(1) + ClientOperation.StallLimit);
+            stopped = f.Finish();
+        }
+
+        Assert.False(stopped.Ok);
+        Assert.Contains("the action remains unfinished", stopped.Message, StringComparison.Ordinal);
+        Assert.Contains("operator unfinished --finish", stopped.NextStep, StringComparison.Ordinal);
+        Assert.Equal((waiting.Change!.Audit, 0), (stopped.Change?.Audit, f.Asks));
+        f.Gap = null;
+        OperatorRecordResponse finished = f.Finish();
+        Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
+        Assert.Equal(0, f.Asks);
+        f.Valid();
+    }
+
     [Fact]
     public void AMergeWhoseChecksHavePassedIsAuditedOnceByItsOwnAction()
     {

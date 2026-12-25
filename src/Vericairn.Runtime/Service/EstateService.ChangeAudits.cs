@@ -53,7 +53,7 @@ public sealed partial class EstateService
                     return ChangeProblem("change.audit-baseline", "No checked merge is recorded for this target. The operator can name an exact starting commit with --from.");
             }
 
-            RecordEnvelope recorded = ReadAndRecordAudit(configuration, request.By, Selected, null, out audit);
+            RecordEnvelope recorded = ReadAndRecordAudit(configuration, request.By, Selected, null, null, out audit);
             return RecoverAuditAsk(request.By, recorded);
 
             ChangeAuditRange? Selected(EstateModel model) =>
@@ -76,7 +76,7 @@ public sealed partial class EstateService
     // The order in which audits were recorded is the order in which they read the history: a reading is recorded only when nothing about
     // the target was recorded since it began, and is made again otherwise. The record itself does not say when its history was read.
     private RecordEnvelope ReadAndRecordAudit(ChangeConfiguration configuration, string by, Func<EstateModel, ChangeAuditRange?> select,
-        ChangeClaim? merge, out ChangeClaim? audit)
+        ChangeClaim? merge, ActionLook? look, out ChangeClaim? audit)
     {
         audit = null;
         for (int read = 0; read < AuditReads; read++)
@@ -85,7 +85,7 @@ public sealed partial class EstateService
             if (read > 0)
                 lock (gate)
                     if (RecoverPendingAsks(session.Load(), AuditScope(configuration), by, merge) is [.., { Answer.Ask: null }]) break;
-            if (TryRecordAudit(configuration, by, select, merge, out audit) is { } recorded) return recorded;
+            if (TryRecordAudit(configuration, by, select, merge, look, out audit) is { } recorded) return recorded;
         }
         throw new ProviderUncertainException("Other audits of the target were recorded each time while its history was read.");
     }
@@ -101,7 +101,7 @@ public sealed partial class EstateService
 
     // Null when something about the target was recorded while the history was read.
     private RecordEnvelope? TryRecordAudit(ChangeConfiguration configuration, string by, Func<EstateModel, ChangeAuditRange?> select,
-        ChangeClaim? merge, out ChangeClaim? audit)
+        ChangeClaim? merge, ActionLook? look, out ChangeClaim? audit)
     {
         audit = null;
         ChangeAuditScope scope = AuditScope(configuration);
@@ -151,6 +151,8 @@ public sealed partial class EstateService
             new(configuration, scope, range, covered, CheckedChangeFacade.ResolvePushObservation(Providers, configuration) is not null,
                 EstateLayout.MaxFileBytes, Measure), cooperating.Token)
             ?? AuditProfile.Unavailable(range, configuration.Repository);
+        // The look that ends an action is no reading when the command's own deadline cut it short. Nobody saw what it left out.
+        if (look is { Fresh: true }) cooperating.Token.ThrowIfCancellationRequested();
 
         ChangeClaim? written = null;
         try
@@ -410,7 +412,7 @@ public sealed partial class EstateService
             if (recorded is null)
             {
                 // The range is selected again for each read. An ask recorded above can let it start later.
-                recorded = ReadAndRecordAudit(merge.Configuration, merge.By, Selected, merge, out _);
+                recorded = ReadAndRecordAudit(merge.Configuration, merge.By, Selected, merge, look, out _);
                 if (look is not null) look.Read = true;
             }
             return WithAuditResponse(response, RecoverAuditAsk(merge.By, recorded));

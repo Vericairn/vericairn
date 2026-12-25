@@ -1021,8 +1021,9 @@ run, each look carries the existing audit and ask. The command audits the
 target once when the wait ends. The action completes only when the command that
 completes it has itself looked at the target after the target run that passed
 was on record. An audit that another process recorded does not take the place
-of that look. If the look is interrupted, the answer shows the earlier audit
-and ask, says which audit is pending, and leaves the action unfinished. Run
+of that look. If the look is interrupted, or the command's own deadline passes
+while it reads, it records nothing. The answer then shows the earlier audit and
+ask, says which audit is pending, and leaves the action unfinished. Run
 `operator unfinished --finish` again to make it.
 
 An ask that an earlier audit lost can be recovered while an operator action is
