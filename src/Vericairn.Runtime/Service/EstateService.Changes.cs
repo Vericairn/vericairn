@@ -1499,23 +1499,32 @@ public sealed partial class EstateService
         if (currentDeclaration && current is null)
             throw new ProviderRefusedException("The declared repository changed its kind or location. Update the declaration before requesting an effect.");
         RecordEnvelope effective = current ?? resource;
-        IPullRequestProvider provider = Providers.PullRequests(declaration.Provider) ?? throw new ProviderRefusedException(DeclaredProviderUnavailable);
+        IPullRequestProvider provider = Providers.PullRequests(declaration.Provider) ?? throw new ProviderRefusedException(UnavailableDeclaration(record, declaration));
         if (admitted is not null && !ReferenceEquals(provider, admitted.Provider))
             throw new ProviderRefusedException("The declared provider changed before the effect.");
         IReadOnlyList<string> locations = admitted?.ProviderLocations ?? provider.Descriptor.ServedLocations.ToArray();
         JsonElement location = resource.Body.GetProperty("location");
         string[] destinations = locations.Select(k => ChangeText(location, k)).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
-        if (destinations.Length != 1) throw new ProviderRefusedException(UnidentifiedDeclaration(locations));
+        if (destinations.Length != 1) throw new ProviderRefusedException(UnidentifiedDeclaration(record, declaration, locations));
         return new(record, resource, effective, provider, destinations[0], declaration, locations, ChangeCloneResources(model, effective));
     }
 
-    private const string DeclaredProviderUnavailable = "The declared pull-request provider is unavailable.";
-
-    // The scan, a checked change and the guard give this one answer for a declared repository recorded where its provider does not read.
-    private static string UnidentifiedDeclaration(IReadOnlyList<string> fields) =>
+    // The scan, a checked change and the guard give these two answers alike: for a declared repository recorded where its provider does not
+    // read, and for a declared provider that is not installed. Neither leads out where no installed provider serves the repository's host.
+    private static string UnidentifiedDeclaration(RecordEnvelope product, ProductChangeDeclaration entry, IReadOnlyList<string> fields) =>
         "The declared provider cannot identify exactly one destination from this repository resource. "
         + $"Record the repository in exactly one field that this provider reads: {string.Join(" or ", fields.Select(field => "location." + field))}. "
-        + "Then point the product declaration to the revised resource, register its clone and try again.";
+        + "Then point the product declaration to the revised resource, register its clone and try again." + WithoutDeclaration(product, entry);
+
+    private static string UnavailableDeclaration(RecordEnvelope product, ProductChangeDeclaration entry) =>
+        "The declared pull-request provider is unavailable. Correct the provider that the product declares, then try again."
+        + WithoutDeclaration(product, entry);
+
+    // A list of declarations is never empty, so the last one goes with the whole field.
+    private static string WithoutDeclaration(RecordEnvelope product, ProductChangeDeclaration entry) =>
+        " If no installed provider serves the repository's host, it needs no declaration: remove "
+        + (ProductChanges.Read(product.Body) is { Count: > 1 } ? $"the entry {entry.Key} of changes.repositories" : "changes")
+        + $" from product {product.Id}.";
 
     // A visibility revision keeps the declaration's original pin and identity. A moved repository needs its own declaration.
     private static RecordEnvelope? CurrentChangeResource(EstateModel model, RecordEnvelope resource)

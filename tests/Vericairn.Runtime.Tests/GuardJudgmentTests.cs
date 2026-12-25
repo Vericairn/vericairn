@@ -352,6 +352,39 @@ public sealed class GuardJudgmentTests
         Assert.Empty(f.Adapter.HistoryObservations);
     }
 
+    // The target's rule comes before the repository's visibility and its scan, whatever else the push carries.
+    [Theory]
+    [InlineData("its deletion", true)]
+    [InlineData("its deletion", false)]
+    [InlineData("its deletion after another", true)]
+    [InlineData("its deletion after another", false)]
+    [InlineData("its deletion after an update", false)]
+    [InlineData("its update", false)]
+    [InlineData("a tag of its name", false)]
+    public void APushThatNamesTheTargetGetsTheTargetsOwnRefusal(string push, bool recordedPublic)
+    {
+        using var f = new Fixture(visibility: recordedPublic ? "public" : "private");
+        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        string deletion = $"(delete) {Zero} refs/heads/main {Basis}\n";
+        string updates = push switch
+        {
+            "its deletion" => deletion,
+            "its deletion after another" => $"(delete) {Zero} refs/heads/work/leaked {Head}\n" + deletion,
+            "its deletion after an update" => Update("work/change") + deletion,
+            "its update" => Update("main"),
+            _ => $"(delete) {Zero} refs/tags/main {Head}\n",
+        };
+
+        GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() => Judge(f, updates));
+
+        Assert.Equal(push == "a tag of its name" ? "change.visibility-mismatch" : "guard.target", refused.Code);
+        Assert.DoesNotContain("at the host", refused.Message, StringComparison.Ordinal);
+        if (push == "a tag of its name") return;
+        Assert.DoesNotContain("scan", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(f.Provider.VisibilityReads);
+        Assert.Equal(0, f.Adapter.Preparations);
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]
@@ -803,7 +836,9 @@ public sealed class GuardJudgmentTests
 
         Assert.Equal("guard.remote", refused.Code);
         Assert.Equal($"Public resource {published} names the repository pushed to, and its history cannot be scanned there. "
-            + "The declared pull-request provider is unavailable. Correct the provider that its product declares, then push again.", refused.Message);
+            + "The declared pull-request provider is unavailable. Correct the provider that the product declares, then try again. "
+            + $"If no installed provider serves the repository's host, it needs no declaration: remove changes from product {product}.",
+            refused.Message);
         entry["provider"] = "github-pull-requests";
         product = f.Declare(product, entry);
         f.Adapter.HistorySnapshot = new(AdvertisedRefs, new("scanner", "1.2.3", AdvertisedRefs, "passed", 0), []);
@@ -843,19 +878,19 @@ public sealed class GuardJudgmentTests
 
         Assert.Equal("guard.remote", refused.Code);
         Assert.Equal("change.history-scan", scan.Problem?.Code);
+        Assert.StartsWith(refused.Message + " ", scan.Problem!.Message, StringComparison.Ordinal);
+        string withoutDeclaration = $" If no installed provider serves the repository's host, it needs no declaration: remove changes from product {product}.";
         if (declaredProviderCanScan)
         {
             Assert.Equal("The declared provider cannot identify exactly one destination from this repository resource. "
                 + "Record the repository in exactly one field that this provider reads: location.github. "
-                + "Then point the product declaration to the revised resource, register its clone and try again.", refused.Message);
-            Assert.StartsWith(refused.Message + " ", scan.Problem!.Message, StringComparison.Ordinal);
+                + "Then point the product declaration to the revised resource, register its clone and try again." + withoutDeclaration, refused.Message);
             entry["repository"] = Register(new JsonObject { ["url"] = address, ["github"] = "Example/edition" }, supersedes: repository);
         }
         else
         {
-            Assert.Equal("The declared pull-request provider is unavailable. Correct the provider that the product declares, then push again.",
-                refused.Message);
-            Assert.StartsWith("The declared pull-request provider is unavailable. ", scan.Problem!.Message, StringComparison.Ordinal);
+            Assert.Equal("The declared pull-request provider is unavailable. Correct the provider that the product declares, then try again."
+                + withoutDeclaration, refused.Message);
             entry["provider"] = provider;
             product = f.Declare(product, entry);
             Assert.Contains("location.github", Assert.Throws<GuardRefusedException>(() =>
@@ -880,6 +915,46 @@ public sealed class GuardJudgmentTests
             RepositoryClones.Register(f.Estate.Estate.Id, written.Written!.Id, f.Estate.Root);
             return written.Written.Id;
         }
+    }
+
+    // No installed provider serves this host, so no provider that a product can declare leads out. The declaration has to go.
+    [Theory]
+    [InlineData("git", true)]
+    [InlineData("github-pull-requests", true)]
+    [InlineData("git", false)]
+    [InlineData("github-pull-requests", false)]
+    public void ARepositoryOnAHostWithoutAProviderIsAdmittedWithoutItsDeclaration(string provider, bool onlyDeclaration)
+    {
+        const string address = "https://git.example.invalid/team/source.git";
+        using var f = new Fixture();
+        f.Estate.AdmitFileSigner();
+        SoftwareGuardDestinations.Register(f.Service.Providers);
+        RepositoryPublicationPolicyTests.RegisterGitHubHost(f.Service.Providers, "Example/widget", "PRIVATE");
+        WriteOutcome registered = f.Service.NewRecord(new("resource", f.Estate.OperatorId, JsonSerializer.SerializeToElement(new
+        {
+            kind = "repository", name = "Source", role = "Source", location = new { url = address }, visibility = "private",
+        })));
+        Assert.True(registered.Ok, registered.Problem?.Message);
+        string repository = registered.Written!.Id;
+        RepositoryClones.Register(f.Estate.Estate.Id, repository, f.Estate.Root);
+        JsonObject entry = f.Entry("elsewhere");
+        entry["repository"] = repository;
+        entry["provider"] = provider;
+        string product = onlyDeclaration ? f.Declare(f.Product, entry) : f.Declare(f.Product, f.Entry("code"), entry);
+
+        GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/change"), repository, address));
+
+        Assert.Equal("guard.remote", refused.Code);
+        Assert.EndsWith(" If no installed provider serves the repository's host, it needs no declaration: remove "
+            + (onlyDeclaration ? "changes" : "the entry elsewhere of changes.repositories") + $" from product {product}.",
+            refused.Message, StringComparison.Ordinal);
+        JsonObject body = JsonNode.Parse(f.Estate.Load().ById[product].Body.GetRawText())!.AsObject();
+        JsonArray entries = body["changes"]!["repositories"]!.AsArray();
+        if (onlyDeclaration) body.Remove("changes");
+        else entries.Remove(entries.Single(row => row!["key"]!.GetValue<string>() == "elsewhere"));
+        WriteOutcome revised = f.Service.NewRecord(new("product", f.Estate.OperatorId, JsonSerializer.SerializeToElement(body), Supersedes: product));
+        Assert.True(revised.Ok, revised.Problem?.Message + string.Concat(revised.Problem?.Findings.Select(finding => finding.Message) ?? []));
+        Assert.Contains("If it is public, scan its history", Assert.Single(Judge(f, Update("work/change"), repository, address)), StringComparison.Ordinal);
     }
 
     [Fact]

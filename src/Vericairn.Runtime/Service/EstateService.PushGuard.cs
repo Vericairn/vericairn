@@ -49,6 +49,7 @@ public sealed partial class EstateService
         adapter.RequireSupportedUpdates(updates, rules);
         if (updates.Count == 0) return [];
         string target = declaration?.Entry.Target ?? adapter.ObserveDefaultTarget(directory, remote);
+        adapter.RequireTargetUntouched(updates, target);
         string destination = declaration?.Destination.DeclarationKey ?? expected.Address;
         string coverageRepository = declaration?.Repository.Id ?? resource.Id;
         RecordEnvelope effectiveRepository = declaration?.EffectiveRepository ?? resource;
@@ -219,8 +220,7 @@ public sealed partial class EstateService
                     throw new GuardRefusedException("guard.unavailable", "The declared repository is unavailable or changed its kind or location. Update the declaration and retry.");
                 if (provider.Resolve(declaredLocation) is not { DeclarationKey: not null } destination)
                     throw new GuardRefusedException("guard.remote", Providers.PullRequests(entry.Provider) is { } reader
-                        ? UnidentifiedDeclaration(reader.Descriptor.ServedLocations)
-                        : DeclaredProviderUnavailable + " Correct the provider that the product declares, then push again.");
+                        ? UnidentifiedDeclaration(product, entry, reader.Descriptor.ServedLocations) : UnavailableDeclaration(product, entry));
                 selected = new(product, declared, effective, entry, provider, destination);
             }
         }
@@ -282,7 +282,7 @@ public sealed partial class EstateService
             (not null, null) => publicTwo + correct,
             (null, not null) => namedTwo + correct + $" If the repository was renamed, write its present name or address into public resource {published.Id} too.",
             _ => $"Public resource {published.Id} names the repository pushed to, and its history cannot be scanned there. "
-                + (unavailable is null ? "" : unavailable + " ") + "Correct the provider that its product declares, then push again.",
+                + (unavailable ?? "Correct the provider that its product declares, then push again."),
         };
     }
 

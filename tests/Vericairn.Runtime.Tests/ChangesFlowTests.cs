@@ -1552,12 +1552,17 @@ public sealed class ChangesFlowTests
 
         internal bool GuardNonFastForward { get; set; }
 
+        public void RequireTargetUntouched(IReadOnlyList<GuardUpdate> updates, string target)
+        {
+            if (updates.Any(update => update is not GitGuardUpdate { IsTag: true } && update.Destination == target))
+                throw new GuardRefusedException("guard.target", "The push would update the target.");
+        }
+
         public GuardPreparation PrepareGuard(string directory, string remote, GuardUpdate update,
             string target, Func<IReadOnlyList<string>> recorded, GuardRules rules)
         {
             GitGuardUpdate? tag = update is GitGuardUpdate { IsTag: true } reference ? reference : null;
-            if (tag is null && update.Destination == target)
-                throw new GuardRefusedException("guard.target", "The push would update the target.");
+            RequireTargetUntouched([update], target);
             var applied = new List<string>();
             bool off = rules.OptionalChecksExemption is not null;
             if (tag is not null)
