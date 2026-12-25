@@ -246,11 +246,12 @@ public sealed partial class GitPushAdapter
 
         void Blob(GitHistorySource field, ReadOnlySpan<byte> bytes)
         {
-            fields.Add(field);
+            fields.Add(field with { People = GitPersonLines.Read(bytes, out byte[] parts) });
             string mark = ":" + fields.Count.ToString(CultureInfo.InvariantCulture);
             marks.Add(mark);
-            Write("blob\nmark " + mark + "\ndata " + bytes.Length.ToString(CultureInfo.InvariantCulture) + "\n");
+            Write("blob\nmark " + mark + "\ndata " + (bytes.Length + parts.Length).ToString(CultureInfo.InvariantCulture) + "\n");
             input.Write(bytes);
+            input.Write(parts);
             input.WriteByte((byte)'\n');
         }
 

@@ -80,7 +80,9 @@
 > object that holds it in scan order. The estate's blocked terms and active
 > disclosure hold keys are checked in commit messages, branch and tag names,
 > and tag messages, including names stored in tag objects and tag messages
-> embedded in merge commits. In a repository that is already public,
+> embedded in merge commits. The name and the address of an author, committer or
+> tagger are read on lines of their own, and so are those in `Co-authored-by`,
+> `Signed-off-by` and similar trailers. In a repository that is already public,
 > one completed scan admits the pushes that follow. It says nothing about branches,
 > tags and pull requests that appear on the host later. Review objects unreachable
 > from those refs, pull-request, issue and discussion text, release assets,

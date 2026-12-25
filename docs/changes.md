@@ -293,9 +293,13 @@ scan and revise the resource directly.
    scan checks each distinct file or folder name once and attributes a finding
    to the first object that holds it in scan order.
    Commit headers include the author and committer lines, extra headers and
-   embedded merged tag messages. The scanner reads message bytes even when the
-   text is not UTF-8. The estate's blocked terms and active disclosure hold keys
-   are checked in commit messages, branch and tag names, and tag messages. That
+   embedded merged tag messages. The scan also reads the name, the address and the
+   address around each at sign on lines of their own, so that a credential that
+   someone pasted as an address is found. It does this for authors, committers and
+   taggers, and in message trailers such as `Co-authored-by` and `Signed-off-by`.
+   The scanner reads message bytes even when the text is not UTF-8. The estate's
+   blocked terms and active disclosure hold keys are checked in commit messages,
+   branch and tag names, and tag messages. That
    includes names stored in tag objects and tag messages embedded in merge commits.
    The signed `change-scan` operation records the tool, version, verdict, finding
    count when available, and a digest of the advertised refs. A passing scan of a

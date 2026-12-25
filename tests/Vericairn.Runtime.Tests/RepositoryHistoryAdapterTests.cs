@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -561,6 +562,72 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         return Git(Clone, "rev-parse", "HEAD");
     }
 
+    // Rules that accept a credential only before a quote, a space, a semicolon or the line's end, and one that needs no end. Git closes an
+    // address with a bracket. Each value is made here, so that no file holds one.
+    private static readonly (string Rule, string Prefix, string Characters, int Length, string End)[] Credentials =
+    [
+        ("npm-access-token", "np" + "m_", "abcdefghijklmnopqrstuvwxyz0123456789", 36, ""),
+        ("stripe-access-token", "sk" + "_live_", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 32, ""),
+        ("gcp-api-key", "AI" + "za", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 35, ""),
+        ("anthropic-api-key", "sk-" + "ant-ap" + "i03-", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 93, "AA"),
+        ("openai-api-key", "s" + "k-", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 20, "T3Blbk" + "FJ"),
+        ("digitalocean-pat", "do" + "p_v1_", "0123456789abcdef", 64, ""),
+        ("rubygems-api-token", "ruby" + "gems_", "0123456789abcdef", 48, ""),
+        ("github-pat", "gh" + "p_", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 36, ""),
+    ];
+
+    [Theory]
+    [InlineData("author", "author", false)]
+    [InlineData("author", "author", true)]
+    [InlineData("author's name", "author", true)]
+    [InlineData("committer", "author", false)]
+    [InlineData("committer", "author", true)]
+    [InlineData("tagger", "author", false)]
+    [InlineData("tagger", "author", true)]
+    [InlineData("merged tag's tagger", "header", false)]
+    [InlineData("merged tag's tagger", "header", true)]
+    [InlineData("Co-authored-by", "message", false)]
+    [InlineData("Co-authored-by", "message", true)]
+    [InlineData("Signed-off-by", "message", false)]
+    [InlineData("Signed-off-by", "message", true)]
+    [InlineData("merged tag's sign-off", "header", false)]
+    [InlineData("merged tag's sign-off", "header", true)]
+    public void ACredentialInAPersonsAddressIsFoundOnceWhateverEndItsRuleNeeds(string person, string kind, bool beforeAtSign)
+    {
+        GitleaksScanner scanner = InstalledScanner();
+        string basis = Start();
+        var expected = new List<HistoryScanFinding>();
+        foreach ((string rule, string prefix, string characters, int length, string end) in Credentials)
+        {
+            string value = prefix + RandomNumberGenerator.GetString(characters, length) + end
+                + (rule == "openai-api-key" ? RandomNumberGenerator.GetString(characters, length) : "");
+            string address = beforeAtSign ? value + "@example.invalid" : value;
+            string trailer = $"Change the fixture\n\n{(person.Contains('-', StringComparison.Ordinal) && !person.Contains(' ', StringComparison.Ordinal) ? person : "Signed-off-by")}: Test Person <{address}>";
+            string id;
+            switch (person)
+            {
+                case "author": id = CommitFrom(basis, "Fixture metadata", rule, ("GIT_AUTHOR_EMAIL", address)); break;
+                case "author's name": id = CommitFrom(basis, "Fixture metadata", rule, ("GIT_AUTHOR_NAME", address)); break;
+                case "committer": id = CommitFrom(basis, "Fixture metadata", rule, ("GIT_COMMITTER_EMAIL", address)); break;
+                case "tagger":
+                    Git(Source, ("GIT_COMMITTER_EMAIL", address), "tag", "-a", rule, "-m", "Tag annotation", basis);
+                    id = Git(Source, "rev-parse", "refs/tags/" + rule);
+                    break;
+                case "merged tag's tagger": id = MergeWithSignedTag(CommitFrom(basis, "Tagged parent", rule), rule, "Tag annotation", address); break;
+                case "merged tag's sign-off": id = MergeWithSignedTag(CommitFrom(basis, "Tagged parent", rule), rule, trailer.Replace("\n", "\n ", StringComparison.Ordinal)); break;
+                default: id = CommitFrom(basis, trailer, rule); break;
+            }
+            Git(Source, "push", "--quiet", "--", Remote, id + ":refs/tags/" + rule);
+            expected.Add(new(id, kind, rule));
+        }
+
+        RepositoryHistoryScan scan = Adapter().ScanHistory(Clone, Remote, scanner);
+
+        Assert.Equal(expected.Select(finding => finding.Rule + " " + finding.Kind + " " + finding.ObjectId).Order(StringComparer.Ordinal),
+            scan.Findings.Select(finding => finding.Rule + " " + finding.Kind + " " + finding.ObjectId).Order(StringComparer.Ordinal));
+        Assert.Equal(("findings", expected.Count), (scan.Secrets.Verdict, scan.Secrets.FindingCount));
+    }
+
     [Theory]
     [InlineData(3_000, 2_000)]
     [InlineData(20_000, 200)]
@@ -743,12 +810,12 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         return (Git(Source, "rev-parse", "HEAD"), named);
     }
 
-    private string MergeWithSignedTag(string basis, string name, string message)
+    private string MergeWithSignedTag(string basis, string name, string message, string tagger = "test@example.invalid")
     {
         string parent = CommitFrom(basis, "Tagged parent");
         return CommitWithRawHeader(parent, header => header.Insert(header.IndexOf("\nauthor ", StringComparison.Ordinal),
                 "\nparent " + parent)
-            + "\nmergetag object " + parent + "\n type commit\n tag " + name + "\n tagger Test <test@example.invalid> 1 +0000\n \n "
+            + "\nmergetag object " + parent + "\n type commit\n tag " + name + "\n tagger Test <" + tagger + "> 1 +0000\n \n "
             + message + "\n -----BEGIN PGP SIGNATURE-----\n fixture-signature\n -----END PGP SIGNATURE-----");
     }
 
