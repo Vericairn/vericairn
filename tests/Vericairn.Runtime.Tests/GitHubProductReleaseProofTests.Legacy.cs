@@ -139,6 +139,38 @@ public sealed partial class GitHubProductReleaseProofTests
     [Theory]
     [InlineData(2, false)]
     [InlineData(2, true)]
+    [InlineData(3, true)]
+    public void AnEarlierCandidateWithoutABuildNumberIsPublishedByHand(int format, bool accepted)
+    {
+        using var fixture = new Fixture(recordFormat: format);
+        RecordEnvelope candidate = fixture.StoreHistoricalCandidate(fixture.StoreHistoricalLostReceipt(), recordedRun: false);
+        if (accepted) fixture.Accept(candidate);
+        fixture.Reopen();
+        var before = fixture.RecordPins();
+
+        ReleaseResponse draft = fixture.Service.ReleaseObserve(fixture.Observe);
+
+        Assert.False(draft.Ok);
+        Assert.Null(draft.Publish);
+        Assert.Equal($"Vericairn 0.9.6 recorded candidate {candidate.Id} without a build number. Vericairn 0.9.7 and later cannot prove which build made its draft, so they give no publish "
+            + "command for it. The draft is there and is not the cause. Nothing was published by Vericairn. Next: "
+            + (accepted ? "compare" : $"accept candidate {candidate.Id} at its exact hash as the operator, compare")
+            + $" the draft's files with the candidate, publish the draft by hand at {Repository}, and observe again. "
+            + "That observation compares the published files with the candidate and records the publication.", draft.Message);
+        Assert.Equal(before, fixture.RecordPins());
+
+        // The way that the answer names ends in the recorded publication.
+        if (!accepted) fixture.Accept(candidate);
+        fixture.PublishByHand(PublishCommand, Commit);
+        ReleaseResponse published = fixture.Service.ReleaseObserve(fixture.Observe);
+        Assert.True(published is { Ok: true, Status: "published", Release: not null }, published.Message);
+        Assert.Equal(0, fixture.Dispatches);
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
     [InlineData(3, false)]
     public void ACandidateFromBeforeTheUpgradeThatNamesARunItsOperationLacksIsNotMatched(int format, bool published)
     {
@@ -176,7 +208,7 @@ public sealed partial class GitHubProductReleaseProofTests
         Assert.False(refused.Ok);
         Assert.Null(refused.Publish);
         Assert.Equal("release.draft-proof", refused.Problem?.Code);
-        Assert.Contains(recordedRun ? "finished with failure" : "does not identify a recorded run", refused.Message, StringComparison.Ordinal);
+        if (recordedRun) Assert.Contains("finished with failure", refused.Message, StringComparison.Ordinal);
         Assert.Equal(before, fixture.RecordPins());
     }
 

@@ -1902,7 +1902,7 @@ internal sealed partial class ReleaseCoordinationService(
             string? observedRunId = ReleasePin(RunExposure.Child(operation.Body, "observed"), "reference");
             string? draftRunId = runId ?? observedRunId;
             if (draftRunId is null)
-                return RefuseDraft("release.draft-proof", "The candidate's build operation does not identify a recorded run.");
+                return UnprovenEarlierCandidate() ?? RefuseDraft("release.draft-proof", "The candidate's build operation does not identify a recorded run.");
             if (runId is not null && observedRunId is not null && runId != observedRunId)
                 return RefuseDraft("release.draft-proof", "The dispatch receipt and the candidate's build observation name different runs.");
 
@@ -1952,6 +1952,21 @@ internal sealed partial class ReleaseCoordinationService(
                     : $"Publish with '{publish}', then observe again to record the publication." + OrdinaryDraftTargetNote(provider, draft);
                 return new ReleaseResponse(identity, status, $"Release {request.Version} is a draft at {draft.Url ?? destination} and matches candidate {recorded.Id}. {instruction}",
                     true, ReleaseId: recorded.Id, Publish: publish, Url: draft.Url);
+            }
+        }
+
+        // A candidate that 0.9.6 recorded after it lost the build number. No later observation can prove its draft, which is not at fault.
+        ReleaseResponse? UnprovenEarlierCandidate()
+        {
+            lock (gate)
+            {
+                EstateModel model = session.Load();
+                if (Origin(model, operation, identity) != DispatchOrigin.EarlierVersion) return null;
+                string accept = OperatorActions.Accepted(model, recorded) ? "compare" : $"accept candidate {recorded.Id} at its exact hash as the operator, compare";
+                return ReleaseProblem(identity, status, "release.draft-proof",
+                    $"Vericairn 0.9.6 recorded candidate {recorded.Id} without a build number. Vericairn 0.9.7 and later cannot prove which build made its draft, so they give no publish command for it. "
+                    + $"The draft is there and is not the cause. Nothing was published by Vericairn. Next: {accept} the draft's files with the candidate, publish the draft by hand at {destination}, and observe again. "
+                    + "That observation compares the published files with the candidate and records the publication.") with { ReleaseId = recorded.Id };
             }
         }
 
