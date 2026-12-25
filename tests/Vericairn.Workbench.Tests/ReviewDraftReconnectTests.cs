@@ -386,7 +386,8 @@ public sealed partial class ReviewTabTests
 
             await fixture.UiAsync(() => shell.OpenPairedEstateAsync(target.Id, Token));
             await fixture.UiAsync(() => shell.SubmitReviewAsync(original, Token));
-            Assert.Contains("reopen the subject", original.Status, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("was started or connected again since this tab was opened as Operator. Open the subject again.",
+                original.Status, StringComparison.Ordinal);
             Assert.Equal(earlier.Written!.Id, Assert.Single(service.Service.Records("review")).Id);
 
             ReviewWorkspace reopened = Assert.IsType<ReviewWorkspace>(await fixture.UiAsync(() => shell.OpenReviewAsync(result.Id, Token)));
