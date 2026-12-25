@@ -62,6 +62,9 @@ internal sealed partial class ReleaseCoordinationService
     // Every release submit signs the basis of its admission in the version's first record, and has since 0.8.0.
     private const string AdmissionBasis = "Release admission basis ";
 
+    internal static bool CarriesAdmissionBasis(JsonElement body) => RunExposure.Items(RunExposure.Child(body, "evidence")).Any(item =>
+        ContentHash.IsValid(ReleasePin(item, "hash")) && ReleasePin(item, "summary")?.StartsWith(AdmissionBasis, StringComparison.Ordinal) == true);
+
     private enum DispatchOrigin
     {
         /// <summary>A submission of 0.9.7 or later, by its journal entry or its signed pins.</summary>
@@ -79,8 +82,7 @@ internal sealed partial class ReleaseCoordinationService
     {
         RecordEnvelope first = model.ById[model.Chain(current)[0]];
         if (dispatchJournal.State(JournalIdentity(identity), current) != ReleaseClaimState.Unclaimed) return DispatchOrigin.Current;
-        if (!RunExposure.Items(RunExposure.Child(first.Body, "evidence")).Any(item => ContentHash.IsValid(ReleasePin(item, "hash"))
-            && ReleasePin(item, "summary")?.StartsWith(AdmissionBasis, StringComparison.Ordinal) == true)) return DispatchOrigin.ByHand;
+        if (!CarriesAdmissionBasis(first.Body)) return DispatchOrigin.ByHand;
 
         JsonElement target = PolicyRecords.Property(first.Body, "target");
         return new[] { IReleaseDispatchRecordFacts.Commit, IReleaseDispatchRecordFacts.Authorities, "releaseProductHash", "releaseDestination" }

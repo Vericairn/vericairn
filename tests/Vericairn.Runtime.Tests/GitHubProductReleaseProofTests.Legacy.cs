@@ -323,6 +323,64 @@ public sealed partial class GitHubProductReleaseProofTests
             null, Version, ReleaseProfile.None, Checksums), receipt.Id);
     }
 
+    [Theory]
+    [InlineData(2, "not installed", "whole body")]
+    [InlineData(3, "not installed", "whole body")]
+    [InlineData(3, "not installed", "evidence")]
+    [InlineData(3, "not installed", "one fact")]
+    [InlineData(3, "without declared facts", "evidence")]
+    [InlineData(3, "installed", "evidence")]
+    public void AFirstRecordByHandCannotCarryTheAdmissionLineOfAnOlderRelease(int format, string provider, string copied)
+    {
+        using var fixture = new Fixture(recordFormat: format);
+        // The operator takes an older release's record as the template of a new version.
+        RecordEnvelope older = fixture.StoreHistoricalIntent();
+        JsonObject body = copied == "whole body" ? JsonNode.Parse(older.Body.GetRawText())!.AsObject() : fixture.ByHandIntent();
+        body["evidence"] = JsonNode.Parse(older.Body.GetProperty("evidence").GetRawText());
+        body["identity"] = ReleaseFlow.Identity(GitHubReleaseProvider.ProviderId, Repository, "2.0.0");
+        body["target"]!["version"] = "2.0.0";
+        if (copied == "one fact") body["target"]!["releaseCommit"] = Commit;
+        if (provider == "not installed") fixture.Service.Providers = new ProviderRegistry();
+        if (provider == "without declared facts") fixture.Service.Providers.Register(new FakeReleaseProvider());
+        var before = fixture.RecordPins();
+        int signatures = 0;
+        fixture.Service.BeforeSigningRecord = () => signatures++;
+        var request = new NewRecordRequest("operation", fixture.Observe.By, JsonSerializer.SerializeToElement(body), fixture.ReleaseSubject);
+
+        WriteOutcome written = fixture.Service.NewRecord(request);
+        // The same answer comes before a device is asked to sign.
+        string publicKey = EstateModel.BodyString(fixture.Service.Session.Load().ById[fixture.OperatorDevice], "publicKey")!;
+        RecordPrepareResponse prepared;
+        using (fixture.Service.ForDeviceRequest(fixture.OperatorDevice, publicKey)) prepared = fixture.Service.PrepareRecord(request);
+
+        const string answer = "This first record of a release carries the evidence line \"Release admission basis ...\", which only release submit writes. Without the signed releaseCommit and "
+            + "release-authorities it would be read as a release that an earlier version of Vericairn submitted. Leave that line out of the record's evidence.";
+        Assert.All([written.Problem?.Message, prepared.Problem?.Message], message => Assert.EndsWith(answer, message, StringComparison.Ordinal));
+        Assert.Null(prepared.Prepared);
+        Assert.Equal(before, fixture.RecordPins());
+        Assert.Equal(0, signatures);
+
+        // Without the line the record is written, and read as what it is.
+        if (provider != "not installed") return;
+        body["evidence"] = new JsonArray(new JsonObject { ["summary"] = "Started by the operator at the provider." });
+        RunEstate.Ok(fixture.Service.NewRecord(request with { Body = JsonSerializer.SerializeToElement(body) }));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void ASubmissionThroughAProviderWithoutDeclaredFactsStillSignsItsAdmissionLine(int format)
+    {
+        using var fixture = new Fixture(recordFormat: format);
+        fixture.Service.Providers.Register(new FakeReleaseProvider());
+
+        ReleaseResponse submitted = fixture.Service.ReleaseSubmit(fixture.Submit);
+
+        Assert.True(submitted.Ok, submitted.Message);
+        EstateModel model = fixture.Service.Session.Load();
+        Assert.Contains("Release admission basis ", model.ById[model.Chain(model.ById[submitted.Operation!.Id])[0]].Body.GetRawText(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ARecordByHandThatStatesItsFactsIsObservedByItsProvider()
     {

@@ -223,7 +223,7 @@ internal sealed partial class ReleaseCoordinationService(
                     releaseCheck?.EffectInputs(model, session, request.Version, commit, repositories, Providers), preparation);
             proposedBody["evidence"]!.AsArray().Add(BasisReference(assessment, retention.Reference));
             AddDocuments(proposedBody, compared);
-            objections.AddRange(recordAccess.CheckReleaseRecord(new("operation", request.By, Element(proposedBody), new("product", request.Product, null), previous, now()), model));
+            objections.AddRange(recordAccess.CheckReleaseRecord(new("operation", request.By, Element(proposedBody), new("product", request.Product, null), previous, now()) { Submitted = true }, model));
         }
         else if (!isRecoveryOperator(model, request.By, true))
             objections.Add(new("error", "release.operator", "release", LiveOperatorRequired));
@@ -523,7 +523,7 @@ internal sealed partial class ReleaseCoordinationService(
                 Retain(replacementBasis.Assessment, replacementBasis.Compared, stop, [], basisEvidence);
             }
 
-            WriteOutcome written = recordAccess.WriteLocked(new("operation", request.By, Element(stop), subject, At: now()), model);
+            WriteOutcome written = recordAccess.WriteLocked(new("operation", request.By, Element(stop), subject, At: now()) { Submitted = true }, model);
             if (!written.Ok) return ReleaseProblem(identity, "not-started", written.Problem!);
             EstateModel stored = session.Load();
             RecordEnvelope operation = stored.ById[written.Written!.Id];
@@ -795,7 +795,7 @@ internal sealed partial class ReleaseCoordinationService(
                 Presence.Revise([ReleaseOperation(request.Version, "not-started")], "the exposure holds the release workflow for a person before dispatch");
             // The intent is the last record signed before the dispatch, which runs within its two-minute bound: the session must outlast it.
             if (exposure is null) recordAccess.Sessions?.EffectAhead(PresenceSessionService.EffectDeadline);
-            WriteOutcome claim = recordAccess.WriteLocked(new("operation", request.By, Element(claimBody), new("product", request.Product, null), current?.Id, now()), claimModel);
+            WriteOutcome claim = recordAccess.WriteLocked(new("operation", request.By, Element(claimBody), new("product", request.Product, null), current?.Id, now()) { Submitted = true }, claimModel);
             if (!claim.Ok) return ReleaseProblem(identity, status ?? "not-started", claim.Problem!) with { Policies = admitted.View, BasisEvidence = basisEvidence };
             previousId = claim.Written!.Id;
             claimRevision = session.Load().ById[previousId];
