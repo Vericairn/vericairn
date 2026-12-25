@@ -29,6 +29,7 @@ public sealed class PublicPushScanTests
         {
             ("none", false), ("passed", true), ("findings", true), ("text findings", true), ("incomplete", false),
             ("incomplete with a count", false), ("unavailable", false), ("stopped", false), ("another repository", false),
+            ("findings of an unknown version", false),
         })
         {
             rows.Add(scan, admitted, true);
@@ -194,6 +195,7 @@ public sealed class PublicPushScanTests
         SecretScan evidence = scan switch
         {
             "findings" => new("scanner", "1.2.3", Refs, "findings", 2),
+            "findings of an unknown version" => new("scanner", "unknown", Refs, "findings", 2),
             "incomplete" => new("scanner", "1.2.3", Refs, "incomplete", null),
             "incomplete with a count" => new("scanner", "1.2.3", Refs, "incomplete", 2),
             "unavailable" => new("scanner", "unknown", Refs, "unavailable", null),
@@ -206,7 +208,7 @@ public sealed class PublicPushScanTests
                 """);
         f.Adapter.HistorySnapshot = new(Refs, evidence, [new(ChangesFlowTests.Basis, scan == "text findings" ? "Implements FIX-90." : "Add a note.")])
         {
-            Findings = scan == "findings"
+            Findings = scan.StartsWith("findings", StringComparison.Ordinal)
                 ? [new(ChangesFlowTests.Basis, "content", "scanner-rule"), new(ChangesFlowTests.Basis, "message", "scanner-rule")] : [],
         };
         ChangesScanRequest request = new(f.Product, f.Estate.OperatorId);
@@ -220,7 +222,7 @@ public sealed class PublicPushScanTests
         using IDisposable? serving = scan == "stopped" ? Stopped() : null;
         ChangeResponse response = f.Service.ChangesScan(request);
         Assert.Equal(scan is "passed" or "another repository", response.Ok);
-        Assert.Equal(scan == "stopped", response.Operation is null);
+        Assert.Equal(scan is "stopped" or "findings of an unknown version", response.Operation is null);
 
         static IDisposable Stopped()
         {
