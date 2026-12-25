@@ -251,9 +251,10 @@ public sealed class GitRecordCommitAdapter : IRecordCommitAdapter
         + (carriedCount == 0 ? string.Empty : $" and carry {carriedCount} trail {(carriedCount == 1 ? "record" : "records")} of earlier actions")
         + (trailers.Count == 0 ? string.Empty : "\n\n" + string.Join('\n', trailers));
 
-    // No replacement objects, and reading the index never starts an fsmonitor hook program.
+    // No replacement objects, and reading the index never starts an fsmonitor hook program. A commit starts no background maintenance:
+    // the check after it copies the object store, which Git would repack meanwhile.
     private static readonly string[] Isolation = ["--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
-        "-c", "i18n.commitEncoding=UTF-8"];
+        "-c", "i18n.commitEncoding=UTF-8", "-c", "maintenance.auto=false", "-c", "gc.auto=0"];
 
     private static readonly IReadOnlyDictionary<string, string> NoneCarried = new Dictionary<string, string>(StringComparer.Ordinal);
 

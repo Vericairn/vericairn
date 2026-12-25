@@ -931,6 +931,25 @@ public sealed class OperatorRecordGitTests : IDisposable
             service.Session.Load().ById[response.Change!.Audit!.Id].Body.GetProperty("target").GetProperty(name).GetString()!;
     }
 
+    [Fact]
+    public void TheRuntimesOwnCommitStartsNoBackgroundMaintenance()
+    {
+        var commands = new List<string[]>();
+        var observed = new GitRecordCommitAdapter(info =>
+        {
+            commands.Add([.. info.ArgumentList]);
+            return Run(info);
+        });
+        observed.Branch(root, basis, "operator/example", RecordFiles);
+        WriteRecord();
+        observed.Commit(root, "operator/example", basis.Head, RecordFiles, NoReceipts);
+
+        string[] commit = Assert.Single(commands, arguments => arguments.Contains("commit") && arguments.Contains("--only"));
+        string[] settings = [.. commit.Zip(commit.Skip(1)).Where(pair => pair.First == "-c").Select(pair => pair.Second)];
+        Assert.Contains("maintenance.auto=false", settings);
+        Assert.Contains("gc.auto=0", settings);
+    }
+
     /// <summary>The memory host with a target history. The target's checks pass, and its history can become unreadable, at chosen looks.</summary>
     private sealed class HistoryHost(MemoryPullRequestProvider memory) : ITargetHistoryProvider
     {
