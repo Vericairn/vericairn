@@ -467,6 +467,9 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         ChangeResponse found = fixture.Service.ChangesScan(new(fixture.Product, fixture.Estate.OperatorId));
 
         Assert.Equal(new HistoryScanFinding(held, "content", "github-pat"), Assert.Single(found.HistoryFindings!));
+        Assert.StartsWith("The advertised history scan found material requiring review. "
+            + "This repository is already public: if a finding is a real credential, revoke it first. The findings do not hold its pushes. ",
+            found.Message, StringComparison.Ordinal);
         JsonElement receipt = fixture.Estate.Load().ById[found.Operation!.Id].Body.GetProperty("scan");
         Assert.Equal(("findings", 1), (receipt.GetProperty("verdict").GetString(), receipt.GetProperty("findingCount").GetInt32()));
         refReads = 0;
@@ -510,6 +513,9 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         ChangeResponse found = fixture.Service.ChangesScan(new(fixture.Product, fixture.Estate.OperatorId));
 
         Assert.Equal(new HistoryScanFinding(held, "content", "github-pat"), Assert.Single(found.HistoryFindings!));
+        Assert.StartsWith("The advertised history scan found material requiring review. This repository cannot be recorded as public until a scan passes. ",
+            found.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("do not hold", found.Message, StringComparison.Ordinal);
         RecordEnvelope repository = Assert.Single(fixture.Estate.Load().Current("resource"));
         JsonObject updated = JsonNode.Parse(repository.Body.GetRawText())!.AsObject();
         updated["visibility"] = "public";

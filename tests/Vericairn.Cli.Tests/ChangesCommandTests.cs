@@ -236,6 +236,17 @@ public sealed class ChangesCommandTests
         Assert.Contains("Render and hold", push.Description, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("guard", "one completed changes scan --history on record before its first push", "does not hold later pushes")]
+    [InlineData("scan", "one completed scan before its first push, whatever it finds", "public in the records only after a passing scan")]
+    public void HelpSaysWhatAPublicRepositoryNeedsBeforeItsFirstPush(string name, string rule, string rest)
+    {
+        RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
+        Command command = root.Subcommands.Single(c => c.Name == "changes").Subcommands.Single(c => c.Name == name);
+        Assert.Contains(rule, command.Description, StringComparison.Ordinal);
+        Assert.Contains(rest, command.Description, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void EmbeddedRecoveryUsesTheRecordedOperationWithoutRepeatingItsPins()
     {

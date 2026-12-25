@@ -169,7 +169,10 @@ public sealed partial class EstateService
         string identity = $"change-scan:{configuration?.Repository.Id ?? effective.Id}:{Ulid.NewUlid().Value}";
         string status = passed ? "observed-success" : "known-failure";
         string summary = passed ? "The advertised history scan passed."
-            : verdict == "findings" ? "The advertised history scan found material requiring review."
+            : verdict == "findings" ? "The advertised history scan found material requiring review. "
+                + (EstateModel.BodyString(effective, "visibility") == "public"
+                    ? "This repository is already public: if a finding is a real credential, revoke it first. The findings do not hold its pushes."
+                    : "This repository cannot be recorded as public until a scan passes. If its host already shows it to the public, revoke a real credential first.")
             : "The advertised history scan could not complete.";
         string message = summary + " " + policy.Gaps;
         var scan = new JsonObject
