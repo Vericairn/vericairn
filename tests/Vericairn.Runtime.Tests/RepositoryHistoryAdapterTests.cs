@@ -485,6 +485,12 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         Assert.Empty(Judge($"(delete) {None} refs/heads/outside {held}\n"));
         Assert.Equal(0, refReads);
 
+        // The guide's two commands name every ref that holds the finding.
+        Git(Clone, "fetch", "--quiet", Remote, "+refs/pull/*/head:refs/pull/*/head");
+        string[] holders = Git(Clone, "for-each-ref", "--contains", held, "--format=%(refname)").Split('\n');
+        Assert.Contains("refs/pull/9/head", holders);
+        if (place == "pull request") Assert.Contains("refs/pull/7/head", holders);
+
         string own = CleanCommit("credential = " + material);
         Assert.Equal("guard.scan", Refused($"refs/heads/topic {own} refs/heads/topic {first}\n").Code);
         Assert.Equal(first, Git(Remote, "rev-parse", "refs/heads/topic"));

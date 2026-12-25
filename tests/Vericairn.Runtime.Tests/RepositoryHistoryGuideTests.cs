@@ -27,14 +27,26 @@ public sealed class RepositoryHistoryGuideTests
     }
 
     [Fact]
-    public void TheGuideNamesTheSameWayAsTheRefusalOfAPushThatOnlyDeletesABranch()
+    public void TheGuideSaysWhatOneCompletedScanProtectsAndWhatItDoesNot()
     {
-        string guard = string.Join(' ', File.ReadAllLines(Guide()).SkipWhile(line => !line.StartsWith("## The pre-push guard", StringComparison.Ordinal))
-            .Skip(1).TakeWhile(line => !line.StartsWith("## ", StringComparison.Ordinal)));
+        string section = Section("### First push to an already-public repository");
 
-        Assert.Contains("a push that only deletes a branch is refused with `change.public-unscanned`", guard, StringComparison.Ordinal);
-        Assert.Contains("Delete that branch at the host, then scan again.", guard, StringComparison.Ordinal);
+        Assert.Contains("needs one completed scan of its whole history on record before its first guarded or checked push", section, StringComparison.Ordinal);
+        Assert.Contains("One completed scan is enough, whatever it finds.", section, StringComparison.Ordinal);
+        Assert.Contains("revoke it first", section, StringComparison.Ordinal);
+        Assert.Contains("each old commit message that holds one is a finding too", section, StringComparison.Ordinal);
+        Assert.Contains("a finding there refuses the push", section, StringComparison.Ordinal);
+        Assert.Contains("A new scan is worth running now and then", section, StringComparison.Ordinal);
+        Assert.Contains("git fetch <address> '+refs/pull/*/head:refs/pull/*/head' git for-each-ref --contains <commit-id>", section, StringComparison.Ordinal);
+        string guard = Section("## The pre-push guard");
+        Assert.Contains("What that scan found does not hold later pushes.", guard, StringComparison.Ordinal);
+        Assert.DoesNotContain("at the host, then scan again", guard, StringComparison.Ordinal);
     }
+
+    private static string Section(string heading) => string.Join(' ', File.ReadAllLines(Guide())
+        .SkipWhile(line => !line.StartsWith(heading, StringComparison.Ordinal)).Skip(1)
+        .TakeWhile(line => !line.StartsWith("## ", StringComparison.Ordinal) && !line.StartsWith("### ", StringComparison.Ordinal))
+        .Select(line => line.Trim()));
 
     private static string Guide()
     {
