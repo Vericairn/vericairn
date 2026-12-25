@@ -1403,7 +1403,9 @@ internal sealed partial class ReleaseCoordinationService(
                 if (!model.IsCurrent(current))
                     return ReleaseProblem(identity, "held", "conflict", "The original release changed during reconciliation. Observe it again.");
 
-                if (status is "not-started" or "canceled" || status == "known-failure" && (request.Reconcile || failedRunId is not null))
+                // A resumption that its last check refused named no run. A later one, which these records lack, started the build found here.
+                if (status is "not-started" or "canceled" || status == "known-failure" && (request.Reconcile || failedRunId is not null
+                    || releaseStop is not null && runId is null && ResumedStop(current, releaseStop)))
                 {
                     if (withPresence)
                         Presence.Expect([ReleaseOperation(request.Version, "uncertain"), ReleaseOperation(request.Version, "observed-success"), .. CandidateSignature()], "the exact provider run and draft are reconciled");
@@ -1412,6 +1414,7 @@ internal sealed partial class ReleaseCoordinationService(
                     // The reason of an earlier refusal or failure says that nothing was started. It ends here.
                     if (status != "not-started")
                         reconciled["reconciliation"] = reconciliation;
+                    if (failedRunId is null) reconciled.Remove("observed");
                     if (releaseStop is not null)
                     {
                         reconciled["target"]!["releaseStop"] = releaseStop.Id;

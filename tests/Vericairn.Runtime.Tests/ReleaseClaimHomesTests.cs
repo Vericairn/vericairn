@@ -92,6 +92,27 @@ public sealed class ReleaseClaimHomesTests
     }
 
     [Theory]
+    [InlineData("ems", 2)]
+    [InlineData("hems", 3)]
+    [InlineData("eas", 2)]
+    [InlineData("es", 1)]
+    public void AnObservationInTheOtherHomeRecordsTheBuildFromRecordsBeforeIt(string chain, int moment)
+    {
+        // The second home has the records from before the resumption that started the build, for one with a refused resumption on top.
+        using var world = new World(secondHome: true);
+        List<Copy> copies = world.Run(chain);
+        world.GoTo(2);
+        world.RestoreUnknowing(copies[moment], copies[^1]);
+        world.Finish();
+
+        world.Do(Command.Observe);
+
+        Assert.True(Assert.Single(world.Answers) is { Ok: true, Status: "observed-success", Candidate: not null }, world.Trace);
+        Assert.Equal(0, world.Builds);
+        Assert.Equal(0, world.Service.Validate().Errors);
+    }
+
+    [Theory]
     [InlineData("es")]
     [InlineData("el")]
     [InlineData("ec")]

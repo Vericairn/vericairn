@@ -279,13 +279,14 @@ internal sealed class ReleaseClaimWorld : IDisposable
         Assert.True(problems.Count == 0, $"{Name}\n{string.Join('\n', problems)}\n{Trace}");
     }
 
-    // A dispatch operation says so by its status or its reason. A failure that names the run it observed says the opposite.
+    // A dispatch operation says so by its status, its reason or what it observed. A failure that names the run it observed says the opposite.
     private static bool SaysNothingStarted(RecordEnvelope record)
     {
         if (record.Type != "operation" || EstateModel.BodyString(record, "action") != ReleaseFlow.DispatchAction) return false;
         JsonElement observed = RunExposure.Child(record.Body, "observed");
         return EstateModel.BodyString(record, "status") is "not-started" or "canceled"
             || EstateModel.BodyString(record, "status") == "known-failure" && RunExposure.Text(observed, "reference") is null
+            || RunExposure.Text(observed, "summary")?.Contains("before any dispatch", StringComparison.Ordinal) == true
             || EstateModel.BodyString(record, "reconciliation") is { } reason
                 && (reason.Contains("Nothing was dispatched", StringComparison.Ordinal) || reason.Contains("no provider was called", StringComparison.Ordinal));
     }
