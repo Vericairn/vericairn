@@ -86,36 +86,6 @@ public sealed class ChangeDeadlineTests
     }
 
     [Fact]
-    public void AFirstPublicPushStoppedDuringItsAdvertisementReadDoesNotDispatch()
-    {
-        using var f = new ChangesFlowTests.Fixture(visibility: "public");
-        f.Estate.AdmitFileSigner();
-        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
-        string refs = ContentHash.Sha256("fixture advertised refs"u8);
-        f.Adapter.HistorySnapshot = new(refs, new("scanner", "1.2.3", refs, "passed", 0), []);
-        f.Adapter.ObservedHistory = refs;
-        ChangeResponse scan = f.Service.ChangesScan(new(f.Product, f.Estate.OperatorId));
-        Assert.True(scan.Ok, scan.Message);
-        var clock = new ClientClock();
-        TimeSpan deadline = TimeSpan.FromMinutes(1);
-        using IDisposable serving = ClientOperationActivity.Serving(deadline, clock);
-        f.Adapter.BeforeHistoryObservation = () =>
-        {
-            clock.Elapse(deadline + ClientOperation.StallLimit);
-            Assert.True(ClientOperationActivity.StopRequested);
-        };
-
-        ChangeResponse stopped = f.Service.ExerciseCheckedPush(f.Push);
-
-        Assert.False(stopped.Ok);
-        Assert.Equal("known-failure", stopped.Status);
-        Assert.Equal(EstateService.DeadlineStopCode, stopped.Problem?.Code);
-        Assert.Single(f.Adapter.HistoryObservations);
-        Assert.Equal(0, f.Adapter.Pushes);
-        Assert.False(f.Current("change-push").Body.TryGetProperty("dispatchedAt", out _));
-    }
-
-    [Fact]
     public async Task ADispatchedPushIsNeverAbandonedHoweverLongItsOwnBoundRuns()
     {
         using var f = new ChangesFlowTests.Fixture();

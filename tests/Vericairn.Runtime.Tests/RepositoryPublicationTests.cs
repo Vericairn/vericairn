@@ -21,8 +21,6 @@ public sealed class RepositoryPublicationTests
     private const string BlockedTerm = "privatecitrus";
     private const string HeldKey = "FIX-90";
     private const string Marker = "unpublished message text";
-    private const string FirstPushReceiptSummary =
-        "Passing whole-history scan of the advertised repository refs before the first public checked push.";
     private static readonly string Refs = ContentHash.Sha256("advertised refs"u8);
     private static readonly string MovedRefs = ContentHash.Sha256("changed advertised refs"u8);
     private static readonly string[] AggregateFields = ["findingCount", "refsDigest", "tool", "verdict", "version"];
@@ -206,13 +204,22 @@ public sealed class RepositoryPublicationTests
         }
     }
 
-    [Fact]
-    public void AGenericWriteCannotSupplyAScanReceipt()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AGenericWriteCannotSupplyAScanReceipt(bool passed)
     {
         using var f = new ChangesFlowTests.Fixture();
         f.Estate.AdmitFileSigner();
         RecordEnvelope product = f.Estate.Load().ById[f.Product];
         JsonObject fake = PassingReceipt(f, product, Repository(f));
+        if (!passed)
+        {
+            // From 0.9.7 a completed scan with findings admits pushes too.
+            fake["status"] = "known-failure";
+            fake["scan"]!["verdict"] = "findings";
+            fake["scan"]!["findingCount"] = 3;
+        }
 
         WriteOutcome supplied = f.Service.NewRecord(new("operation", f.Estate.OperatorId,
             JsonSerializer.SerializeToElement(fake), OperatorRequestTests.Subject(product)));
@@ -270,41 +277,6 @@ public sealed class RepositoryPublicationTests
         Assert.Equal(0, f.Adapter.Pushes);
     }
 
-    [Theory]
-    [InlineData("missing")]
-    [InlineData("stale")]
-    [InlineData("matching")]
-    public void TheFirstPublicCheckedPushRequiresTheAdvertisedHistoryReceipt(string evidence)
-    {
-        using var f = new ChangesFlowTests.Fixture(visibility: "public");
-        f.Estate.AdmitFileSigner();
-        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
-        Assert.Empty(f.Estate.Load().OfType("operation"));
-        RecordWritten? receipt = evidence == "missing" ? null : PassingScan(f);
-        if (evidence == "stale") f.Adapter.ObservedHistory = MovedRefs;
-
-        ChangeResponse push = f.Service.ExerciseCheckedPush(f.Push);
-
-        if (evidence != "matching")
-        {
-            Assert.Equal("change.public-unscanned", push.Problem?.Code);
-            Assert.Contains("vericairn changes scan --history --repository", push.Message, StringComparison.Ordinal);
-            Assert.Equal(0, f.Adapter.Pushes);
-            return;
-        }
-
-        Assert.True(push.Ok, push.Message);
-        Assert.Equal(1, f.Adapter.Pushes);
-        Assert.Equal("https://example.invalid/" + Destination, Assert.Single(f.Adapter.HistoryObservations));
-        EstateModel model = f.Estate.Load();
-        RecordEnvelope dispatched = model.ById[model.ById[push.Operation!.Id].Supersedes!];
-        Assert.Equal("dispatched", EstateModel.BodyString(dispatched, "status"));
-        JsonElement pin = Assert.Single(dispatched.Body.GetProperty("evidence").EnumerateArray(),
-            item => item.GetProperty("summary").GetString() == FirstPushReceiptSummary);
-        Assert.Equal(receipt!.Id, pin.GetProperty("location").GetString());
-        Assert.Equal(receipt.Hash, pin.GetProperty("hash").GetString());
-    }
-
     [Fact]
     public void ScanGatedPublicationNeedsOnlyAnOutgoingRangeScanAfterTheAdvertisementMoves()
     {
@@ -332,44 +304,19 @@ public sealed class RepositoryPublicationTests
     }
 
     [Fact]
-    public void ARecordedFirstPublicCheckedPushAllowsLaterRangeScansAfterTheAdvertisementMoves()
-    {
-        using var f = new ChangesFlowTests.Fixture(visibility: "public");
-        f.Estate.AdmitFileSigner();
-        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
-        PassingScan(f);
-        int rangeScans = 0;
-        f.Scanner.BeforeScan = () => rangeScans++;
-        ChangeResponse first = f.Service.ExerciseCheckedPush(f.Push);
-        Assert.True(first.Ok, first.Message);
-        Assert.NotNull(first.Observation);
-        f.Adapter.ObservedHistory = MovedRefs;
-        f.Reopen();
-
-        ChangeResponse later = f.Service.ExerciseCheckedPush(f.Push with { Head = ChangesFlowTests.Merged });
-
-        Assert.True(later.Ok, later.Message);
-        Assert.Equal(2, f.Adapter.Pushes);
-        Assert.Equal(2, rangeScans);
-        Assert.Single(f.Adapter.HistoryObservations);
-    }
-
-    [Fact]
-    public void APreUpgradeCheckedOutcomeDoesNotEstablishTheFirstPublicCheckedPush()
+    public void ACheckedPushFromBeforeTheUpgradeIsNoScan()
     {
         using var f = new ChangesFlowTests.Fixture();
         var signer = f.Estate.AdmitFileSigner();
         ChangeResponse prior = f.Service.ExerciseCheckedPush(f.Push);
         Assert.True(prior.Ok, prior.Message);
         Assert.NotNull(prior.Observation);
-        Assert.DoesNotContain(f.Estate.Load().ById[prior.Operation!.Id].Body.GetProperty("evidence").EnumerateArray(),
-            item => item.GetProperty("summary").GetString() == FirstPushReceiptSummary);
         RecordEnvelope privateRepository = Repository(f);
         JsonObject previousRuntimeRevision = JsonNode.Parse(privateRepository.Body.GetRawText())!.AsObject();
         previousRuntimeRevision["visibility"] = "public";
         RecordEnvelope publicRepository = f.Estate.Add("resource", f.Estate.OperatorId, previousRuntimeRevision.ToJsonString(),
             supersedes: privateRepository.Id, signer: signer);
-        Assert.True(publicRepository.AtTime <= f.Estate.Load().ById[prior.Operation.Id].AtTime);
+        Assert.True(publicRepository.AtTime <= f.Estate.Load().ById[prior.Operation!.Id].AtTime);
         f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
         f.Reopen();
 

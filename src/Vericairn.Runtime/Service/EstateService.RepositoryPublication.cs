@@ -16,20 +16,13 @@ public sealed partial class EstateService
     private const string PublicUnscanned = "change.public-unscanned";
 
     internal RecordEnvelope? MatchingPublicationHistoryReceipt(EstateModel model, RecordEnvelope repository,
-        HistoryDestination destination)
-    {
-        IReadOnlyList<HistoryReceipt> passing = PassingHistoryReceipts(model, ChangeCloneResources(model, repository),
-            destination.ProviderId, destination.Name);
-        return ObserveMatchingHistoryReceipt(passing, () => destination.Remote);
-    }
+        HistoryDestination destination) => ObserveMatchingHistoryReceipt(CompletedHistoryScans(model, ChangeCloneResources(model, repository),
+            destination.ProviderId, destination.Name), destination.Remote);
 
     internal RecordEnvelope? MatchingRepointHistoryReceipt(EstateModel model,
-        IEnumerable<(RecordEnvelope Repository, HistoryDestination Destination)> sources, string remote)
-    {
-        HistoryReceipt[] passing = [.. sources.SelectMany(source => PassingHistoryReceipts(model,
-            ChangeCloneResources(model, source.Repository), source.Destination.ProviderId, source.Destination.Name))];
-        return ObserveMatchingHistoryReceipt(passing, () => remote);
-    }
+        IEnumerable<(RecordEnvelope Repository, HistoryDestination Destination)> sources, string remote) =>
+        ObserveMatchingHistoryReceipt(sources.SelectMany(source => CompletedHistoryScans(model,
+            ChangeCloneResources(model, source.Repository), source.Destination.ProviderId, source.Destination.Name)), remote);
 
     private static Problem? PublicationWriteCustody(EstateModel proposed, RecordEnvelope record, bool hasHostJudgment)
     {

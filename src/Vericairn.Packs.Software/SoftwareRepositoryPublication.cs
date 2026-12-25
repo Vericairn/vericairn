@@ -29,16 +29,11 @@ internal static class SoftwareRepositoryPublication
         new("change.history-scan", "Record a repository history scan with vericairn changes scan --history.", []),
         new("change.history-scan", "A history scan requires an admitted signing device held by this runtime.", []));
 
-    private static readonly RecordWriteRequirement CheckedPushReceiptWrite = new(
-        EstateService.IsCheckedPushReceiptWrite,
-        new("change.history-scan", "Only checked dispatch can record the first push's whole-history receipt.", []),
-        new("change.history-scan", "The first checked push requires an admitted signing device held by this runtime.", []));
-
     private static readonly RecordWriteJudgment PublicationWrite = new(RepositoryPublication.HostWriteContract,
         record => record.Type is "resource" or "operator-request" or "operator-request-close", JudgePublication);
 
     internal static void Register(ProviderRegistry registry) =>
-        registry.RegisterRepositoryHistory(History, HistoryScanWrite, CheckedPushReceiptWrite, PublicationWrite);
+        registry.RegisterRepositoryHistory(History, HistoryScanWrite, PublicationWrite);
 
     private static Problem? JudgePublication(EstateService runtime, EstateModel current, EstateModel proposed, RecordEnvelope record)
     {

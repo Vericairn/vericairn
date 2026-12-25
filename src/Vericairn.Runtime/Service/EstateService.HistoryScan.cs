@@ -156,9 +156,8 @@ public sealed partial class EstateService
         IReadOnlyList<HistoryScanFinding> findings = [];
         if (verdict is "passed" or "findings")
         {
-            if (count != result.Findings.Count
-                || verdict == "passed" && (count != 0 || evidence.Version == "unknown" || string.IsNullOrWhiteSpace(evidence.Version))
-                || verdict == "findings" && count is not > 0)
+            if (count != result.Findings.Count || evidence.Version == "unknown" || string.IsNullOrWhiteSpace(evidence.Version)
+                || verdict == "passed" && count != 0 || verdict == "findings" && count is not > 0)
                 return HistoryScanFailure("The scanner did not return complete evidence for the advertised refs.", policy);
             findings = [.. result.Findings, .. policy.TextFindings(model, result)];
             count = findings.Count;

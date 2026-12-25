@@ -262,7 +262,7 @@ public sealed class GuardJudgmentTests
     }
 
     [Fact]
-    public void AnUndeclaredPublicRepositoryRequiresAMatchingHistoryScan()
+    public void AnUndeclaredPublicRepositoryNeedsOneCompletedScan()
     {
         using var fixture = new Fixture();
         const string address = "https://github.com/Example/cover.git";
@@ -287,7 +287,7 @@ public sealed class GuardJudgmentTests
             Judge(fixture, Update("work/change"), repository, address));
         Assert.Equal("change.public-unscanned", refused.Code);
         Assert.Contains($"vericairn changes scan --history --repository {repository} --by {fixture.Estate.OperatorId}", refused.Message, StringComparison.Ordinal);
-        Assert.Contains("each guarded push needs a new scan", refused.Message, StringComparison.Ordinal);
+        Assert.EndsWith("One completed scan is enough, whatever it finds.", refused.Message, StringComparison.Ordinal);
 
         fixture.Adapter.HistorySnapshot = new(AdvertisedRefs, new("scanner", "1.2.3", AdvertisedRefs, "passed", 0), []);
         fixture.Adapter.ObservedHistory = AdvertisedRefs;
@@ -297,10 +297,9 @@ public sealed class GuardJudgmentTests
         Assert.Equal(repository, receipt.Subject!.Id);
         Assert.Equal("Example/cover", receipt.Body.GetProperty("target").GetProperty("destination").GetString());
         Assert.Empty(Judge(fixture, Update("work/change"), repository, address));
-        Assert.Equal(address, Assert.Single(fixture.Adapter.HistoryObservations));
         fixture.Adapter.ObservedHistory = MovedRefs;
-        Assert.Equal("change.public-unscanned", Assert.Throws<GuardRefusedException>(() =>
-            Judge(fixture, Update("work/change"), repository, address)).Code);
+        Assert.Empty(Judge(fixture, Update("work/change"), repository, address));
+        Assert.Empty(fixture.Adapter.HistoryObservations);
         Assert.Equal(4, reads);
         Assert.Equal(0, fixture.Adapter.Pushes);
     }
@@ -316,16 +315,15 @@ public sealed class GuardJudgmentTests
         Assert.Equal(0, f.Adapter.Pushes);
     }
 
-    // The scan reads the refs that exist, so a push that only deletes cannot come before it. Its way is to delete at the host.
+    // A push that only deletes is judged as every other: one completed scan admits it. No refusal sends the person to the host's own page.
     [Theory]
-    [InlineData("a deletion", true, true)]
-    [InlineData("a deletion", false, true)]
-    [InlineData("two deletions", true, true)]
-    [InlineData("a deletion and an update", true, false)]
-    [InlineData("an update and a deletion", true, false)]
-    [InlineData("an update and a deletion", false, false)]
-    [InlineData("an update", true, false)]
-    public void OnlyAPushThatDeletesNothingButRefsIsSentToTheHostBeforeTheScan(string push, bool recordedPublic, bool sentToTheHost)
+    [InlineData("a deletion", true)]
+    [InlineData("a deletion", false)]
+    [InlineData("two deletions", true)]
+    [InlineData("a deletion and an update", true)]
+    [InlineData("an update and a deletion", false)]
+    [InlineData("an update", false)]
+    public void ADeletionNeedsNothingBeyondTheOneScan(string push, bool recordedPublic)
     {
         using var f = new Fixture(visibility: recordedPublic ? "public" : "private");
         f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
@@ -338,17 +336,20 @@ public sealed class GuardJudgmentTests
             "an update and a deletion" => Update("work/change") + deletion,
             _ => Update("work/change"),
         };
+        string command = $"vericairn changes scan --history --repository default --product {f.Product} --by {f.Estate.OperatorId}";
 
         GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() => Judge(f, updates));
 
-        Assert.Equal(recordedPublic ? "change.public-unscanned" : "change.visibility-mismatch", refused.Code);
-        Assert.Equal(sentToTheHost, refused.Message.Contains(
-            " The scan reads every ref that exists, including each branch or tag that this push would delete. "
-            + "Delete it at the host, then run vericairn changes scan --history --repository ", StringComparison.Ordinal));
-        Assert.Equal(!sentToTheHost, refused.Message.Contains(
-            "advertised refs is required. Run vericairn changes scan --history --repository ", StringComparison.Ordinal));
-        Assert.Equal(sentToTheHost, refused.Message.Contains("at the host", StringComparison.Ordinal));
-        Assert.Equal(0, f.Adapter.Pushes);
+        Assert.Equal((recordedPublic ? "change.public-unscanned" : "change.visibility-mismatch", recordedPublic
+            ? $"This repository is public, and no completed scan of its whole history is on record. Run {command}, then push again. "
+                + "One completed scan is enough, whatever it finds."
+            : "The host reports a public repository and its resource does not. Scan the history and record the repository as public. "
+                + $"Run {command}, and revise the resource to public after a passing scan."), (refused.Code, refused.Message));
+        RecordPassingHistory(f);
+        if (!recordedPublic) RecordPublicRevision(f, f.Entry("code")["repository"]!.GetValue<string>());
+        f.Adapter.ObservedHistory = MovedRefs;
+        Assert.Empty(Judge(f, updates));
+        Assert.Empty(f.Adapter.HistoryObservations);
     }
 
     [Theory]
@@ -394,7 +395,7 @@ public sealed class GuardJudgmentTests
             Assert.Empty(notices);
         else
             Assert.Contains("sign in through the host's provider", Assert.Single(notices), StringComparison.Ordinal);
-        Assert.Equal("https://github.com/" + declaredDestination + ".git", Assert.Single(f.Adapter.HistoryObservations));
+        Assert.Empty(f.Adapter.HistoryObservations);
         Assert.Equal(3, reads.Count);
         Assert.All(reads, read => Assert.Contains("github.com/" + declaredDestination, read));
         Assert.Equal(0, f.Adapter.Pushes);
@@ -468,7 +469,7 @@ public sealed class GuardJudgmentTests
             Assert.Contains("public disclosure hold was applied", Assert.Single(notices), StringComparison.Ordinal);
         else
             Assert.Empty(notices);
-        Assert.Equal(address, Assert.Single(f.Adapter.HistoryObservations));
+        Assert.Empty(f.Adapter.HistoryObservations);
         Assert.Equal(hasVisibilityReader ? 3 : 0, reads.Count);
         Assert.All(reads, read => Assert.Contains("github.com/" + destination, read));
         Assert.Equal(0, f.Adapter.Pushes);
@@ -882,7 +883,7 @@ public sealed class GuardJudgmentTests
     }
 
     [Fact]
-    public void AnAlreadyPublicGitHubGuardStillRequiresAReceiptWithoutTheVisibilityProvider()
+    public void AnAlreadyPublicGitHubGuardStillNeedsItsScanWithoutTheVisibilityProvider()
     {
         using var f = new Fixture(visibility: "public");
         JsonObject entry = f.Entry("code");
@@ -893,28 +894,6 @@ public sealed class GuardJudgmentTests
         Assert.Equal("guard.remote", Assert.Throws<GuardRefusedException>(() =>
             Judge(f, Update("work/change"), remote: "https://github.com/Example/other.git")).Code);
         AssertFirstPublicPushRefused(f, Update("work/change"), "https://github.com/Example/widget.git");
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AGuardsFirstPublicPushRequiresAReceiptMatchingTheCurrentAdvertisement(bool moved)
-    {
-        using var f = new Fixture(visibility: "public");
-        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
-        RecordPassingHistory(f);
-        if (moved) f.Adapter.ObservedHistory = MovedRefs;
-        int count = f.Estate.Load().Records.Count;
-        int scans = 0;
-        f.Scanner.BeforeScan = () => scans++;
-
-        if (moved) AssertFirstPublicPushRefused(f, Update("work/change"));
-        else Assert.Empty(Judge(f, Update("work/change")));
-
-        Assert.Equal(f.Provider.PushRemote("Example/widget"), Assert.Single(f.Adapter.HistoryObservations));
-        if (!moved) Assert.Equal(1, scans);
-        Assert.Equal(0, f.Adapter.Pushes);
-        Assert.Equal(count, f.Estate.Load().Records.Count);
     }
 
     [Fact]
@@ -948,7 +927,6 @@ public sealed class GuardJudgmentTests
         ChangeResponse checkedPush = f.Service.ExerciseCheckedPush(f.Push);
         Assert.True(checkedPush.Ok, checkedPush.Message);
         Assert.NotNull(checkedPush.Observation);
-        Assert.Single(f.Adapter.HistoryObservations);
         f.Adapter.ObservedHistory = MovedRefs;
         string next = new('d', 40);
         f.Adapter.ChooseBase = recorded => Assert.Single(recorded);
@@ -959,63 +937,8 @@ public sealed class GuardJudgmentTests
         Assert.Empty(Judge(f, Update("work/change", next, Head)));
 
         Assert.Equal(1, scans);
-        Assert.Single(f.Adapter.HistoryObservations);
-        Assert.Equal(Head, Assert.Single(f.Adapter.Recorded.Last()));
-        Assert.Equal(1, f.Adapter.Pushes);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AGuardCannotEstablishTheFirstPublicPushFromPlainTransportOrAnOutsideUpdate(bool plainSucceeded)
-    {
-        using var f = new Fixture(visibility: "public");
-        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
-        RecordPassingHistory(f);
-        int count = f.Estate.Load().Records.Count;
-        Assert.Empty(Judge(f, Update("work/change")));
-        Assert.Equal(count, f.Estate.Load().Records.Count);
-
-        // The guard returned before transport. Both paths leave the same branch head and advertised refs.
-        var plan = new PushPlan("work/change", "main", Head, Basis, null, Basis);
-        SecretScan scan = f.Scanner.Scan(f.Estate.Root, plan);
-        if (plainSucceeded) PlainTransport();
-        else
-        {
-            f.Adapter.BeforePush = () => throw new ProviderRefusedException("Plain transport failed.");
-            Assert.Throws<ProviderRefusedException>(PlainTransport);
-            Assert.Null(f.Adapter.RemoteHead);
-            f.Adapter.RemoteHead = Head;
-        }
-        Assert.Equal(Head, f.Adapter.RemoteHead);
-        f.Adapter.ObservedHistory = MovedRefs;
-        AssertFirstPublicPushRefused(f, Update("work/change", new string('d', 40), Head));
-        Assert.Equal(count, f.Estate.Load().Records.Count);
-        Assert.DoesNotContain(f.Estate.Load().OfType("operation"), operation => EstateModel.BodyString(operation, "action") == "change-push");
-
-        void PlainTransport() => f.Adapter.Push(f.Estate.Root, f.Provider.PushRemote("Example/widget"), plan, scan, []);
-    }
-
-    [Fact]
-    public void AGuardDoesNotTreatAnUnpinnedPushOutcomeAsTheFirstCheckedPublicPush()
-    {
-        using var f = new Fixture();
-        string repository = f.Entry("code")["repository"]!.GetValue<string>();
-        ChangeResponse legacy = f.Service.ExerciseCheckedPush(f.Push);
-        Assert.True(legacy.Ok, legacy.Message);
-        Assert.NotNull(legacy.Observation);
-        Assert.Equal("observed-success", f.Current("change-push").Body.GetProperty("status").GetString());
         Assert.Empty(f.Adapter.HistoryObservations);
-        // This signed revision precedes the protected scan, as it would for a repository public at upgrade.
-        JsonObject revision = JsonNode.Parse(f.Estate.Load().ById[repository].Body.GetRawText())!.AsObject();
-        revision["visibility"] = "public";
-        f.Estate.Add("resource", f.Estate.OperatorId, revision.ToJsonString(), supersedes: repository,
-            signer: f.Estate.AdmitFileSigner());
-        RecordPassingHistory(f, admitSigner: false);
-        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
-        f.Adapter.ObservedHistory = MovedRefs;
-
-        AssertFirstPublicPushRefused(f, Update("work/change", new string('d', 40), Head));
+        Assert.Equal(Head, Assert.Single(f.Adapter.Recorded.Last()));
         Assert.Equal(1, f.Adapter.Pushes);
     }
 
@@ -1023,9 +946,7 @@ public sealed class GuardJudgmentTests
     {
         GuardRefusedException refusal = Assert.Throws<GuardRefusedException>(() => Judge(f, update, remote: remote));
         Assert.Equal("change.public-unscanned", refusal.Code);
-        Assert.Contains("receipt", refusal.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("vericairn changes scan --history", refusal.Message, StringComparison.Ordinal);
-        Assert.Contains("checked push", refusal.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     private static void RecordPassingHistory(Fixture f, bool admitSigner = true)
@@ -1346,26 +1267,6 @@ public sealed class GuardJudgmentTests
         Assert.Equal("guard.scan", Assert.Throws<GuardRefusedException>(() => Judge(f, tag)).Code);
         Assert.Equal("guard.ref", Assert.Throws<GuardRefusedException>(() =>
             Judge(f, $"refs/notes/n {Head} refs/notes/n {Zero}\n")).Code);
-    }
-
-    [Fact]
-    public void AnApprovedTagDeletionIsAlsoSentToTheHostBeforeThePublicScan()
-    {
-        using var f = new Fixture(visibility: "public");
-        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
-        using var signing = new Signing(f.Estate);
-        string decision = Approve(f, signing.Signer);
-        JsonObject code = f.Entry("code");
-        code["settings"] = JsonNode.Parse("""{"requiresReader":true,"guard":{"tags":"allowed"}}""");
-        code["relaxations"] = new JsonArray(Approval("guard.tags", decision));
-        f.Declare(f.Product, signing.Signer, code);
-        string deletion = $"(delete) {Zero} refs/tags/v1 {Head}\n";
-
-        GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() => Judge(f, deletion));
-        Assert.Equal("change.public-unscanned", refused.Code);
-        Assert.Contains("each branch or tag that this push would delete. Delete it at the host, then run", refused.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("at the host", Assert.Throws<GuardRefusedException>(() =>
-            Judge(f, deletion + Update("work/change"))).Message, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -205,7 +205,6 @@ public sealed partial class EstateService
                 return head;
             }, out RecordWritten receipt);
             if (observed != request.Head) throw new ProviderUncertainException("The pushed head was not confirmed at the remote branch.");
-            RecordFirstPublicPushObservation(claim, receipt);
             RecordPushObservationRequest(claim);
             FinishChange(claim, "observed-success", "The scanned commit was observed at the remote branch.");
             string? statusWarning = SendObservedPushEffect(claim);
@@ -225,15 +224,9 @@ public sealed partial class EstateService
                         throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the checked push.");
                     if (worktree is not null)
                         checkoutGuard!.RequireWorktreeGuard(worktree, directory, guardedIdentity, session.Root, guardedRepository!);
-                    if (FirstPublicPushProblem(session.Load(), claim.Configuration.EffectiveRepository, claim.Configuration.Provider.Provider,
-                        claim.Configuration.Destination, $"--repository {claim.Configuration.Declaration.Key} --product {claim.Configuration.Product.Id}", remote,
-                        out RecordEnvelope? historyReceipt, hostPublic: visibility.Host == RepositoryVisibility.Public) is { } problem)
+                    if (UnscannedPublicPush(session.Load(), claim.Configuration.EffectiveRepository, claim.Configuration.Provider.Provider,
+                        claim.Configuration.Destination, $"--repository {claim.Configuration.Declaration.Key} --product {claim.Configuration.Product.Id}") is { } problem)
                         throw new ChangeSafetyException(problem);
-                    if (historyReceipt is not null)
-                    {
-                        BeforeDispatch(claim, "checking the advertised refs for the first public push");
-                        AddPublicPushEvidence(claim, FirstPushReceiptSummary, historyReceipt.Id, historyReceipt.ComputedHash);
-                    }
                 }, recordHandoff: PushHandoffRequired(claim.Configuration));
                 claim.EffectMayHaveStarted = true;
                 ClientOperationActivity.Report("pushing the scanned head, within git's own bound");
@@ -1222,11 +1215,7 @@ public sealed partial class EstateService
             }
             if (confirmed && claim.Status != "observed-success")
             {
-                if (action == "change-push")
-                {
-                    RecordFirstPublicPushObservation(claim, observation);
-                    RecordPushObservationRequest(claim);
-                }
+                if (action == "change-push") RecordPushObservationRequest(claim);
                 string key = OperationKey(EstateServiceValues.Element(claim.Body));
                 ExpectPresence(request.By, claim.Status is "not-started" or "known-failure" or "canceled"
                     ? [OperationSignature(action, "uncertain", key), OperationSignature(action, "observed-success", key)] : [OperationSignature(action, "observed-success", key)],
@@ -1997,10 +1986,7 @@ public sealed partial class EstateService
         }
         else subject = claim.Action == "change-observe"
             ? $"operation:{target["operation"]!.GetValue<string>()}" : $"product:{claim.Configuration.Product.Id}";
-        JsonElement body = EstateServiceValues.Element(next);
-        WriteOutcome saved = claim.Action == "change-push" && HasFirstPushReceiptEvidence(body)
-            ? WriteRuntimeRecord(new("operation", claim.By, body, new("product", claim.Configuration.Product.Id, null), claim.Written.Id))
-            : NewRecord(new("operation", claim.By, body, subject, claim.Written.Id));
+        WriteOutcome saved = NewRecord(new("operation", claim.By, EstateServiceValues.Element(next), subject, claim.Written.Id));
         if (!saved.Ok) throw new ChangeWriteException(saved.Problem!);
         claim.Body = next;
         claim.Written = saved.Written!;

@@ -24,9 +24,6 @@ public interface IRepositoryHistoryAdapter
     /// <summary>Reads the current advertisement and returns a deterministic digest, or refuses an incomplete read.</summary>
     string ObserveHistory(string remote);
 
-    /// <summary>Reads history through the isolated guard transport after the guard has bound the remote.</summary>
-    internal string ObserveGuardHistory(string boundRemote) => ObserveHistory(boundRemote);
-
     /// <summary>Scans the exact advertised history, using the registered clone's object store when available.</summary>
     RepositoryHistoryScan ScanHistory(string directory, string remote, ISecretScanner scanner);
 }
