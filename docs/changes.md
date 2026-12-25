@@ -968,10 +968,11 @@ commit's own list, which shows where a rewritten branch left it. The two lists
 together are read up to 10,000 commits. If the commit history read still cannot
 finish, the audit names the landings it read and the side commits it can place
 with certainty. A branch that left the starting commit so far back that the
-lists end before they meet can then have landings named that were there before.
-The finding gives the host's total commit count for the audited range when
-available and says when the count is unknown. The count is for the reader and
-does not make an unchanged gap ask again.
+lists end before they meet can then have landings named that were there before,
+and so can one whose starting commit's own list could not be read. The finding
+gives the host's total commit count for the audited range when available and
+says when the count is unknown. The count is for the reader and does not make
+an unchanged gap ask again.
 
 A finding is about the target itself: a commit without a checked merge, a
 changed queue workflow, a part of the history that could not be read, a
@@ -1043,10 +1044,10 @@ out. The audit does not name that change. After a rewrite, read
 it with the same file at the last commit that was audited. When the two
 histories share no commit, every commit on the branch is new. The audit names
 them all within two limits: the 10,000 commits of the lists, and about 4,200
-commits in one signed record. It says when it reached one of them. When the
-list cannot be read either, it names the branch's tip and says that the rest is
-unread. In 0.9.7 the gap keeps coverage open. Closing that gap is planned for
-0.9.8.
+commits in one signed record. It says when it did not read or keep everything.
+When the list cannot be read either, it names the branch's tip and says that
+the rest is unread. In 0.9.7 the gap keeps coverage open. Closing that gap is
+planned for 0.9.8.
 
 ### Required merge queues (0.9.3)
 
