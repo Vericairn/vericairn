@@ -92,6 +92,33 @@ public sealed class ReleaseClaimHomesTests
     }
 
     [Theory]
+    [InlineData("h", "known-failure")]
+    [InlineData("hc", "canceled")]
+    [InlineData("a", "canceled")]
+    public void AHomeThatDidNotMakeTheRefusedAttemptIsToldWhereTheReleaseGoesOn(string chain, string status)
+    {
+        using var world = new World(secondHome: true);
+        world.Run(chain);
+        world.GoTo(2);
+        world.Bring(added: false);
+        const string unknown = "The release journal of this folder has no entry of the last attempt, so nothing here proves that no build was started. "
+            + "Next: submit the release again in the folder and Vericairn home that made the attempt. If that was here, use the next version number.";
+
+        world.Do(Command.Observe);
+        ReleaseResponse observed = Assert.Single(world.Answers);
+        world.Do(Command.SubmitReconciled);
+        ReleaseResponse submitted = Assert.Single(world.Answers);
+
+        Assert.Equal(status, observed.Status);
+        Assert.EndsWith(unknown, observed.Message, StringComparison.Ordinal);
+        Assert.Contains(unknown, submitted.Message, StringComparison.Ordinal);
+        // There it does.
+        world.GoTo(1);
+        world.Do(Command.SubmitReconciled);
+        Assert.Equal(1, world.Builds);
+    }
+
+    [Theory]
     [InlineData("ems", 2)]
     [InlineData("hems", 3)]
     [InlineData("eas", 2)]

@@ -742,7 +742,9 @@ internal sealed partial class ReleaseCoordinationService(
             if (identityProblem is not null) first.Objections.Add(new("error", "release.identity", identity, identityProblem));
             else if (ended is not null) first.Objections.Add(new("error", ended.Code, identity, ended.Message));
             else if (resume is null && !setup.Any(objection => objection.Code == "release.claim") && !dispatchJournal.CanClaimOrdinary(JournalIdentity(identity), current))
-                first.Objections.Add(new("error", "release.reconcile", identity, "The runtime cannot prove the original release never reached the provider. Observe and reconcile before any repeat."));
+                first.Objections.Add(new("error", "release.reconcile", identity, current is not null && dispatchJournal.State(JournalIdentity(identity), current) == ReleaseClaimState.Unclaimed
+                    ? UnknownAttempt
+                    : "The runtime cannot prove the original release never reached the provider. Observe and reconcile before any repeat."));
             if (checkOnly)
             {
                 List<ReleaseObjection> objections = first.Objections.Distinct().Select(f => Objection(f, releaseCheck)).ToList();
@@ -1589,7 +1591,8 @@ internal sealed partial class ReleaseCoordinationService(
                     return ReleaseProblem(identity, status, "release.claim", OlderRecords(request.Version) + " " + RestoreNewest);
                 if (EndedVersion(session.Load(), current, request.Version, identity, providerId) is { } over)
                     return ReleaseProblem(identity, status, over);
-                return new ReleaseResponse(identity, status, $"{identity}: {status}. Retry with a reconciliation once the cause is settled.", false);
+                return new ReleaseResponse(identity, status, $"{identity}: {status}. " + (dispatchJournal.State(JournalIdentity(identity), current) == ReleaseClaimState.Unclaimed
+                    ? UnknownAttempt : "Retry with a reconciliation once the cause is settled."), false);
         }
 
         ReleaseResponse? Historical(EstateModel snapshot) =>

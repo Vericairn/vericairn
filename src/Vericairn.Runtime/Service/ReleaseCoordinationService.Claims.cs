@@ -56,6 +56,10 @@ internal sealed partial class ReleaseCoordinationService
             ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $", for example {version[..last]}{number + 1}") : "";
     }
 
+    // Another home or folder refused or canceled the attempt that these records show. Only its journal can let the release go on.
+    private const string UnknownAttempt = "The release journal of this folder has no entry of the last attempt, so nothing here proves that no build was started. "
+        + "Next: submit the release again in the folder and Vericairn home that made the attempt. If that was here, use the next version number.";
+
     // How every version since 0.8.0 begins the reason of an intent that its last check canceled before the provider was called.
     private const string NoProviderCalled = "Admission changed before dispatch; no provider was called. ";
 
