@@ -39,15 +39,17 @@ public sealed class TargetAuditOrderTests
         host.Unreadable.Add((Head, OutsideMerge));
         host.Tip = OutsideMerge;
         ChangeResponse first = host.Audit(Head, 4);
-        RecordEnvelope firstAsk = AssertGap(host.Fixture, first.Observation, first.Ask, Unread);
+        AssertGap(host.Fixture, first.Observation, first.Ask, Unread);
+        Assert.Contains(OutsideMerge, host.Question(first.Ask), StringComparison.Ordinal);
 
+        // The first ask names the commit that the gap's audit placed. What comes later asks about the other commits only.
         host.Tip = LaterMerge;
         switch (evidence)
         {
             case "a checked merge that lands later":
                 ChangeResponse merge = host.Merge("1", LaterMerge);
-                RecordEnvelope named = host.Record(merge.AuditAsk);
-                Assert.Contains(OutsideMerge, EstateModel.BodyString(named, "question"), StringComparison.Ordinal);
+                Assert.Contains(DirectPush, host.Question(merge.AuditAsk), StringComparison.Ordinal);
+                Assert.DoesNotContain(OutsideMerge, host.Question(merge.AuditAsk), StringComparison.Ordinal);
                 Assert.Equal("true", host.Fact(merge.Audit, "complete"));
                 break;
             case "an audit from the same start to a later tip":
@@ -81,9 +83,9 @@ public sealed class TargetAuditOrderTests
         ChangeResponse returned = host.Audit(Head, closes ? 4 : 0);
         if (closes)
         {
-            RecordEnvelope secondAsk = AssertGap(host.Fixture, returned.Observation, returned.Ask, Unread);
-            Assert.NotEqual(firstAsk.Id, secondAsk.Id);
-            Assert.Equal(EstateModel.BodyString(firstAsk, "question"), EstateModel.BodyString(secondAsk, "question"));
+            AssertGap(host.Fixture, returned.Observation, returned.Ask, Unread);
+            Assert.NotEqual(first.Ask, returned.Ask);
+            Assert.DoesNotContain("Target commit", host.Question(returned.Ask), StringComparison.Ordinal);
         }
         else
         {
@@ -126,14 +128,14 @@ public sealed class TargetAuditOrderTests
         // The start of the interval was read before the gap. Reading only the rest of it now shows nothing about what the gap lacks.
         for (int time = 0; time < 2; time++)
         {
-            Assert.True(host.Audit(DirectPush, 4).Ok);
+            Assert.True(host.Audit(DirectPush, 3).Ok);
             ChangeResponse repeated = host.Audit(Head, 0);
             Assert.Equal((first.Observation, first.Ask), (repeated.Observation, repeated.Ask));
         }
 
         // The start is read again too. Now later audits cover the whole interval, and the gap is a new one.
         host.Tip = DirectPush;
-        Assert.True(host.Audit(Head, 4).Ok);
+        Assert.True(host.Audit(Head, 3).Ok);
         host.Tip = OutsideMerge;
         ChangeResponse returned = host.Audit(Head, 4);
         Assert.NotEqual(first.Ask, returned.Ask);
@@ -178,9 +180,9 @@ public sealed class TargetAuditOrderTests
     [InlineData("history unread", "rewritten", 2)]
     [InlineData("history unread", "history unread, later part", 2)]
     [InlineData("history unread, part placed", "rewritten", 2)]
-    // The second cause reads the commits, so it closes the first gap once. When it returns it has its ask and writes nothing.
-    [InlineData("history unread", "workflow unread", 3)]
-    public void TwoCausesThatTakeTurnsAskOnceEach(string one, string other, int asks)
+    // The second cause reads every commit, so it closes the first gap each time, and the first gap comes back three times.
+    [InlineData("history unread", "workflow unread", 5)]
+    public void TwoCausesThatTakeTurnsAskOnceEachUntilOneClosesTheOther(string one, string other, int asks)
     {
         foreach (bool merge in new[] { false, true })
         {
@@ -199,7 +201,7 @@ public sealed class TargetAuditOrderTests
                 ChangeResponse answer = merge ? host.Observe(merged!, null) : host.Fixture.Service.ChangesAudit(host.Request(Head));
                 answers.Add((cause, merge ? answer.Audit : answer.Observation, merge ? answer.AuditAsk : answer.Ask));
             }
-            Assert.All(answers, answer => Assert.Equal(host.Record(answer.Audit).Reference, host.Record(answer.Ask).Subject));
+            Assert.All(answers, answer => Assert.Contains(Sentence(answer.Cause), host.Question(answer.Ask), StringComparison.Ordinal));
             Assert.All(answers, answer => Assert.Contains(Sentence(answer.Cause), host.Fact(answer.Audit, "gap"), StringComparison.Ordinal));
             Assert.Equal(asks, answers.Select(answer => answer.Ask).Distinct().Count());
             Assert.Equal(asks, host.Asks().Length);
@@ -227,18 +229,18 @@ public sealed class TargetAuditOrderTests
     public void TheQuestionSaysWhatIsWrongThenTheCountsThenTheCommits(string kinds)
     {
         string[] found = kinds.Split('|');
-        using var host = new Host(queue: true, custody: false);
-        if (found.Contains("rule")) host.Provider.CheckedPushRules = Rules(CheckedPushStatus.Context, queue: false);
-        if (found.Contains("visibility")) host.Provider.TargetAuditVisibility = "public";
-        if (found.Contains("visibility unread")) host.Provider.TargetAuditVisibility = null;
         int changes = found.Contains("workflow changed") ? 2 : 0;
         string reading = found.FirstOrDefault(kind => kind is "rewritten" or "history unread" or "workflow unread") ?? "whole";
-        int next = 1;
         foreach (int count in new[] { 5, 45, 60, 100, 300 })
         {
-            string[] commits = Commits(count);
+            using var host = new Host(queue: true, custody: false);
+            if (found.Contains("rule")) host.Provider.CheckedPushRules = Rules(CheckedPushStatus.Context, queue: false);
+            if (found.Contains("visibility")) host.Provider.TargetAuditVisibility = "public";
+            if (found.Contains("visibility unread")) host.Provider.TargetAuditVisibility = null;
+            int next = 1;
+            string[] commits = Commits();
             ChangeResponse audit = host.Fixture.Service.ChangesAudit(host.Request(Head));
-            string text = EstateModel.BodyString(host.Record(audit.Ask), "question")!;
+            string text = host.Question(audit.Ask);
             Assert.InRange(text.Length, 1, 4000);
             int first = text.IndexOf("Target commit `", StringComparison.Ordinal);
             Assert.All(found.Select(Sentence).Where(sentence => sentence.Length > 0), sentence =>
@@ -255,22 +257,22 @@ public sealed class TargetAuditOrderTests
             Assert.EndsWith(left.Length == 0 ? "." : $" The question leaves out {left}. The pinned observation names them all.", text, StringComparison.Ordinal);
             Assert.Equal(left.Length == 0, !text.Contains("leaves out", StringComparison.Ordinal));
 
-            // An ask that was written in the earlier order is still the ask of its receipt.
-            _ = Commits(count);
+            // An ask that was written in the earlier order names all that its receipt found.
+            _ = Commits();
             host.Interrupt(IsAsk);
             ChangeResponse unasked = host.Fixture.Service.ChangesAudit(host.Request(Head));
             Assert.Null(unasked.Ask);
             host.Interrupt(null);
             AssertEarlierAskIsRecognized(host.Fixture, host.Record(unasked.Observation));
-        }
-        host.Valid();
+            host.Valid();
 
-        string[] Commits(int count)
-        {
-            string[] commits = [.. Enumerable.Range(next, count).Select(number => number.ToString("x40", CultureInfo.InvariantCulture))];
-            next += count;
-            host.Provider.TargetHistory = (_, _) => Reading(reading, commits[^1], commits, count, changes);
-            return commits;
+            string[] Commits()
+            {
+                string[] commits = [.. Enumerable.Range(next, count).Select(number => number.ToString("x40", CultureInfo.InvariantCulture))];
+                next += count;
+                host.Provider.TargetHistory = (_, _) => Reading(reading, commits[^1], commits, count, changes);
+                return commits;
+            }
         }
     }
 
@@ -383,7 +385,9 @@ public sealed class TargetAuditOrderTests
         ChangeResponse second = host.Audit(Head, 4);
         Assert.Equal(3, new[] { first.Ask, known.Ask, second.Ask }.Distinct().Count());
 
+        // The end is seen again, and a receipt says so.
         host.Tip = OutsideMerge;
+        Assert.Equal(known.Ask, host.Audit(Head, 3).Ask);
         Assert.Equal(known.Ask, host.Audit(Head, 0).Ask);
         host.Unreadable.Clear();
         Assert.True(host.Audit(Head, 4).Ok);
@@ -441,17 +445,102 @@ public sealed class TargetAuditOrderTests
         host.Tip = DirectPush;
         Assert.Equal(first.Ask, host.Audit(Head, 0).Ask);
 
+        // The gap stays when the setting clears, so the ask that named both still answers for it.
         host.Tip = OutsideMerge;
         Set(clear: true);
-        ChangeResponse cleared = host.Audit(Head, 4);
-        Assert.NotEqual(elsewhere.Ask, cleared.Ask);
-
-        Set(clear: false);
+        Assert.Equal(elsewhere.Ask, host.Audit(Head, 3).Ask);
         host.Tip = DirectPush;
+        Assert.Equal(first.Ask, host.Audit(Head, 3).Ask);
+        Assert.Equal(first.Ask, host.Audit(Head, 0).Ask);
+
+        // The setting comes back, and the gap beside it did not change.
+        Set(clear: false);
         ChangeResponse returned = host.Audit(Head, 4);
         Assert.NotEqual(first.Ask, returned.Ask);
-        Assert.Equal(EstateModel.BodyString(host.Record(first.Ask), "question"), EstateModel.BodyString(host.Record(returned.Ask), "question"));
+        Assert.DoesNotContain(Unread, host.Question(returned.Ask), StringComparison.Ordinal);
+        Assert.Contains(host.Question(returned.Ask)["How should the target audit findings be resolved? ".Length..], host.Question(first.Ask), StringComparison.Ordinal);
+        Assert.Contains("Named by earlier ask: " + first.Ask!.Id, returned.Message, StringComparison.Ordinal);
         Assert.Equal(returned.Ask, host.Audit(Head, 0).Ask);
+        host.Valid();
+    }
+
+    [Theory]
+    [InlineData("visibility", true)]
+    [InlineData("visibility", false)]
+    [InlineData("queue rule", true)]
+    [InlineData("queue rule", false)]
+    [InlineData("one requirement beside another", true)]
+    [InlineData("one requirement beside another", false)]
+    public void ASettingThatComesAndGoesAsksForItselfAndNeverForWhatStays(string setting, bool elsewhere)
+    {
+        // A checked merge needs the declared rules, so the rules change at audits on demand and the visibility at a merge.
+        bool merges = setting == "visibility";
+        using var host = new Host(queue: !merges, custody: false);
+        host.Unreadable.Add((Head, OutsideMerge));
+        string other = merges ? "The host reports public visibility." : setting == "queue rule" ? "requires a merge queue, and the host does not" : "where no push reports it";
+        void Set(bool changed)
+        {
+            host.Provider.TargetAuditVisibility = changed && merges ? "public" : "private";
+            host.Provider.CheckedPushRules = setting switch
+            {
+                "queue rule" when changed => Rules(CheckedPushStatus.Context, queue: false),
+                // The queue's own check is missing all the time, and beside it a check that no push reports comes and goes.
+                "one requirement beside another" => Rules(changed ? CheckedPushStatus.Context : "tests", queue: true),
+                _ => Rules(CheckedPushStatus.QueueCheck, queue: true),
+            };
+        }
+
+        Set(changed: false);
+        ChangeResponse? merge = merges ? host.Merge("1", OutsideMerge) : null;
+        RecordWritten? Look()
+        {
+            host.Tip = OutsideMerge;
+            return merge is null ? host.Fixture.Service.ChangesAudit(host.Request(Head)).Ask : host.Observe(merge, null).AuditAsk;
+        }
+        RecordWritten? first = Look();
+        Assert.Contains(Unread, host.Question(first), StringComparison.Ordinal);
+        for (int time = 0; time < 3; time++)
+        {
+            Set(changed: true);
+            if (!elsewhere) Assert.Contains(other, host.Question(Look()), StringComparison.Ordinal);
+            else
+            {
+                host.Tip = LaterMerge;
+                Assert.Contains(other, host.Question(host.Fixture.Service.ChangesAudit(host.Request(OutsideMerge)).Ask), StringComparison.Ordinal);
+            }
+            Set(changed: false);
+            Assert.Equal(first, Look());
+            Assert.Equal(first, Look());
+        }
+
+        string[] questions = [.. host.Asks().Select(ask => EstateModel.BodyString(ask, "question")!)];
+        Assert.Single(questions, question => question.Contains(Unread, StringComparison.Ordinal));
+        Assert.Equal(3, questions.Count(question => question.Contains(other, StringComparison.Ordinal)));
+        if (setting == "one requirement beside another") Assert.Single(questions, question => question.Contains(CheckedPushStatus.QueueCheck, StringComparison.Ordinal));
+        host.Valid();
+    }
+
+    [Theory]
+    [InlineData("the host timed out")]
+    [InlineData("Page 2 of 3 is missing. It holds the oldest commits.")]
+    public void AProvidersOwnReasonIsAskedOnceWhateverStandsBesideIt(string reason)
+    {
+        using var host = new Host(queue: true, custody: false) { Reason = reason, Tip = OutsideMerge };
+        host.Unreadable.Add((Head, OutsideMerge));
+        var asks = new List<RecordWritten?>();
+        foreach (bool read in new[] { true, false, true, false })
+        {
+            host.Provider.TargetAuditVisibility = read ? "private" : null;
+            host.Provider.CheckedPushRules = read ? Rules(CheckedPushStatus.QueueCheck, queue: true) : new(false, [], false);
+            asks.Add(host.Fixture.Service.ChangesAudit(host.Request(Head)).Ask);
+        }
+
+        Assert.Contains(reason, host.Question(asks[0]), StringComparison.Ordinal);
+        Assert.Equal(asks[0], asks[2]);
+        // The settings could be read in between, so not being able to read them is asked about each time, and by itself.
+        Assert.All(new[] { asks[1], asks[3] }, ask => Assert.Equal("How should the target audit findings be resolved? The host's visibility could not be read. "
+            + "The required host rules could not be read.", host.Question(ask)));
+        Assert.Equal(3, host.Asks().Length);
         host.Valid();
     }
 
@@ -781,6 +870,7 @@ public sealed class TargetAuditOrderTests
         };
 
         internal RecordEnvelope Record(RecordWritten? written) => Fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(written).Id];
+        internal string Question(RecordWritten? ask) => EstateModel.BodyString(Record(ask), "question")!;
         internal string? Fact(RecordWritten? written, string name) =>
             Record(written).Body.GetProperty("target").TryGetProperty(name, out JsonElement value) ? value.GetString() : null;
         internal RecordEnvelope[] Asks() => [.. Fixture.Service.Session.Load().Current("ask").OrderBy(ask => ask.Id, StringComparer.Ordinal)];

@@ -11,14 +11,16 @@ namespace Vericairn.Runtime.Service;
 
 /// <summary>
 /// An operator action's push and merge trail (FIX-126): the operation records of its push, opening and merge with every revision, and
-/// the observations and asks that point to them. The exact asks that the action's looks at its target wrote belong to it too, also where
-/// one recovers the lost ask of an earlier audit. They are written after the action's commit, so they stay untracked in the clone that
+/// the observations and asks that point to them. The exact ask that an earlier target audit lost and that is recovered during the action
+/// belongs to it too, whichever command recovers it. They are written after the action's commit, so they stay untracked in the clone that
 /// ran it; once the action ends its trail is settled, and the next operator action in that clone carries whatever of it is still
 /// untracked into its own commit. Status and the estate check report a clone that holds such a trail, naming the action.
 /// </summary>
 public sealed partial class EstateService
 {
     private const string OperatorKeyPrefix = "operator-record:";
+    // The recovered asks of an action, by the id of its record. Another process can add one while the action runs with its own checkpoint.
+    private const string OperatorAsksPrefix = "operator-asks:";
 
     /// <summary>The finding that names an ended operator action whose settled trail this clone still holds untracked.</summary>
     internal const string TrailUncommittedCode = "operator.trail-uncommitted";
@@ -31,10 +33,11 @@ public sealed partial class EstateService
         return OperatorTrail(model, new TrailIndex(model), checkpoint);
     }
 
-    private static HashSet<string> OperatorTrail(EstateModel model, TrailIndex index, OperatorCheckpoint checkpoint)
+    private HashSet<string> OperatorTrail(EstateModel model, TrailIndex index, OperatorCheckpoint checkpoint)
     {
         string? by = checkpoint.By ?? (model.ById.TryGetValue(checkpoint.Id, out RecordEnvelope? signed) ? signed.By : null);
-        if (by is null || checkpoint.Head is null || !index.ByHead.TryGetValue(checkpoint.Head, out List<RecordEnvelope>? pinned)) return new(StringComparer.Ordinal);
+        if (by is null) return new(StringComparer.Ordinal);
+        List<RecordEnvelope> pinned = checkpoint.Head is not null && index.ByHead.TryGetValue(checkpoint.Head, out List<RecordEnvelope>? operations) ? operations : [];
         HashSet<string> pulls = pinned.Where(o => o.By == by && EstateModel.BodyString(o, "action") == "change-open"
             && o.Body.TryGetProperty("target", out JsonElement t) && ChangeText(t, "product") == checkpoint.Product && ChangeText(t, "branch") == checkpoint.Branch)
             .Select(o => ChangeText(o.Body.GetProperty("target"), "pullRequest")).OfType<string>().ToHashSet(StringComparer.Ordinal);
@@ -51,8 +54,8 @@ public sealed partial class EstateService
             foreach (RecordEnvelope record in followers)
                 if (IsActionReceipt(record, model.ById[id]) && owned.Add(record.Id)) pending.Enqueue(record.Id);
         }
-        // A recovered ask has another audit as its subject. Only the record that this action wrote is let through, and nothing that follows it.
-        foreach (string id in checkpoint.AuditAsks ?? [])
+        // A recovered ask has an earlier audit as its subject. Only that exact record is let through, and nothing that follows it.
+        foreach (string id in RecoveredAsks(checkpoint))
             if (model.ById.TryGetValue(id, out RecordEnvelope? ask) && ask.Type == "ask" && ask.By == by) owned.Add(id);
         return owned.Select(id => model.ById[id].ExpectedPath).ToHashSet(StringComparer.Ordinal);
 
@@ -63,6 +66,18 @@ public sealed partial class EstateService
                 && EstateModel.BodyString(parent, "to") == receipt.By,
             _ => receipt.By == by,
         };
+    }
+
+    private string[] RecoveredAsks(OperatorCheckpoint checkpoint) =>
+        session.Live.Meta(OperatorAsksPrefix + checkpoint.Id)?.Split(' ', StringSplitOptions.RemoveEmptyEntries) ?? [];
+
+    // An ask that an earlier audit lost travels with the action that is open while a command recovers it, or else with the ended action
+    // whose merge the command looks at. The ask is named just before it is written. Caller holds the gate and the write lock.
+    private void CarryRecoveredAsk(string ask, ChangeClaim? merge)
+    {
+        OperatorCheckpoint? action = session.Live.Meta(OperatorActive) is { Length: > 0 } active ? OperatorCheckpointLocked(active)
+            : merge is null ? null : SettledActionsLocked().LastOrDefault(ended => ended.Head == merge.Head);
+        if (action is not null) session.Live.SetMeta(OperatorAsksPrefix + action.Id, string.Join(' ', [.. RecoveredAsks(action), ask]));
     }
 
     /// <summary>

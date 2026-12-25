@@ -8,486 +8,641 @@ using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Tests;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Changes;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using static Vericairn.Runtime.Tests.TargetAuditGapTests;
+using static Vericairn.Runtime.Tests.TargetAuditModel;
+using Finding = Vericairn.Runtime.Tests.TargetAuditModel.Finding;
 
 namespace Vericairn.Runtime.Tests;
 
 /// <summary>
-/// Small histories, two processes and random orders: who looks, where a look is interrupted, and what another process records while it
-/// reads. A model of the readings says which earlier ask still names a gap. Each test states its seed when it fails.
+/// Random orders of events on one target: operator actions that merge, wait and finish, audits on demand and observations in two processes
+/// on one clone, direct pushes and side commits, parts of the history and host settings that cannot be read or change for a while,
+/// interruptions at each write of an audit, and what the other process does while one reads. <see cref="TargetAuditModel"/> says after
+/// every record which question must stand for what. A failure states its seed and its steps.
 /// </summary>
 public sealed class TargetAuditRandomOrderTests
 {
-    private enum Reading { Whole, WorkflowUnread, SidesUnread, OlderUnread, EndpointUnread }
-
-    private static readonly string[] Line = [ChangesFlowTests.Basis, ChangesFlowTests.Head, .. Enumerable.Range(2, 5).Select(Id)];
-    private static readonly Dictionary<int, string> Sides = new() { [2] = Id(102), [4] = Id(104) };
-
-    /// <summary>One read of the target: from where to where, what could be read, and what was on record when it began.</summary>
-    private sealed record Look(int Start, int? End, Reading Kind, string? Visibility, int Began, int Index)
-    {
-        internal bool HistoryUnread => Kind is Reading.SidesUnread or Reading.OlderUnread or Reading.EndpointUnread;
-        internal bool ReachedHead => Kind != Reading.EndpointUnread;
-        internal string? Mismatch => Visibility == "public" ? "The host reports public visibility." : null;
-        internal string Gap => string.Join(' ', new[] { Kind == Reading.Whole ? null : Kind.ToString(), Visibility is null ? "The host's visibility could not be read." : null }.OfType<string>());
-        internal IEnumerable<int> Landings => Kind switch
-        {
-            Reading.EndpointUnread => [],
-            Reading.OlderUnread => End > Start ? [End!.Value] : [],
-            _ => Enumerable.Range(Start + 1, End!.Value - Start),
-        };
-        internal IEnumerable<string> Unchecked(IReadOnlySet<int> merged) =>
-        [
-            .. Landings.Where(landing => !merged.Contains(landing)).Select(landing => Line[landing]),
-            .. Kind is Reading.Whole or Reading.WorkflowUnread ? Landings.Where(Sides.ContainsKey).Select(landing => Sides[landing]) : [],
-        ];
-        internal bool Asks(IReadOnlySet<int> merged) => HistoryUnread || Mismatch is not null || Unchecked(merged).Any();
-    }
-
-    private sealed record Receipt(string Id, Look Look, HashSet<string> Named, int Written);
-
-    /// <summary>What a process does now: its last read, and the write at which it is interrupted.</summary>
-    private sealed class Step(string? interruptedAt)
-    {
-        internal string? InterruptedAt => interruptedAt;
-        internal Look? Last { get; set; }
-        internal HashSet<string> Written { get; } = new(StringComparer.Ordinal);
-    }
-
     [Theory]
     [MemberData(nameof(Seeds))]
-    public void EveryFindingIsAskedOnceAndNoneIsLost(int seed)
+    public void EveryFindingHasOneQuestionAndEveryActionGoesOn(int seed)
     {
         using var world = new World(seed);
-        for (int turn = 0; turn < 12; turn++) world.Act(world.Next(2), nested: false);
+        for (int turn = 0; turn < 16; turn++) world.Step();
         world.Settle();
     }
 
-    [Theory]
-    [MemberData(nameof(Seeds))]
-    public void NoActionFinishesOnALookFromBeforeItsRun(int seed)
+    /// <summary>
+    /// The suite's own seeds. When any one part of the correction is taken out, at least one of them fails, and mostly several. A larger
+    /// range runs on request: VERICAIRN_AUDIT_ORDER_SEEDS=1-2000.
+    /// </summary>
+    public static TheoryData<int> Seeds() => Environment.GetEnvironmentVariable("VERICAIRN_AUDIT_ORDER_SEEDS")?.Split('-') is [var first, var last]
+        ? [.. Enumerable.Range(int.Parse(first, CultureInfo.InvariantCulture), int.Parse(last, CultureInfo.InvariantCulture) - int.Parse(first, CultureInfo.InvariantCulture) + 1)]
+        : [3, 4, 12, 13, 21, 32, 36, 45, 51, 52];
+
+    // Each action adds some twenty signed records, and every write judges the whole estate.
+    private const int Actions = 3;
+    private const string VisibilityUnread = "The host's visibility could not be read.";
+    private const string RulesUnread = "The required host rules could not be read.";
+    // The writes of an audit. The question is lost more often than the others, because that leaves something behind.
+    private static readonly string[] AuditWrites = ["not-started", "dispatched", "settle", "ask", "ask"];
+
+    /// <summary>One commit on the target's first-parent line. A direct push can bring a side commit in or change the queue workflow.</summary>
+    private sealed record Landing(string Id, string? Parent, bool Direct, string? Side = null, bool ChangesWorkflow = false);
+
+    /// <summary>What the host cannot read now: the link of a landing to its parent, its side commit, its workflow, or the end of the line.</summary>
+    private sealed record Fault(string Kind, string Landing, string Reason);
+
+    /// <summary>One command in one process: what it last read, what it wrote, and the write at which it is interrupted, once or each time.</summary>
+    private sealed class Run(int process, string command, string? interruptedAt, bool once, bool waits, int began)
     {
-        using var world = new ActionWorld(seed);
-        for (int turn = 0; turn < 10 && !world.Completed; turn++) world.Act();
-        world.Settle();
+        internal int Process => process;
+        internal string Command => command;
+        internal bool Waits => waits;
+        internal int Began => began;
+        internal string? InterruptedAt { get; private set; } = interruptedAt;
+        internal bool Interrupted { get; private set; }
+
+        /// <summary>The last look, whether it was interrupted, and its receipt once that is on record.</summary>
+        internal Look? Look { get; private set; }
+        internal bool LookInterrupted { get; private set; }
+        internal string? Receipt { get; set; }
+        internal HashSet<string> Runs { get; } = new(StringComparer.Ordinal);
+        internal int TargetChecks { get; set; }
+
+        internal void Read(Look look) => (Look, LookInterrupted, Receipt) = (look, false, null);
+        internal void Interrupt()
+        {
+            (Interrupted, LookInterrupted) = (true, true);
+            if (once) InterruptedAt = null;
+            throw new IOException("Interrupted write.");
+        }
     }
 
-    public static TheoryData<int> Seeds()
-    {
-        // A larger range runs on request: VERICAIRN_AUDIT_ORDER_SEEDS=1-2000.
-        int[] range = [.. (Environment.GetEnvironmentVariable("VERICAIRN_AUDIT_ORDER_SEEDS") ?? "1-10").Split('-').Select(value => int.Parse(value, CultureInfo.InvariantCulture))];
-        return [.. Enumerable.Range(range[0], range[1] - range[0] + 1)];
-    }
+    private sealed record OperatorAction(OperatorRecordRequest Request, string Merge, string Landing);
 
-    private static string Id(int number) => number.ToString("x40", CultureInfo.InvariantCulture);
-
-    private static string Status(RecordEnvelope record) => EstateModel.BodyString(record, "status")!;
-
-    private static bool IsAudit(RecordEnvelope record) => record.Type == "operation" && record.Body.TryGetProperty("target", out JsonElement target)
-        && target.TryGetProperty("observation", out JsonElement kind) && kind.ValueEquals("target-history");
-
-    private static bool At(RecordEnvelope record, string step) => step switch
-    {
-        "ask" => record.Type == "ask",
-        "settle" => IsAuditReceipt(record),
-        _ => IsAudit(record) && !IsAuditReceipt(record) && Status(record) == step,
-    };
-
-    private static string[] Evidence(RecordEnvelope receipt) =>
-        [.. receipt.Body.GetProperty("evidence").EnumerateArray().Where(item => !item.TryGetProperty("location", out _)).Select(item => item.GetProperty("summary").GetString()!)];
-
-    /// <summary>One checked target, its merges and audits, and the model of what each process read and recorded.</summary>
     private sealed class World : IDisposable
     {
         private readonly int seed;
         private readonly Random random;
-        private readonly TargetAuditTests.AuditProvider provider = new();
-        private readonly ChangesFlowTests.Fixture fixture;
+        private readonly TestEstate estate = new(3);
+        private readonly string product;
         private readonly EstateService[] processes;
-        private readonly Stack<Step> running = new();
-        private readonly Step?[] current = new Step?[2];
-        private readonly List<Receipt> receipts = [];
-        private readonly HashSet<int> merged = [];
-        private readonly List<string> merges = [];
-        private readonly List<string> story = [];
-        private int clock;
-        private int tip = 2;
-        private Reading kind;
+        private readonly WorkingTree tree;
+        private readonly Host host;
+        private readonly TargetAuditModel model;
+        private readonly Queue<OperatorRecordRequest> requests = [];
+        private readonly List<OperatorAction> actions = [];
+        private readonly Stack<Run> running = new();
+        private readonly List<string> steps = [];
+
+        // The target's line, every landing that was ever on it, the merges whose checks have passed, and a push that is off the line now.
+        private readonly List<Landing> line = [];
+        private readonly Dictionary<string, Landing> landings = new(StringComparer.Ordinal);
+        private readonly HashSet<string> passed = new(StringComparer.Ordinal);
+        private readonly List<Landing> dropped = [];
+        private Fault? fault;
         private string? visibility = "private";
+        private CheckedPushRulesObservation rules = Rules(false, CheckedPushStatus.Context);
+
+        // When a passing target run came on record, and the records in the working tree that belong to no operator action.
+        private readonly Dictionary<string, (int At, string Landing)> runs = new(StringComparer.Ordinal);
+        private readonly HashSet<string> onDemand = new(StringComparer.Ordinal);
+        private readonly HashSet<string> foreign = new(StringComparer.Ordinal);
+        private bool unfinished;
+        private bool settling;
+        private bool nextPasses;
         private Action? during;
+        private int clock;
+        private int commits;
 
         internal World(int seed)
         {
             this.seed = seed;
             random = new(seed);
-            fixture = new(provider: provider);
-            fixture.SeedPull();
-            processes = [fixture.Service, fixture.OpenAnother()];
-            for (int index = 0; index < processes.Length; index++)
+            model = new(id => landings[id].Parent, Check);
+            string by = estate.OperatorId;
+            RecordEnvelope repository = estate.Add("resource", by, """{"kind":"repository","name":"Widget","role":"Estate","location":{"github":"Example/widget"},"visibility":"private"}""");
+            product = estate.Add("product", by, $$"""
+                {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
+                 "changes":{"provider":"memory-pull-requests","repository":"{{repository.Id}}","target":"main","requiredChecks":["tests","{{CheckedPushStatus.Context}}"]} }
+                """).Id;
+            for (int number = 1; number <= Actions; number++)
             {
-                int process = index;
-                processes[index].BeforeValidatingRecords = records => Record(process, records);
+                RecordEnvelope order = estate.Add("work-order", by, $$"""{"key":"M-{{number}}","kind":"milestone","title":"Milestone {{number}}","intent":"Finish.","scope":["work"],"exitQuestion":"Done?","inputs":[],"deliverables":["result"]}""");
+                estate.Add("work-status", by, """{"status":"submitted","note":"Ready."}""", order.Reference);
+                requests.Enqueue(new("acceptance", by, JsonSerializer.SerializeToElement(new { statement = "I accept this milestone.", basis = Array.Empty<string>(), self = true }),
+                    $"work-order:{order.Id}:{order.ComputedHash}", WaitSeconds: 0));
             }
-            provider.TargetHistory = Read;
+            RepositoryClones.Register(estate.Estate.Id, repository.Id, estate.Root);
+            line.Add(landings[Commit()] = new(Id(commits), null, false));
+            tree = new(estate.Root, Commit) { Head = line[0].Id };
+            host = new(this);
+            processes = [Open(0), Open(1)];
+            string device = processes[0].DeviceCreate(new(by, "Operator device", "file")).Written!.Id;
+            Assert.True(processes[0].DeviceAdmit(new(device, by, "Admit the operator's own device.")).Ok);
+            tree.CommitAll();
         }
 
-        internal int Next(int below) => random.Next(below);
+        private string By => estate.OperatorId;
+        private Landing Tip => line[^1];
+        private OperatorAction? Active => unfinished ? actions[^1] : null;
 
-        internal void Act(int process, bool nested)
+        private EstateService Open(int process)
         {
-            int choice = random.Next(nested ? 8 : 10);
-            if (choice < 3) { ChangeHost(); return; }
-            string? interruptedAt = random.Next(3) == 0 ? new[] { "not-started", "dispatched", "settle", "ask" }[random.Next(4)] : null;
-            if (!nested && random.Next(3) == 0)
-                during = () => { for (int turn = random.Next(1, 3); turn > 0; turn--) Act(1 - process, nested: true); };
-            if (choice >= 8 && merged.DefaultIfEmpty(1).Max() + 1 < Line.Length) Run(process, "merge", interruptedAt, Merge);
-            else if (choice >= 6 && merges.Count > 0)
+            EstateService service = EstateService.Open(estate.Root);
+            service.Providers = new() { RecordCommitAdapter = tree, PushAdapter = host, SecretScanner = host };
+            service.Providers.Register(host);
+            SoftwareEffectReviews.Register(service.Providers);
+            service.BeforeValidatingRecords = records =>
             {
-                string merge = merges[random.Next(merges.Count)];
-                Run(process, "observe " + merges.IndexOf(merge), interruptedAt, service => service.ChangesObserve(new(merge, fixture.Estate.OperatorId)));
+                if (running.TryPeek(out Run? run) && run.InterruptedAt is { } step && records.Any(record => At(record.Envelope, step))) run.Interrupt();
+            };
+            Action<RecordEnvelope>? written = service.Session.Written;
+            service.Session.Written = record =>
+            {
+                written?.Invoke(record);
+                if (running.TryPeek(out Run? run)) Recorded(run, record);
+            };
+            return service;
+        }
+
+        internal void Step()
+        {
+            if (actions.Count == 0) { NextAction(); return; }
+            // A lost question often meets an action or an observation before the next audit.
+            switch (model.Lost.Length > 0 && random.Next(2) == 0 ? random.Next(10, 16) : random.Next(16))
+            {
+                case 0 or 1: Push(); break;
+                case 2 or 3: BreakOrMend(); break;
+                case 4 or 5: ChangeSettings(); break;
+                case 6: Pass(); break;
+                case 7 or 8 or 9: Audits(); break;
+                case 10 or 11: Observe(); break;
+                case 12 or 13 when Active is not null: Finish(); break;
+                default: NextAction(); break;
             }
+        }
+
+        // The operator finishes what is open, commits what belongs to no action, and the next action starts in a clean working tree.
+        internal void Settle()
+        {
+            steps.Add("settle");
+            passed.UnionWith(line.Select(landing => landing.Id));
+            settling = true;
+            if (Active is not null) Finish();
+            Audit(from: null);
+            tree.CommitPaths(foreign);
+            foreign.Clear();
+            NextAction();
+            Check(!unfinished, "the last action did not finish");
+            Check(processes[0].Validate().Errors == 0, "the estate has errors");
+        }
+
+        private void Push()
+        {
+            if (dropped.Count > 0 && random.Next(2) == 0)
+            {
+                foreach (Landing back in dropped.Where(landing => landing.Parent == Tip.Id).ToArray()) line.Add(back);
+                dropped.Clear();
+                steps.Add($"the branch goes back to {Short(Tip.Id)}");
+                return;
+            }
+            if (Tip.Direct && random.Next(4) == 0)
+            {
+                dropped.Clear();
+                dropped.Add(Tip);
+                line.RemoveAt(line.Count - 1);
+                steps.Add($"{Short(dropped[0].Id)} is taken off the branch");
+                return;
+            }
+            string id = Commit();
+            line.Add(landings[id] = new(id, Tip.Id, true, random.Next(2) == 0 ? Commit() : null, random.Next(5) == 0));
+            steps.Add($"direct push {Short(id)}{(Tip.Side is { } side ? " with side commit " + Short(side) : "")}{(Tip.ChangesWorkflow ? " and a workflow change" : "")}");
+        }
+
+        private void BreakOrMend()
+        {
+            if (fault is not null && random.Next(2) == 0) fault = null;
             else
             {
-                int from = random.Next(Math.Min(tip, Line.Length - 1) + 1);
-                Run(process, "audit from " + from, interruptedAt, service => service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Line[from] }));
+                Landing at = line[random.Next(1, line.Count)];
+                string kind = random.Next(at.Side is null ? 3 : 4) switch { 0 => "end", 1 => "workflow", 2 => "link", _ => "side" };
+                fault = new(kind, at.Id, kind switch
+                {
+                    "workflow" => "The queue workflow could not be read there.",
+                    "end" => "The end of the branch could not be read.",
+                    _ => random.Next(3) == 0 ? "A newer page could not be read." : "An older page could not be read.",
+                });
             }
-            during = null;
+            steps.Add(fault is null ? "the whole history can be read" : $"unread: {fault.Kind} at {Short(fault.Landing)}, \"{fault.Reason}\"");
         }
 
-        private void ChangeHost()
+        private void ChangeSettings()
         {
-            switch (random.Next(3))
+            if (random.Next(2) == 0) visibility = random.Next(5) switch { 0 => null, 1 or 2 => "public", _ => "private" };
+            else rules = random.Next(6) switch
             {
-                case 0: kind = (Reading)random.Next(5); break;
-                case 1: visibility = new[] { "private", "private", "public", null }[random.Next(4)]; break;
-                default: tip = random.Next(1, Line.Length); break;
-            }
-            story.Add($"host: {kind}, {visibility ?? "no visibility"}, tip {tip}");
-        }
-
-        private ChangeResponse Merge(EstateService service)
-        {
-            int landing = Math.Min(merged.DefaultIfEmpty(1).Max() + random.Next(1, 3), Line.Length - 1);
-            string number = (merges.Count + 1).ToString(CultureInfo.InvariantCulture);
-            provider.Memory.MergeCommit = Line[landing];
-            provider.Memory.SetTarget("Example/widget", new("main", Line[landing], ChangesFlowTests.Checks(Line[landing])));
-            provider.Memory.Set("Example/widget", new(number, "work/change", "main", ChangesFlowTests.Head, "open", null, ChangesFlowTests.Checks(ChangesFlowTests.Head)));
-            merged.Add(landing);
-            tip = landing;
-            ChangeResponse response = service.ChangesMerge(fixture.Merge with { PullRequest = number });
-            Check(response.Operation is not null && response.Status == "observed-success", "merge: " + response.Message);
-            merges.Add(response.Operation!.Id);
-            return response;
-        }
-
-        private void Run(int process, string action, string? interruptedAt, Func<EstateService, ChangeResponse> run)
-        {
-            var step = new Step(interruptedAt);
-            story.Add($"process {process}: {action}{(interruptedAt is null ? "" : ", interrupted at " + interruptedAt)}");
-            Step? outer = current[process];
-            current[process] = step;
-            running.Push(step);
-            ChangeResponse response = run(processes[process]);
-            running.Pop();
-            current[process] = outer;
-            Judge(action, step, response);
-        }
-
-        private TargetHistoryObservation Read(string baseline, string? through)
-        {
-            int start = Array.IndexOf(Line, baseline);
-            int end = through is null ? tip : Array.IndexOf(Line, through);
-            Reading read = end < start ? Reading.EndpointUnread : kind;
-            string? seen = visibility;
-            var look = new Look(start, read == Reading.EndpointUnread && through is null ? null : end, read, seen, ++clock, receipts.Count);
-            running.Peek().Last = look;
-            TargetHistoryCommit[] rows = [.. look.Landings.Select(landing => new TargetHistoryCommit(Line[landing], false,
-                read == Reading.OlderUnread ? null : Line[landing - 1]))];
-            TargetHistoryObservation observed = new(look.ReachedHead ? Line[end] : null, rows, Complete: read == Reading.Whole,
-                Reason: read == Reading.Whole ? null : read.ToString())
-            {
-                CommitHistoryRead = !look.HistoryUnread,
-                AdditionalCommits = read is Reading.Whole or Reading.WorkflowUnread
-                    ? [.. look.Landings.Where(Sides.ContainsKey).Select(landing => new TargetHistoryAddition(Sides[landing], Line[landing], [Line[landing - 1]]))] : [],
+                0 => new(false, [], false),
+                1 => Rules(false),
+                2 => Rules(true),
+                3 => Rules(true, CheckedPushStatus.Context),
+                _ => Rules(false, CheckedPushStatus.Context),
             };
-            Action? next = during;
-            during = null;
-            if (next is not null)
+            steps.Add($"host: {visibility ?? "no visibility"}, {(rules.Complete ? $"queue {rules.MergeQueueRequired}, checks {string.Join(' ', rules.RequiredChecks)}" : "no rules")}");
+        }
+
+        // Audits from two starts that take turns: after a gap, one of the two can read only the rest of it.
+        private void Audits()
+        {
+            string?[] starts = [Start(), Start()];
+            for (int look = random.Next(1, 5); look > 0 && model.Lost.Length == 0; look--) Audit(starts[look % 2]);
+        }
+
+        private string? Start()
+        {
+            int unread = line.FindIndex(landing => landing.Id == fault?.Landing);
+            return random.Next(3) switch
             {
-                story.Add("  meanwhile");
-                next();
-                story.Add("  end");
-            }
-            // The visibility belongs to this read, whatever happened after it.
-            provider.TargetAuditVisibility = seen;
-            return observed;
+                0 => null,
+                1 when unread >= 0 && unread < line.Count - 1 => line[unread].Id,
+                _ => line[random.Next(line.Count - 1)].Id,
+            };
         }
 
-        private void Record(int process, IReadOnlyList<AuthoredRecord> records)
+        private void Audit(string? from)
         {
-            if (current[process] is not { } step) return;
-            foreach (RecordEnvelope record in records.Select(record => record.Envelope))
+            Command("changes audit" + (from is null ? "" : " from " + Short(from)), service =>
             {
-                if (step.InterruptedAt is { } at && At(record, at)) throw new IOException("Interrupted write.");
-                if (!IsAuditReceipt(record)) continue;
-                Look look = step.Last!;
-                // What is recorded was read after everything that was recorded before it.
-                Check(look.Index == receipts.Count, "a reading was recorded after another process had recorded one");
-                receipts.Add(new(record.Id, look, [.. look.Unchecked(merged)], ++clock));
-                step.Written.Add(record.Id);
-            }
+                ChangeResponse answer = service.ChangesAudit(new(product, By) { From = from });
+                return (answer.Observation, answer.Ask, answer.Message);
+            });
         }
 
-        // The answer of a look that read the target and was not interrupted has a receipt and an ask that name all of what it read, and it
-        // has a new one exactly when no earlier ask still names it.
-        private void Judge(string action, Step step, ChangeResponse response)
+        private void Observe()
         {
-            bool merge = !action.StartsWith("audit", StringComparison.Ordinal);
-            RecordWritten? audit = merge ? response.Audit : response.Observation;
-            RecordWritten? ask = merge ? response.AuditAsk : response.Ask;
-            if (step.Last is not { } look || step.InterruptedAt is not null) return;
-            Check(audit is not null && !response.Message.Contains("pending. Run", StringComparison.Ordinal), action + ": " + response.Message);
-            EstateModel model = fixture.Service.Session.Load();
-            RecordEnvelope receipt = model.ById[audit!.Id];
-            string[] evidence = Evidence(receipt);
-            foreach (string commit in look.Unchecked(merged))
-                Check(evidence.Any(finding => finding.Contains(commit, StringComparison.Ordinal)), $"{action} lost commit {commit}");
-            if (look.Kind != Reading.Whole) Check(evidence.Any(finding => finding.Contains(look.Kind.ToString(), StringComparison.Ordinal)), action + " lost the gap");
-            if (look.Mismatch is { } mismatch) Check(evidence.Any(finding => finding.StartsWith(mismatch, StringComparison.Ordinal)), action + " lost the visibility");
-            if (!look.Asks(merged)) return;
-            Check(ask is not null && model.ById[ask.Id].Subject?.Id == audit.Id, action + " has no ask");
-            if (look.Gap.Length == 0) return;
-            Receipt? standing = Standing(look);
-            Check(standing is null ? step.Written.Contains(audit.Id) : standing.Id == audit.Id,
-                standing is null ? action + " answered with an ask whose gap had closed or changed" : action + " asked again about a gap that an ask names");
-        }
-
-        // The rule, stated on the readings: a receipt of the same interval has the same gap and names everything that was read now, and
-        // nothing that was read after it covers what it lacks. Another gap that was found in between changes nothing.
-        private Receipt? Standing(Look look)
-        {
-            for (int index = look.Index - 1; index >= 0; index--)
+            // The runtime's own advice after a lost question names its audit or its merge.
+            string merge = actions[random.Next(actions.Count)].Merge;
+            string operation = random.Next(3) == 0 && model.Lost is [var receipt, ..] ? receipt : merge;
+            Command((operation == merge ? "changes observe of merge " + (1 + actions.FindIndex(action => action.Merge == merge)) : "changes observe of an audit"), service =>
             {
-                Receipt receipt = receipts[index];
-                Look earlier = receipt.Look;
-                if ((earlier.Start, earlier.End) != (look.Start, look.End)) continue;
-                if (earlier.Gap != look.Gap || earlier.Mismatch != look.Mismatch || !AskedFor(receipt)
-                    || !receipt.Named.IsSupersetOf(look.Unchecked(merged))) continue;
-                Look[] later = [.. receipts.Take(look.Index).Skip(index + 1).Select(item => item.Look)];
-                bool settings = later.Any(item => item.Visibility is not null && (look.Visibility is null || item.Mismatch != look.Mismatch));
-                bool endpoint = look.End is null && later.Any(item => item.Start == look.Start && item.ReachedHead);
-                return settings || endpoint || look.Kind != Reading.Whole && Covered(look, later) ? null : receipt;
-            }
-            return null;
-
-            bool AskedFor(Receipt receipt) => receipt.Look.HistoryUnread || receipt.Look.Mismatch is not null || receipt.Named.Count > 0;
+                ChangeResponse answer = service.ChangesObserve(new(operation, By));
+                return operation == merge ? (answer.Audit, answer.AuditAsk, answer.Message) : (answer.Observation, answer.Ask, answer.Message);
+            });
         }
 
-        private static bool Covered(Look look, Look[] later)
+        private void Finish()
         {
-            Look[] proofs = [.. later.Where(item => item.Kind == Reading.Whole || look.HistoryUnread && item.Kind == Reading.WorkflowUnread)];
-            HashSet<int> links = [.. proofs.SelectMany(item => Enumerable.Range(item.Start + 1, item.End!.Value - item.Start))];
-            IEnumerable<int> ends = look.End is int end ? [end] : proofs.Select(item => item.End!.Value);
-            return ends.Any(last => last == look.Start ? proofs.Any(item => item.Start <= last && item.End >= last)
-                : last > look.Start && Enumerable.Range(look.Start + 1, last - look.Start).All(links.Contains));
+            OperatorAction action = Active!;
+            bool again = random.Next(3) == 0;
+            int wait = Wait();
+            Act(again ? "operator record again" : "operator unfinished --finish", wait, service => again
+                ? service.OperatorRecord(action.Request with { WaitSeconds = wait }, TestContext.Current.CancellationToken)
+                : service.OperatorFinish(new(By, wait), TestContext.Current.CancellationToken), (run, response) => Finished(run, response, action, mayStop: false));
         }
 
-        // Without interruptions each route finds every lost ask. Then each receipt that needs an ask has exactly one.
-        internal void Settle()
+        private void NextAction()
         {
-            during = null;
-            Run(0, "audit from 0", null, service => service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = Line[0] }));
-            EstateModel model = fixture.Service.Session.Load();
-            foreach (RecordEnvelope receipt in AuditReceipts(fixture))
+            // The last request is for the end, when the next action has to start.
+            if (requests.Count == (settling ? 0 : 1)) return;
+            if (foreign.Count > 0 && (settling || random.Next(4) != 0))
             {
-                int asks = model.Current("ask").Count(ask => ask.Subject == receipt.Reference);
-                bool needs = receipt.Body.GetProperty("target").GetProperty("attention").GetString() == "true";
-                Check(asks == (needs ? 1 : 0), $"receipt {receipt.Id} has {asks} asks");
+                tree.CommitPaths(foreign);
+                foreign.Clear();
+                steps.Add("the operator commits the audits on demand");
             }
-            Check(fixture.Service.Validate().Errors == 0, "the estate has errors");
-        }
-
-        private void Check(bool condition, string problem) => Assert.True(condition, $"Seed {seed}: {problem}\n{string.Join('\n', story)}");
-
-        public void Dispose()
-        {
-            processes[1].Dispose();
-            fixture.Dispose();
-        }
-    }
-
-    /// <summary>One operator action that is recorded, waits and is finished, while another process looks at the same merge.</summary>
-    private sealed class ActionWorld : IDisposable
-    {
-        private const string Destination = "Example/widget";
-        private readonly int seed;
-        private readonly Random random;
-        private readonly OperatorRecordTests.Fixture fixture = new();
-        private readonly EstateService observer;
-        private readonly TargetObservation passing;
-        private readonly Dictionary<string, int> runs = new(StringComparer.Ordinal);
-        private readonly List<string> story = [];
-        private readonly List<(string Process, int Began, string? Gap, bool Changed)> reads = [];
-        private int clock;
-        private string process = "action";
-        private string? interruptedAt;
-        private string? gap;
-        private bool workflowChanged;
-        private string? merge;
-        private Action? during;
-
-        internal ActionWorld(int seed)
-        {
-            this.seed = seed;
-            random = new(seed);
-            passing = fixture.Remote.Memory.ObserveTarget(Destination, "main", ChangesFlowTests.Merged);
-            if (random.Next(4) != 0) fixture.Remote.Memory.SetTarget(Destination, passing with { Checks = [] });
-            observer = fixture.OpenAnother();
-            observer.BeforeValidatingRecords = records => Record("observer", records);
-            fixture.Service.BeforeValidatingRecords = records => Record("action", records);
-            fixture.Remote.ReadTargetHistory = Read;
-        }
-
-        internal bool Completed { get; private set; }
-
-        internal void Act()
-        {
-            switch (random.Next(merge is null ? 1 : 6))
+            OperatorAction? before = Active;
+            bool clean = foreign.Count == 0;
+            tree.Switch(Tip.Id);
+            nextPasses = settling || random.Next(2) == 0;
+            int wait = Wait();
+            OperatorRecordRequest request = requests.Peek() with { WaitSeconds = wait };
+            Act("operator record", wait, service => service.OperatorRecord(request, TestContext.Current.CancellationToken), (run, response) =>
             {
-                case 0 or 1 or 2:
-                    interruptedAt = random.Next(3) == 0 ? new[] { "not-started", "dispatched", "settle", "ask" }[random.Next(4)] : null;
-                    if (merge is not null && random.Next(2) == 0) during = Meanwhile;
-                    Action();
-                    break;
-                case 3: ChangeHost(); break;
-                default: Observe(); break;
+                if (actions.Count > 0 && actions[^1].Request.Subject == request.Subject)
+                {
+                    Check(clean, "a new action started in a working tree that holds other records");
+                    requests.Dequeue();
+                    Finished(run, response, actions[^1], mayStop: foreign.Count > 0);
+                }
+                else if (before is not null && response.Message.StartsWith("An earlier operator action is unfinished", StringComparison.Ordinal))
+                    Finished(run, response with { Status = "stopped" }, before, mayStop: false);
+                else
+                {
+                    Check(foreign.Count > 0, "a new action was refused in a clean working tree: " + response.Message);
+                    unfinished = false;
+                }
+            });
+        }
+
+        // The working tree is looked at before each poll of a wait, so a short one is enough.
+        private int Wait() => !settling && random.Next(8) == 0 ? 1 : 0;
+
+        // An action finishes exactly when its merge's run has passed and its own look, begun after that run was on record, has its question.
+        private void Finished(Run run, OperatorRecordResponse response, OperatorAction action, bool mayStop)
+        {
+            if (response.Status != "completed")
+            {
+                bool ready = runs.Any(item => item.Value.Landing == action.Landing && (item.Value.At < run.Began || run.Runs.Contains(item.Key)));
+                Check(run.Interrupted || mayStop || !ready, "the action did not go on: " + response.Message + " " + response.NextStep);
+                return;
             }
-        }
-
-        internal void Settle()
-        {
-            fixture.Remote.Memory.SetTarget(Destination, passing);
-            interruptedAt = null;
-            during = null;
-            if (!Completed) Action();
-            if (!Completed) Action();
-            Check(Completed, "the action did not finish");
-            Check(fixture.Service.Validate().Errors == 0, "the estate has errors");
-        }
-
-        private void Action()
-        {
-            story.Add("action" + (interruptedAt is null ? "" : ", interrupted at " + interruptedAt));
-            int before = reads.Count;
-            bool finish = merge is not null && random.Next(2) == 0;
-            OperatorRecordResponse response = finish
-                ? fixture.Service.OperatorFinish(new(fixture.Estate.OperatorId, 0), TestContext.Current.CancellationToken) : fixture.Run();
-            merge ??= response.Change?.Operation?.Id;
-            during = null;
-            interruptedAt = null;
-            if (response.Status != "completed") { story.Add("  " + response.Status); return; }
-
-            // The action read the target after its passing run was on record, and it completes on a receipt and an ask that name what it read.
-            Completed = true;
+            unfinished = false;
             ChangeResponse change = response.Change!;
-            Check(runs.TryGetValue(change.Observation!.Id, out int run), "the passing run is not on record");
-            var own = reads.Skip(before).Where(read => read.Process == "action").ToArray();
-            Check(own.Length > 0 && own[^1].Began > run, "the action finished without a look of its own after its run");
-            EstateModel model = fixture.Service.Session.Load();
-            string[] evidence = Evidence(model.ById[change.Audit!.Id]);
-            bool complete = model.ById[change.Audit.Id].Body.GetProperty("target").GetProperty("complete").GetString() == "true";
-            Check(complete == own[^1].Gap is null, "the action finished on an audit that says something else than its look");
-            if (own[^1].Gap is { } unread)
-                Check(evidence.Any(finding => finding.Contains(unread, StringComparison.Ordinal))
-                    && EstateModel.BodyString(model.ById[change.AuditAsk!.Id], "question")!.Contains(unread, StringComparison.Ordinal), "the action lost the gap that it read");
-            else Check(evidence.Any(finding => finding.Contains("queue workflow", StringComparison.Ordinal)) == own[^1].Changed, "the action lost a finding that it read");
+            Check(runs.TryGetValue(change.Observation!.Id, out var passing) && run.Look?.Began > passing.At && !run.LookInterrupted,
+                "the action finished without a look of its own after its run");
+            Answered(run, (change.Audit, change.AuditAsk, change.Message));
+        }
+
+        private void Act(string command, int wait, Func<EstateService, OperatorRecordResponse> act, Action<Run, OperatorRecordResponse> judge)
+        {
+            OperatorRecordResponse? response = null;
+            Command(command, service =>
+            {
+                response = act(service);
+                return null;
+            }, run => judge(run, response!), process: 0, waits: wait > 0);
+        }
+
+        private void Command(string command, Func<EstateService, (RecordWritten? Audit, RecordWritten? Ask, string Message)?> act, Action<Run>? judge = null,
+            int? process = null, bool waits = false)
+        {
+            bool nested = running.Count > 0;
+            int by = process ?? (nested ? 1 - running.Peek().Process : random.Next(2));
+            string? interruptedAt = !settling && random.Next(3) == 0 ? AuditWrites[random.Next(AuditWrites.Length)] : null;
+            var run = new Run(by, command, interruptedAt, once: random.Next(2) == 0, waits, clock);
+            steps.Add($"{(nested ? "  meanwhile " : "")}process {by}: {command}{(waits ? " and wait" : "")}{(interruptedAt is null ? "" : ", interrupted at " + interruptedAt)}");
+            Action? outer = during;
+            during = nested || settling || random.Next(3) != 0 ? null : Meanwhile;
+            running.Push(run);
+            var answer = act(processes[by]);
+            running.Pop();
+            during = outer;
+            if (answer is { } given) Answered(run, given);
+            judge?.Invoke(run);
         }
 
         private void Meanwhile()
         {
             for (int turn = random.Next(1, 3); turn > 0; turn--)
-                if (random.Next(2) == 0) ChangeHost();
-                else Observe();
+                switch (random.Next(7))
+                {
+                    case 0: BreakOrMend(); break;
+                    case 1: ChangeSettings(); break;
+                    case 2: Pass(); break;
+                    case 3 or 4: Audit(Start()); break;
+                    default: Observe(); break;
+                }
         }
 
-        private void ChangeHost()
+        private void Pass()
         {
-            switch (random.Next(3))
+            passed.Add(actions[^1].Landing);
+            steps.Add("the checks of the last merge pass");
+        }
+
+        // What a command answers after its own look. Its receipt says what the look saw, and its question stands for a part of it.
+        private void Answered(Run run, (RecordWritten? Audit, RecordWritten? Ask, string Message) answer)
+        {
+            if (run.Look is not { } look || run.LookInterrupted) return;
+            if (run.Receipt is null) model.Repeat(look);
+            Check(model.Lost.Length == 0, "a lost question was not asked before a newer look");
+            EstateModel records = processes[0].Session.Load();
+            Check(answer.Audit is not null, "the answer has no audit: " + answer.Message);
+            RecordEnvelope receipt = records.ById[answer.Audit!.Id];
+            string evidence = string.Join(' ', receipt.Body.GetProperty("evidence").EnumerateArray().Select(item => item.GetProperty("summary").GetString()));
+            Check(look.Found.All(finding => evidence.Contains(finding.Sentence, StringComparison.Ordinal)), "the answer's audit does not show what the look saw");
+            Check((EstateModel.BodyString(receipt, "status") == "observed-success") == (look.WorkflowRead && look.VisibilityRead && look.RulesRead),
+                "the answer's audit has another coverage than the look");
+            if (look.Asks) Check(answer.Ask is not null && model.Stands(Question(records.ById[answer.Ask.Id]), look), "the answer's question does not stand for the look: " + answer.Message);
+        }
+
+        private void Recorded(Run run, RecordEnvelope record)
+        {
+            if (record.Type == "ask" && record.Subject is { Type: "operation" } subject)
             {
-                case 0: fixture.Remote.Memory.SetTarget(Destination, passing); break;
-                case 1: gap = new[] { null, "The oldest page could not be read.", "The newest page could not be read." }[random.Next(3)]; break;
-                default: workflowChanged = !workflowChanged; break;
+                // A question belongs to the action of its merge. One that an earlier audit on demand lost belongs to the action that is open,
+                // or to the one whose merge the command looks at.
+                bool recovered = run.Receipt != subject.Id;
+                bool travels = !onDemand.Contains(subject.Id) || recovered && (Active is not null || !run.Command.StartsWith("changes audit", StringComparison.Ordinal)
+                    && !run.Command.EndsWith("an audit", StringComparison.Ordinal));
+                if (!travels) foreign.Add(record.ExpectedPath);
+                model.Ask(subject.Id, Question(record), ++clock);
+                return;
             }
-            story.Add($"host: {gap ?? "whole"}, {(workflowChanged ? "workflow changed" : "same workflow")}, {fixture.Remote.Memory.ObserveTarget(Destination, "main", ChangesFlowTests.Merged).Checks.Count} checks");
+            if (record.Type != "operation" || !record.Body.TryGetProperty("target", out JsonElement target)) return;
+            bool settled = EstateModel.BodyString(record, "status") == "observed-success";
+            string? observation = target.TryGetProperty("observation", out JsonElement kind) ? kind.GetString() : null;
+            bool demanded = observation == "target-history" && !target.TryGetProperty("operation", out _);
+            if (demanded) foreign.Add(record.ExpectedPath);
+            if (EstateModel.BodyString(record, "action") == "change-merge" && settled)
+            {
+                actions.Add(new(requests.Peek(), record.Id, target.GetProperty("mergeCommit").GetString()!));
+                unfinished = true;
+            }
+            else if (observation == "target-run" && settled && record.Body.GetProperty("checks").GetArrayLength() > 0)
+            {
+                runs[record.Id] = (++clock, target.GetProperty("mergeCommit").GetString()!);
+                run.Runs.Add(record.Id);
+            }
+            else if (IsAuditReceipt(record))
+            {
+                if (demanded) onDemand.Add(record.Id);
+                run.Receipt = record.Id;
+                model.Record(record.Id, run.Look!, ++clock);
+            }
         }
 
-        private void Observe()
-        {
-            string outer = process;
-            string? outerInterruption = interruptedAt;
-            process = "observer";
-            interruptedAt = random.Next(3) == 0 ? new[] { "not-started", "dispatched", "settle", "ask" }[random.Next(4)] : null;
-            if (outer == "action" && during is null && random.Next(3) == 0) during = ActionMeanwhile;
-            story.Add("observer" + (interruptedAt is null ? "" : ", interrupted at " + interruptedAt));
-            observer.ChangesObserve(new(merge!, fixture.Estate.OperatorId));
-            (process, interruptedAt, during) = (outer, outerInterruption, null);
-        }
-
-        // The action's own process works while the observer reads: the order of review 1276.
-        private void ActionMeanwhile()
-        {
-            if (Completed || running) return;
-            string outer = process;
-            string? outerInterruption = interruptedAt;
-            process = "action";
-            running = true;
-            interruptedAt = random.Next(2) == 0 ? "settle" : null;
-            if (random.Next(2) == 0) ChangeHost();
-            Action();
-            running = false;
-            (process, interruptedAt) = (outer, outerInterruption);
-        }
-
-        private bool running;
-
+        // One read of the target. What it saw is fixed here, whatever the other process does before the read is recorded.
         private TargetHistoryObservation Read(string baseline, string? through)
         {
-            string merged = ChangesFlowTests.Merged;
-            Assert.Equal(merged, through);
-            reads.Add((process, ++clock, gap, workflowChanged));
-            TargetHistoryObservation seen = gap is { } reason
-                ? new(merged, [new(merged, false)], Complete: false, Reason: reason) { CommitHistoryRead = false }
-                : new(merged, [new(merged, workflowChanged, baseline)]) { CommitHistoryRead = true };
-            Action? next = during;
+            int start = line.FindIndex(landing => landing.Id == baseline);
+            int end = through is null ? line.Count - 1 : line.FindIndex(landing => landing.Id == through);
+            Check(start >= 0 && end > start, $"a look from {Short(baseline)} to {Short(through ?? Tip.Id)}");
+            Landing[] range = [.. line.Skip(start + 1).Take(end - start)];
+            Fault? hidden = fault is null || fault.Kind != "end" && !range.Any(landing => landing.Id == fault.Landing) ? null : fault;
+            bool endSeen = hidden?.Kind != "end";
+            int first = hidden?.Kind == "link" ? Array.FindIndex(range, landing => landing.Id == hidden.Landing) : 0;
+            Landing[] placed = endSeen ? range[first..] : [];
+            bool commitsRead = hidden is null or { Kind: "workflow" };
+            Landing[] sides = [.. placed.Where(landing => landing.Side is not null && (commitsRead || landing.Id != hidden!.Landing))];
+            Landing[] workflows = [.. placed.Where(landing => landing.ChangesWorkflow && landing.Id != hidden?.Landing)];
+
+            List<Finding> found = [.. placed.Where(landing => landing != line[0] && !actions.Exists(action => action.Landing == landing.Id)).Select(landing => Unmatched(landing.Id, landing.Id)),
+                .. sides.Select(landing => Unmatched(landing.Side!, landing.Id)),
+                .. workflows.Select(landing => new Finding($"Target commit `{landing.Id}` changed the checked-push queue workflow.", About.Workflow, landing.Id))];
+            if (hidden is not null) found.Add(new(hidden.Reason, commitsRead ? About.UnreadWorkflow : About.UnreadCommits));
+            string? seen = visibility;
+            if (seen != "private") found.Add(new(seen is null ? VisibilityUnread : "The host reports public visibility.", About.Visibility));
+            CheckedPushRulesObservation required = rules;
+            found.AddRange(Unmet(required).Select(sentence => new Finding(sentence, About.Rules)));
+            var look = new Look(++clock, baseline, through ?? (endSeen ? Tip.Id : null), through is null && endSeen)
+            {
+                Found = found, Placed = [.. placed.Select(landing => landing.Id)], Linked = [.. placed.Skip(hidden?.Kind == "link" ? 1 : 0).Select(landing => landing.Id)],
+                EndSeen = endSeen, CommitsRead = commitsRead, WorkflowRead = hidden is null, VisibilityRead = seen is not null, RulesRead = required.Complete,
+            };
+            Run run = running.Peek();
+            // The look before this one recorded nothing, because nothing was new or because another process had recorded something meanwhile.
+            if (run is { Look: { } last, LookInterrupted: false, Receipt: null } && last.Began > model.Recorded) model.Repeat(last);
+            run.Read(look);
+            if (through is not null)
+                for (Landing at = landings[baseline]; at.Parent is not null; at = landings[at.Parent])
+                    Check(actions.Exists(action => action.Landing == at.Id) || model.WasAsked(Unmatched(at.Id, at.Id).Sentence), $"the audit starts after {Short(at.Id)}, about which nobody was asked");
+            steps.Add($"    reads {Short(baseline)} to {(through is null ? "the tip " : "")}{Short(through ?? Tip.Id)}: {string.Join(' ', found.Select(finding => finding.Sentence))}");
+
+            Action? meanwhile = during;
             during = null;
-            if (next is not null)
+            meanwhile?.Invoke();
+            host.Visibility = seen;
+            host.AuditRules = required;
+            return new(endSeen ? line_(end) : null, [.. placed.Select((landing, index) => new TargetHistoryCommit(landing.Id, workflows.Contains(landing), hidden?.Kind == "link" && index == 0 ? null : landing.Parent))],
+                Complete: hidden is null, Reason: hidden?.Reason)
             {
-                story.Add("  meanwhile");
-                next();
-                story.Add("  end");
-            }
-            return seen;
+                CommitHistoryRead = commitsRead,
+                AdditionalCommits = [.. sides.Select(landing => new TargetHistoryAddition(landing.Side!, landing.Id, [landing.Parent!]))],
+            };
+
+            string line_(int index) => range[index - start - 1].Id;
+            static Finding Unmatched(string commit, string landing) => new($"Target commit `{commit}` has no recorded checked merge.", About.Commit, landing);
         }
 
-        private void Record(string writer, IReadOnlyList<AuthoredRecord> records)
+        private static CheckedPushRulesObservation Rules(bool queue, params string[] checks) => new(true, checks, queue);
+
+        private static IEnumerable<string> Unmet(CheckedPushRulesObservation rules)
         {
-            foreach (RecordEnvelope record in records.Select(record => record.Envelope))
-            {
-                if (writer == process && interruptedAt is { } at && At(record, at)) throw new IOException("Interrupted write.");
-                if (record.Type == "operation" && Status(record) == "observed-success" && record.Body.TryGetProperty("target", out JsonElement target)
-                    && target.TryGetProperty("observation", out JsonElement kind) && kind.ValueEquals("target-run"))
-                    runs[record.Id] = ++clock;
-            }
+            const string differ = "The host target rules differ from the declaration: ";
+            bool status = rules.RequiredChecks.Contains(CheckedPushStatus.Context);
+            if (!rules.Complete) yield return RulesUnread;
+            else if (!rules.MergeQueueRequired && !status) yield return differ + "the host does not require `vericairn/checked-push`.";
+            if (rules.Complete && rules.MergeQueueRequired && status) yield return differ + "the host requires `vericairn/checked-push` in its merge queue, where no push reports it.";
+            if (rules.Complete && rules.MergeQueueRequired) yield return differ + "the host does not require the merge queue's check `vericairn-checked-push`.";
         }
 
-        private void Check(bool condition, string problem) => Assert.True(condition, $"Seed {seed}: {problem}\n{string.Join('\n', story)}");
+        private static bool At(RecordEnvelope record, string step) => step switch
+        {
+            "ask" => record.Type == "ask",
+            "settle" => IsAuditReceipt(record),
+            _ => record.Type == "operation" && record.Body.TryGetProperty("target", out JsonElement target) && target.TryGetProperty("observation", out JsonElement kind)
+                && kind.ValueEquals("target-history") && !IsAuditReceipt(record) && EstateModel.BodyString(record, "status") == step,
+        };
+
+        private static string Question(RecordEnvelope ask) => EstateModel.BodyString(ask, "question")!;
+        private static string Id(int number) => number.ToString("x40", CultureInfo.InvariantCulture);
+        private static string Short(string id) => id[^3..].TrimStart('0');
+        private string Commit() => Id(++commits);
+        private void Check(bool condition, string problem) => Assert.True(condition, $"Seed {seed}: {problem}\n{string.Join('\n', steps)}");
 
         public void Dispose()
         {
-            observer.Dispose();
-            fixture.Dispose();
+            foreach (EstateService process in processes) process.Dispose();
+            estate.Dispose();
         }
+
+        /// <summary>The host: pull requests and checks in memory, and the target's history from the world.</summary>
+        private sealed class Host(World world) : IPushAdapter, ISecretScanner, ICheckedPushProvider, ITargetHistoryProvider
+        {
+            private readonly MemoryPullRequestProvider memory = new();
+            private string? pushed;
+            internal string? Visibility { get; set; }
+            /// <summary>What the next audit reads. A merge needs the declared rules, so it always sees them met.</summary>
+            internal CheckedPushRulesObservation? AuditRules { get; set; }
+
+            public string Provider => memory.Provider;
+            public ProviderDescriptor Descriptor => memory.Descriptor with { Operations = [.. memory.Descriptor.Operations, "observe-target-history"] };
+            public string PushRemote(string destination) => memory.PushRemote(destination);
+            public PushPlan Prepare(string directory, string remote, string branch, string target, string head) => throw new NotSupportedException();
+            public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded)
+            {
+                memory.Checks = [new("tests", head, "completed", "success")];
+                memory.TargetHead = world.Tip.Id;
+                return new(branch, target, head, world.Tip.Id, null, world.Tip.Id);
+            }
+            public SecretScan Scan(string directory, PushPlan plan) => new("scanner", "1.0.0", plan.Range, "passed", 0);
+            public void Push(string directory, string remote, PushPlan plan, SecretScan scan) => throw new NotSupportedException();
+            public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded) => pushed = plan.Head;
+            public string? Observe(string directory, string remote, string branch) => pushed;
+            public IReadOnlyList<PushedCommit> CommitMessages(string directory, PushPlan plan) => [new(plan.Head, "Record the operator action.")];
+            public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body) => memory.Open(destination, branch, target, head, title, body);
+            public PullRequestObservation? Observe(string destination, string numberOrBranch) => memory.Observe(destination, numberOrBranch);
+            public ChangeReceipt Merge(string destination, string number, string head)
+            {
+                string id = world.Commit();
+                world.dropped.Clear();
+                world.line.Add(world.landings[id] = new(id, world.Tip.Id, false));
+                if (world.nextPasses) world.passed.Add(id);
+                memory.MergeCommit = id;
+                world.steps.Add($"    merge {Short(id)}");
+                return memory.Merge(destination, number, head);
+            }
+            public TargetObservation ObserveTarget(string destination, string branch, string commit)
+            {
+                if (world.running.Peek() is { Waits: true } run && run.TargetChecks++ == 1) world.passed.Add(commit);
+                return new(branch, commit, world.passed.Contains(commit) ? [new("tests", commit, "completed", "success")] : []);
+            }
+            public MergeQueueObservation ObserveQueue(string destination, string number) => memory.ObserveQueue(destination, number);
+            public void SetCheckedPushStatus(string destination, string head) => memory.SetCommitStatus(destination, head, CheckedPushStatus.Context);
+            public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch)
+            {
+                CheckedPushRulesObservation seen = AuditRules ?? Rules(false, CheckedPushStatus.Context);
+                AuditRules = null;
+                return seen;
+            }
+            public string? ObserveVisibility(string destination) => Visibility;
+            public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through, CancellationToken cancellationToken) => world.Read(baseline, through);
+        }
+    }
+
+    /// <summary>The clone's working tree. It refuses each step of an action while it holds a record that is neither committed nor let through.</summary>
+    private sealed class WorkingTree(string root, Func<string> commit) : IRecordCommitAdapter
+    {
+        private readonly HashSet<string> committed = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> heads = new(StringComparer.Ordinal);
+        private string branch = "main";
+        internal required string Head { get; set; }
+
+        internal void CommitAll() => committed.UnionWith(Files());
+        internal void CommitPaths(IEnumerable<string> paths) => committed.UnionWith(paths);
+        internal void Switch(string head) => (branch, Head) = ("main", head);
+
+        public RecordCommitBasis Prepare(string directory) => Prepare(directory, new HashSet<string>());
+        public RecordCommitBasis Prepare(string directory, IReadOnlySet<string> receipts)
+        {
+            Clean(receipts);
+            return new(branch, Head);
+        }
+        public void Branch(string directory, RecordCommitBasis basis, string next, IReadOnlyDictionary<string, string> files) => throw new NotSupportedException();
+        public void Branch(string directory, RecordCommitBasis basis, string next, IReadOnlyDictionary<string, string> files, IReadOnlySet<string> receipts)
+        {
+            Clean([.. receipts, .. files.Keys]);
+            branch = next;
+        }
+        public string Commit(string directory, string name, string basis, IReadOnlyDictionary<string, string> files, IReadOnlySet<string> receipts) => throw new NotSupportedException();
+        public string Commit(string directory, string name, string basis, IReadOnlyDictionary<string, string> files, IReadOnlySet<string> receipts, IReadOnlyDictionary<string, string> carried)
+        {
+            Clean([.. receipts, .. files.Keys]);
+            committed.UnionWith(files.Keys.Concat(carried.Keys));
+            return Head = heads[name] = commit();
+        }
+        public void Check(string directory, string name, string head, IReadOnlySet<string> receipts)
+        {
+            Clean(receipts);
+            if (branch != name || Head != head) throw new ProviderRefusedException("The branch moved.");
+        }
+        public void Verify(string directory, string head, string basis, IReadOnlyDictionary<string, string> files) { }
+        public void Verify(string directory, string head, string basis, IReadOnlyDictionary<string, string> files, IReadOnlyDictionary<string, string> carried) { }
+        public bool HasRuntimeCommitMetadata(string directory, string head, string recordPath, int carriedCount, IReadOnlyList<string> trailers) => heads.ContainsValue(head);
+        public IReadOnlySet<string> Untracked(string directory, IReadOnlySet<string> paths) => paths.Except(committed).ToHashSet(StringComparer.Ordinal);
+
+        private void Clean(IReadOnlySet<string> allowed)
+        {
+            if (Files().Except(committed).Except(allowed).Any()) throw new ProviderRefusedException("The estate working tree holds other changes.");
+        }
+        private void Clean(IEnumerable<string> allowed) => Clean(allowed.ToHashSet(StringComparer.Ordinal));
+        private IEnumerable<string> Files() => Directory.EnumerateFiles(Path.Combine(root, "records"), "*.json", SearchOption.AllDirectories)
+            .Select(file => Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/'));
     }
 }

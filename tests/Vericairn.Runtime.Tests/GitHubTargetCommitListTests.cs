@@ -540,7 +540,8 @@ public sealed partial class GitHubTargetHistoryTests
         {
             early = look % 2 == 1;
             ChangeResponse audit = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = baseline.Sha });
-            Assert.Contains("may have been rewritten", Question(fixture, audit), StringComparison.Ordinal);
+            // The first ask says that the branch may have been rewritten. The second is about the part that was not read, and names no more.
+            Assert.Equal(!early, Question(fixture, audit).Contains("may have been rewritten", StringComparison.Ordinal));
             Assert.Equal(early, Question(fixture, audit).Contains("could not be read completely", StringComparison.Ordinal));
             asks.Add((audit.Observation, audit.Ask));
         }

@@ -31,7 +31,7 @@ public sealed partial class EstateService
     private sealed record OperatorCheckpoint(string Product, string ProductHash, string RepositoryHash, string Id, string At,
         RecordCommitBasis Basis, string Branch, string Hash, string? Head = null, ChangeResponse? Completed = null,
         string? Type = null, string? Subject = null, string? By = null, string? Follows = null, IReadOnlyDictionary<string, string>? Carried = null,
-        OperatorDisposition? Disposition = null, IReadOnlyList<string>? AuditAsks = null)
+        OperatorDisposition? Disposition = null)
     {
         internal IReadOnlyDictionary<string, string> CarriedFiles => Carried ?? new Dictionary<string, string>(StringComparer.Ordinal);
     }
@@ -430,7 +430,7 @@ public sealed partial class EstateService
             }
             stage = "target-checks";
             // Every checked merge is audited at once. Where its checks have passed already, the look below is that audit.
-            if (change.CheckStatus != "passed") change = AuditMergedAction(identity, ref checkpoint, request.By, change, fresh: false, out _);
+            if (change.CheckStatus != "passed") change = AuditMergedAction(request.By, change, fresh: false, out _);
             var targetWatch = Stopwatch.StartNew();
             bool waited = false;
             while (!change.Ok && change.Status == "observed-success" && change.CheckStatus == "pending")
@@ -442,7 +442,7 @@ public sealed partial class EstateService
                 waited = true;
             }
             bool read = false;
-            if (waited || change.CheckStatus == "passed") change = AuditMergedAction(identity, ref checkpoint, request.By, change, fresh: true, out read);
+            if (waited || change.CheckStatus == "passed") change = AuditMergedAction(request.By, change, fresh: true, out read);
             if (!change.Ok || change.CheckStatus != "passed") return Stopped(change);
             lock (gate)
             {
@@ -779,7 +779,7 @@ public sealed partial class EstateService
             change = ObserveChangeOperation(new(change.Operation.Id, by), callerAudits: true);
         }
         // One look ends the wait. Passing checks need it whether or not anything waited, and whatever another process recorded.
-        change = AuditMergedAction(identity, ref checkpoint, by, change, fresh: waitSeconds > 0 || change.CheckStatus == "passed", out bool read);
+        change = AuditMergedAction(by, change, fresh: waitSeconds > 0 || change.CheckStatus == "passed", out bool read);
         if (!change.Ok || change.CheckStatus != "passed")
         {
             lock (gate) progress = OperatorProgressLocked(identity, checkpoint);
@@ -802,10 +802,9 @@ public sealed partial class EstateService
     }
 
     // An operator action's own look at the target of its recorded merge. The action completes only when a fresh look read the history, so
-    // the caller makes that look after the passing target run is on record. The asks it writes join the action's trail by their exact
-    // identity, saved before each is written: an ask it recovers has the earlier audit as its subject, which can be outside the trail.
-    // An observation that its deadline or a refusal stopped leaves nothing to audit.
-    private ChangeResponse AuditMergedAction(string identity, ref OperatorCheckpoint checkpoint, string by, ChangeResponse change, bool fresh, out bool read)
+    // the caller makes that look after the passing target run is on record. An observation that its deadline or a refusal stopped leaves
+    // nothing to audit.
+    private ChangeResponse AuditMergedAction(string by, ChangeResponse change, bool fresh, out bool read)
     {
         read = false;
         if (change is not { Status: "observed-success", CheckStatus: not null, Problem: null, Operation: { } operation }) return change;
@@ -815,14 +814,8 @@ public sealed partial class EstateService
             if (!session.Load().ById.TryGetValue(operation.Id, out merge!) || merge.ComputedHash != operation.Hash)
                 return AuditPending(change, operation.Id);
         }
-        OperatorCheckpoint saved = checkpoint;
-        var look = new ActionLook(fresh, ask =>
-        {
-            saved = saved with { AuditAsks = [.. saved.AuditAsks ?? [], ask] };
-            SaveOperatorCheckpoint(identity, saved);
-        });
+        var look = new ActionLook(fresh);
         ChangeResponse audited = RecoverMergeAudit(by, merge, change, look);
-        checkpoint = saved;
         read = look.Read;
         return audited;
     }

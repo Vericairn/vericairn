@@ -10,6 +10,8 @@ namespace Vericairn.Records.Types;
 internal record ChangeAuditScope(string Repository, string Provider, string Destination, string Target);
 internal record ChangeAuditRead(IReadOnlyDictionary<string, string> Facts, IReadOnlyList<string> Findings, string Summary);
 internal record ChangeAuditRange(string Baseline, string? Through = null, RecordEnvelope? EndpointReceipt = null);
+/// <summary>The asks that answer for what an audit found, its own first and then the newest, and the findings that no ask answers for.</summary>
+internal record ChangeAuditStanding(IReadOnlyList<RecordEnvelope> Asks, IReadOnlyList<string> Open);
 
 /// <summary>The shipped pack's record contract, shared by bare readers and the live workflow.</summary>
 internal abstract partial class ChangeAuditProfile
@@ -25,12 +27,14 @@ internal abstract partial class ChangeAuditProfile
     internal abstract bool AllowsBaseline(EstateModel model, string by, string baseline);
     internal abstract ChangeAuditRead Unavailable(ChangeAuditRange range, RecordEnvelope resource);
     internal abstract bool MatchesTarget(EstateModel model, ChangeAuditScope scope, RecordEnvelope receipt);
-    internal abstract bool SameOutcome(RecordEnvelope receipt, ChangeAuditRead read);
-    /// <summary>The recorded gap that a reading repeats: its ask names everything the reading found, and no later evidence closed it.</summary>
-    internal abstract RecordEnvelope? StandingGap(EstateModel model, ChangeAuditScope scope, ChangeAuditRange range, ChangeAuditRead read,
-        Func<RecordEnvelope, bool> valid);
-    internal abstract string Question(RecordEnvelope receipt);
-    internal abstract bool IsQuestion(RecordEnvelope receipt, string? question);
+    /// <summary>Which asks answer for what a recorded audit found.</summary>
+    internal abstract ChangeAuditStanding Standing(EstateModel model, RecordEnvelope receipt);
+    /// <summary>The recorded audits of a target with a finding that no ask answers for, oldest first.</summary>
+    internal abstract IEnumerable<RecordEnvelope> Unasked(EstateModel model, ChangeAuditScope scope);
+    /// <summary>The receipt that already says what a reading says, when asks answer for all that it found and it closes nothing.</summary>
+    internal abstract RecordEnvelope? Repeated(EstateModel model, ChangeAuditScope scope, ChangeAuditRange range, ChangeAuditRead read, string? merge);
+    /// <summary>The question about these findings of a recorded audit.</summary>
+    internal abstract string Question(RecordEnvelope receipt, IReadOnlyList<string> findings);
     internal abstract string Recommendation { get; }
 
     internal bool IsAudit(RecordEnvelope record) => record.Type == "operation" && Fact(record, "observation") == Kind;
@@ -39,10 +43,6 @@ internal abstract partial class ChangeAuditProfile
     internal bool IsReceipt(RecordEnvelope record) => IsAudit(record)
         && EstateModel.BodyString(record, "status") is "observed-success" or "uncertain"
         && Fact(record, "complete") is "true" or "false";
-
-    internal RecordEnvelope? Ask(EstateModel model, RecordEnvelope receipt) => model.OfType("ask").FirstOrDefault(ask =>
-        ask.Subject == receipt.Reference && EstateModel.BodyString(ask, "to") == model.RootOperator
-        && IsQuestion(receipt, EstateModel.BodyString(ask, "question")) && model.Counts(ask));
 
     internal static string? Fact(RecordEnvelope record, string name) =>
         record.Body.TryGetProperty("target", out JsonElement target) ? Text(target, name) : null;

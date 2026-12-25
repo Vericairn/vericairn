@@ -965,7 +965,8 @@ public sealed class TargetAuditTests
         Assert.Equal("true", Value(completeTarget, "complete"));
         Assert.Equal(Head, Value(completeTarget, "baseline"));
         Assert.Equal(Merged, Value(completeTarget, "through"));
-        Assert.NotEqual(firstAsk.Id, recovered.AuditAsk?.Id);
+        // The direct push is still there, and the first ask names it.
+        Assert.Equal(firstAsk, recovered.AuditAsk);
 
         ChangeResponse pinned = fixture.Service.ChangesObserve(new(incomplete.Id, fixture.Estate.OperatorId));
         Assert.Equal(incomplete, pinned.Observation);
@@ -980,7 +981,7 @@ public sealed class TargetAuditTests
         Assert.NotEqual(firstAsk, reopened.AuditAsk);
         Assert.NotNull(reopened.AuditAsk);
         Assert.Equal(4, reads);
-        Assert.Equal(3, fixture.Service.Session.Load().Current("ask").Count());
+        Assert.Equal(2, fixture.Service.Session.Load().Current("ask").Count());
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 

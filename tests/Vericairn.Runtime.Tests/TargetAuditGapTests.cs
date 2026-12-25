@@ -172,8 +172,9 @@ public sealed class TargetAuditGapTests
 
         readOlderLanding = true;
         ChangeResponse unmatched = Audit(4);
-        RecordEnvelope ask = AssertGap(fixture, unmatched.Observation, unmatched.Ask, reason);
-        Assert.Contains($"Target commit `{DirectPush}` has no recorded checked merge.", EstateModel.BodyString(ask, "question"), StringComparison.Ordinal);
+        RecordEnvelope ask = AssertGap(fixture, unmatched.Observation, unmatched.Ask, $"Target commit `{DirectPush}` has no recorded checked merge.");
+        // The gap has its ask already, so this one is about the new commit only.
+        Assert.DoesNotContain(reason, EstateModel.BodyString(ask, "question"), StringComparison.Ordinal);
         Assert.NotEqual(changed.Ask, unmatched.Ask);
         ChangeResponse repeat = Audit(0);
         Assert.Equal(unmatched.Observation, repeat.Observation);

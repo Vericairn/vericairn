@@ -120,6 +120,40 @@ public sealed class TargetAuditRuntimeTests
         f.Valid();
     }
 
+    [Theory]
+    [InlineData("an audit on demand", true)]
+    [InlineData("an audit on demand", false)]
+    [InlineData("an observation and an audit on demand", true)]
+    [InlineData("rounds of audits and observations after a gap", true)]
+    public void ALastLookAsksNothingAboutACommitThatAnAskNames(string between, bool push)
+    {
+        using var f = new OperatorAction();
+        f.DirectPush = push ? new('d', 40) : null;
+        if (between.EndsWith("gap", StringComparison.Ordinal)) f.Gap = Earlier;
+        OperatorRecordResponse waiting = f.Fixture.Run();
+        Assert.Equal("pending", waiting.Change?.CheckStatus);
+        f.Gap = null;
+        f.Pass();
+        using EstateService other = f.Fixture.OpenAnother();
+        for (int round = 0; round < (between.StartsWith("rounds", StringComparison.Ordinal) ? 3 : 1); round++)
+        {
+            if (!between.StartsWith("an audit", StringComparison.Ordinal)) other.ChangesObserve(new(waiting.Change!.Operation!.Id, f.By));
+            Assert.True(other.ChangesAudit(new(f.Fixture.Product, f.By)).Ok);
+        }
+        int reads = f.Reads;
+        int records = f.Fixture.Service.Session.Load().Records.Count;
+
+        OperatorRecordResponse finished = f.Finish();
+
+        // The look is made. It finds nothing new, so it writes nothing beyond the passing run where that was not on record, and asks nothing.
+        Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
+        Assert.Equal(reads + 1, f.Reads);
+        Assert.Equal(records + (between.StartsWith("an audit", StringComparison.Ordinal) ? 3 : 0), f.Fixture.Service.Session.Load().Records.Count);
+        Assert.Equal(push ? 1 : 0, f.AsksAbout(new('d', 40)));
+        Assert.Equal(push, finished.Change?.AuditAsk is not null);
+        f.Valid();
+    }
+
     [Fact]
     public void AMergeWhoseChecksHavePassedIsAuditedOnceByItsOwnAction()
     {
@@ -220,7 +254,8 @@ public sealed class TargetAuditRuntimeTests
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
-    private static TargetHistoryObservation Whole(string baseline, bool workflowChanged = false) => new(Merged, [new(Merged, workflowChanged, baseline)]) { CommitHistoryRead = true };
+    private static TargetHistoryObservation Whole(string baseline, bool workflowChanged = false, string? push = null) => new(Merged,
+        push is null ? [new(Merged, workflowChanged, baseline)] : [new(push, false, baseline), new(Merged, workflowChanged, push)]) { CommitHistoryRead = true };
 
     private static TargetHistoryObservation Unread(string reason) =>
         new(Merged, [new(Merged, false)], Complete: false, Reason: reason) { CommitHistoryRead = false };
@@ -237,7 +272,7 @@ public sealed class TargetAuditRuntimeTests
             Fixture.Remote.ReadTargetHistory = (baseline, _) =>
             {
                 Reads++;
-                TargetHistoryObservation seen = Gap is { } reason ? Unread(reason) : Whole(baseline, WorkflowChanged);
+                TargetHistoryObservation seen = Gap is { } reason ? Unread(reason) : Whole(baseline, WorkflowChanged, DirectPush);
                 Action? next = DuringRead;
                 DuringRead = null;
                 next?.Invoke();
@@ -249,10 +284,13 @@ public sealed class TargetAuditRuntimeTests
         internal string By => Fixture.Estate.OperatorId;
         internal string? Gap { get; set; }
         internal bool WorkflowChanged { get; set; }
+        internal string? DirectPush { get; set; }
         /// <summary>What happens once after the next read has its result and before its process records it.</summary>
         internal Action? DuringRead { get; set; }
         internal int Reads { get; private set; }
-        internal int Asks => Fixture.Service.Session.Load().Current("ask").Count();
+        internal int Asks => AsksAbout("");
+        internal int AsksAbout(string finding) => Fixture.Service.Session.Load().Current("ask")
+            .Count(ask => EstateModel.BodyString(ask, "question")!.Contains(finding, StringComparison.Ordinal));
 
         internal void Pass() => Fixture.Remote.Memory.SetTarget(Destination, passing);
         internal OperatorRecordResponse Finish() => Fixture.Service.OperatorFinish(new(By, 0), TestContext.Current.CancellationToken);

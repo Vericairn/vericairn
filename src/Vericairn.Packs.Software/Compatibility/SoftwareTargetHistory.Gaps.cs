@@ -1,13 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 
 namespace Vericairn.Records.Types;
 
-/// <remarks>This part holds the one rule for when a reading repeats a gap that an earlier ask already names.</remarks>
+/// <remarks>
+/// This part holds the one rule for which ask answers for what an audit found.
+///
+/// A finding is about the target: a commit without a checked merge, a commit that changed the queue workflow, a part of the history that
+/// was not read or no longer reaches its start, or a setting of the host. What it is about and the reason identify it. The receipt, the
+/// look, the merge that was observed and the time do not.
+///
+/// An ask of the target that names a finding answers for it at every look, until an audit that began to read after the ask covers what the
+/// finding is about and does not find it. Another commit, a part with other commits and another reason are other findings. An audit asks
+/// about exactly the findings that no ask answers for.
+/// </remarks>
 internal sealed partial class SoftwareTargetHistory
 {
     internal const string VisibilityUnread = "The host's visibility could not be read.";
@@ -27,27 +41,20 @@ internal sealed partial class SoftwareTargetHistory
     private static readonly string[] KnownDrifts =
         [UnnamedDrift, QueueNotRequired, QueueNotDeclared, PushStatusOnQueue, QueueCheckNotRequired, PushStatusNotRequired];
 
-    private static readonly string[] GapFacts =
-        ["complete", "attention", "historyAttention", "gap", "retentionGap", "omittedHistory", "omittedAdditions"];
-    private static readonly string[] OutcomeFacts = [.. GapFacts, "unmatched"];
-
     // The host's total is for the person who reads a gap. It can be known at one look and unknown at the next while the gap stays the
-    // same, so the comparison leaves it out.
+    // same, so it is no part of a finding.
     internal static string WithHostCount(string gap, int? count) => count is int total
         ? FormattableString.Invariant($"{gap} The host reported {total} commits for the comparison.")
         : $"{gap} The host's commit count is not known.";
 
-    [GeneratedRegex(@" The host(?:'s commit count is not known| reported [0-9]+ commits for the comparison)\.")]
+    [GeneratedRegex(@"^The host(?:'s commit count is not known| reported [0-9]+ commits for the comparison)\.$")]
     private static partial Regex HostCount();
 
-    private static string? WithoutHostCount(string? text) => text is null ? null : HostCount().Replace(text, "");
+    // A gap joins the sentences of several findings. A provider's own reason can end without a period.
+    [GeneratedRegex(@"(?<=\.) | (?=The (?:host's visibility|required host rules) could not be read\.)")]
+    private static partial Regex SentenceEnd();
 
-    private static HashSet<string> WithoutHostCount(IEnumerable<string> findings) =>
-        findings.Select(finding => WithoutHostCount(finding)!).ToHashSet(StringComparer.Ordinal);
-
-    private static bool SameFacts(string[] names, RecordEnvelope receipt, ChangeAuditRead read) => names.All(name =>
-        name == "gap" ? WithoutHostCount(Fact(receipt, name)) == WithoutHostCount(read.Facts.GetValueOrDefault(name))
-            : Fact(receipt, name) == read.Facts.GetValueOrDefault(name));
+    private static string[] Sentences(string? gap) => gap is null ? [] : SentenceEnd().Split(gap);
 
     /// <summary>The declared requirements of the host that its observed target rules do not meet, each as its own finding.</summary>
     internal static IReadOnlyList<string> RulesDrift(string? declaredQueue, bool queueRequired, bool pushStatusRequired, bool queueCheckRequired)
@@ -61,96 +68,6 @@ internal sealed partial class SoftwareTargetHistory
         return unmet;
     }
 
-    internal override bool SameOutcome(RecordEnvelope receipt, ChangeAuditRead read) =>
-        SameFacts(OutcomeFacts, receipt, read) && WithoutHostCount(Findings(receipt)).SetEquals(WithoutHostCount(read.Findings));
-
-    /// <remarks>
-    /// The receipt returned has the reading's start, endpoint and gap, and names every finding of the reading: a reading that places fewer
-    /// commits than an earlier one shows nothing new. Another gap that was found in between does not take its ask away, so two causes that
-    /// take turns ask once each. A gap that later evidence closed is a new gap when it returns, whatever endpoint that evidence had.
-    /// </remarks>
-    internal override RecordEnvelope? StandingGap(EstateModel model, ChangeAuditScope scope, ChangeAuditRange range, ChangeAuditRead read,
-        Func<RecordEnvelope, bool> valid)
-    {
-        if (read.Facts["complete"] == "true" || read.Facts["attention"] != "true") return null;
-        string? endpoint = range.Through ?? read.Facts.GetValueOrDefault("observedHead");
-        RecordEnvelope[] receipts = [.. model.Current("operation")
-            .Where(receipt => IsReceipt(receipt) && Within(model, scope, receipt) && model.Counts(receipt))
-            .OrderByDescending(receipt => receipt.AtTime).ThenByDescending(receipt => receipt.Id, StringComparer.Ordinal)];
-        for (int index = 0; index < receipts.Length; index++)
-        {
-            RecordEnvelope receipt = receipts[index];
-            if (Fact(receipt, "baseline") != range.Baseline || Endpoint(receipt) != endpoint || !SameGap(receipt, read)
-                || !WithoutHostCount(Findings(receipt)).IsSupersetOf(WithoutHostCount(read.Findings)) || !valid(receipt)) continue;
-            return ClosedSince(model, receipt, range.Baseline, endpoint, read, receipts[..index]) ? null : receipt;
-        }
-        return null;
-    }
-
-    private static bool SameGap(RecordEnvelope receipt, ChangeAuditRead read) =>
-        SameFacts(GapFacts, receipt, read)
-        && VisibilityFinding(Findings(receipt)) == VisibilityFinding(read.Findings)
-        && Drifts(Findings(receipt)).SequenceEqual(Drifts(read.Findings), StringComparer.Ordinal);
-
-    // What closes a gap. Only an audit that read the target after the gap was recorded counts, and only for what it covers:
-    //
-    // - The history, by complete audits that together cover the gap's whole interval. No gap says by name which commits it lacks, so a
-    //   part of the interval is not enough, and neither is a link that was proven before the gap. A gap in the commits is covered by
-    //   audits that read every commit, also where one of them could not read the queue workflow.
-    // - The missing endpoint of a gap that has none, by any audit from its start that reached one.
-    // - A finding about the host's visibility or rules, by any audit of the target that read that setting otherwise.
-    //
-    // Another gap in the same interval closes nothing by itself.
-    //
-    // Audits are recorded in the order of their reads (EstateService.ReadAndRecordAudit). The observation time tells an audit apart that
-    // read earlier elsewhere and arrived later, such as one from another clone.
-    private static bool ClosedSince(EstateModel model, RecordEnvelope gap, string baseline, string? endpoint, ChangeAuditRead read,
-        RecordEnvelope[] later)
-    {
-        RecordEnvelope[] since = [.. later.Where(receipt => !ObservedBefore(receipt, gap) && Sound(model, receipt))];
-        if (since.Any(receipt => SettingsDiffer(receipt, read))) return true;
-        if (read.Facts["historyComplete"] == "true") return false;
-        if (endpoint is null && since.Any(receipt => Fact(receipt, "baseline") == baseline && Fact(receipt, "observedHead") is not null)) return true;
-
-        bool commitsOnly = read.Facts.ContainsKey("historyAttention");
-        RecordEnvelope[] proofs = [.. since.Where(receipt => ReadHistory(receipt, commitsOnly))];
-        Dictionary<string, string> proven = FirstParents(proofs);
-        return endpoint is not null ? Covers(endpoint) : proofs.Select(receipt => Fact(receipt, "observedHead")).OfType<string>().Any(Covers);
-
-        // The first-parent links of the later audits join the end of the interval to its start. Each of them also holds every side commit
-        // of its own links.
-        bool Covers(string end)
-        {
-            if (end == baseline) return proven.ContainsKey(end) || proofs.Any(receipt => Fact(receipt, "baseline") == end);
-            var walked = new HashSet<string>(StringComparer.Ordinal);
-            string? cursor = end;
-            while (cursor != baseline)
-                if (!walked.Add(cursor) || !proven.TryGetValue(cursor, out cursor)) return false;
-            return true;
-        }
-    }
-
-    private static bool ObservedBefore(RecordEnvelope receipt, RecordEnvelope gap) =>
-        receipt.Body.TryGetProperty("observed", out var observed) && Text(observed, "at") is { } at && string.CompareOrdinal(at, gap.At) < 0;
-
-    private static bool SettingsDiffer(RecordEnvelope later, ChangeAuditRead read)
-    {
-        string? gap = Fact(later, "gap");
-        if (gap == NoCapability) return false;
-        string? unread = read.Facts.GetValueOrDefault("gap");
-        bool visibilityRead = Fact(later, "hostVisibility") is not null;
-        bool rulesRead = !Says(gap, RulesUnread);
-        return visibilityRead && (!read.Facts.ContainsKey("hostVisibility")
-                || VisibilityFinding(Findings(later)) != VisibilityFinding(read.Findings))
-            || rulesRead && (Says(unread, RulesUnread)
-                || !Drifts(Findings(later)).SequenceEqual(Drifts(read.Findings), StringComparer.Ordinal));
-    }
-
-    private static bool Says(string? gap, string sentence) => gap?.Contains(sentence, StringComparison.Ordinal) == true;
-
-    private static string[] HostFindings(string[] findings) =>
-        [.. new[] { VisibilityFinding(findings) }.OfType<string>(), .. Drifts(findings)];
-
     private static string? VisibilityFinding(IEnumerable<string> findings) =>
         findings.FirstOrDefault(finding => finding.StartsWith(VisibilityStart, StringComparison.Ordinal));
 
@@ -160,25 +77,244 @@ internal sealed partial class SoftwareTargetHistory
         return [.. KnownDrifts.Where(named.Contains)];
     }
 
-    // The receipt's own form and links, judged without the merges that were known when it was written.
-    private static bool Sound(EstateModel model, RecordEnvelope receipt)
+    internal override ChangeAuditStanding Standing(EstateModel model, RecordEnvelope receipt)
     {
-        var scope = new ChangeAuditScope(Fact(receipt, "repository") ?? "", EstateModel.BodyString(receipt, "provider") ?? "",
-            Fact(receipt, "destination") ?? "", Fact(receipt, "target") ?? "");
-        return SettledFactsAgree(model, receipt, scope) && ValidFindings(model, true, scope, receipt, receipt.Body.GetProperty("target"));
+        Audits audits = AuditsOf(model, ScopeOf(receipt));
+        return audits.Standing(audits.Reading(receipt) ?? new(receipt));
     }
 
-    private static bool ReadHistory(RecordEnvelope receipt, bool commitsOnly) => Fact(receipt, "historyComplete") == "true"
-        || commitsOnly && Fact(receipt, "historyVersion") is not (null or "2" or "3") && Fact(receipt, "observedHead") is not null
-            && Fact(receipt, "historyAttention") is null && Fact(receipt, "rewrite") == "false" && Fact(receipt, "retentionGap") is null;
-
-    private static Dictionary<string, string> FirstParents(IEnumerable<RecordEnvelope> receipts)
+    internal override IEnumerable<RecordEnvelope> Unasked(EstateModel model, ChangeAuditScope scope)
     {
-        var links = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (RecordEnvelope receipt in receipts)
-            foreach (var fact in receipt.Body.GetProperty("target").EnumerateObject())
-                if (fact.Name.StartsWith("history-", StringComparison.Ordinal) && fact.Value.GetString()?.Split(' ') is [var commit, var parent, ..])
-                    links.TryAdd(commit, parent);
-        return links;
+        Audits audits = AuditsOf(model, scope);
+        return audits.Readings.Where(reading => audits.Standing(reading).Open.Count > 0).Select(reading => reading.Receipt!);
+    }
+
+    internal override RecordEnvelope? Repeated(EstateModel model, ChangeAuditScope scope, ChangeAuditRange range, ChangeAuditRead read, string? merge)
+    {
+        var look = new Reading(range, read);
+        var audits = new Audits(model, scope, look);
+        // The merge's own audit, or an audit of the same part that has a gap and an ask.
+        Reading? earlier = audits.Readings.LastOrDefault(earlier => audits.Says(earlier, look)
+            && (merge is not null && earlier.Fact("operation") == merge || earlier is { NeedsAsk: true, Complete: false } && earlier.Start == look.Start));
+        return earlier is null || audits.Standing(look).Open.Count > 0 || audits.Closes(look) ? null : earlier.Receipt;
+    }
+
+    // Judging a model asks about one target for each of its audits, so its audits are read once for the records that count in it.
+    private static readonly ConditionalWeakTable<EstateModel, ConcurrentDictionary<(IReadOnlyList<RecordEnvelope> Counting, ChangeAuditScope Scope), Audits>>
+        Known = new();
+
+    private static Audits AuditsOf(EstateModel model, ChangeAuditScope scope) =>
+        Known.GetOrCreateValue(model).GetOrAdd((model.CountingRecords, scope), key => new(model, key.Scope));
+
+    private static ChangeAuditScope ScopeOf(RecordEnvelope receipt) => new(Fact(receipt, "repository") ?? "",
+        EstateModel.BodyString(receipt, "provider") ?? "", Fact(receipt, "destination") ?? "", Fact(receipt, "target") ?? "");
+
+    // The receipt's own form and links, judged without the merges that were known when it was written.
+    private static bool Sound(EstateModel model, RecordEnvelope receipt) => ScopeOf(receipt) is var scope
+        && SettledFactsAgree(model, receipt, scope) && ValidFindings(model, true, scope, receipt, receipt.Body.GetProperty("target"));
+
+    // An unread part lacks commits, or only what the queue workflow held at them.
+    private enum About { Commit, Workflow, UnreadCommits, UnreadHistory, Visibility, Rules }
+
+    /// <summary>A finding: the reason in the words of its receipt, what it is about, and for a commit the landing that brought it in.</summary>
+    private sealed record Found(string Text, About About, string? Landing = null)
+    {
+        internal bool IsPart => About is About.UnreadCommits or About.UnreadHistory;
+    }
+
+    /// <summary>What one audit read and found, also before it has a receipt.</summary>
+    private sealed class Reading
+    {
+        private readonly Dictionary<string, string> facts;
+
+        internal Reading(RecordEnvelope receipt) : this(receipt.Body.GetProperty("target").EnumerateObject()
+            .Where(fact => fact.Value.ValueKind == JsonValueKind.String).ToDictionary(fact => fact.Name, fact => fact.Value.GetString()!, StringComparer.Ordinal),
+            SoftwareTargetHistory.Findings(receipt), null)
+        {
+            Receipt = receipt;
+            Began = receipt.Body.TryGetProperty("observed", out JsonElement observed) ? Text(observed, "at") : null;
+        }
+
+        internal Reading(ChangeAuditRange range, ChangeAuditRead read) : this(new(read.Facts, StringComparer.Ordinal) { ["baseline"] = range.Baseline },
+            read.Findings, range.Through) { }
+
+        private Reading(Dictionary<string, string> facts, IReadOnlyList<string> findings, string? through)
+        {
+            this.facts = facts;
+            Start = facts["baseline"];
+            Head = Fact("observedHead");
+            End = through ?? Fact("through") ?? Head;
+            SeesTip = Head is not null && (through ?? Fact("through")) is null;
+            Line.Add(Start);
+            foreach (string[] row in Rows("history-"))
+            {
+                Line.Add(row[0]);
+                if (row[1] != "-") Parents[row[0]] = row[1];
+                if (row[2] == "unmatched") Add(Unmatched(row[0]), About.Commit, row[0]);
+                if (row[3] == "changed") Add(Workflow(row[0]), About.Workflow, row[0]);
+            }
+            foreach (string[] row in Rows("addition-"))
+                if (row[2] == "unmatched") Add(Unmatched(row[0]), About.Commit, row[1]);
+            About unread = Fact("historyAttention") is null ? About.UnreadHistory : About.UnreadCommits;
+            foreach (string sentence in Sentences(Fact("gap")).Where(sentence => !HostCount().IsMatch(sentence)))
+                Add(sentence, sentence switch { VisibilityUnread => About.Visibility, RulesUnread => About.Rules, _ => unread });
+            if (Fact("retentionGap") is { } omitted) Add(omitted, unread);
+            if (Fact("notEstablished") is { } count) Add(NotEstablished(int.Parse(count, CultureInfo.InvariantCulture)), unread);
+            if (VisibilityFinding(findings) is { } visibility) Add(visibility, About.Visibility);
+            foreach (string drift in Drifts(findings)) Add(drift, About.Rules);
+
+            void Add(string text, About about, string? landing = null) => Findings.TryAdd(text, new(text, about, landing));
+        }
+
+        internal RecordEnvelope? Receipt { get; }
+        internal string? Began { get; }
+        internal string Start { get; }
+        internal string? Head { get; }
+        internal string? End { get; }
+        internal bool SeesTip { get; }
+        internal bool Complete => Fact("complete") == "true";
+        internal bool NeedsAsk => Fact("attention") == "true";
+
+        /// <summary>The start with each landing that was placed after it, and the first parent of each landing.</summary>
+        internal HashSet<string> Line { get; } = new(StringComparer.Ordinal);
+        internal Dictionary<string, string> Parents { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The findings by their words.</summary>
+        internal Dictionary<string, Found> Findings { get; } = new(StringComparer.Ordinal);
+
+        internal string? Fact(string name) => facts.GetValueOrDefault(name);
+
+        /// <summary>Whether this audit read that kind of thing over all of its own part, and does not have the finding.</summary>
+        internal bool Clears(Found finding) => !Findings.ContainsKey(finding.Text) && finding.About switch
+        {
+            About.Visibility => Fact("hostVisibility") is not null,
+            About.Rules => !Findings.ContainsKey(RulesUnread) && !Findings.ContainsKey(NoCapability),
+            About.Commit or About.UnreadCommits => Fact("historyComplete") == "true"
+                || Fact("historyVersion") is not (null or "2" or "3") && Head is not null && Fact("historyAttention") is null
+                    && Fact("rewrite") == "false" && Fact("retentionGap") is null,
+            _ => Fact("historyComplete") == "true",
+        };
+
+        private IEnumerable<string[]> Rows(string prefix)
+        {
+            for (int index = 0; Fact(FormattableString.Invariant($"{prefix}{index}")) is { } row; index++) yield return row.Split(' ');
+        }
+    }
+
+    /// <summary>The audits of one target and their asks as they are on record, and the rule that joins the two.</summary>
+    private sealed class Audits
+    {
+        // An ask of the target with the audit that it is about.
+        private sealed record Question(Reading Of, RecordEnvelope Ask, string Text)
+        {
+            internal bool Says(string words) => Text.Contains(words, StringComparison.Ordinal);
+        }
+
+        private readonly Question[] questions;
+        private readonly Dictionary<RecordReference, Reading> receipts;
+        private readonly Dictionary<string, string> parents = new(StringComparer.Ordinal);
+
+        internal Audits(EstateModel model, ChangeAuditScope scope, Reading? look = null)
+        {
+            RecordEnvelope[] Recorded(string type, Func<RecordEnvelope, bool> wanted) => [.. model.OfType(type)
+                .Where(record => wanted(record) && model.Counts(record))
+                .OrderBy(record => record.At, StringComparer.Ordinal).ThenBy(record => record.Id, StringComparer.Ordinal)];
+            Readings = [.. Recorded("operation", record => Shipped.IsReceipt(record) && Within(model, scope, record) && Sound(model, record))
+                .Select(record => new Reading(record))];
+            receipts = Readings.ToDictionary(reading => reading.Receipt!.Reference);
+            questions = [.. Recorded("ask", ask => ask.Supersedes is null && ask.Subject is { } subject && receipts.ContainsKey(subject)
+                && EstateModel.BodyString(ask, "to") == model.RootOperator)
+                .Select(ask => new Question(receipts[ask.Subject!], ask, EstateModel.BodyString(ask, "question") ?? "")).Reverse()];
+            // The first parent of a commit never changes, so every audit helps to place a part of the history.
+            foreach (Reading reading in look is null ? Readings : [.. Readings, look])
+                foreach ((string commit, string parent) in reading.Parents) parents.TryAdd(commit, parent);
+        }
+
+        /// <summary>The audits that are on record, oldest first.</summary>
+        internal IReadOnlyList<Reading> Readings { get; }
+
+        internal Reading? Reading(RecordEnvelope receipt) => receipts.GetValueOrDefault(receipt.Reference);
+
+        /// <summary>The asks that answer for a reading, or those of them that were recorded before a given record.</summary>
+        internal ChangeAuditStanding Standing(Reading look, RecordEnvelope? before = null)
+        {
+            var answering = new HashSet<Question>();
+            var open = new List<string>();
+            Question[] ordered = [.. questions.Where(question => before is null || GoalRules.Before(question.Ask, before))
+                .OrderBy(question => question.Of.Receipt!.Id == look.Receipt?.Id ? 0 : 1)];
+            if (look.NeedsAsk)
+                foreach (Found finding in look.Findings.Values)
+                {
+                    // An ask that has the finding's own words goes before one that only says that its pinned audit names more than it does.
+                    Question? answer = ordered.FirstOrDefault(question => question.Says(finding.Text) && Answers(question, finding, look))
+                        ?? ordered.FirstOrDefault(question => (question.Says(LeavesOut) || question.Says(EarlierLeavesOut)) && Answers(question, finding, look));
+                    if (answer is null) open.Add(finding.Text);
+                    else answering.Add(answer);
+                }
+            return new([.. ordered.Where(answering.Contains).Select(question => question.Ask)], open);
+        }
+
+        // The rule. An ask that was recorded after the audit answers for it as well.
+        private bool Answers(Question question, Found finding, Reading look) => Names(question, finding, look)
+            && (look.Receipt is { } receipt && GoalRules.Before(receipt, question.Ask) || !Closed(finding, look, Since(question, look)));
+
+        // An ask is about what its audit found. An ask about a part of the history is about each smaller part of it too.
+        private bool Names(Question question, Found finding, Reading look) => question.Of.Findings.ContainsKey(finding.Text)
+            && (!finding.IsPart || Leads(look.Start, question.Of.Start) && Leads(question.Of.End, look.End));
+
+        // The audits up to this one that began to read after the ask was recorded. Audits are recorded in the order of their reads, and the
+        // time of the read tells an audit apart that arrived later from another clone.
+        private Reading[] Since(Question question, Reading look) => [.. Readings.Where(reading => GoalRules.Before(question.Ask, reading.Receipt!)
+            && (look.Receipt is null || GoalRules.Before(reading.Receipt!, look.Receipt))
+            && (reading.Began is null || string.CompareOrdinal(reading.Began, question.Ask.At) >= 0))];
+
+        // Whether later audits read all that the finding is about and did not find it. No gap says which commits it lacks, so a part of the
+        // history closes only when they read every landing of it, one of them or several together.
+        private bool Closed(Found finding, Reading of, IEnumerable<Reading> since)
+        {
+            HashSet<string> read = [.. since.SelectMany(reading => Reads(reading, finding, of))];
+            if (!finding.IsPart) return read.Count > 0;
+            if (of.End is null || of.End == of.Start) return read.Contains(of.Start);
+            for (string? landing = of.End; landing != of.Start;)
+                if (!read.Remove(landing) || !parents.TryGetValue(landing, out landing)) return false;
+            return true;
+        }
+
+        // What an audit reads again of what a finding is about: the landings of a part, or the one commit or setting.
+        private IEnumerable<string> Reads(Reading reading, Found finding, Reading of)
+        {
+            // A part without an end lacks nothing else, so any audit that passes its start and sees an end reads it.
+            if (finding.IsPart && of.End is null) return reading.Head is null ? [] : reading.Line;
+            if (!reading.Clears(finding)) return [];
+            if (finding.IsPart) return of.End == of.Start ? reading.Line : reading.Parents.Keys;
+            // The place of a commit is after the landing before it. An audit reads the place when it goes on from there or sees the tip.
+            bool passed = finding.Landing is not { } landing || (parents.TryGetValue(landing, out string? before)
+                ? reading.Line.Contains(before) && (reading.SeesTip || reading.End != before) : reading.SeesTip && reading.Line.Contains(of.Start));
+            return passed ? [finding.Text] : [];
+        }
+
+        /// <summary>Whether the look reads again something that an ask answers for and does not find it. A receipt has to say so.</summary>
+        internal bool Closes(Reading look) => questions.Any(question =>
+        {
+            Reading of = question.Of;
+            Reading[] since = Since(question, look);
+            return of.Findings.Values.Any(finding => !Closed(finding, of, since)
+                && Reads(look, finding, of).Except(since.SelectMany(reading => Reads(reading, finding, of)), StringComparer.Ordinal)
+                    .Any(read => !finding.IsPart || read == (of.End ?? of.Start) || !Leads(of.Start, read) && !Leads(read, of.End)));
+        });
+
+        /// <summary>Whether an earlier audit up to the same commit already says what the look says. It can have started before it.</summary>
+        internal bool Says(Reading earlier, Reading look) => earlier.End == look.End && earlier.Complete == look.Complete
+            && look.Findings.Keys.All(earlier.Findings.ContainsKey) && Leads(look.Start, earlier.Start)
+            && earlier.Findings.Values.All(finding => finding.Landing is not null || look.Findings.ContainsKey(finding.Text));
+
+        // Whether first parents lead from a commit back to another one, as far as the audits show them.
+        private bool Leads(string? from, string? to)
+        {
+            var walked = new HashSet<string>(StringComparer.Ordinal);
+            while (from != to)
+                if (from is null || to is null || !walked.Add(from) || !parents.TryGetValue(from, out from)) return false;
+            return true;
+        }
     }
 }

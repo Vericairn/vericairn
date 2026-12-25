@@ -957,7 +957,8 @@ including direct pushes and outside queue landings. A checked merge gets
 credit only for commits its own branch brought in. The audit also records
 landed changes to the queue job, recorded-versus-host visibility differences,
 and relevant host-rule drift, with each declared requirement that the host
-does not meet. Findings result in one ask pinned to the exact audit.
+does not meet. What no ask names yet results in one ask pinned to the exact
+audit.
 
 The GitHub provider reads the range from the host's comparison and retries a
 failed history request once unless the read is stopped. When the host does not
@@ -972,27 +973,44 @@ The finding gives the host's total commit count for the audited range when
 available and says when the count is unknown. The count is for the reader and
 does not make an unchanged gap ask again.
 
-A repeat that finds the same gap for the same target, starting commit, and
-endpoint returns the existing receipt and ask, even after the ask is answered
-or closed. This also holds when the repeat can name fewer commits than before,
-and when another gap was found in between. A changed gap or a new finding
-raises its own ask, and a different unmet host requirement is a new finding. A
-gap that closes and later returns raises a new ask. Only an audit that read the
-target after the gap was recorded can close it. Such audits close a gap in the
-history when they prove its whole interval, whatever endpoints they have. What
-was proven before the gap does not count. A finding about a host setting closes
-when a later audit reads that setting otherwise.
+A finding is about the target itself: a commit without a checked merge, a
+changed queue workflow, a part of the history that could not be read, a
+rewritten branch, or a host setting. What it is about and the reason identify
+it. An ask that names a finding answers for it at every later look, whoever
+looks, in any process, and whatever else the looks find. This holds for the
+audit at a merge, `changes audit`, `changes observe`, and an operator action
+that waits or finishes, and also after the ask is answered or closed. An ask
+that named a gap and a host setting still answers for the gap when the setting
+clears, and the other way around. An ask about a part of the history answers
+for each smaller part of it too.
+
+An audit asks about exactly the findings that no ask answers for, in one ask.
+When there are none, the answer has an ask that stands, and its message names
+the others. A look at a merge that finds nothing new and closes nothing writes
+nothing. An audit on demand writes nothing when it repeats a gap.
+
+An ask stops answering for a finding when the finding changes: another commit,
+a part of the history with other commits, or another reason. It also stops when
+the finding closes. A finding that comes back after that raises a new ask. Only
+an audit that began to read after the ask was recorded can close it:
+
+- A part of the history closes when such audits read all of it, one of them or
+  several together. What was read before the ask does not count.
+- A commit closes when it has a checked merge, or when an audit passes its
+  place on the branch and the commit is not there.
+- A host setting closes when an audit reads it otherwise.
 
 Audits of one target are recorded in the order in which they read it. An audit
 that another process overtook while it read reads the target again, up to three
 times, and is then reported as pending.
 
 The ask's question says first what is wrong: the gap, with a possible rewrite,
-and each unmet host requirement. Then come the counts, and then the commits. If
-the question reaches its length limit, it states how many unmatched commits and
-queue workflow changes it leaves out. The operator's ask view shows the full
-list from the pinned observation. If the audit receipt was stored and the ask
-write was interrupted, run
+and each unmet host requirement, as far as no earlier ask names them. Then come
+the counts, and then the commits. If the question reaches its length limit, it
+states how many unmatched commits and queue workflow changes it leaves out. The
+operator's ask view shows all that the pinned observation found, also what
+earlier asks name. If the audit receipt was stored and the ask write was
+interrupted, run
 `changes observe --operation <audit-id> --by <principal-id>` to finish that
 audit's ask from the retained observation. The next audit of the same target,
 on demand or at a checked merge, also records the missing ask before it adds
@@ -1003,12 +1021,15 @@ run, each look carries the existing audit and ask. The command audits the
 target once when the wait ends. The action completes only when the command that
 completes it has itself looked at the target after the target run that passed
 was on record. An audit that another process recorded does not take the place
-of that look. A look that finds nothing changed writes nothing and asks
-nothing. If the look is interrupted, the answer shows the earlier audit and
-ask, says which audit is pending, and leaves the action unfinished. Run
-`operator unfinished --finish` again to make it. An ask that the action's
-audits write, or recover from an earlier audit, travels with the action's
-[trail](operator-actions.md#the-push-and-merge-trail-reaches-the-estate-093).
+of that look. If the look is interrupted, the answer shows the earlier audit
+and ask, says which audit is pending, and leaves the action unfinished. Run
+`operator unfinished --finish` again to make it.
+
+An ask that an earlier audit lost can be recovered while an operator action is
+open. It then travels with the action's
+[trail](operator-actions.md#the-push-and-merge-trail-reaches-the-estate-093),
+whichever command recovers it, in any process on the same clone. So does one
+that a later look at the action's merge recovers.
 
 The audit detects discrepancies after landing. A rewrite or a push from an
 older copy can leave the starting commit off the target's first-parent line.

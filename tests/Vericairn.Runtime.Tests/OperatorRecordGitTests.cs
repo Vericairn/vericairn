@@ -787,6 +787,150 @@ public sealed class OperatorRecordGitTests : IDisposable
         };
     }
 
+    [Theory]
+    [InlineData("an observation of the merge after the merge queue stopped the action")]
+    [InlineData("an observation of the merge after the action's own recovery failed")]
+    [InlineData("an observation of the merge by another process while the action waits")]
+    [InlineData("an audit on demand while the action is open")]
+    [InlineData("an observation of the audit itself while the action is open")]
+    [InlineData("an observation of the merge after the action finished")]
+    public void ALostAskThatAnyCommandRecoversTravelsWithTheAction(string recovery)
+    {
+        using var estate = new TestEstate(3);
+        (EstateService service, RecordedRemote remote, RecordEnvelope[] milestones) = TwoMilestones(estate);
+        using EstateService owned = service;
+        var host = new HistoryHost(remote.Memory);
+        service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
+        service.Providers.Register(host);
+        string product = service.Session.Load().Current("product").Single().Id;
+        string by = estate.OperatorId;
+        bool queue = recovery.Contains("queue", StringComparison.Ordinal), waits = recovery.Contains("waits", StringComparison.Ordinal);
+        bool finished = recovery.EndsWith("finished", StringComparison.Ordinal);
+        ChangeResponse? lost = finished ? null : LoseAnAsk();
+
+        // The action merges and stops, or waits, while the ask cannot be recorded.
+        remote.Memory.QueueRequired = queue;
+        remote.TargetPending = !finished;
+        // A merge whose audit has a gap is read again at a later look, also after its action.
+        if (finished) host.Unread = "The newest page could not be read.";
+        Interrupt(!finished);
+        EstateService? other = null;
+        if (waits)
+        {
+            other = EstateService.Open(root);
+            other.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
+            other.Providers.Register(host);
+            host.PassAt = 4;
+            host.OnLook = look =>
+            {
+                if (look == 2) Assert.NotNull(other.ChangesObserve(new(service.OperatorUnfinished().Action!.Merge!.Id, by)));
+            };
+        }
+        using EstateService? process = other;
+        OperatorRecordResponse action = service.OperatorRecord(Accept(estate, milestones[0]) with { WaitSeconds = waits ? 9 : 0 }, TestContext.Current.CancellationToken);
+        if (!waits)
+        {
+            Assert.Equal(finished, action.Ok);
+            string merge = finished ? action.Change!.Operation!.Id : service.OperatorUnfinished().Action!.Merge!.Id;
+            if (finished) lost = LoseAnAsk();
+            if (queue) remote.Memory.SettleQueue("Example/estate", "1", "merged");
+            Assert.DoesNotContain(service.Session.Load().Current("ask"), ask => ask.Subject?.Id == lost!.Observation!.Id);
+            Interrupt(false);
+            host.Unread = finished ? "The newest page could not be read." : null;
+            Assert.NotNull(recovery.Contains("on demand", StringComparison.Ordinal) ? service.ChangesAudit(Audit()).Ask
+                : service.ChangesObserve(new(recovery.Contains("itself", StringComparison.Ordinal) ? lost!.Observation!.Id : merge, by)));
+            host.Unread = null;
+            RecordEnvelope recovered = Assert.Single(service.Session.Load().Current("ask"), ask => ask.Subject?.Id == lost!.Observation!.Id);
+            Assert.Contains(recovered.ExpectedPath, Untracked());
+            host.Pass();
+            if (!finished) action = service.OperatorFinish(new(by, 0), TestContext.Current.CancellationToken);
+        }
+        Assert.True(action.Ok, action.Message + " " + action.NextStep);
+        Interrupt(false);
+        RecordEnvelope carried = Assert.Single(service.Session.Load().Current("ask"), ask => ask.Subject?.Id == lost!.Observation!.Id);
+
+        // The next action goes on and takes the ask with the rest of the trail into its commit.
+        string[] trail = Untracked();
+        Assert.Contains(carried.ExpectedPath, trail);
+        Git("checkout", "main");
+        Git("merge", "--no-ff", "--no-edit", action.Branch!);
+        Git("branch", "-D", action.Branch!);
+        string main = Git("rev-parse", "HEAD");
+        remote.Memory.QueueRequired = remote.TargetPending = false;
+        remote.Memory.MergeCommit = new('e', 40);
+        OperatorRecordResponse next = service.OperatorRecord(Accept(estate, milestones[1]), TestContext.Current.CancellationToken);
+        Assert.True(next.Ok, next.Message + " " + next.NextStep);
+        Assert.Equal(new[] { next.Record!.Path }.Concat(trail).Order(StringComparer.Ordinal), Git("diff-tree", "--no-commit-id", "--name-only", "-r", main, next.Head!).Split('\n'));
+        Assert.Equal(0, service.Validate().Errors);
+
+        ChangesAuditRequest Audit() => new(product, by) { From = new string('c', 40) };
+
+        // An audit on demand finds a gap and cannot write its ask. Its records are committed, and the working tree is clean again.
+        ChangeResponse LoseAnAsk()
+        {
+            string[] before = Untracked();
+            host.Unread = "The oldest page could not be read.";
+            Interrupt(true);
+            ChangeResponse audited = service.ChangesAudit(Audit());
+            Assert.NotNull(audited.Observation);
+            Assert.Null(audited.Ask);
+            host.Unread = null;
+            Git(["add", "--", .. Untracked().Except(before)]);
+            Git("commit", "-m", "Commit the audit");
+            return audited;
+        }
+
+        void Interrupt(bool asks) => service.BeforeValidatingRecords = !asks ? null : records =>
+        {
+            if (records.Any(record => record.Envelope.Type == "ask")) throw new IOException("Interrupted ask write.");
+        };
+    }
+
+    [Fact]
+    public void AnEarlierMergeThatIsReadWholeMeanwhileLeavesTheOpenActionsAskStanding()
+    {
+        using var estate = new TestEstate(3);
+        (EstateService service, RecordedRemote remote, RecordEnvelope[] milestones) = TwoMilestones(estate);
+        using EstateService owned = service;
+        var host = new HistoryHost(remote.Memory);
+        service.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
+        service.Providers.Register(host);
+        string push = new('9', 40), second = new('e', 40);
+
+        // The first merge's audit has a gap, so the second action's audit has the same start and names the direct push between the two.
+        host.Unread = "An older page could not be read.";
+        OperatorRecordResponse first = service.OperatorRecord(Accept(estate, milestones[0]), TestContext.Current.CancellationToken);
+        Assert.True(first.Ok, first.Message + " " + first.NextStep);
+        string start = Fact(first, "baseline");
+        Git("checkout", "main");
+        Git("merge", "--no-ff", "--no-edit", first.Branch!);
+        host.Unread = null;
+        host.Line = [remote.Memory.MergeCommit, push, second];
+        remote.Memory.MergeCommit = second;
+        remote.TargetPending = true;
+        OperatorRecordResponse waiting = service.OperatorRecord(Accept(estate, milestones[1]), TestContext.Current.CancellationToken);
+        Assert.Equal("pending", waiting.Change?.CheckStatus);
+        Assert.Equal((start, "true"), (Fact(waiting, "baseline"), Fact(waiting, "complete")));
+        Assert.Contains(push, EstateModel.BodyString(service.Session.Load().ById[waiting.Change!.AuditAsk!.Id], "question"), StringComparison.Ordinal);
+
+        // The first merge is read whole. The second action's range starts after it now, and the direct push is the same.
+        ChangeResponse whole = service.ChangesObserve(new(first.Change!.Operation!.Id, estate.OperatorId));
+        Assert.Null(whole.AuditAsk);
+        host.Pass();
+        int records = service.Session.Load().Records.Count;
+        OperatorRecordResponse finished = service.OperatorFinish(new(estate.OperatorId, 0), TestContext.Current.CancellationToken);
+
+        Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
+        Assert.Equal((waiting.Change.Audit, waiting.Change.AuditAsk), (finished.Change?.Audit, finished.Change?.AuditAsk));
+        Assert.Single(service.Session.Load().Current("ask"), ask => EstateModel.BodyString(ask, "question")!.Contains(push, StringComparison.Ordinal));
+        // The passing run is three records, and the look that found nothing new is none.
+        Assert.Equal(records + 3, service.Session.Load().Records.Count);
+        Assert.Equal(0, service.Validate().Errors);
+
+        string Fact(OperatorRecordResponse response, string name) =>
+            service.Session.Load().ById[response.Change!.Audit!.Id].Body.GetProperty("target").GetProperty(name).GetString()!;
+    }
+
     /// <summary>The memory host with a target history. The target's checks pass, and its history can become unreadable, at chosen looks.</summary>
     private sealed class HistoryHost(MemoryPullRequestProvider memory) : ITargetHistoryProvider
     {
@@ -794,6 +938,9 @@ public sealed class OperatorRecordGitTests : IDisposable
         internal string? Unread { get; set; }
         internal int PassAt { get; set; }
         internal int UnreadAt { get; set; }
+        internal Action<int>? OnLook { get; set; }
+        /// <summary>The landings that the history shows after its start, when the test gives them.</summary>
+        internal string[] Line { get; set; } = [];
         internal void Pass() => memory.SetTarget("Example/estate", new("main", memory.MergeCommit, [new("tests", memory.MergeCommit, "completed", "success")]));
 
         public string Provider => memory.Provider;
@@ -803,10 +950,12 @@ public sealed class OperatorRecordGitTests : IDisposable
         public PullRequestObservation? Observe(string destination, string numberOrBranch) => memory.Observe(destination, numberOrBranch);
         public ChangeReceipt Merge(string destination, string number, string head) => memory.Merge(destination, number, head);
         public MergeQueueObservation ObserveQueue(string destination, string number) => memory.ObserveQueue(destination, number);
+        public ChangeReceipt Enqueue(string destination, string number, string head) => memory.Enqueue(destination, number, head);
         public TargetObservation ObserveTarget(string destination, string branch, string commit)
         {
             looks++;
             if (looks == PassAt) Pass();
+            OnLook?.Invoke(looks);
             if (looks == UnreadAt) Unread = "The newest page could not be read.";
             return memory.ObserveTarget(destination, branch, commit);
         }
@@ -814,6 +963,11 @@ public sealed class OperatorRecordGitTests : IDisposable
         public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through = null, CancellationToken cancellationToken = default)
         {
             string head = through ?? new string('d', 40);
+            if (Unread is null && Array.IndexOf(Line, head) is >= 0 and var end)
+            {
+                string[] landings = [.. Line[..(end + 1)].Skip(Array.IndexOf(Line, baseline) + 1)];
+                return new(head, [.. landings.Select((landing, index) => new TargetHistoryCommit(landing, false, index == 0 ? baseline : landings[index - 1]))]) { CommitHistoryRead = true };
+            }
             return Unread is { } reason ? new(head, [new(head, false)], Complete: false, Reason: reason) { CommitHistoryRead = false }
                 : new(head, head == baseline ? [] : [new(head, false, baseline)]) { CommitHistoryRead = true };
         }

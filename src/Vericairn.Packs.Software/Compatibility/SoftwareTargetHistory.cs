@@ -47,10 +47,11 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
             && ChangeOperationRules.LastMergeDispatch(model, record) is not null);
 
     internal override ChangeAuditRange? Range(EstateModel model, ChangeAuditScope scope, RecordEnvelope? merge,
-        RecordEnvelope? endpointReceipt, RecordEnvelope? before) => Range(model, scope, merge, endpointReceipt, before, pastEndpoint: false);
+        RecordEnvelope? endpointReceipt, RecordEnvelope? before) => Range(model, scope, merge, endpointReceipt, before, beforeFix267: false);
 
+    // Before FIX-267 an audit could start after its own endpoint, and only its own ask let the next one start after it.
     private ChangeAuditRange? Range(EstateModel model, ChangeAuditScope scope, RecordEnvelope? merge,
-        RecordEnvelope? endpointReceipt, RecordEnvelope? before, bool pastEndpoint)
+        RecordEnvelope? endpointReceipt, RecordEnvelope? before, bool beforeFix267)
     {
         RecordEnvelope? first = Merges(model, scope, before).OrderBy(record => record.AtTime).ThenBy(record => record.Id, StringComparer.Ordinal).FirstOrDefault();
         string? baseline = first is null ? null : Commit(Fact(first, "targetHead")) ? Fact(first, "targetHead") : Fact(first, "mergeCommit");
@@ -59,7 +60,8 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
         if (baseline is null || !Commit(landing)) return null;
         string? group = endpointReceipt is null ? null : QueueGroup(model, merge, endpointReceipt);
         string through = group ?? landing!;
-        // Ad hoc observations never advance automatic coverage. A discrepancy advances only once its exact ask exists.
+        Audits audits = AuditsOf(model, scope);
+        // Ad hoc observations never advance automatic coverage. A discrepancy advances it only once asks answer for all that it found.
         foreach (RecordEnvelope receipt in model.OfType("operation").Where(receipt => IsReceipt(receipt)
             && Fact(receipt, "complete") == "true" && Fact(receipt, "operation") is { } operation
             && (operation != merge.Id || Fact(receipt, "through") != through)
@@ -67,15 +69,14 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
             .OrderBy(receipt => receipt.AtTime).ThenBy(receipt => receipt.Id, StringComparer.Ordinal))
         {
             // A later merge's audit can reach past this endpoint. A range that started at its end would not hold the endpoint.
-            if (Fact(receipt, "baseline") == baseline && (pastEndpoint || !LeadsPast(receipt, through)) && ProvenCoverage(model, scope, receipt)
-                && (!NeedsAsk(receipt) || Ask(model, receipt) is { } ask && (before is null || GoalRules.Before(ask, before))))
-                baseline = Fact(receipt, "observedHead");
+            if (Fact(receipt, "baseline") == baseline && audits.Reading(receipt) is { } reading
+                && (beforeFix267 || reading.Head == through || !reading.Parents.ContainsKey(through)) && ProvenCoverage(model, scope, receipt)
+                && audits.Standing(reading, before) is { Open.Count: 0 } standing
+                && (!beforeFix267 || !reading.NeedsAsk || standing.Asks.Any(ask => ask.Subject == receipt.Reference)))
+                baseline = reading.Head;
         }
         return new(baseline!, through, through == landing ? null : endpointReceipt);
     }
-
-    private static bool LeadsPast(RecordEnvelope receipt, string commit) =>
-        Fact(receipt, "observedHead") != commit && FirstParents([receipt]).ContainsKey(commit);
 
     private static bool ProvenCoverage(EstateModel model, ChangeAuditScope scope, RecordEnvelope receipt)
     {
@@ -196,7 +197,7 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
         }
     }
 
-    internal static string Unmatched(string commit) => $"Target commit `{commit}` has no recorded checked merge.";
+    internal static string Unmatched(string commit) => $"Target commit `{commit}`{Unchecked}";
     internal static string Workflow(string commit) => $"Target commit `{commit}` changed the checked-push queue workflow.";
     internal static string Visibility(string host, string? recorded) =>
         $"{VisibilityStart}{host} visibility. The repository resource records {recorded ?? "no visibility"}.";
@@ -398,8 +399,9 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
     private static string ParentDigest(IReadOnlyList<string> parents) => parents.Count == 0 ? "-"
         : ContentHash.Sha256(Encoding.ASCII.GetBytes(string.Join(' ', parents)));
 
+    private const string CreditStart = "Checked merge credit was not established for ";
     private static string NotEstablished(int count) =>
-        FormattableString.Invariant($"Checked merge credit was not established for {count} retained side commits. The pinned observation identifies them.");
+        FormattableString.Invariant($"{CreditStart}{count} retained side commits. The pinned observation identifies them.");
 
     private static string? RetentionGap(int history, int additions, long parents, string? version)
     {
@@ -419,42 +421,28 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
         receipt.Body.TryGetProperty("evidence", out JsonElement evidence) && evidence.ValueKind == JsonValueKind.Array
         ? [.. evidence.EnumerateArray().Where(item => Text(item, "location") is null).Select(item => Text(item, "summary")).OfType<string>()] : [];
 
+    // How every revision of the question says that its pinned observation names findings that it does not.
+    private const string LeavesOut = " The question leaves out ";
+    private const string EarlierLeavesOut = " The pinned observation shows the remaining findings.";
+    private const string Unchecked = " has no recorded checked merge.";
+
     // The order of the question, for every kind of finding. First what is wrong: the gap, which says when the target may have been
     // rewritten, and each finding about the host. Then the counts. Then the commits, as many as fit, and how many more the record names.
     // A long list of commits then pushes out neither a kind of finding nor what tells one ask from another.
-    internal override string Question(RecordEnvelope receipt)
-    {
-        string[] findings = Findings(receipt);
-        return Question(receipt, [Fact(receipt, "gap"), .. HostFindings(findings), OmittedEvidence(receipt), NotEstablished(receipt)],
-            (unmatched, others) => $" The question leaves out {(unmatched > 0 ? FormattableString.Invariant($"{unmatched} unmatched commits") : "")}"
-                + (unmatched > 0 && others > 0 ? " and " : "") + (others > 0 ? FormattableString.Invariant($"{others} queue workflow changes") : "")
-                + $". The pinned observation names {(OmittedEvidence(receipt) is null ? "them all" : "the retained commits")}.");
-    }
-
-    internal override bool IsQuestion(RecordEnvelope receipt, string? question) =>
-        question == Question(receipt) || question == EarlierQuestion(receipt);
-
-    // Asks written before that order are still their receipts' asks.
-    private static string EarlierQuestion(RecordEnvelope receipt) => Question(receipt,
-        [OmittedEvidence(receipt), NotEstablished(receipt), Fact(receipt, "historyAttention") == "true" ? Fact(receipt, "gap") : null],
-        (unmatched, _) => unmatched == 0 ? " The pinned observation shows the remaining findings."
-            : FormattableString.Invariant($" The question leaves out {unmatched} unmatched commits. The pinned observation names ")
-                + (OmittedEvidence(receipt) is null ? "them all." : "the retained commits."));
-
-    private static string? OmittedEvidence(RecordEnvelope receipt) =>
-        Fact(receipt, "historyVersion") is { } version && (version == "3" || Compact(version)) ? Fact(receipt, "retentionGap") : null;
-
-    private static string? NotEstablished(RecordEnvelope receipt) =>
-        Compact(Fact(receipt, "historyVersion")) && Fact(receipt, "notEstablished") is { } count
-            ? NotEstablished(int.Parse(count, CultureInfo.InvariantCulture)) : null;
-
-    private static string Question(RecordEnvelope receipt, IEnumerable<string?> first, Func<int, int, string> leavesOut)
+    internal override string Question(RecordEnvelope receipt, IReadOnlyList<string> findings)
     {
         const int limit = 4000;
-        string[] leading = [.. first.OfType<string>().Distinct(StringComparer.Ordinal)];
+        var asked = findings.ToHashSet(StringComparer.Ordinal);
+        string[] shown = Findings(receipt);
+        string[] gap = Sentences(Fact(receipt, "gap"));
+        // The host's count stays beside the gap that it belongs to.
+        bool counted = gap.Any(sentence => asked.Contains(sentence) && sentence is not (VisibilityUnread or RulesUnread));
+        string[] leading = [.. gap.Where(sentence => asked.Contains(sentence) || counted && HostCount().IsMatch(sentence)),
+            .. new[] { VisibilityFinding(shown) }.Concat(Drifts(shown)).Append(Fact(receipt, "retentionGap")).OfType<string>().Where(asked.Contains),
+            .. asked.Where(finding => finding.StartsWith(CreditStart, StringComparison.Ordinal))];
         string question = string.Join(' ', leading.Prepend("How should the target audit findings be resolved?"));
-        string[] rest = [.. Findings(receipt).Except(leading, StringComparer.Ordinal)];
-        int unmatched = int.Parse(Fact(receipt, "unmatched") ?? "0", CultureInfo.InvariantCulture);
+        string[] rest = [.. shown.Where(asked.Contains).Except(leading, StringComparer.Ordinal)];
+        int unmatched = rest.Count(finding => finding.EndsWith(Unchecked, StringComparison.Ordinal));
         int included = 0;
         int length = question.Length;
         while (included < rest.Length)
@@ -468,8 +456,12 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
 
         string Omission(int count)
         {
+            if (count == rest.Length) return "";
             int commits = Math.Max(0, unmatched - count);
-            return count == rest.Length ? "" : leavesOut(commits, rest.Length - count - commits);
+            int others = rest.Length - count - commits;
+            return LeavesOut + (commits > 0 ? FormattableString.Invariant($"{commits} unmatched commits") : "") + (commits > 0 && others > 0 ? " and " : "")
+                + (others > 0 ? FormattableString.Invariant($"{others} queue workflow changes") : "")
+                + $". The pinned observation names {(Fact(receipt, "retentionGap") is null ? "them all" : "the retained commits")}.";
         }
     }
 
@@ -505,8 +497,7 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
             string? runHash = Fact(receipt, "targetRunHash");
             RecordEnvelope? run = context.Find(runId);
             ChangeAuditRange? expected = Range(context.Model, scope, merge, run, receipt);
-            // Receipts written before FIX-267 could start after their own endpoint.
-            if (expected?.Baseline != baseline) expected = Range(context.Model, scope, merge, run, receipt, pastEndpoint: true);
+            if (expected?.Baseline != baseline) expected = Range(context.Model, scope, merge, run, receipt, beforeFix267: true);
             if (expected is null || expected.Baseline != baseline || expected.Through != through
                 || expected.EndpointReceipt?.Id != runId || expected.EndpointReceipt?.ComputedHash != runHash
                 || run is not null && !GoalRules.Before(run, receipt))

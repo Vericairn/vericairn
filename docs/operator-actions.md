@@ -658,9 +658,10 @@ a clean base. The next action can carry the earlier action's untracked operation
 
 An action's commit holds its signed record and required generated register members. Its push and
 merge trail is written after that commit: the operation records of its push, opening and merge with
-every revision, the observations that point to them, any target-failure ask, and the asks that the
-action's target audits wrote or recovered, all signed by the action's operator. Before 0.9.3 the
-trail stayed untracked in the clone that ran the action until someone committed it separately.
+every revision, the observations that point to them, any target-failure ask, the asks of the action's
+own target audits, and an ask that an earlier target audit lost and that any command in the clone
+recovered during the action, all signed by the action's operator. Before 0.9.3 the trail stayed
+untracked in the clone that ran the action until someone committed it separately.
 
 From 0.9.3, once an action is complete, its trail is settled. The next `operator record` in the same
 clone carries every settled trail record the working tree still holds untracked into its own
