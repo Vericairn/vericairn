@@ -261,11 +261,11 @@ public sealed partial class EstateService
         receipt.Body.TryGetProperty("observed", out JsonElement observed)
             ? ChangeText(observed, "summary") ?? "The target audit is recorded." : "The target audit is recorded.";
 
-    // What the audit says, and which earlier asks answer for a part of what it found.
+    // What the audit says, and which asks of other audits answer for what it found.
     private static string AuditSummary(RecordEnvelope receipt, ChangeAuditStanding standing)
     {
-        string[] earlier = [.. standing.Asks.Where(ask => ask.Subject != receipt.Reference).Select(ask => ask.Id)];
-        return AuditSummary(receipt) + (earlier.Length == 0 ? "" : $" Named by earlier {(earlier.Length == 1 ? "ask" : "asks")}: {string.Join(", ", earlier)}.");
+        string[] others = [.. standing.Asks.Where(ask => ask.Subject != receipt.Reference).Select(ask => ask.Id)];
+        return AuditSummary(receipt) + (others.Length == 0 ? "" : $" Named by {(others.Length == 1 ? "ask" : "asks")}: {string.Join(", ", others)}.");
     }
 
     private static string PendingAuditAsk(RecordEnvelope receipt) =>
@@ -331,8 +331,9 @@ public sealed partial class EstateService
             // Completion checks the current range. Replay uses the receipt and ask the completed action pinned.
             if (checkCurrentBaseline && ChangeAuditProfile.Fact(receipt, "baseline") != range.Baseline) return false;
         }
-        ChangeAuditStanding standing = AuditProfile.Standing(model, receipt);
-        return standing.Open.Count == 0 && (standing.Asks.Count == 0 || standing.Asks.Any(ask => AuditWritten(ask) == response.AuditAsk));
+        return !ChangeAuditProfile.NeedsAsk(receipt) || AuditProfile.Standing(model, receipt).Open.Count == 0
+            && response.AuditAsk is { } recordedAsk && model.ById.TryGetValue(recordedAsk.Id, out RecordEnvelope? ask)
+            && ask.ComputedHash == recordedAsk.Hash && AuditProfile.Answers(model, receipt, ask.Id);
     }
 
     private static RecordEnvelope? AuditRun(EstateModel model, ChangeResponse response) =>

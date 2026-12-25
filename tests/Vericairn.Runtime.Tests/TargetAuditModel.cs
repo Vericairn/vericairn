@@ -43,8 +43,9 @@ internal sealed class TargetAuditModel(Func<string, string?> parent, Action<bool
         });
     }
 
-    private sealed class Question(Finding finding, Look look, int asked, IEnumerable<string> part)
+    private sealed class Question(string ask, Finding finding, Look look, int asked, IEnumerable<string> part)
     {
+        internal string Ask => ask;
         internal Finding Finding => finding;
         internal Look Look => look;
         internal int Asked => asked;
@@ -84,7 +85,7 @@ internal sealed class TargetAuditModel(Func<string, string?> parent, Action<bool
     }
 
     /// <summary>A question is on record. It names what its look found and no question answers for, and nothing else.</summary>
-    internal void Ask(string receipt, string question, int at)
+    internal void Ask(string receipt, string ask, string question, int at)
     {
         check(lost.Remove(receipt, out (Look Look, Finding[] Needed) missing), "asked again although nothing was new: " + question);
         Finding[] needed = Open(missing.Look, missing.Needed);
@@ -92,13 +93,12 @@ internal sealed class TargetAuditModel(Func<string, string?> parent, Action<bool
         string[] again = [.. named.Except(needed.Select(finding => finding.Sentence), StringComparer.Ordinal)];
         check(again.Length == 0, "asked again about: " + string.Join(" ", again));
         check(named.Length == needed.Length, "the question leaves out a part of: " + Sentences(needed));
-        questions.AddRange(needed.Select(finding => new Question(finding, missing.Look, at,
+        questions.AddRange(needed.Select(finding => new Question(ask, finding, missing.Look, at,
             finding.IsUnreadPart && missing.Look.End is { } end ? Part(missing.Look.Start, end) : [])));
     }
 
-    /// <summary>Whether this question stands for something that the look found.</summary>
-    internal bool Stands(string question, Look look) => questions.Any(item => question.Contains(item.Finding.Sentence, StringComparison.Ordinal)
-        && look.Found.Any(finding => Answers(item, finding, look)));
+    /// <summary>Whether this ask stands for something that the look found.</summary>
+    internal bool Stands(string ask, Look look) => questions.Any(question => question.Ask == ask && look.Found.Any(finding => Answers(question, finding, look)));
 
     // A look closes what it read and did not see. What it saw and nobody was asked about needs a question.
     private Finding[] Take(Look look)

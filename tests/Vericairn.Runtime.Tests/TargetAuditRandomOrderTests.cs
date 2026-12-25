@@ -200,6 +200,9 @@ public sealed class TargetAuditRandomOrderTests
             foreign.Clear();
             NextAction();
             Check(!unfinished, "the last action did not finish");
+            // A finished action still answers with its own evidence, whatever closed and came back since.
+            foreach (OperatorAction action in actions)
+                Check(processes[0].OperatorRecord(action.Request, TestContext.Current.CancellationToken) is { Ok: true }, "a finished action no longer answers");
             Check(processes[0].Validate().Errors == 0, "the estate has errors");
         }
 
@@ -418,7 +421,7 @@ public sealed class TargetAuditRandomOrderTests
             Check(look.Found.All(finding => evidence.Contains(finding.Sentence, StringComparison.Ordinal)), "the answer's audit does not show what the look saw");
             Check((EstateModel.BodyString(receipt, "status") == "observed-success") == (look.WorkflowRead && look.VisibilityRead && look.RulesRead),
                 "the answer's audit has another coverage than the look");
-            if (look.Asks) Check(answer.Ask is not null && model.Stands(Question(records.ById[answer.Ask.Id]), look), "the answer's question does not stand for the look: " + answer.Message);
+            if (look.Asks) Check(answer.Ask is not null && model.Stands(answer.Ask.Id, look), "the answer's question does not stand for the look: " + answer.Message);
         }
 
         private void Recorded(Run run, RecordEnvelope record)
@@ -431,7 +434,7 @@ public sealed class TargetAuditRandomOrderTests
                 bool travels = !onDemand.Contains(subject.Id) || recovered && (Active is not null || !run.Command.StartsWith("changes audit", StringComparison.Ordinal)
                     && !run.Command.EndsWith("an audit", StringComparison.Ordinal));
                 if (!travels) foreign.Add(record.ExpectedPath);
-                model.Ask(subject.Id, Question(record), ++clock);
+                model.Ask(subject.Id, record.Id, EstateModel.BodyString(record, "question")!, ++clock);
                 return;
             }
             if (record.Type != "operation" || !record.Body.TryGetProperty("target", out JsonElement target)) return;
@@ -530,7 +533,6 @@ public sealed class TargetAuditRandomOrderTests
                 && kind.ValueEquals("target-history") && !IsAuditReceipt(record) && EstateModel.BodyString(record, "status") == step,
         };
 
-        private static string Question(RecordEnvelope ask) => EstateModel.BodyString(ask, "question")!;
         private static string Id(int number) => number.ToString("x40", CultureInfo.InvariantCulture);
         private static string Short(string id) => id[^3..].TrimStart('0');
         private string Commit() => Id(++commits);

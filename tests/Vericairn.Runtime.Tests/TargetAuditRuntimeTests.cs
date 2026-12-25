@@ -154,6 +154,59 @@ public sealed class TargetAuditRuntimeTests
         f.Valid();
     }
 
+    [Fact]
+    public void ALookAnswersWithTheAskThatStandsNow()
+    {
+        using var f = new OperatorAction { WorkflowChanged = true };
+        OperatorRecordResponse waiting = f.Fixture.Run();
+        RecordWritten? first = waiting.Change?.AuditAsk;
+        Assert.NotNull(first);
+        // Another process sees that the finding is gone, and then that it is back.
+        using EstateService other = f.Fixture.OpenAnother();
+        ChangesAuditRequest audit = new(f.Fixture.Product, f.By);
+        f.WorkflowChanged = false;
+        Assert.Null(other.ChangesAudit(audit).Ask);
+        f.WorkflowChanged = true;
+        RecordWritten? second = other.ChangesAudit(audit).Ask;
+        Assert.NotEqual(first, second);
+        f.Pass();
+
+        OperatorRecordResponse finished = f.Finish();
+
+        // The merge's first audit says the same as this look, but its ask no longer stands.
+        Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
+        Assert.Equal(second, finished.Change?.AuditAsk);
+        Assert.Equal(2, f.Asks);
+        f.Valid();
+    }
+
+    [Fact]
+    public void AFinishedActionKeepsItsAnswerWhenAFindingComesBackLater()
+    {
+        using var f = new OperatorAction(passing: true);
+        f.LoseTheAuditOfTheMerge();
+        using EstateService other = f.Fixture.OpenAnother();
+        f.WorkflowChanged = true;
+        ChangesAuditRequest audit = new(f.Fixture.Product, f.By);
+        RecordWritten? first = other.ChangesAudit(audit).Ask;
+        OperatorRecordResponse finished = f.Finish();
+        Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
+        Assert.Equal(first, finished.Change?.AuditAsk);
+        Assert.Contains("Named by ask: " + first!.Id, finished.Message, StringComparison.Ordinal);
+
+        // The finding closes and comes back, so there is a second ask about it.
+        f.WorkflowChanged = false;
+        Assert.Null(other.ChangesAudit(audit).Ask);
+        f.WorkflowChanged = true;
+        Assert.NotEqual(first, other.ChangesAudit(audit).Ask);
+        Assert.Equal(2, f.Asks);
+
+        OperatorRecordResponse replayed = f.Fixture.Run();
+        Assert.True(replayed.Ok, replayed.Message + " " + replayed.NextStep);
+        Assert.Equal((finished.Change?.Audit, first), (replayed.Change?.Audit, replayed.Change?.AuditAsk));
+        f.Valid();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -333,6 +386,14 @@ public sealed class TargetAuditRuntimeTests
             Assert.False(Fixture.Service.OperatorFinish(new(By, 1), TestContext.Current.CancellationToken).Ok);
             Interrupt(Fixture.Service, null);
             Gap = null;
+        }
+
+        /// <summary>The action merges, and its look cannot record what it saw.</summary>
+        internal void LoseTheAuditOfTheMerge()
+        {
+            Interrupt(Fixture.Service, IsAuditReceipt);
+            Assert.False(Fixture.Run().Ok);
+            Interrupt(Fixture.Service, null);
         }
 
         internal static void Interrupt(EstateService service, Func<RecordEnvelope, bool>? write) => service.BeforeValidatingRecords = write is null ? null : records =>

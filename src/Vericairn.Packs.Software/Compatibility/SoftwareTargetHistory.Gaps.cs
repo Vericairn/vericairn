@@ -83,6 +83,9 @@ internal sealed partial class SoftwareTargetHistory
         return audits.Standing(audits.Reading(receipt) ?? new(receipt));
     }
 
+    internal override bool Answers(EstateModel model, RecordEnvelope receipt, string ask) =>
+        AuditsOf(model, ScopeOf(receipt)).Answers(ask, new(receipt));
+
     internal override IEnumerable<RecordEnvelope> Unasked(EstateModel model, ChangeAuditScope scope)
     {
         Audits audits = AuditsOf(model, scope);
@@ -93,10 +96,11 @@ internal sealed partial class SoftwareTargetHistory
     {
         var look = new Reading(range, read);
         var audits = new Audits(model, scope, look);
-        // The merge's own audit, or an audit of the same part that has a gap and an ask.
-        Reading? earlier = audits.Readings.LastOrDefault(earlier => audits.Says(earlier, look)
-            && (merge is not null && earlier.Fact("operation") == merge || earlier is { NeedsAsk: true, Complete: false } && earlier.Start == look.Start));
-        return earlier is null || audits.Standing(look).Open.Count > 0 || audits.Closes(look) ? null : earlier.Receipt;
+        if (audits.Standing(look).Open.Count > 0 || audits.Closes(look)) return null;
+        // The merge's own audit, or an audit of the same part that has a gap. Its ask has to be one that still answers.
+        return audits.Readings.LastOrDefault(earlier => audits.Says(earlier, look)
+            && (merge is not null && earlier.Fact("operation") == merge || earlier is { NeedsAsk: true, Complete: false } && earlier.Start == look.Start)
+            && (audits.Standing(earlier).Asks is not [var ask, ..] || audits.Answers(ask.Id, look)))?.Receipt;
     }
 
     // Judging a model asks about one target for each of its audits, so its audits are read once for the records that count in it.
@@ -208,6 +212,7 @@ internal sealed partial class SoftwareTargetHistory
         private sealed record Question(Reading Of, RecordEnvelope Ask, string Text)
         {
             internal bool Says(string words) => Text.Contains(words, StringComparison.Ordinal);
+            internal bool SaysMore => Says(LeavesOut) || Says(EarlierLeavesOut);
         }
 
         private readonly Question[] questions;
@@ -247,12 +252,16 @@ internal sealed partial class SoftwareTargetHistory
                 {
                     // An ask that has the finding's own words goes before one that only says that its pinned audit names more than it does.
                     Question? answer = ordered.FirstOrDefault(question => question.Says(finding.Text) && Answers(question, finding, look))
-                        ?? ordered.FirstOrDefault(question => (question.Says(LeavesOut) || question.Says(EarlierLeavesOut)) && Answers(question, finding, look));
+                        ?? ordered.FirstOrDefault(question => question.SaysMore && Answers(question, finding, look));
                     if (answer is null) open.Add(finding.Text);
                     else answering.Add(answer);
                 }
             return new([.. ordered.Where(answering.Contains).Select(question => question.Ask)], open);
         }
+
+        /// <summary>Whether this ask answers for something that the reading found.</summary>
+        internal bool Answers(string ask, Reading look) => questions.Any(question => question.Ask.Id == ask
+            && look.Findings.Values.Any(finding => (question.Says(finding.Text) || question.SaysMore) && Answers(question, finding, look)));
 
         // The rule. An ask that was recorded after the audit answers for it as well.
         private bool Answers(Question question, Found finding, Reading look) => Names(question, finding, look)

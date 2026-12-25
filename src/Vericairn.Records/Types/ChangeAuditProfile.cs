@@ -29,6 +29,8 @@ internal abstract partial class ChangeAuditProfile
     internal abstract bool MatchesTarget(EstateModel model, ChangeAuditScope scope, RecordEnvelope receipt);
     /// <summary>Which asks answer for what a recorded audit found.</summary>
     internal abstract ChangeAuditStanding Standing(EstateModel model, RecordEnvelope receipt);
+    /// <summary>Whether this ask answers for something that a recorded audit found. An ask that did at its time always does.</summary>
+    internal abstract bool Answers(EstateModel model, RecordEnvelope receipt, string ask);
     /// <summary>The recorded audits of a target with a finding that no ask answers for, oldest first.</summary>
     internal abstract IEnumerable<RecordEnvelope> Unasked(EstateModel model, ChangeAuditScope scope);
     /// <summary>The receipt that already says what a reading says, when asks answer for all that it found and it closes nothing.</summary>

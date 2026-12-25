@@ -459,7 +459,7 @@ public sealed class TargetAuditOrderTests
         Assert.NotEqual(first.Ask, returned.Ask);
         Assert.DoesNotContain(Unread, host.Question(returned.Ask), StringComparison.Ordinal);
         Assert.Contains(host.Question(returned.Ask)["How should the target audit findings be resolved? ".Length..], host.Question(first.Ask), StringComparison.Ordinal);
-        Assert.Contains("Named by earlier ask: " + first.Ask!.Id, returned.Message, StringComparison.Ordinal);
+        Assert.Contains("Named by ask: " + first.Ask!.Id, returned.Message, StringComparison.Ordinal);
         Assert.Equal(returned.Ask, host.Audit(Head, 0).Ask);
         host.Valid();
     }
@@ -565,7 +565,8 @@ public sealed class TargetAuditOrderTests
         ChangeResponse more = Place(4, DirectPush, OutsideMerge, LaterMerge);
         Assert.NotEqual(first.Ask, more.Ask);
         Assert.Contains(DirectPush, EstateModel.BodyString(host.Record(more.Ask), "question"), StringComparison.Ordinal);
-        Assert.Equal(more.Ask, Place(0, OutsideMerge, LaterMerge).Ask);
+        Assert.DoesNotContain(OutsideMerge, host.Question(more.Ask), StringComparison.Ordinal);
+        Assert.Equal(first.Ask, Place(0, OutsideMerge, LaterMerge).Ask);
         Assert.Equal(more.Observation, Place(0, DirectPush, OutsideMerge, LaterMerge).Observation);
         host.Valid();
     }
