@@ -408,12 +408,9 @@ internal sealed class EstateOperations(CommandContext context)
         {
             try
             {
-                if (EstateManifest.Load(root, new FindingList())?.Profile == "repository-synced")
-                {
-                    var git = new GitCommandAdapter();
-                    if (git.IsRepository(root) && !git.Inspect(root).Clean)
-                        context.Error.WriteLine("warning: " + EstateService.DirtyUpgradeWarning);
-                }
+                if (EstateManifest.Load(root, new FindingList())?.Profile == "repository-synced"
+                    && EstateService.EarlyUpgradeWarning(new GitCommandAdapter(), root) is { } early)
+                    context.Error.WriteLine("warning: " + early);
             }
             catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException)
             {

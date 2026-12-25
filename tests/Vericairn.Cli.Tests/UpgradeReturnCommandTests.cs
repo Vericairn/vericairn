@@ -146,6 +146,89 @@ public sealed class UpgradeReturnCommandTests
         Assert.Matches("restore point [0-9A-Z]{26}: commit [0-9a-f]{40}" + System.Text.RegularExpressions.Regex.Escape(words) + "; local state ", applied.Out);
     }
 
+    [Theory]
+    [InlineData("linked worktree", true)]
+    [InlineData("submodule", true)]
+    [InlineData("separate Git folder", true)]
+    [InlineData("file over the read limit", true)]
+    [InlineData("clean", false)]
+    [InlineData("changed", false)]
+    [InlineData("no repository", false)]
+    public async Task ATreeThatCouldNotBeCheckedIsWarnedAboutBeforeTheUpgradeWrites(string tree, bool warns)
+    {
+        using var f = new EstateLineFixture();
+        f.Follow(version: "0.9.3");
+        f.Publish("0.9.4");
+        using var place = new TestEstate();
+        string root = f.Estate.Root;
+        if (tree != "no repository")
+        {
+            f.Estate.WriteFile("docs/ordinary.md", "Ordinary.");
+            await Git(root, "init", "-q", "-b", "main");
+            await Git(root, "config", "maintenance.auto", "false");
+            await Git(root, "add", "-A");
+            await Git(root, "commit", "-q", "-m", "Before the upgrade");
+        }
+        string checkout = Path.Combine(place.Root, "a checkout");
+        // Git copies through a file address. A plain path would share its objects with the source through hard links.
+        string source = new Uri(root).AbsoluteUri;
+        switch (tree)
+        {
+            case "linked worktree":
+                await Git(root, "worktree", "add", "-q", "-b", "work", checkout);
+                root = checkout;
+                break;
+            case "submodule":
+                Directory.CreateDirectory(checkout);
+                await Git(checkout, "init", "-q", "-b", "main");
+                await Git(checkout, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "the estate");
+                root = Path.Combine(checkout, "the estate");
+                break;
+            case "separate Git folder":
+                await Git(place.Root, "clone", "-q", "--separate-git-dir=" + Path.Combine(place.Root, "git data"), source, checkout);
+                root = checkout;
+                break;
+            case "file over the read limit":
+                using (FileStream edit = File.OpenWrite(Path.Combine(root, "docs", "ordinary.md"))) edit.SetLength(64 * 1024 * 1024 + 1);
+                break;
+            case "changed":
+                f.Estate.WriteFile("docs/ordinary.md", "Edited.");
+                break;
+        }
+
+        const string warning = "The working tree could not be checked for uncommitted changes. The return keeps any such changes on the saved branch.";
+        string manifest = Path.Combine(root, EstateLayout.ManifestPath);
+        byte[] original = File.ReadAllBytes(manifest);
+        using EstateService api = EstateService.OpenForUpgrade(root);
+        api.Providers = new();
+        api.Providers.Register(new GitCommandAdapter());
+        string[] command = ["--estate", root, "estate", "upgrade", "--to", "0.9.4"];
+        CliHarness.Outcome preview = CliHarness.RunWithApi(api, null, [.. command, "--check"]);
+        Assert.True(preview.Code == 0, preview.Err);
+        Assert.Equal(warns, preview.Out.Contains(warning, StringComparison.Ordinal));
+
+        using var diagnostics = new StringWriter { NewLine = "\n" };
+        string? beforeTheFirstWrite = null;
+        EstateService.UpgradeStage = stage =>
+        {
+            if (stage == "restore-point" && File.ReadAllBytes(manifest).AsSpan().SequenceEqual(original)) beforeTheFirstWrite = diagnostics.ToString();
+        };
+        try
+        {
+            CliHarness.Outcome applied = CliHarness.RunWithApiAndErrorWriter(api, diagnostics, [.. command, "--by", f.Estate.OperatorId]);
+            Assert.True(applied.Code == 0, applied.Err);
+        }
+        finally
+        {
+            EstateService.UpgradeStage = null;
+        }
+
+        Assert.NotNull(beforeTheFirstWrite);
+        Assert.Equal(warns ? 1 : 0, beforeTheFirstWrite.Split('\n').Count(line => line == "warning: " + warning));
+        Assert.Equal(tree == "changed", beforeTheFirstWrite.Contains("The working tree has uncommitted changes.", StringComparison.Ordinal));
+        if (!warns) Assert.DoesNotContain(warning, diagnostics.ToString(), StringComparison.Ordinal);
+    }
+
     private static async Task Git(string root, params string[] arguments)
     {
         var start = new ProcessStartInfo("git")

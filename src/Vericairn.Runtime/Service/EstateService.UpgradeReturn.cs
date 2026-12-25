@@ -12,6 +12,23 @@ public sealed partial class EstateService
 {
     internal const string DirtyUpgradeWarning = "The working tree has uncommitted changes. The return keeps them on the saved branch. Commit or stash your own work before upgrading if you want to keep it apart from the upgrade.";
 
+    internal const string UncheckedUpgradeWarning = "The working tree could not be checked for uncommitted changes. The return keeps any such changes on the saved branch.";
+
+    // The command line gives this before an upgrade writes. It says nothing where no commit is found, because the upgrade then
+    // names none, or refuses with its own reason.
+    internal static string? EarlyUpgradeWarning(ISourceAdapter git, string root)
+    {
+        try
+        {
+            return git.Inspect(root).Clean ? null : DirtyUpgradeWarning;
+        }
+        catch (ProviderRefusedException)
+        {
+            return git is ISourceHeadFiles committed && committed.ReadFilesAtHead(root, [EstateLayout.ManifestPath])?.Commit is not null
+                ? UncheckedUpgradeWarning : null;
+        }
+    }
+
     // The applied response adds the restore point's identity to the same instructions the check showed.
     internal UpgradeReturn ReturnOf(UpgradeReadability readability, string? repositoryCommit, bool? repositoryClean,
         IReadOnlyList<string> legacyEstateFiles, bool windows)
@@ -31,7 +48,7 @@ public sealed partial class EstateService
             + (repositoryClean switch
             {
                 false => " " + DirtyUpgradeWarning,
-                null when repositoryCommit is not null => " The working tree could not be checked for uncommitted changes. The return keeps any such changes on the saved branch.",
+                null when repositoryCommit is not null => " " + UncheckedUpgradeWarning,
                 _ => string.Empty,
             }));
         string setup = SelectReturnPoint(root, windows);
