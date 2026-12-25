@@ -116,13 +116,14 @@ internal sealed partial class ReleaseCoordinationService
         bool unreadable = dispatchJournal.Holder(JournalIdentity(identity)).Kind is ReleaseClaimHolderKind.UnreadableList or ReleaseClaimHolderKind.UnreadableJournal;
         // A build reconciled at one destination has nothing more to record when the version's release is another destination's.
         string evidence = RecordedRecoveredRelease(model, current, stopped) is not null || ReleasedElsewhere(model, current) ? "settled"
+            : RetiredStop(model, current, stopped, identity) is not null ? VerifiedNonDispatch
             : EstateModel.BodyString(model.Latest(stopped), "status") == "canceled" && !consumed ? "canceled"
             : consumed && (RefusedResume(current, stopped) || StillHeld(model, current, stopped, identity)) ? VerifiedNonDispatch
             : consumed && dispatchJournal.EndedBy(stopped, current) ? "canceled"
             : unreadable && !consumed ? PossibleDispatch
             : consumed || dispatchJournal.HasOpenClaim(JournalIdentity(identity)) ? "claimed"
             : status is "dispatched" or "observed-success" or "uncertain" ? PossibleDispatch
-            : dispatchJournal.CanResume(stopped, JournalIdentity(identity)) || Adoptable(current, stopped, identity) ? VerifiedNonDispatch : PossibleDispatch;
+            : dispatchJournal.CanResume(stopped, JournalIdentity(identity)) || ProvenBefore(model, current, stopped, identity) is not null ? VerifiedNonDispatch : PossibleDispatch;
         // A retired edition is neither submitted, resumed nor observed, so its stop offers none of them.
         JsonElement target = stopped.Body.GetProperty("target");
         bool retired = Retirement(model, ReleasePin(target, "product") ?? "", ReleasePin(target, "version") ?? "") is not null;
@@ -244,20 +245,35 @@ internal sealed partial class ReleaseCoordinationService
         };
     }
 
+    // A runtime ends an approval whose product or evidence changed on the stop's own line, where the release's intent is canceled already.
+    // The cancellation names that approval, which a person's does not. The stop that replaces it can still be missing.
+    private static RecordEnvelope? Retired(EstateModel model, RecordEnvelope stopped) =>
+        model.Latest(stopped) is { } latest && latest.Id != stopped.Id && EstateModel.BodyString(latest, "status") == "canceled" && ResumedStop(latest, stopped) ? latest : null;
+
+    /// <summary>The cancellation from which a retired stop is still to be replaced, where this journal proves that nothing was started.</summary>
+    private RecordEnvelope? RetiredStop(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity) =>
+        Retired(model, stopped) is { } retired && retired.Id != current.Id
+        && (dispatchJournal.CanResume(stopped, JournalIdentity(identity)) || dispatchJournal.State(JournalIdentity(identity), retired) == ReleaseClaimState.NothingStarted) ? retired : null;
+
     // A process can end after it signed the stop that goes on from a proven record, and before the proof was moved to it. Only this
     // journal's proof on that record shows this. A stop without one is another home's.
-    private bool Adoptable(RecordEnvelope current, RecordEnvelope stopped, string identity) =>
-        stopped.Id != current.Id && !ResumedStop(current, stopped) && !dispatchJournal.Knows(stopped)
-        && dispatchJournal.State(JournalIdentity(identity), current) == ReleaseClaimState.NothingStarted;
+    private RecordEnvelope? ProvenBefore(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity)
+    {
+        if (stopped.Id == current.Id || ResumedStop(current, stopped) || dispatchJournal.Knows(stopped)) return null;
+        // The stop's identity ends with the cancellation that it follows, when that is not the release's own.
+        string name = EstateModel.BodyString(stopped, "identity") ?? "";
+        return new[] { current, model.ById.GetValueOrDefault(name[(name.LastIndexOf(':') + 1)..]) }.FirstOrDefault(record =>
+            record is { Type: "operation" } && dispatchJournal.State(JournalIdentity(identity), record) == ReleaseClaimState.NothingStarted);
+    }
 
-    private bool Incomplete(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity) => Adoptable(current, stopped, identity)
+    private bool Incomplete(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity) => ProvenBefore(model, current, stopped, identity) is not null
         || !OperatorRequestType.StopRequestRoots(model, stopped).Any() && dispatchJournal.CanResume(stopped, JournalIdentity(identity));
 
     // Completes such a stop: its proof, and the request that the operator approves. Caller holds the gate and the write lock.
-    private void CompleteStop(RecordEnvelope current, RecordEnvelope stopped, string identity)
+    private void CompleteStop(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity)
     {
-        if (Adoptable(current, stopped, identity))
-            _ = dispatchJournal.TakeOver(JournalIdentity(identity), current, stopped, hold: true);
+        if (ProvenBefore(model, current, stopped, identity) is { } proven)
+            _ = dispatchJournal.TakeOver(JournalIdentity(identity), proven, stopped, hold: true);
         if (Incomplete(session.Load(), current, stopped, identity))
             _ = ensureOutwardExposureRequest(stopped, ReleasePin(stopped.Body.GetProperty("target"), "releaseDestination") ?? "");
     }
@@ -292,10 +308,10 @@ internal sealed partial class ReleaseCoordinationService
             if (Incomplete(model, current, stopped, identity))
             {
                 using WorkingTreeLock.Hold? completion = session.WriteLock is null ? null : session.HoldWriteLock();
-                CompleteStop(current, stopped, identity);
+                CompleteStop(model, current, stopped, identity);
                 model = session.Load();
             }
-            if (!RefusedResume(current, stopped) && !StillHeld(model, current, stopped, identity))
+            if (!RefusedResume(current, stopped) && !StillHeld(model, current, stopped, identity) && RetiredStop(model, current, stopped, identity) is null)
                 return HeldRelease(model, current, stopped, identity, request.By);
             RecordEnvelope? approved = stopApproval(model, stopped, request.By);
             if (approved is null)

@@ -20,7 +20,7 @@ public sealed class ReleaseClaimHoldTests
     {
         var holds = new TheoryData<string, string>();
         foreach (string chain in new[] { "e", "he", "ae", "bhe", "ehe" })
-            foreach (string change in new[] { "None", "Clone", "Product" }) holds.Add(chain, change);
+            foreach (string change in new[] { "None", "Clone", "Product", "Evidence", "Product before", "Evidence before" }) holds.Add(chain, change);
         return holds;
     }
 
@@ -35,7 +35,7 @@ public sealed class ReleaseClaimHoldTests
         for (int end = 1; ; end++)
         {
             world.Restore(held, held, $"{chain}, and the resumption ended at {end}");
-            world.LastCheck = Enum.Parse<Change>(change);
+            (world.LastCheck, world.Early) = (Enum.Parse<Change>(change.Split(' ')[0]), change.EndsWith("before", StringComparison.Ordinal));
             bool ended = world.Do(Command.Resume, end);
             world.Correct();
             bool claim = new ReleaseDispatchJournal(world.Service.Session).HasOpenClaim("github-releases:example/widget:v1.0.0");
@@ -51,6 +51,9 @@ public sealed class ReleaseClaimHoldTests
             world.Do(Command.SubmitReconciled);
             world.Do(Command.Resume);
             Assert.True(world.Builds == builds && (claim || builds == 0), world.Trace);
+            // And it is told so, not that a build may have started.
+            world.Do(Command.Observe);
+            Assert.True(claim || Assert.Single(world.Answers).Recovery is { Evidence: "canceled", NextAction: "none" }, world.Trace);
             if (!ended) break;
             _ = claim ? claimed++ : canceled++;
         }
@@ -68,13 +71,13 @@ public sealed class ReleaseClaimHoldTests
         for (int end = 1; ; end++)
         {
             world.Restore(held, held, $"{chain}, and the resumption with the change {change} ended at {end}");
-            world.LastCheck = Enum.Parse<Change>(change);
+            (world.LastCheck, world.Early) = (Enum.Parse<Change>(change.Split(' ')[0]), change.EndsWith("before", StringComparison.Ordinal));
             bool ended = world.Do(Command.Resume, end);
             world.Correct();
             bool claim = new ReleaseDispatchJournal(world.Service.Session).HasOpenClaim("github-releases:example/widget:v1.0.0");
             int builds = world.Builds;
 
-            // The first resumption can hold the release again for the revised product. The next one has that approval.
+            // The first resumption can hold the release again for the revised product or the changed evidence. The next one has that approval.
             world.Do(Command.Resume);
             world.Do(Command.Resume);
 

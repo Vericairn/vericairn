@@ -32,7 +32,8 @@ internal sealed class ReleaseClaimWorld : IDisposable
     // The first records of the releases that a build was started for, in either home.
     private ImmutableHashSet<string> started = [];
     private Home home;
-    private bool changed;
+    private bool changed, applying;
+    private int documents;
 
     public ReleaseClaimWorld(bool secondHome = false)
     {
@@ -53,8 +54,11 @@ internal sealed class ReleaseClaimWorld : IDisposable
 
     internal enum Outcome { RefusedBefore, RefusedByHost, LostAnswer, Started }
 
-    /// <summary>What the last check before the handoff finds changed. A registered clone is put right again after the command.</summary>
-    internal enum Change { None, Product, Clone }
+    /// <summary>
+    /// What a check finds changed: the product was revised, a registered clone was changed and is put right again after the command, or a
+    /// document of the estate, which the approved evidence names, was added.
+    /// </summary>
+    internal enum Change { None, Product, Clone, Evidence }
 
     public string Name { get; init; } = "";
     public int Commands { get; private set; }
@@ -63,6 +67,9 @@ internal sealed class ReleaseClaimWorld : IDisposable
     public Outcome Next { get; set; } = Outcome.Started;
     public bool Exposed { get; set; }
     public Change LastCheck { get; set; }
+
+    /// <summary>Whether that change is there before the command, and not only when the last check before the handoff reads it.</summary>
+    public bool Early { get; set; }
 
     public EstateService Service => home.Service;
 
@@ -97,7 +104,7 @@ internal sealed class ReleaseClaimWorld : IDisposable
     }
 
     /// <summary>Removes every cause that held a build back.</summary>
-    public void Correct() => (Next, Exposed, LastCheck) = (Outcome.Started, false, Change.None);
+    public void Correct() => (Next, Exposed, LastCheck, Early) = (Outcome.Started, false, Change.None, false);
 
     /// <summary>The commands that could start a build, or sign that none was started, one after the other.</summary>
     public void TryEveryWayOut()
@@ -114,13 +121,12 @@ internal sealed class ReleaseClaimWorld : IDisposable
         int reached = 0;
         bool known = home.Builds > 0 || Releases().Overlaps(started);
         Expose();
+        if (Early) Apply();
         Service.BeforeSigningRecord = Reach;
         Service.ReleaseJournalBoundary = _ => Reach();
-        Service.ReleaseBoundary = LastCheck == Change.None ? null : stage =>
+        Service.ReleaseBoundary = LastCheck == Change.None || Early ? null : stage =>
         {
-            if (stage != "before-dispatch") return;
-            if (LastCheck == Change.Product) ReviseProduct();
-            else changed = true;
+            if (stage == "before-dispatch") Apply();
         };
         List<ReleaseResponse> answers = [];
         bool ended = false;
@@ -143,8 +149,24 @@ internal sealed class ReleaseClaimWorld : IDisposable
 
         void Reach()
         {
-            if (++reached == end) throw new ProcessEnded();
+            if (!applying && ++reached == end) throw new ProcessEnded();
         }
+    }
+
+    // The change is another command's. No interruption of this one counts its signature.
+    private void Apply()
+    {
+        applying = true;
+        // The records of two homes brought together can hold an error, and an estate with one takes no revision.
+        if (LastCheck == Change.Product && ActingRefusal.BeforeActing(Service.Session.Load(), "revising the product") is null) ReviseProduct();
+        if (LastCheck == Change.Clone) changed = true;
+        if (LastCheck == Change.Evidence)
+        {
+            string document = Path.Combine(Service.Root, "docs", $"evidence-{++documents}.md");
+            Directory.CreateDirectory(Path.GetDirectoryName(document)!);
+            File.WriteAllText(document, "# Added evidence\n");
+        }
+        applying = false;
     }
 
     /// <summary>What the last command answered.</summary>

@@ -202,7 +202,8 @@ public sealed class ReleaseClaimHomesTests
 
                 world.Next = random.Next(20) switch { < 6 => Outcome.RefusedBefore, < 11 => Outcome.RefusedByHost, < 14 => Outcome.LostAnswer, _ => Outcome.Started };
                 world.Exposed = random.Next(2) == 0;
-                world.LastCheck = random.Next(16) switch { 0 => Change.Product, 1 => Change.Clone, _ => Change.None };
+                world.LastCheck = random.Next(12) switch { 0 => Change.Product, 1 => Change.Clone, 2 => Change.Evidence, _ => Change.None };
+                world.Early = random.Next(2) == 0;
                 Command command = random.Next(20) switch
                 {
                     < 6 => Command.SubmitReconciled, < 11 => Command.Cancel, < 16 => Command.Resume, < 19 => Command.Observe, _ => Command.Reconcile,

@@ -507,7 +507,7 @@ The release as intent, then observed effect:
    stop stays. The answer names the cause, such as a changed file in a registered clone, a moved default
    branch or a due document. Correct it and run the same `release observe --resume` again: the approval still
    counts. If the product was revised, the release is held again, and you review and approve it with the
-   product's current revision.
+   product's current revision. If Vericairn ends before that new hold is written, run the same command again.
 
    While a living document of the
    product is due at level `refuse`, or is unavailable while it declares `refuse`, the submission is refused before the intent,
