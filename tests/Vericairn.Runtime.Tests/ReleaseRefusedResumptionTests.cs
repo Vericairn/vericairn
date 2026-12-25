@@ -5,6 +5,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
 using Fixture = Vericairn.Runtime.Tests.ReleaseExposureExitTests.Fixture;
 
@@ -172,6 +173,28 @@ public sealed class ReleaseRefusedResumptionTests
         Assert.DoesNotContain("Nothing was started", first.Message, StringComparison.Ordinal);
         Assert.Equal(1, release.Builds);
         Assert.Equal(0, release.Fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void AClaimThatAnotherProcessEnteredMeanwhileIsNotEnteredAgain()
+    {
+        using var release = new Release("an untracked file", scripted: true);
+        const string identity = "github-releases:example/widget:v1.0.0";
+        string home = release.Fixture.Service.Session.Home;
+
+        // The records show nothing of the other claim, as when they were put back. The journal's own entry decides at the handoff.
+        ReleaseResponse refused = release.Resume(release.Stop, whileSigning: () =>
+        {
+            using EstateSession other = EstateSession.Open(release.Fixture.Service.Root, readOnly: false, home: home);
+            Assert.True(new ReleaseDispatchJournal(other).Claim(identity, release.Stop));
+        });
+
+        Assert.Equal("release.claim", refused.Problem?.Code);
+        Assert.DoesNotContain("Nothing was started", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(0, release.Builds);
+        Assert.False(release.Resume(release.Stop).Ok);
+        Assert.False(release.Cancel().Ok);
+        Assert.Equal(0, release.Builds);
     }
 
     private static string? Pin(RecordEnvelope operation, string name) => RunExposure.Text(operation.Body.GetProperty("target"), name);
