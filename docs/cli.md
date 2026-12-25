@@ -780,7 +780,8 @@ The migration record names the restore point's id, commit and inventory hash and
 `--check` and an applied upgrade print the same return steps. The applied response identifies the restore point directory.
 Run the printed scripts from the named estate folder.
 In a repository-synced Git estate, both forms refuse the upgrade if the current manifest or the release observation it
-names is uncommitted. Other uncommitted work produces a warning. The pin is also read in a linked worktree, in a submodule
+names is uncommitted. Other uncommitted work, or a working tree that could not be checked, produces a warning, which an
+applied upgrade prints on standard error before it writes anything. The pin is also read in a linked worktree, in a submodule
 and beside a separate Git folder. When it cannot be read, the upgrade is refused with the reason and what to do, and
 nothing is written. The return saves the working files that Git does not
 ignore and any distinct staged versions on one local branch. Review it before pushing. One marked commit restores the

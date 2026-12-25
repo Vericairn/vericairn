@@ -1572,7 +1572,8 @@ any live files.
   before upgrading. This includes an estate in a linked worktree, in a submodule or beside a separate Git folder. If the
   committed pin cannot be read, the upgrade is refused with the reason and what to do, and nothing is written. Both the
   preview and the applied output warn about other uncommitted changes. When the working tree could not be checked, the
-  steps, the restore point and the migration record say so. On return, one named
+  command line says so before it applies anything, and the steps, the restore point and the migration record say it too.
+  On return, one named
   local branch saves the current files that Git does not ignore, including uncommitted files. Look at that branch before
   pushing it. A distinct staged version is available from `git show <branch>^2:./<estate-relative path>` when the saved commit has a second
   parent. If an unfinished merge prevents a save, finish or abort it before running the steps again.

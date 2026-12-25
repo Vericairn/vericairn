@@ -303,8 +303,9 @@ The verdict is `readable`, `one-way` (the upgrade adds a format, field or record
 `--check` and the applied upgrade print the same return steps for the estate, with commands for the shell the output names.
 Keep the applied upgrade's output. It identifies the restore point to use. For a repository-synced estate in Git,
 commit `estate/manifest.json` and the release observation it names before upgrading. Other uncommitted work
-produces a warning in the check and applied output. A linked worktree, a submodule and a separate Git folder are
-upgraded the same way. If the committed pin cannot be read, the upgrade is refused with the reason and what to do.
+produces a warning in the check and applied output, and so does a working tree that could not be checked. A linked worktree,
+a submodule and a separate Git folder are upgraded the same way. If the committed pin cannot be read, the upgrade is refused
+with the reason and what to do.
 
 1. From the estate folder named in the output, close other writers and run the printed return script. Its stop step uses
    the estate's bootstrap when present.
