@@ -136,6 +136,8 @@ public sealed partial class EstateService
         entries "$original" > "$scratch/original" && entries "$savedTree" > "$scratch/saved" &&
         entries "$savedIndex" > "$scratch/saved-index" && entries "$stagedTree" > "$scratch/staged" &&
         entries "$workingTree" > "$scratch/working" && G ls-files --others --ignored --exclude-standard > "$scratch/ignored" || exit
+        # The index can name a file that no tree holds, such as one that is marked with intent to add.
+        G ls-files > "$scratch/indexed" || exit
         # Each later branch holds what was committed between an interrupted run and its repeat.
         number=2
         while printf '%s\n' "$refs" | grep -Fx -- "  $savedRef-$number" >/dev/null; do
@@ -173,7 +175,7 @@ public sealed partial class EstateService
             }
             {
                 tab=index($0,"\t")
-                path=slot=="ignored" ? $0 : substr($0,tab+1)
+                path=slot=="ignored" || slot=="indexed" ? $0 : substr($0,tab+1)
                 candidate=substr(path,1,1)=="\"" ? substr(path,2,length(path)-2) : path
                 files[slot,candidate]=1
                 parent=candidate
@@ -191,6 +193,7 @@ public sealed partial class EstateService
                     next
                 }
                 if (slot=="later") { later[path,substr($0,1,tab-1)]=1; next }
+                if (slot=="indexed") { if (entry["before",path]=="") print path >> (dir "/remove-staged"); next }
                 paths[path]=1
                 entry[slot,path]=substr($0,1,tab-1)
             }
@@ -208,10 +211,9 @@ public sealed partial class EstateService
                     }
                     if (retry!="" && entry["head",p]!="" && !kept(p,entry["head",p])) { print p >> (dir "/since"); since=1 }
                     if (retry!="" && (!known(p,entry["staged",p] "") || !known(p,entry["working",p] ""))) unsaved=p
-                    # Each list to remove names only files that its tree holds, so no Git path reaches the ordinary files of a folder.
+                    # Each list to remove names only files that its tree or the index holds, so no Git path reaches the ordinary files of a folder.
                     if (entry["before",p]=="") {
                         if (entry["head",p]!="") print p >> (dir "/remove-committed")
-                        if (entry["staged",p]!="") print p >> (dir "/remove-staged")
                         if (entry["working",p]!="") print p >> (dir "/remove-working")
                     }
                 }
@@ -220,7 +222,7 @@ public sealed partial class EstateService
             }
         ' "$scratch/names" slot=before "$scratch/before" slot=head "$scratch/head" slot=original "$scratch/original" \
           slot=saved "$scratch/saved" slot=saved-index "$scratch/saved-index" slot=later "$scratch/later" slot=staged "$scratch/staged" \
-          slot=working "$scratch/working" slot=ignored "$scratch/ignored" > "$scratch/refused" || check=$?
+          slot=working "$scratch/working" slot=ignored "$scratch/ignored" slot=indexed "$scratch/indexed" > "$scratch/refused" || check=$?
         case "$check" in
             0) ;;
             2) cat "$scratch/refused" >&2; path_error 'See the path above.' ;;
@@ -361,8 +363,11 @@ public sealed partial class EstateService
             $laterEntries.Add((Entries "$savedRef-$number"))
             $number++
         }
+        # The index can name a file that no tree holds, such as one that is marked with intent to add.
+        $indexed = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+        foreach ($path in @(G ls-files)) { $indexed[$path.Trim('"')] = '' }
         $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        foreach ($map in $beforeEntries, $headEntries, $originalEntries, $savedEntries, $savedIndexEntries, $stageEntries, $workEntries) {
+        foreach ($map in $beforeEntries, $headEntries, $originalEntries, $savedEntries, $savedIndexEntries, $stageEntries, $workEntries, $indexed) {
             foreach ($path in $map.Keys) {
                 if (Selected $path) { [void]$paths.Add($path) }
             }
@@ -422,7 +427,7 @@ public sealed partial class EstateService
             }
         }
         {{WindowsReturnPathGuard}}
-        # Each list to remove names only files that its tree holds, so no Git path reaches the ordinary files of a folder.
+        # Each list to remove names only files that its tree or the index holds, so no Git path reaches the ordinary files of a folder.
         $putBack = [Collections.Generic.List[string]]::new()
         $removeCommitted = [Collections.Generic.List[string]]::new()
         $removeStaged = [Collections.Generic.List[string]]::new()
@@ -436,7 +441,7 @@ public sealed partial class EstateService
             }
             if ($beforeEntries.ContainsKey($path)) { $putBack.Add($path); continue }
             if ($headEntries.ContainsKey($path)) { $removeCommitted.Add($path) }
-            if ($stageEntries.ContainsKey($path)) { $removeStaged.Add($path) }
+            if ($indexed.ContainsKey($path)) { $removeStaged.Add($path) }
             if ($workEntries.ContainsKey($path)) { $removeWorking.Add($path) }
         }
         $utf8 = [Text.UTF8Encoding]::new($false)

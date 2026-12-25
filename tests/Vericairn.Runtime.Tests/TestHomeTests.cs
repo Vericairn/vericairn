@@ -74,6 +74,7 @@ public sealed class TestHomeTests
                 typeof(PublishedDependencyUpgradeTests),
                 typeof(SoftwareFlowTests),
                 typeof(UpgradeReturnCollisionTests),
+                typeof(UpgradeReturnIndexTests),
                 typeof(UpgradeReturnInstructionsTests),
                 typeof(UpgradeReturnLayoutTests),
                 typeof(UpgradeReturnPageTests),
