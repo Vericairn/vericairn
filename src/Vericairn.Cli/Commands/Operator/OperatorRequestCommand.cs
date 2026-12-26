@@ -41,7 +41,7 @@ internal sealed class OperatorRequestCloseCommand : Command
     public OperatorRequestCloseCommand(CommandContext context, bool dismiss = false)
         : base(dismiss ? "dismiss" : "done", dismiss
             ? "Dismiss one exact operator request with a reason in one signed step, keeping its record."
-            : "Record one exact operator request as done in one signed step, keeping its record. Optional link or evidence; a publication requires its observed link. An agent cites the operator's own words.")
+            : "Record one exact operator request as done in one signed step, keeping its record. Optional link or evidence. A publication requires its observed link. The addressed operator closes a repository publication without a link after recording and switching the repository to public. The runtime reads the host and pins the public resource revision. An agent cites the operator's own words.")
     {
         var id = new Argument<string>("request") { Description = "Exact current operator request revision." };
         var by = new Option<string>("--by") { Required = true, Description = "The operator or agent recording the close, using their admitted device." };

@@ -29,7 +29,7 @@ public sealed partial class GitHubPullRequestProvider : ICheckedPushProvider, IT
 
     /// <inheritdoc />
     public ProviderDescriptor Descriptor { get; } = new("github-pull-requests-gh", IPullRequestProvider.Contract, "implemented",
-        ["open", "observe", "merge", "observe-target", "enqueue", "observe-queue", "set-checked-push-status", "observe-target-history"],
+        ["open", "observe", "merge", "observe-target", "enqueue", "observe-queue", "set-checked-push-status", "observe-target-history", "observe-visibility"],
         ["Requires the user's own gh login. Fork pull requests are refused. Check names, including matrix jobs, must be declared.",
          "Observes once per request; pending runs require another observation. An unconfirmed merge remains uncertain.",
          "Where the target branch requires a merge queue, enqueues the pinned head and observes the queue's outcome and its merge_group run of the merge commit."], Locations: ["github"]);
@@ -66,6 +66,26 @@ public sealed partial class GitHubPullRequestProvider : ICheckedPushProvider, IT
     {
         Destination(destination);
         return $"https://{GitHubHost}/{destination}.git";
+    }
+
+    /// <inheritdoc />
+    public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default)
+    {
+        Destination(destination);
+        using JsonDocument document = Read(cancellationToken, "repo", "view", $"{GitHubHost}/{destination}", "--json", "nameWithOwner,visibility");
+        JsonElement repository = document.RootElement;
+        if (repository.ValueKind != JsonValueKind.Object
+            || repository.EnumerateObject().Count(property => property.NameEquals("nameWithOwner")) != 1
+            || repository.EnumerateObject().Count(property => property.NameEquals("visibility")) != 1
+            || !string.Equals(Text(repository, "nameWithOwner"), destination, StringComparison.OrdinalIgnoreCase))
+            throw new ProviderRefusedException("GitHub returned an incomplete repository visibility observation.");
+        return Text(repository, "visibility") switch
+        {
+            "PUBLIC" => RepositoryVisibility.Public,
+            "PRIVATE" => RepositoryVisibility.Private,
+            "INTERNAL" => RepositoryVisibility.Internal,
+            _ => throw new ProviderRefusedException("GitHub returned an incomplete repository visibility observation."),
+        };
     }
 
     /// <inheritdoc />

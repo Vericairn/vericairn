@@ -3,7 +3,9 @@
 
 using System.Text.Json.Nodes;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 
 namespace Vericairn.Records.Tests;
 
@@ -121,6 +123,43 @@ public sealed class RepositoryChangeRecordsTests
         Assert.Contains(fixture.Estate.Load().Findings, f => f.Location.Contains("scan", StringComparison.Ordinal) && f.Severity == Severity.Error);
     }
 
+    [Theory]
+    [InlineData("observed-success", "passed", 0)]
+    [InlineData("known-failure", "findings", 3)]
+    [InlineData("known-failure", "unavailable", null)]
+    public void HistoryScanRecordsOneAggregateObservation(string status, string verdict, int? findings)
+    {
+        using var fixture = new Fixture();
+        JsonObject body = fixture.HistoryObservation(status, verdict, findings);
+        fixture.Estate.Add("operation", fixture.Estate.OperatorId, body.ToJsonString(), subject: fixture.Product.Reference);
+        Assert.DoesNotContain(fixture.Estate.Load().Findings, finding => finding.Severity == Severity.Error);
+    }
+
+    [Theory]
+    [InlineData("head", "operation.history-scan")]
+    [InlineData("dispatched", "operation.history-scan")]
+    [InlineData("findings", "body.unknown-key")]
+    [InlineData("evidence", "operation.history-scan")]
+    [InlineData("digest", "body.missing")]
+    [InlineData("count", "operation.history-scan")]
+    public void HistoryScanRefusesEffectsAndNonAggregateEvidence(string change, string code)
+    {
+        using var fixture = new Fixture();
+        JsonObject body = fixture.HistoryObservation("observed-success", "passed", 0);
+        switch (change)
+        {
+            case "head": body["target"]!["head"] = Head; break;
+            case "dispatched": body["dispatchedAt"] = RecordParser.FormatTimestamp(fixture.Estate.Clock); break;
+            case "findings": body["scan"]!["findings"] = new JsonArray("A finding's contents"); break;
+            case "evidence": body["evidence"]!.AsArray().Add(new JsonObject { ["summary"] = "Extra scan details" }); break;
+            case "digest": body["scan"]!.AsObject().Remove("refsDigest"); break;
+            case "count": body["scan"]!["findingCount"] = 1; break;
+        }
+
+        fixture.Estate.Add("operation", fixture.Estate.OperatorId, body.ToJsonString(), subject: fixture.Product.Reference);
+        Assert.Contains(fixture.Estate.Load().Findings, finding => finding.Severity == Severity.Error && finding.Code == code);
+    }
+
     [Fact]
     public void ADispatchedMergeKeepsItsHeadAndTheChecksOnWhichItRelied()
     {
@@ -231,6 +270,22 @@ public sealed class RepositoryChangeRecordsTests
                 ["repository"] = repository.Id, ["repositoryHash"] = repository.ComputedHash, ["destination"] = "Example/widget", ["target"] = "main" },
             ["requiredChecks"] = none ? new JsonArray() : new JsonArray("tests"), ["evidence"] = new JsonArray(),
         };
+
+        internal JsonObject HistoryObservation(string status, string verdict, int? findings)
+        {
+            ProductChangeDeclaration declaration = Assert.Single(ProductChanges.Read(Product.Body)!);
+            JsonObject body = Body("change-scan");
+            body["status"] = status;
+            body["observed"] = new JsonObject { ["summary"] = "The history scan completed.", ["at"] = RecordParser.FormatTimestamp(Estate.Clock) };
+            JsonObject target = body["target"]!.AsObject();
+            target.Remove("head");
+            target["declaration"] = declaration.Key;
+            target["declarationHash"] = declaration.Hash;
+            var scan = new JsonObject { ["tool"] = "scanner", ["version"] = "1.0.0", ["refsDigest"] = ContentHash.Sha256("refs"u8), ["verdict"] = verdict };
+            if (findings is int count) scan["findingCount"] = count;
+            body["scan"] = scan;
+            return body;
+        }
 
         internal RecordEnvelope Dispatch(JsonObject body)
         {

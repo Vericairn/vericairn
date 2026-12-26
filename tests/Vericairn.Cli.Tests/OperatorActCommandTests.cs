@@ -34,6 +34,7 @@ public sealed class OperatorActCommandTests
         using var f = new OperatorCloseFixture(device: false);
         var step = f.Add("STEP-1");
         RecordEnvelope request = OperatorActTests.Request(f, "action");
+        RecordEnvelope publication = f.Estate.AddRepositoryPublicationRequest();
         int before = f.Estate.Load().Records.Count;
 
         CliHarness.Outcome human = Run(f, "--ready");
@@ -46,7 +47,12 @@ public sealed class OperatorActCommandTests
         Assert.Contains($"  Review {step.Review.Id} at {step.Review.ComputedHash} by {step.Review.By}: pass, operator, of {step.Result.ComputedHash}", human.Out, StringComparison.Ordinal);
         Assert.Contains("request:" + request.Id, human.Out, StringComparison.Ordinal);
         Assert.Contains("  May be dismissed with a reason.", human.Out, StringComparison.Ordinal);
-        Assert.Equal(2, Run(f, "--ready", "--json").Json.GetProperty("items").GetArrayLength());
+        Assert.Contains($"vericairn operator done {publication.Id} --by {f.Estate.OperatorId} --expected {publication.ComputedHash}",
+            human.Out, StringComparison.Ordinal);
+        JsonElement listed = Run(f, "--ready", "--json").Json;
+        Assert.Equal(2, listed.GetProperty("items").GetArrayLength());
+        JsonElement held = Assert.Single(listed.GetProperty("held").EnumerateArray());
+        Assert.Equal("request:" + publication.Id, held.GetProperty("id").GetString());
         Assert.Equal(2, Run(f).Code);
         Assert.Equal(before, f.Estate.Load().Records.Count);
     }

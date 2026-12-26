@@ -85,8 +85,10 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         }
         else if (runId is null || !model.ById.TryGetValue(runId, out RecordEnvelope? run) || run.ComputedHash != runHash
             || !GoalRules.Before(run, receipt) || QueueGroup(model, merge, run) != through) return false;
-        return SettledFactsAgree(model, receipt, scope)
-            && ValidFindings(model, false, scope, receipt, receipt.Body.GetProperty("target"));
+        JsonElement target = receipt.Body.GetProperty("target");
+        return SettledFactsAgree(receipt)
+            && VisibilityPinMatches(model, receipt, target, scope)
+            && ValidFindings(model, false, scope, receipt, target);
     }
 
     private static bool KeepsMergePins(RecordEnvelope receipt, RecordEnvelope merge) =>
@@ -161,6 +163,10 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
     internal static string Workflow(string commit) => $"Target commit `{commit}` changed the checked-push queue workflow.";
     internal static string Visibility(string host, string? recorded) =>
         $"The host reports {host} visibility. The repository resource records {recorded ?? "no visibility"}.";
+
+    private static bool RaisesVisibilityFinding(string host, string? recorded, bool historical = false) =>
+        host != recorded && (host == "public" || historical);
+
     internal const string Drift = "The host target rules differ from the declaration on the merge route or required checked-push check.";
 
     internal override ILookup<string, string?> CoveredLandings(EstateModel model, ChangeAuditScope scope) =>
@@ -171,16 +177,17 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
 
     internal override ChangeAuditRead Unavailable(ChangeAuditRange range, RecordEnvelope resource) =>
         Receipt(range, null, [], [], Array.Empty<string>().ToLookup(commit => commit, _ => (string?)null), null,
-            EstateModel.BodyString(resource, "visibility"), false, false,
+            resource, false, false,
             "The provider has no target history and visibility capability.");
 
     internal static ChangeAuditRead Receipt(ChangeAuditRange range, string? head,
         IReadOnlyList<(string Commit, string? Parent, bool Workflow, bool Prior)> rows,
         IReadOnlyList<Addition> additions,
-        ILookup<string, string?> covered, string? host, string? recorded, bool drift, bool rewrite, string? gap,
+        ILookup<string, string?> covered, string? host, RecordEnvelope visibilityRepository, bool drift, bool rewrite, string? gap,
         bool historyComplete = false, long availableBytes = EstateLayout.MaxFileBytes, bool historyAttention = false,
         Func<ChangeAuditRead, long>? measureReceipt = null)
     {
+        string? recorded = EstateModel.BodyString(visibilityRepository, "visibility");
         HashSet<string> originallyCovered = CoveredAdditions(covered, additions.ToDictionary(addition => addition.Commit, StringComparer.Ordinal));
         IReadOnlyList<Addition> eligible = additions;
         long parentCount = additions.Sum(addition => (long)addition.Parents.Count);
@@ -247,6 +254,8 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
                 ["showEvidenceInAsk"] = "true",
                 ["rulesDrift"] = drift ? "true" : "false",
                 ["rewrite"] = rewrite ? "true" : "false",
+                ["visibilityRepository"] = visibilityRepository.Id,
+                ["visibilityRepositoryHash"] = visibilityRepository.ComputedHash,
             };
             if (head is not null) facts["observedHead"] = head;
             if (host is not null) facts["hostVisibility"] = host;
@@ -338,7 +347,7 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             var findings = new List<string>(unmatched);
             if (notEstablished > 0) findings.Add(NotEstablished(notEstablished));
             findings.AddRange(workflows);
-            if (host is not null && host != recorded) findings.Add(Visibility(host, recorded));
+            if (host is not null && RaisesVisibilityFinding(host, recorded)) findings.Add(Visibility(host, recorded));
             if (drift) findings.Add(Drift);
             facts["attention"] = findings.Count > 0 || rewrite || omittedEvidence || historyAttention ? "true" : "false";
             if (gap is not null) findings.Add(gap);
@@ -464,14 +473,17 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             return;
         }
 
-        if (!SettledFactsAgree(context.Model, receipt, scope))
+        if (!SettledFactsAgree(receipt))
             context.BodyError(code, "The audit's coverage and observation facts must agree.");
+
+        if (!VisibilityPinMatches(context.Model, receipt, target, scope))
+            context.BodyError(code, "The audit must pin the exact repository revision used for the visibility comparison.");
 
         if (!ValidFindings(context.Model, context.CheckingBody, scope, receipt, target))
             context.Error(code, "The target audit must preserve ordered first-parent links, exact counts, and attention consistent with its findings.");
     }
 
-    private static bool SettledFactsAgree(EstateModel model, RecordEnvelope receipt, ChangeAuditScope scope)
+    private static bool SettledFactsAgree(RecordEnvelope receipt)
     {
         string? status = EstateModel.BodyString(receipt, "status");
         string? head = Fact(receipt, "observedHead");
@@ -488,9 +500,24 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
             && Fact(receipt, "rulesDrift") is "true" or "false"
             && Fact(receipt, "showEvidenceInAsk") == "true" && Commit(Fact(receipt, "baseline"))
             && (head is null || Commit(head)) && (through is null || head is null || through == head)
-            && host is null or "private" or "public" or "internal"
-            && Fact(receipt, "recordedVisibility") == (model.ById.TryGetValue(scope.Repository, out RecordEnvelope? repository)
-                ? EstateModel.BodyString(repository, "visibility") : null);
+            && host is null or "private" or "public" or "internal";
+    }
+
+    private static bool VisibilityPinMatches(EstateModel model, RecordEnvelope receipt, JsonElement target, ChangeAuditScope scope)
+    {
+        RecordEnvelope? declared = model.ById.GetValueOrDefault(scope.Repository);
+        string? recorded = Fact(receipt, "recordedVisibility");
+        if (!target.TryGetProperty("visibilityRepository", out _) && !target.TryGetProperty("visibilityRepositoryHash", out _))
+            return recorded == (declared is null ? null : EstateModel.BodyString(declared, "visibility"));
+
+        return declared is { Type: "resource" }
+            && Fact(receipt, "visibilityRepository") is { } id
+            && model.ById.GetValueOrDefault(id) is { Type: "resource" } resource
+            && resource.ComputedHash == Fact(receipt, "visibilityRepositoryHash")
+            && model.Counts(resource) && model.Chain(resource).Contains(declared.Id)
+            && RepositoryPublication.SameLocation(declared, resource)
+            && EstateModel.BodyString(resource, "kind") == "repository"
+            && EstateModel.BodyString(resource, "visibility") == recorded;
     }
 
     private static bool ValidFindings(EstateModel model, bool checkingBody, ChangeAuditScope scope, RecordEnvelope receipt, JsonElement target)
@@ -605,11 +632,14 @@ internal sealed class SoftwareTargetHistory : ChangeAuditProfile
         var findings = new List<string>(uncheckedCommits);
         if (unknown > 0) findings.Add(NotEstablished(unknown));
         findings.AddRange(workflows);
-        if (host is not null && host != recorded) findings.Add(Visibility(host, recorded));
+        // Keep the findings and attention of receipts written before the visibility revision was pinned.
+        string? visibilityFinding = host is not null && RaisesVisibilityFinding(host, recorded,
+            historical: Fact(receipt, "visibilityRepository") is null) ? Visibility(host, recorded) : null;
+        if (visibilityFinding is not null) findings.Add(visibilityFinding);
         if (drift) findings.Add(Drift);
         if (gap is not null) findings.Add(gap);
         if (retentionGap is not null) findings.Add(retentionGap);
-        bool attention = uncheckedCommits.Count != 0 || workflows.Count != 0 || host is not null && host != recorded || drift
+        bool attention = uncheckedCommits.Count != 0 || workflows.Count != 0 || visibilityFinding is not null || drift
             || rewrite || retentionGap is not null || historyAttention;
         return Fact(receipt, "attention") == (attention ? "true" : "false") && findings.SequenceEqual(Findings(receipt), StringComparer.Ordinal);
 

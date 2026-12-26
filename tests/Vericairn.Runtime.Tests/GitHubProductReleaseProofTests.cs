@@ -480,6 +480,59 @@ public sealed partial class GitHubProductReleaseProofTests
         Assert.Equal(1, fixture.Dispatches);
     }
 
+    // The dry check judges the record that a submission would sign by the same rule as the write, so it finds this before anything is signed.
+    [Fact]
+    public void TheDryCheckRefusesARetryThatWouldTakeAwayASignedDispatchFact()
+    {
+        using var fixture = new Fixture();
+        fixture.DispatchRefusal = HttpStatusCode.NotFound;
+        Assert.Equal("known-failure", fixture.Service.ReleaseSubmit(fixture.Submit).Status);
+        ReleaseSubmitRequest retry = fixture.Submit with { Reconciliation = "The workflow file is there now." };
+        Assert.True(fixture.Service.ReleaseCheck(retry).Ok);
+
+        // Another provider of the same name, which does not sign the address list that the first record holds.
+        var provider = new FakeReleaseProvider(GitHubReleaseProvider.ProviderId) { HeadSha = Commit };
+        fixture.Service.Providers.Register(provider);
+        var before = fixture.RecordPins();
+        ReleaseResponse check = fixture.Service.ReleaseCheck(retry);
+        ReleaseResponse submitted = fixture.Service.ReleaseSubmit(retry);
+
+        const string reason = "This revision does not state release-authorities, which an earlier record of this release signed.";
+        Assert.False(check.Ok);
+        Assert.Contains(check.Check!.Objections, objection => objection.Code == "release.dispatch-facts"
+            && objection.Message.Contains(reason, StringComparison.Ordinal));
+        Assert.False(submitted.Ok);
+        Assert.Contains(reason, submitted.Message, StringComparison.Ordinal);
+        Assert.Empty(provider.Dispatches);
+        Assert.Equal(before, fixture.RecordPins());
+    }
+
+    // The rule judges the record about to be signed. A dispatch that an earlier version stored without the facts holds no later write.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void AStoredDispatchWithoutItsFactsHoldsNoOtherWrite(int format)
+    {
+        using var fixture = new Fixture(recordFormat: format);
+        RecordEnvelope stored = fixture.StoreHistoricalIntent(format);
+        fixture.Reopen();
+
+        using JsonDocument order = JsonDocument.Parse("""
+            {"key":"WRITE-1","kind":"ordinary","title":"Unrelated work","intent":"Record unrelated work.","scope":["fixture"],
+             "exitQuestion":"Was the work recorded?","inputs":[],"deliverables":["work order"]}
+            """);
+        WriteOutcome written = fixture.Service.NewRecord(new("work-order", fixture.Observe.By, order.RootElement));
+
+        Assert.True(written.Ok, JsonSerializer.Serialize(written.Problem, ProtocolJson.Options));
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+        // The same body as a record of its own is a new first dispatch.
+        JsonObject first = JsonNode.Parse(stored.Body.GetRawText())!.AsObject();
+        first["identity"] = first["identity"]!.GetValue<string>() + ".1";
+        WriteOutcome refused = fixture.Service.NewRecord(new("operation", fixture.Observe.By, JsonSerializer.SerializeToElement(first),
+            "product:" + fixture.Submit.Product));
+        Assert.Contains("needs its signed releaseCommit and release-authorities", refused.Problem?.Message, StringComparison.Ordinal);
+    }
+
     private static bool IsRunLookup(string path) => path.Contains("/runs", StringComparison.Ordinal);
 
     public sealed partial class Fixture : IDisposable

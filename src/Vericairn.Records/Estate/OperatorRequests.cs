@@ -77,6 +77,9 @@ public static class OperatorRequests
         return item;
     }
 
+    internal static bool RequiresObservedLink(RecordEnvelope request) => EstateModel.BodyString(request, "kind") == "publication"
+        && !RepositoryPublication.IsRequest(request);
+
     /// <summary>
     /// The authoritative stored outcome, if one counts. From 0.9.7 (FIX-220) one judgment decides whether an outcome counts and whether it
     /// blocks: the outcome as stored, at its own location and with the content checks a stored file gets, its type, exact subject,
@@ -148,6 +151,12 @@ public static class OperatorRequests
         if (diagnostics is not null)
             foreach (Finding finding in semantics) diagnostics.Add(finding);
         if (!candidate || semantics.HasErrors || SignedSubject(model, record) is not { } subject) return Eligibility.Excluded;
+
+        RecordEnvelope first = StandingOutputs.FirstOf(model, subject);
+        if (RepositoryPublication.IsRequest(first)
+            && (!RepositoryPublication.IsRequest(subject) || record.By != EstateModel.BodyString(first, "to")
+                || !RepositoryPublication.Closes(model, subject, record)))
+            return Eligibility.Excluded;
 
         // A stored run intent does not say which outcome verified at admission. A later live check cannot establish it.
         return verifyCut && model.VerifyRecordedCut?.Invoke(record, subject) == true ? Eligibility.Counts : Eligibility.CutUnavailable;
@@ -450,7 +459,7 @@ public static class OperatorRequests
                 .Append("  Inspect exact content: vericairn records show ").Append(request.Id).Append('\n')
                 .Append("  Done: vericairn operator done ").Append(request.Id).Append(" --by ").Append(EstateModel.BodyString(request, "to"))
                 .Append(" --expected ").Append(request.ComputedHash)
-                .Append(EstateModel.BodyString(request, "kind") == "publication" ? " --link <observed-destination>\n" : "\n")
+                .Append(RequiresObservedLink(request) ? " --link <observed-destination>\n" : "\n")
                 .Append("  Dismiss: vericairn operator dismiss ").Append(request.Id).Append(" --by ").Append(EstateModel.BodyString(request, "to"))
                 .Append(" --expected ").Append(request.ComputedHash).Append(" --reason <your-reason>\n");
         }
@@ -514,7 +523,7 @@ public static class OperatorRequests
                 text.Append(indent).Append("  File: ").Append(TJson.Text(item, "name")).Append(" at ").Append(TJson.Text(item, "hash")).Append('\n');
             text.Append(indent).Append("  Fetch its files and guide: vericairn operator fetch ").Append(request.Id).Append(" --to <folder>\n")
                 .Append(indent).Append("  Done: vericairn operator done ").Append(request.Id).Append(" --by ").Append(to).Append(" --expected ").Append(request.ComputedHash)
-                .Append(EstateModel.BodyString(request, "kind") == "publication" ? " --link <observed-destination>\n" : "\n")
+                .Append(RequiresObservedLink(request) ? " --link <observed-destination>\n" : "\n")
                 .Append(indent).Append("  Dismiss: vericairn operator dismiss ").Append(request.Id).Append(" --by ").Append(to).Append(" --expected ").Append(request.ComputedHash).Append(" --reason <your-reason>\n");
         }
     }
@@ -555,7 +564,7 @@ public static class OperatorRequests
         }
         return text.Append("\n## Finishing it\n\n")
             .Append("Done: vericairn operator done ").Append(request.Id).Append(" --by ").Append(to).Append(" --expected ").Append(request.ComputedHash)
-            .Append(EstateModel.BodyString(request, "kind") == "publication" ? " --link <observed-destination>\n" : "\n")
+            .Append(RequiresObservedLink(request) ? " --link <observed-destination>\n" : "\n")
             .Append("Dismiss: vericairn operator dismiss ").Append(request.Id).Append(" --by ").Append(to).Append(" --expected ").Append(request.ComputedHash).Append(" --reason <your-reason>\n")
             .ToString();
     }

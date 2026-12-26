@@ -15,13 +15,15 @@ internal sealed class NativeRun : IDisposable
     internal const string ProbeCleanupFailure = "native-run-probe-cleanup";
 
     public NativeRun(string harness, Action<NativeProbe, LaunchContext>? beforeDispatch = null, string? budget = null, bool keepOperatorKey = false,
-        bool newer = false, bool qualify = false, Action? afterProbe = null, long recordFormat = 2, string? brief = null, bool retrieval = false, string? setupToken = null, Action<NativeProbe>? beforeInspection = null)
+        bool newer = false, bool qualify = false, Action? afterProbe = null, long recordFormat = 2, string? brief = null, bool retrieval = false, string? setupToken = null,
+        Action<NativeProbe>? beforeInspection = null, string workspaceVisibility = "private")
     {
         Probe = new(harness, setupToken);
         RunEstate? run = null;
         try
         {
-            run = new(budget: budget ?? """{"wallMinutes":60,"attemptsPerStep":3}""", keepOperatorKey: keepOperatorKey || qualify, recordFormat: recordFormat, brief: brief);
+            run = new(budget: budget ?? """{"wallMinutes":60,"attemptsPerStep":3}""", keepOperatorKey: keepOperatorKey || qualify,
+                recordFormat: recordFormat, brief: brief, workspaceVisibility: workspaceVisibility);
             Run = run;
             beforeInspection?.Invoke(Probe);
             Qualification = Configure(harness, beforeDispatch, keepOperatorKey, newer, qualify, afterProbe, retrieval);
