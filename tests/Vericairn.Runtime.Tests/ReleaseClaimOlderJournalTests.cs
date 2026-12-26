@@ -226,6 +226,28 @@ public sealed class ReleaseClaimRefusedAttemptTests
     }
 
     [Theory]
+    [InlineData("enc")]
+    [InlineData("aenc")]
+    [InlineData("henc")]
+    public void ACanceledHoldDoesNotGoOnFromTheApprovalBeforeIt(string chain)
+    {
+        // Changed evidence ended the first approval, and a person canceled the hold that followed. Then the evidence is as it was approved.
+        using var world = new World();
+        Copy canceled = world.Run(chain)[^1];
+        IReadOnlyDictionary<string, byte[]>[] journals = [.. world.Journals];
+        Copy newest = canceled with { Files = canceled.Files.Where(file => !file.Key.Contains("evidence-", StringComparison.Ordinal)).ToDictionary() };
+        Assert.True(newest.Files.Count < canceled.Files.Count);
+        for (int moment = 0; moment < journals.Length; moment++)
+        {
+            world.Restore(newest, newest with { Journal = journals[moment] }, $"{chain}, the evidence as before, and the journal of moment {moment}");
+            RecordReference[] signed = world.Operations();
+            world.Do(Command.Resume);
+            world.TryEveryWayOut();
+            Assert.True(world.Builds == 0 && signed.SequenceEqual(world.Operations()), world.Trace);
+        }
+    }
+
+    [Theory]
     [InlineData("eh")]
     [InlineData("eb")]
     [InlineData("heh")]
