@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Http;
 using Vericairn.Protocol;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Tests;
 using Vericairn.Sdk;
 
 namespace Vericairn.Daemon.Tests;
@@ -37,6 +38,29 @@ public sealed class OperatorRecordApiTests
         Assert.True(RequestScope.Covers("POST /v1/operator/record"));
         Assert.True(RequestScope.Covers(typeof(OperatorRecordRequest)));
     }
+
+    // FIX-273: the refusal of a record that could not merge crosses the route and the SDK whole and starts no action.
+    [Fact]
+    public Task ARecordThatCouldNotMergeIsRefusedOverTheApiAndPassesAfterTheNamedRevision() =>
+        OperatorRecordTests.AcceptanceFixture.RunUnmergeableAsync(async (service, request, product, met) =>
+        {
+            CancellationToken token = TestContext.Current.CancellationToken;
+            using VericairnClient api = new(new HttpClient(new PolicyAdoptionApiTests.RouteHandler(service,
+                new RequestScope(service, new LocalNetworkLedger(service.Session.Root)))) { BaseAddress = new Uri("http://localhost/") });
+            int count = service.Session.Load().Records.Count;
+
+            OperatorRecordResponse refused = await api.OperatorRecordAsync(request, token);
+
+            OperatorRecordRefusals.AssertSettings(refused, product, request.By);
+            Assert.Equal(refused, api.OperatorRecord(request));
+            Assert.Equal(new OperatorUnfinishedResponse(null), await api.OperatorUnfinishedAsync(token));
+            Assert.Equal(count, service.Session.Load().Records.Count);
+
+            WriteOutcome written = await api.NewRecordAsync(new("product", request.By, met, Supersedes: product), token);
+            Assert.True(written.Ok, written.Problem?.Message);
+            OperatorRecordResponse completed = await api.OperatorRecordAsync(request, token);
+            Assert.True(completed.Ok, completed.Message + " " + completed.NextStep);
+        });
 
     [Fact(Timeout = TestTiming.HangTimeoutMilliseconds)]
     public async Task TheUnfinishedActionReadAndFinishRoundTripWithoutAuthoringAnything()
