@@ -47,6 +47,10 @@ public sealed class RepositoryHistoryGuideTests
         Assert.Contains("Revoke it first. Then push the corrected commits on a new branch.", scan, StringComparison.Ordinal);
         Assert.Contains("A message in an encoding that is not based on ASCII, such as IBM037, can hide a credential", scan, StringComparison.Ordinal);
         Assert.Contains("It does not read the names of files, folders, branches and tags.", scan, StringComparison.Ordinal);
+        Assert.Contains("A passed scan is no proof that a message or an author holds no credential. Keep credentials out of them, and revoke one that was written there.", scan, StringComparison.Ordinal);
+        Assert.Contains("One that a comma, a full stop or a bracket follows is missed for about half of the kinds that were tried, in a message as in a file.", scan, StringComparison.Ordinal);
+        Assert.Contains("A line such as `From:` or `Author:` in a message, and a co-author whose address stands on the next line, are read as running text, so most rules miss a credential between brackets there. "
+            + "In an address, most rules also miss one that a plus sign or a point follows.", scan, StringComparison.Ordinal);
         Assert.Contains("when the process is killed outright", scan, StringComparison.Ordinal);
         Assert.Contains("A process that was started with the termination signal ignored goes on after that signal, but its scan ends incomplete and the push is refused.",
             scan, StringComparison.Ordinal);

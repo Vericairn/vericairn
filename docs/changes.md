@@ -955,8 +955,15 @@ If the remote branch already holds the commit, the credential has left. Revoke i
 Then push the corrected commits on a new branch. The old branch stays refused, because
 the commit stays in its range, and a pushed branch is never rewritten.
 
-The scan of a push has two limits here:
+A passed scan is no proof that a message or an author holds no credential. Keep credentials
+out of them, and revoke one that was written there. The scan of a push has these limits here:
 
+- In running text most rules accept a credential only before a space, a quote, a semicolon
+  or the end of its line. One that a comma, a full stop or a bracket follows is missed for
+  about half of the kinds that were tried, in a message as in a file.
+- A line such as `From:` or `Author:` in a message, and a co-author whose address stands on
+  the next line, are read as running text, so most rules miss a credential between brackets
+  there. In an address, most rules also miss one that a plus sign or a point follows.
 - It reads a message by its bytes. A message in an encoding that is not based on ASCII,
   such as IBM037, can hide a credential from the scan while `git log` shows it. The scan
   of a whole history has this limit too.
