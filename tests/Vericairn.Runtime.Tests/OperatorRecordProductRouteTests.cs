@@ -67,6 +67,29 @@ public sealed class OperatorRecordProductRouteTests
         AssertCompleted(e.Record("A decision after it"));
     }
 
+    // An estate that works with the status on a queue relaxes it later. Its entry names the queue's job, which then has to go.
+    [Fact]
+    public void ALaterRelaxationOnAQueueIsToldToTakeTheJobOut()
+    {
+        using var e = new Env(queue: true, presence: true);
+        e.Upgrade();
+        e.Convert();
+        e.Follow(RefusedWithoutATrace(e, () => e.Record("First decision")));
+        AssertCompleted(e.Record("First decision"));
+        e.UpdateMain();
+        e.RelaxationDecision();
+        e.Host.Rules = ["check"];
+        Assert.True(e.LandByHand("work/decision"));
+        JsonObject body = e.Revision("relax");
+        body["changes"]!["repositories"]![0]!["requiredChecks"] = new JsonArray("check");
+
+        OperatorRecordResponse refused = RefusedWithoutATrace(e, () => e.RecordProduct(body, e.Product));
+        OperatorRecordRefusals.AssertProduct(refused, e.Product, e.By, change: OperatorRecordRefusals.QueueNeedsRelaxed + "\n" + OperatorRecordRefusals.WithoutQueue, host: false);
+        e.Follow(refused, relax: true, own: body);
+
+        AssertCompleted(e.Record("Second decision"));
+    }
+
     // What began before the early refusal goes on as it did: the same answers at its merge, also after its settings are corrected, and the
     // same end. A policy that is not asked before a merge's intent stands for the earlier runtime.
     [Fact]

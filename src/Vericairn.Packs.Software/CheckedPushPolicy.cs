@@ -103,20 +103,31 @@ internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy, ICheckedCha
 
     // From FIX-273: refuses what no host can satisfy, before anything is signed: a required status that the entry does not name, and a declared
     // queue without the job that verifies the status there, which a direct route does not satisfy either. Nobody reads the host here, and an
-    // earlier record cannot show that it still has its queue, so the words cover a target with a merge queue and one without.
+    // earlier record cannot show that it still has its queue, so the words cover a target with a merge queue and one without. What they say of
+    // the queue stands in rows of its own, since it holds for each way.
     public CheckedChangeAdvice Advise(ProductChangeDeclaration declaration)
     {
-        if (!RequiresStatus(declaration)) return new(true);
-        bool status = NamesStatus(declaration), queue = DeclaresQueue(declaration.Entry), passes = status && (!queue || NamesQueueJob(declaration.Entry));
-        if (!passes && LacksOnlyTheMarker(declaration.Entry))
-            return new(false, $"{ReaderMarker}: true, without which {HostStatus}: none does not count", $"- Add {ReaderMarker}: true to settings.");
-        string queueNeeds = $"A merge queue also needs mergeQueue: required, and its job, {CheckedPushStatus.QueueCheck}, in queueChecks."
-            + (queue ? " Without a queue take both out." : "");
-        string host = $"If you named the status, make the host's rules for {declaration.Target} require it. With a queue: the job, once a workflow you add (see guide) reports it.";
-        if (passes) return new(true, Change: "- " + queueNeeds, HostStep: host);
+        bool relaxed = CheckRelaxation(declaration) is not null;
+        if (!relaxed && !RequiresStatus(declaration)) return new(true);
+        bool status = NamesStatus(declaration), queue = DeclaresQueue(declaration.Entry), job = NamesQueueJob(declaration.Entry);
+        bool passes = relaxed || status && (!queue || job), unmarked = !passes && LacksOnlyTheMarker(declaration.Entry);
+        const string queueNeeds = $"- A merge queue also needs mergeQueue: required, and its job, {CheckedPushStatus.QueueCheck}, ";
+        string? withoutQueue = queue ? "- Without a merge queue take mergeQueue and queueChecks out." : null;
+        if (relaxed || unmarked)
+        {
+            // The job reports itself as skipped on a pull request. A relaxed entry accepts that only where it declares the queue and not the job.
+            string change = Rows(unmarked ? $"- Add {ReaderMarker}: true to settings." : null, queue && !job ? null : queueNeeds + "taken out of queueChecks.", withoutQueue);
+            return new(relaxed, unmarked ? $"{ReaderMarker}: true, without which {HostStatus}: none does not count" : null, change);
+        }
+        string host = $" the status, make the host's rules for {declaration.Target} require it. With a queue: the job, once a workflow you add (see guide) reports it.";
+        if (passes) return new(true, Change: Rows(queueNeeds + "in queueChecks.", withoutQueue), HostStep: "If you added" + host);
         return new(false, (status ? "the queue's job for the" : "the commit") + $" status {CheckedPushStatus.Context}",
-            "- Name that status in requiredChecks. The host then blocks every pull request not from operator record. " + queueNeeds
-            + $"\n- Or relax it: {HostStatus}: none and {ReaderMarker}: true in settings, a decision in relaxations (guide, step 1). Unchecked changes can land.", host);
+            Rows($"- {(status ? "Keep that status in" : "Add that status to")} requiredChecks. Only operator record can merge.",
+                $"- Or relax it: {HostStatus}: none and {ReaderMarker}: true in settings, a decision in relaxations (guide, step 1). Unchecked changes can land.",
+                queueNeeds + "in queueChecks, or taken out if you relax.", withoutQueue),
+            (status ? "If you keep" : "If you added") + host);
+
+        static string Rows(params string?[] rows) => string.Join('\n', rows.Where(row => row is not null));
     }
 
     private const string HostStatus = SoftwareCheckedChangeSettings.HostStatusSetting;

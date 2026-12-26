@@ -211,7 +211,9 @@ internal static partial class OperatorRecordSettingsRoute
         // person's own. Without the workflow, the person requires the queue's job although nothing reports it.
         internal void Follow(OperatorRecordResponse refused, bool relax = false, JsonObject? own = null, bool workflow = true)
         {
-            string words = refused.Message + "\n" + refused.NextStep;
+            // Whoever takes one way leaves out what the row of the other one says.
+            string words = string.Join('\n', (refused.Message + "\n" + refused.NextStep).Split('\n')
+                .Where(row => !row.StartsWith("- ", StringComparison.Ordinal) || !row.Contains(relax ? "that status" : "Or relax it", StringComparison.Ordinal)));
             bool Says(string text) => words.Contains(text, StringComparison.Ordinal);
             foreach (Match waiting in WaitingConversion().Matches(words)) SignRequested(Model.ById[waiting.Groups["request"].Value]);
             JsonObject body = own ?? Copy();
@@ -224,13 +226,17 @@ internal static partial class OperatorRecordSettingsRoute
                         entry["settings"] = new JsonObject { ["hostStatus"] = "none", ["requiresReader"] = true };
                     if (Says("a decision in relaxations (guide, step 1)")) entry["relaxations"] = Relaxation();
                 }
-                else if (!relax)
+                else if (!relax && Says("Add that status to requiredChecks")) entry["requiredChecks"] = new JsonArray("check", CommitStatus().Match(words).Groups["status"].Value);
+                if ((Host.Queue || Says("The target has a merge queue")) && QueueNeeds().Match(words) is { Success: true } needs)
                 {
-                    if (Says("Name that status in requiredChecks")) entry["requiredChecks"] = new JsonArray("check", CommitStatus().Match(words).Groups["status"].Value);
-                    if ((Host.Queue || Says("The target has a merge queue")) && QueueNeeds().Match(words) is { Success: true } needs)
-                        (entry["mergeQueue"], entry["queueChecks"]) = ("required", new JsonArray(needs.Groups["job"].Value));
-                    if (!Host.Queue && Says("Without a queue take both out")) Assert.True(entry.Remove("mergeQueue") | entry.Remove("queueChecks"));
+                    entry["mergeQueue"] = "required";
+                    string rest = needs.Groups["rest"].Value;
+                    if (rest.StartsWith("taken out of queueChecks", StringComparison.Ordinal) || relax && rest.EndsWith("or taken out if you relax", StringComparison.Ordinal))
+                        entry["queueChecks"] = new JsonArray([.. (entry["queueChecks"]?.AsArray() ?? []).Select(name => name!.GetValue<string>())
+                            .Where(name => name != needs.Groups["job"].Value).Select(name => (JsonNode)name)]);
+                    else entry["queueChecks"] = new JsonArray(needs.Groups["job"].Value);
                 }
+                if (!Host.Queue && Says("Without a merge queue take mergeQueue and queueChecks out")) Assert.True(entry.Remove("mergeQueue") | entry.Remove("queueChecks"));
             }
             WriteProduct(ProductCommand().Match(refused.NextStep).Value, "-", body);
 
@@ -287,23 +293,29 @@ internal static partial class OperatorRecordSettingsRoute
             Git("checkout", branch);
         }
 
-        // The workflow of the guide's queue job contract, which a person writes for the repository. Nothing in the product supplies it.
+        // The example of the guide's queue job contract, word for word. A person adds it to the repository, since nothing in the product supplies it.
         private void WriteQueueWorkflow()
         {
+            string? repository = AppContext.BaseDirectory;
+            while (repository is not null && !File.Exists(Path.Combine(repository, "Vericairn.slnx"))) repository = Path.GetDirectoryName(repository);
+            string guide = File.ReadAllText(Path.Combine(repository!, "docs", "changes.md")).ReplaceLineEndings("\n");
+            string contract = guide[guide.IndexOf("#### Queue job contract\n", StringComparison.Ordinal)..];
+            string example = WorkflowExample().Match(contract).Groups["workflow"].Value;
+            Assert.Contains("    name: vericairn-checked-push\n    if: github.event_name == 'merge_group'\n", example, StringComparison.Ordinal);
             string path = Path.Combine([Root, .. CheckedPushStatus.QueueWorkflow.Split('/')]);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, "name: Checked push\non: [pull_request, merge_group]\njobs:\n  members:\n    name: vericairn-checked-push\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./verify-members\n");
+            File.WriteAllText(path, example);
         }
 
-        // Lands that workflow by hand while the host requires neither the job nor the status, and then requires the job. An action that has
-        // begun goes on from its own branch.
-        internal void AddQueueWorkflow(string branch = "main")
+        // Lands that workflow by hand while the host requires neither the job nor the status, and then requires the job unless told otherwise.
+        // An action that has begun goes on from its own branch.
+        internal void AddQueueWorkflow(string branch = "main", bool require = true)
         {
             Git("checkout", "main");
             WriteQueueWorkflow();
             Host.Rules = ["check"];
             Assert.True(LandByHand("work/queue-workflow"));
-            RequireStatus();
+            if (require) RequireStatus();
             Git("checkout", branch);
         }
 
@@ -437,8 +449,11 @@ internal static partial class OperatorRecordSettingsRoute
     [GeneratedRegex(@"lack (the commit|the queue's job for the) status (?<status>\S+)\.")]
     private static partial Regex CommitStatus();
 
-    [GeneratedRegex(@"needs mergeQueue: required, and its job, (?<job>\S+), in queueChecks\.")]
+    [GeneratedRegex(@"needs mergeQueue: required, and its job, (?<job>\S+), (?<rest>[^.\n]+)\.")]
     private static partial Regex QueueNeeds();
+
+    [GeneratedRegex(@"```yaml\n(?<workflow>.+?)```", RegexOptions.Singleline)]
+    private static partial Regex WorkflowExample();
 
     /// <summary>The pack's own policy, whose declaration rule is asked only once a merge has recorded its intent.</summary>
     internal sealed class AskedAtTheMerge(Func<bool> merging) : ICheckedChangeCheckPolicy

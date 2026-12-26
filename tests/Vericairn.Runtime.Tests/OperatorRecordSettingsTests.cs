@@ -22,15 +22,16 @@ public sealed class OperatorRecordSettingsTests
 {
     private const string AtTheMerge = "The repository requires the checked-push status. Add vericairn/checked-push to the declaration's requiredChecks.";
 
-    // One text for every entry: what it lacks, the two ways, and with a declared queue how to take it out. "s" stands for the status, "q" for
-    // the declared queue and "j" for its job. That an earlier record met a queue here changes nothing, since the host may have dropped it.
+    // One text for every entry: what it lacks, the two ways, and for both of them what a queue needs and how to take a declared one out. "s"
+    // stands for the status, "q" for the declared queue and "j" for its job. That an earlier record met a queue here changes nothing, since
+    // the host may have dropped it.
     [Theory]
-    [InlineData("", false, OperatorRecordRefusals.Status, OperatorRecordRefusals.QueueNeeds)]
-    [InlineData("", true, OperatorRecordRefusals.Status, OperatorRecordRefusals.QueueNeeds)]
-    [InlineData("q", false, OperatorRecordRefusals.Status, OperatorRecordRefusals.QueueDeclared)]
-    [InlineData("qj", false, OperatorRecordRefusals.Status, OperatorRecordRefusals.QueueDeclared)]
-    [InlineData("sq", false, OperatorRecordRefusals.QueueJob, OperatorRecordRefusals.QueueDeclared)]
-    public void TheWordsNameAllThatTheDeclarationNeeds(string entry, bool queueSeen, string lacks, string queue)
+    [InlineData("", false)]
+    [InlineData("", true)]
+    [InlineData("q", false)]
+    [InlineData("qj", false)]
+    [InlineData("sq", false)]
+    public void TheWordsNameAllThatTheDeclarationNeeds(string entry, bool queueSeen)
     {
         using var f = new OperatorRecordTests.Fixture(multipleRepositories: true, queuedStatus: queueSeen);
         if (queueSeen)
@@ -55,7 +56,9 @@ public sealed class OperatorRecordSettingsTests
 
         OperatorRecordResponse refused = f.Service.OperatorRecord(Another(f), TestContext.Current.CancellationToken);
 
-        OperatorRecordRefusals.AssertSettings(refused, product, f.Actor, lacks, OperatorRecordRefusals.Ways(queue));
+        bool named = entry.Contains('s', StringComparison.Ordinal);
+        OperatorRecordRefusals.AssertSettings(refused, product, f.Actor, named ? OperatorRecordRefusals.QueueJob : OperatorRecordRefusals.Status,
+            OperatorRecordRefusals.Ways(entry.Contains('q', StringComparison.Ordinal), named));
     }
 
     // A replaced product's own body is judged too, since it holds the settings of the next record.
@@ -67,7 +70,7 @@ public sealed class OperatorRecordSettingsTests
         string product = OperatorRecordTests.Revise(f, entry => entry["requiredChecks"]!.AsArray().RemoveAt(3));
 
         OperatorRecordResponse refused = f.Service.OperatorRecord(new("product", f.Actor, met, Supersedes: product, WaitSeconds: 0), TestContext.Current.CancellationToken);
-        OperatorRecordRefusals.AssertProduct(refused, product, f.Actor, change: "- " + OperatorRecordRefusals.QueueNeeds);
+        OperatorRecordRefusals.AssertProduct(refused, product, f.Actor, change: OperatorRecordRefusals.QueueNeeds);
 
         refused = f.Service.OperatorRecord(new("product", f.Actor, Renamed(f, product), Supersedes: product, WaitSeconds: 0), TestContext.Current.CancellationToken);
         OperatorRecordRefusals.AssertProduct(refused, product, f.Actor, lacks: OperatorRecordRefusals.Status, change: OperatorRecordRefusals.Ways());
@@ -109,7 +112,7 @@ public sealed class OperatorRecordSettingsTests
 
         if (reason == "the product is replaced") OperatorRecordRefusals.AssertProduct(refused, product, f.Actor, earlier: true);
         else if (reason == "the status is not named") OperatorRecordRefusals.AssertSettings(refused, product, f.Actor, earlier: true);
-        else OperatorRecordRefusals.AssertSettings(refused, product, f.Actor, OperatorRecordRefusals.QueueJob, OperatorRecordRefusals.Ways(OperatorRecordRefusals.QueueDeclared), earlier: true);
+        else OperatorRecordRefusals.AssertSettings(refused, product, f.Actor, OperatorRecordRefusals.QueueJob, OperatorRecordRefusals.Ways(queue: true, named: true), earlier: true);
         Assert.Empty(custody.Reasons);
         Assert.Equal(notices, f.Service.PresencePrompts(new()).Cursor);
         Assert.Equal(records, Records(f));

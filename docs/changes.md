@@ -153,13 +153,9 @@ before it.
 1. If you revise the settings, run `vericairn records show <product-id>` and take the value of
    its field `body`, and nothing else of the record. Under `changes.repositories`, change the
    entry with the repository's key in one of these ways:
-   - Add the commit status `vericairn/checked-push` to `requiredChecks`. For a target with a
-     merge queue, also set `mergeQueue: required` and name `vericairn-checked-push` in
-     `queueChecks`. That is the workflow job that checks the status in the queue
-     ([queue job contract](#queue-job-contract)). For a target without one, leave both fields
-     out. If they do not match the target, the next `operator record` stops at its merge. Once
-     the host requires the status, it blocks every pull request that does not come from
-     `operator record`.
+   - Add the commit status `vericairn/checked-push` to `requiredChecks`, beside the checks that
+     are there. Once the host requires the status, it blocks every pull request that does not
+     come from `operator record`.
    - Relax the status: set `hostStatus: none` and `requiresReader: true` in `settings`, and add
      an item to `relaxations` with the setting, a reason and the id of a decision that the
      operator recorded earlier. `vericairn records new decision` can write that decision on the
@@ -172,6 +168,15 @@ before it.
        { "setting": "hostStatus", "reason": "Agents push with plain git.", "decision": "<decision-id>" }
      ]
      ```
+
+   Either way, the entry has to match the target, or the next `operator record` stops at its
+   merge:
+   - For a target without a merge queue, leave both fields out: `mergeQueue` and `queueChecks`.
+   - For a target with one, set `mergeQueue: required`. If you added the status, also name
+     `vericairn-checked-push` in `queueChecks`. That is the workflow job that checks the status
+     in the queue ([queue job contract](#queue-job-contract)). If you relaxed the status, keep
+     that job out of `queueChecks`. On a pull request the job reports as skipped, and the merge
+     accepts that from a relaxed entry only when the entry does not name the job.
 2. Sign the revision:
    `vericairn records new product --supersedes <product-id> --by <operator-id> --body product.json`.
 3. Carry it to the target branch. Which route works depends on the host's rules:
@@ -190,14 +195,19 @@ before it.
      `records new review`. The action pushes and merges your commit together with the review.
      Then check out the target branch and update it. The review needs a device with verified
      presence, and the revision has to name the status. Without such a device, or to relax
-     `hostStatus`, first take the status out of the host's rules and use the first route.
+     `hostStatus`, first take the status or its queue job out of the host's rules and use the
+     first route.
 4. If the revision added the status, require it in the host's rules for the target before the
    next `operator record`. Where the target has a merge queue, require the queue job instead, once
-   a workflow reports it. You write that workflow for the repository, as the
-   [queue job contract](#queue-job-contract) describes. It can land with the revision. A required
-   job that nothing reports keeps every change out of the queue. Without the rule, or without the
-   job's report, the action stops at its merge. The same command with `--reconciliation` continues
-   it once both are there.
+   a workflow reports it. You write that workflow for the repository. The
+   [queue job contract](#queue-job-contract) has an example. It can land with the revision. A
+   required job that nothing reports keeps every change out of the queue. Without the rule, or
+   without the job's report, the action stops at its merge. Once both are there, the same command
+   with `--reconciliation` continues it. An answer that says that the request may have taken effect
+   needs one step before that, as when GitHub did not take the pull request into its queue. Check
+   on the host that the pull request is open and not in the queue. Then run
+   `vericairn changes observe --operation <merge-id> --by <operator-id> --cancel <why>` with the
+   operation that the answer names, and after it the same command.
 
 An action that began before such a revision, or before this refusal existed, goes on under the
 settings that it began with. If it stops because its declaration names a merge queue that the
@@ -1007,6 +1017,53 @@ job required, as in CI-11. Operator recovery needs a fresh exact host
 observation when the saved queue receipt predates source qualification. A
 complete signed receipt with the passing qualification can settle recovery
 from its recorded checks.
+
+This is an example of such a workflow for GitHub, for a queue that makes merge
+commits:
+
+```yaml
+name: Vericairn checked push
+on:
+  pull_request:
+  merge_group:
+permissions:
+  contents: read
+  statuses: read
+jobs:
+  members:
+    name: vericairn-checked-push
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the status on every pull request in the group
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET: ${{ github.event.merge_group.base_ref }}
+          GROUP: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          fail() { echo "$1"; exit 1; }
+          commit="$GROUP"
+          target="$(gh api "repos/$REPO/commits/${TARGET#refs/}" --jq .sha)"
+          [ "$commit" != "$target" ] || fail "The group holds no pull request."
+          while [ "$commit" != "$target" ]; do
+            parents="$(gh api "repos/$REPO/commits/$commit" --jq '[.parents[].sha] | join(" ")')"
+            read -r before head more <<< "$parents"
+            [ -n "$head" ] && [ -z "$more" ] || fail "$commit does not merge one pull request."
+            state="$(gh api "repos/$REPO/commits/$head/status?per_page=100" \
+              --jq '.statuses[] | select(.context == "vericairn/checked-push") | .state')"
+            [ "$state" = success ] || fail "$head has no successful vericairn/checked-push status."
+            commit="$before"
+          done
+```
+
+The job walks from the group's commit back to the target. The second parent of
+each merge commit on the way is a pull request's exact head, and that head has
+to carry the status. On a pull request itself the job reports as skipped, so
+that the change can enter the queue. Try the workflow on your own host before
+you require its job.
 
 The host accepts status writes from principals and workflows with status-write
 access. The group uses the workflow as it exists at the group commit.

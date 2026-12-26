@@ -22,6 +22,7 @@ public sealed class OperatorRecordSettingsRouteTests
     [InlineData("status", "queue")]
     [InlineData("relax", "queue")]
     [InlineData("status", "queue that an earlier record met")]
+    [InlineData("relax", "queue whose job reports")]
     [InlineData("relax", "plain, and requires the status")]
     [InlineData("status", "plain, without the queue that an earlier record met")]
     public void TheRefusalsWordsAloneLeadToACompletedRecord(string way, string host)
@@ -37,6 +38,7 @@ public sealed class OperatorRecordSettingsRouteTests
         e.Upgrade();
         e.Convert();
         if (host.EndsWith("requires the status", StringComparison.Ordinal)) e.RequireStatus();
+        if (host.EndsWith("job reports", StringComparison.Ordinal)) e.AddQueueWorkflow(require: false);
         e.Host.Squashes = host.EndsWith("squash", StringComparison.Ordinal);
 
         OperatorRecordResponse refused = RefusedWithoutATrace(e, () => e.Record("First decision"));
@@ -67,14 +69,45 @@ public sealed class OperatorRecordSettingsRouteTests
         OperatorRecordResponse refused = RefusedWithoutATrace(e, () => replaces ? e.RecordProduct(body, e.Product) : e.Record("First decision"));
 
         Assert.EndsWith(" lack requiresReader: true, without which hostStatus: none does not count.", refused.Message, StringComparison.Ordinal);
-        Assert.Contains("change the changes.repositories entry with key estate:\n- Add requiresReader: true to settings.\n2. ", refused.NextStep, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("change the changes.repositories entry with key estate:\n- Add requiresReader: true to settings.\n" + OperatorRecordRefusals.QueueNeedsRelaxed + "\n2. ",
+            refused.NextStep, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("requiredChecks", refused.NextStep, StringComparison.Ordinal);
         e.Follow(refused, relax: true, own: replaces ? body : null);
         AssertCompleted(e.Record("First decision"));
     }
 
+    // The entry declares a queue, and the person relaxes the status, or has relaxed it without the marker. A host without a queue needs the
+    // queue taken out. On one with a queue the job reports itself as skipped on a pull request, which only the queue without its job allows.
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public void ARelaxationOfAnEntryThatDeclaresAQueueSaysWhatBecomesOfTheQueue(bool lacksTheMarker, bool job, bool queue)
+    {
+        using var e = new Env(queue: queue, presence: true);
+        e.Upgrade();
+        e.Convert();
+        if (queue) e.AddQueueWorkflow(require: false);
+        JsonObject body = lacksTheMarker ? e.Revision("relax") : e.Renamed();
+        JsonObject entry = body["changes"]!["repositories"]![0]!.AsObject();
+        if (lacksTheMarker) Assert.True(entry["settings"]!.AsObject().Remove("requiresReader"));
+        entry["mergeQueue"] = "required";
+        if (job) entry["queueChecks"] = new JsonArray(QueueJob);
+        e.NewProduct(body);
+        Assert.True(e.LandByHand("work/settings"));
+
+        e.Follow(RefusedWithoutATrace(e, () => e.Record("First decision")), relax: true);
+
+        AssertCompleted(e.Record("First decision"));
+    }
+
     // Nothing in the product supplies the queue's job. Whoever requires it before a workflow reports it gets a signed record that waits. Once the
-    // workflow is there, the same command completes it. Where the host's answer was lost, a person first puts the change into the queue.
+    // workflow is there, the same command completes it. Where the host's answer was lost, the guide's step cancels the uncertain merge first.
     [Theory]
     [InlineData(true, "The host expects the required check 'vericairn-checked-push', and nothing has reported it.", "Observe the queued merge with vericairn changes observe ")]
     [InlineData(false, "The request may have taken effect; observe its original identity before any retry.", "vericairn changes observe ")]
@@ -95,9 +128,10 @@ public sealed class OperatorRecordSettingsRouteTests
         if (!hostSaysWhy)
         {
             Assert.Equal("The queued merge remains unconfirmed; observe this operation again and do not retry.", e.Record("First decision", "A workflow now reports the job.").Message);
-            e.Host.MergeByHand(stopped.Change!.PullRequest!);
+            ChangeResponse canceled = e.Service.ChangesObserve(new(stopped.Change!.Operation!.Id, e.By, "The change is not in the queue."));
+            Assert.Equal("canceled", canceled.Status);
         }
-        OperatorRecordResponse completed = e.Record("First decision", hostSaysWhy ? "A workflow now reports the job." : null);
+        OperatorRecordResponse completed = e.Record("First decision", "A workflow now reports the job.");
         AssertCompleted(completed);
         Assert.Equal(stopped.Record!.Id, completed.Record!.Id);
     }
