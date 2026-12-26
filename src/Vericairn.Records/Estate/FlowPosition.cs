@@ -2734,7 +2734,7 @@ public static partial class FlowPosition
         private bool MatchesPublicationCommand(RecordEnvelope release, ReleaseDestinationBinding selected)
         {
             if (!selected.MatchesRelease(model, release)) return false;
-            if (ReleaseDestinationBinding.BuildEvidence(release).Any() || Dispatches(model.OfType("operation"), "observed-success").Any())
+            if (ReleaseDestinationBinding.BuildEvidence(release).Length > 0 || Dispatches(model.OfType("operation"), "observed-success").Any())
                 return selected.Matches(model, release);
 
             // An older candidate recorded before its build was observed can still be attributed to a sole matching dispatch.

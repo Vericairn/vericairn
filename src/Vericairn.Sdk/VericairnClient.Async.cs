@@ -490,7 +490,9 @@ public sealed partial class VericairnClient
 
     /// <summary>The cancellable ReleaseObserve operation, with a deadline covering the complete response.</summary>
     public Task<ReleaseResponse> ReleaseObserveAsync(ReleaseObserveRequest request, CancellationToken cancellationToken = default) =>
-        RunOperationAsync<ReleaseResponse>(nameof(ReleaseObserve), async token => (await PostAsync<ReleaseObserveRequest, ReleaseResponse>("/v1/releases/observe", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(ReleaseObserve)), cancellationToken);
+        RunOperationAsync<ReleaseResponse>(nameof(ReleaseObserve), async token =>
+            (await PostAsync<ReleaseObserveRequest, ReleaseResponse>(ReleaseObservationPath(request), request, token, missingRouteOnNotFound: request.IsRecovery).ConfigureAwait(false))!,
+            !request.PreviewRecovery, OperationTimeout?.Invoke(nameof(ReleaseObserve)), cancellationToken);
 
     /// <summary>The cancellable ChangesPush operation, with a deadline covering the complete response.</summary>
     public Task<ChangeResponse> ChangesPushAsync(ChangesPushRequest request, CancellationToken cancellationToken = default) =>
@@ -503,6 +505,10 @@ public sealed partial class VericairnClient
     /// <summary>The cancellable ChangesMerge operation, with a deadline covering the complete response.</summary>
     public Task<ChangeResponse> ChangesMergeAsync(ChangesMergeRequest request, CancellationToken cancellationToken = default) =>
         RunOperationAsync<ChangeResponse>(nameof(ChangesMerge), async token => (await PostAsync<ChangesMergeRequest, ChangeResponse>("/v1/changes/merge", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(ChangesMerge)), cancellationToken);
+
+    /// <summary>The cancellable ChangesScan operation, with a deadline covering the complete response.</summary>
+    public Task<ChangeResponse> ChangesScanAsync(ChangesScanRequest request, CancellationToken cancellationToken = default) =>
+        RunOperationAsync<ChangeResponse>(nameof(ChangesScan), async token => (await PostAsync<ChangesScanRequest, ChangeResponse>("/v1/changes/scan", request, cancellationToken: token).ConfigureAwait(false))!, true, OperationTimeout?.Invoke(nameof(ChangesScan)), cancellationToken);
 
     /// <summary>The cancellable ChangesObserve operation, with a deadline covering the complete response.</summary>
     public Task<ChangeResponse> ChangesObserveAsync(ChangesObserveRequest request, CancellationToken cancellationToken = default) =>
@@ -625,10 +631,12 @@ public sealed partial class VericairnClient
             ?? throw new JsonException("The runtime returned no result.");
     }
 
-    private async Task<TResponse?> PostAsync<TRequest, TResponse>(string path, TRequest request, CancellationToken cancellationToken)
+    private async Task<TResponse?> PostAsync<TRequest, TResponse>(string path, TRequest request, CancellationToken cancellationToken, bool missingRouteOnNotFound = false)
         where TResponse : class
     {
         using HttpResponseMessage response = await asyncHttp.PostAsJsonAsync(new Uri(path, UriKind.Relative), request, ProtocolJson.Options, cancellationToken).ConfigureAwait(false);
+        if (missingRouteOnNotFound && response.StatusCode == HttpStatusCode.NotFound)
+            throw await MissingOperationAsync(response, cancellationToken).ConfigureAwait(false);
         if (response.StatusCode is not (HttpStatusCode.UnprocessableEntity or HttpStatusCode.NotFound or HttpStatusCode.OK or HttpStatusCode.Conflict))
         {
             await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);

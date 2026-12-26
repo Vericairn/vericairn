@@ -39,7 +39,11 @@ public sealed partial class EstateService
             effectReviews: new(Providers, session.Home, session.Manifest.Estate, maximumBytes)
             {
                 MissingHistoricalDeclaration = HistoricalEffectDeclarationMissing,
+                ReadEvidence = ReadCutEvidence,
+                References = ReleaseCoordinationService.ReviewReferences,
             });
+
+    private SplitObjectContent ReadCutEvidence(string hash) => SplitObject.Read(hash, new BasisObjects(this), ReleaseBasisBound);
 
     private static bool CutDevice(RecordEnvelope device, bool remote) =>
         (EstateModel.BodyString(device, "platform"), EstateModel.BodyString(device, "custody")) switch

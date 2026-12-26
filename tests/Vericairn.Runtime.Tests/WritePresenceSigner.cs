@@ -102,6 +102,7 @@ public sealed class WritePresenceSigner : IDisposable
     public string Device => store.Identity;
     public string PublicKey { get; }
     public int Signatures => store.Signatures;
+    public Action? BeforeSign { set => store.BeforeSign = value; }
 
     public string Sign(ReadOnlySpan<byte> digest) => Base64Url.EncodeToString(store.Sign(Device, digest));
 
@@ -120,11 +121,13 @@ public sealed class WritePresenceSigner : IDisposable
         public string Identity => identity;
         public string Kind => custody;
         public int Signatures { get; set; }
+        public Action? BeforeSign { get; set; }
         public bool Has(string deviceId) => deviceId == identity;
         public byte[]? PublicKey(string deviceId) => Has(deviceId) ? key.ExportSubjectPublicKeyInfo() : null;
         public byte[] Sign(string deviceId, ReadOnlySpan<byte> digest)
         {
             Assert.True(Has(deviceId));
+            BeforeSign?.Invoke();
             Signatures++;
             return key.SignHash(digest, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
         }

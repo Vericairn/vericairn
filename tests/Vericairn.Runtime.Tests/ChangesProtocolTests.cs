@@ -14,6 +14,7 @@ public sealed class ChangesProtocolTests
     [InlineData("merge", typeof(ChangesMergeRequest))]
     [InlineData("observe", typeof(ChangesObserveRequest))]
     [InlineData("audit", typeof(ChangesAuditRequest))]
+    [InlineData("scan", typeof(ChangesScanRequest))]
     public void EachOperationHasAnApiMethodAndAnExplicitSchema(string action, Type request)
     {
         Assert.Contains(("POST", "/v1/changes/" + action), OpenApiDocument.Routes);
@@ -31,6 +32,7 @@ public sealed class ChangesProtocolTests
     [InlineData("ChangesPushRequest", true)]
     [InlineData("ChangesOpenRequest", false)]
     [InlineData("ChangesMergeRequest", false)]
+    [InlineData("ChangesScanRequest", false)]
     public void DiscoveryAdvertisesRepositorySelectionAndPushWorktreeAsOptional(string name, bool acceptsWorktree)
     {
         using JsonDocument document = JsonDocument.Parse(OpenApiDocument.Json);
@@ -40,6 +42,22 @@ public sealed class ChangesProtocolTests
         Assert.Equal(acceptsWorktree, properties.TryGetProperty("worktree", out _));
         if (schema.TryGetProperty("required", out JsonElement required))
             Assert.DoesNotContain(required.EnumerateArray(), field => field.ValueEquals("repository") || field.ValueEquals("worktree"));
+    }
+
+    [Fact]
+    public void HistoryFindingResponseUsesThePublishedSafeFields()
+    {
+        using JsonDocument document = JsonDocument.Parse(OpenApiDocument.Json);
+        JsonElement schemas = document.RootElement.GetProperty("components").GetProperty("schemas");
+        JsonElement locations = schemas.GetProperty("ChangeResponse").GetProperty("properties").GetProperty("historyFindings");
+        Assert.Equal("#/components/schemas/HistoryScanFinding", locations.GetProperty("items").GetProperty("$ref").GetString());
+        var finding = new HistoryScanFinding(new string('b', 40), "file name", "scanner-rule");
+        var response = new ChangeResponse("scan", "known-failure", "Review the findings.", false) { HistoryFindings = [finding] };
+
+        JsonElement payload = JsonSerializer.SerializeToElement(response, ProtocolJson.Options);
+        Assert.Equal(schemas.GetProperty("HistoryScanFinding").GetProperty("required").EnumerateArray().Select(field => field.GetString()).Order(),
+            Assert.Single(payload.GetProperty("historyFindings").EnumerateArray()).EnumerateObject().Select(field => field.Name).Order());
+        Assert.Equal(finding, Assert.Single(payload.Deserialize<ChangeResponse>(ProtocolJson.Options)!.HistoryFindings!));
     }
 
     [Fact]

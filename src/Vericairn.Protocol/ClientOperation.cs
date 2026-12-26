@@ -524,7 +524,7 @@ public static class ClientOperation
         "QualifyHarness" or "RunPrepare" or "RunStart" or "GoalStep" or "ReleaseSubmit" or "ReleaseObserve" or "OperatorRecord" or "OperatorFinish" or "OperatorClose" or "OperatorAnswer" or "OperatorAct" or
         // From 0.9.6 (FIX-204) a checked change writes about six signed records, each judging the whole estate, besides its git, scan and
         // host steps: its deadline is that of the other multi-step effects, and it stops only at a safe point once it passes.
-        "ChangesPush" or "ChangesOpen" or "ChangesMerge" or "ChangesObserve" or "ChangesAudit" => TimeSpan.FromMinutes(15),
+        "ChangesPush" or "ChangesOpen" or "ChangesMerge" or "ChangesObserve" or "ChangesAudit" or "ChangesScan" => TimeSpan.FromMinutes(15),
         "PackagesObserve" or "ReleaseCheck" or "SecurityReportsPoll" => TimeSpan.FromMinutes(3),
         // A long poll waits up to 25 seconds before it answers, and may first derive what changed.
         "Events" or "EventsSelect" or "PresencePrompts" => TimeSpan.FromMinutes(1),

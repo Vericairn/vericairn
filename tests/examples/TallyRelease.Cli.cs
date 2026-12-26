@@ -27,6 +27,11 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
     public CliHarness.Outcome Run(ExampleCommand command, Func<ExampleCommand, CliHarness.Outcome> invoke) => command.Arguments switch
     {
         ["repository", "start"] => Repository(command, "0.1.0", create: true),
+        ["records", "new", "resource", ..] => invoke(command with
+        {
+            Providers = ReleaseGateSource.RegistrationProviders("Example/tally"),
+            Executable = null,
+        }),
         ["git", "-C", var root, "commit", "-am", var message] => Repository(command, message switch
         {
             "Document the tally formula" => "0.1.0",
@@ -188,8 +193,7 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
         if (provider.Dispatches is not [var sent] || sent.Destination != repository || sent.ExpectedCommit != commit || provider.HeadSha != commit)
             throw new InvalidDataException("The uncertain submission was not dispatched once at the exact commit.");
         // Materialize the provider-side effect of the original request, which returned no run ID to the caller.
-        DispatchReceipt receipt = provider.Dispatch(sent);
-        provider.CompleteRun(repository, receipt.RunId!, true, version, ["tally-0.2.0-linux-x64.tar.gz"]);
+        provider.CompleteUnreceiptedDispatch(repository, version, ["tally-0.2.0-linux-x64.tar.gz"]);
         return Json(new { ok = true });
     }
 

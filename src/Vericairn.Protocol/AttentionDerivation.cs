@@ -150,7 +150,7 @@ internal sealed class AttentionDerivation(
                 break;
             case "operation":
                 string? status = Str(body, "status");
-                if (status is "observed-success" or "canceled" or "not-started") { return; }
+                if (status is "observed-success" or "canceled" or "not-started" || RefusedResumption(body, status)) { return; }
                 string? settlement = status == "known-failure" ? IncidentSettlement(record) : null;
                 if (settlement is not null)
                     Add("information", record, "known-failure", $"Operation known-failure. {settlement}");
@@ -203,6 +203,12 @@ internal sealed class AttentionDerivation(
 
         return null;
     }
+
+    // The last check refused to resume a held release, and nothing was started. The release stays held, and its stop is listed with the way on.
+    private static bool RefusedResumption(JsonElement body, string? status) => status == "known-failure"
+        && Property(body, "target") is { ValueKind: JsonValueKind.Object } target && Str(target, "releaseStop") is not null && Str(target, "run") is null
+        && Property(body, "observed") is { ValueKind: JsonValueKind.Object } observed && Str(observed, "reference") is null
+        && Str(observed, "summary")?.StartsWith("Refused before any dispatch: ", StringComparison.Ordinal) == true;
 
     private static bool CheckedChange(JsonElement body) => Str(body, "action") is "change-push" or "change-open" or "change-merge";
 

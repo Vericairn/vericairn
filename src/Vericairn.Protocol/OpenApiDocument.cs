@@ -173,9 +173,11 @@ public static class OpenApiDocument
         ("POST", "/v1/releases/check"),
         ("POST", "/v1/releases/submit"),
         ("POST", "/v1/releases/observe"),
+        ("POST", "/v1/releases/recover"),
         ("POST", "/v1/changes/push"),
         ("POST", "/v1/changes/open"),
         ("POST", "/v1/changes/merge"),
+        ("POST", "/v1/changes/scan"),
         ("POST", "/v1/changes/observe"),
         ("POST", "/v1/changes/audit"),
         ("POST", "/v1/packages/observe"),
@@ -774,7 +776,10 @@ public static class OpenApiDocument
         }
         else if (method == "POST" && path.StartsWith("/v1/changes/", StringComparison.Ordinal))
         {
-            responses["200"] = new JsonObject { ["description"] = "ChangeResponse: recorded intent, observed effect and exact-head evidence; uncertainty never authorizes retry.",
+            string description = path == "/v1/changes/scan"
+                ? "ChangeResponse with the whole-history scan verdict, coverage gaps, safe finding locations, and any signed aggregate observation."
+                : "ChangeResponse: recorded intent, observed effect and exact-head evidence; uncertainty never authorizes retry.";
+            responses["200"] = new JsonObject { ["description"] = description,
                 ["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = new JsonObject { ["$ref"] = "#/components/schemas/ChangeResponse" } } } };
         }
         else if (path == "/v1/releases/{version}/review-brief")
@@ -1005,7 +1010,8 @@ public static class OpenApiDocument
         heldItem["properties"]!["completeReviewCommand"]!["description"] = "The signed command for a verified rendering on an eligible local daemon connection.";
         heldItem["properties"]!["recoveryCommand"]!["description"] = "The applicable command to recover an interrupted hold with current operator authority.";
         heldItem["required"] = new JsonArray("id", "kind", "title", "subjectType", "subject", "hold", "reason", "clears", "reviews");
-        heldItem["properties"]!["hold"]!["enum"] = new JsonArray("outcome", "unreviewed", "review", OperatorHeldItem.EffectReview, OperatorHeldItem.EffectResume, OperatorHeldItem.EffectUnavailable, OperatorHeldItem.EffectReconcile);
+        heldItem["properties"]!["hold"]!["enum"] = new JsonArray("outcome", "unreviewed", "review", OperatorHeldItem.EffectReview, OperatorHeldItem.EffectResume, OperatorHeldItem.EffectUnavailable, OperatorHeldItem.EffectReconcile, OperatorHeldItem.SeparateCommand);
+        heldItem["properties"]!["hold"]!["description"] = "The reason this action is held. For separate-command, follow the command in clears to complete the item separately.";
         heldItem["properties"]!["nextStepKind"]!["enum"] = new JsonArray("command", "guidance");
         heldItem["properties"]!["subject"] = SchemaReference("OperatorClosePin");
         heldItem["properties"]!["reviews"]!["items"] = SchemaReference("OperatorActReview");
@@ -1102,6 +1108,7 @@ public static class OpenApiDocument
 
         JsonObject releaseResponse = Object(("identity", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("operation", "object"), ("candidate", "object"), ("release", "object"), ("releaseId", "string"), ("run", "string"), ("pending", "string"), ("publish", "string"), ("publishedAt", "string"), ("url", "string"), ("problem", "object"), ("policies", "object"), ("basisEvidence", "array"), ("check", "object"), ("checkpoint", "object"));
         releaseResponse["properties"]!["checkpoint"] = new JsonObject { ["$ref"] = "#/components/schemas/TriggeredCheckpoint" };
+        releaseResponse["properties"]!["recovery"] = new JsonObject { ["$ref"] = "#/components/schemas/ReleaseRecovery" };
         releaseResponse["properties"]!["check"] = new JsonObject { ["$ref"] = "#/components/schemas/ReleaseCheckDetails" };
         JsonObject triggeredCheckpoint = Required(Object(("trigger", "string"), ("written", "object"), ("skipped", "string")), "trigger");
         triggeredCheckpoint["properties"]!["problem"] = SchemaReference("Problem");
@@ -1178,6 +1185,12 @@ public static class OpenApiDocument
         askAttention["properties"]!["queued"]!["description"] = "The number of additional asks waiting for the recipient. Omitted when none are queued.";
         askAttention["properties"]!["subject"]!["description"] = "The subject as it is named for the recipient, when the ask has a subject.";
         attentionNotice["properties"]!["ask"] = askAttention;
+        JsonObject changeResponse = Object(("identity", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"),
+            ("operation", "object"), ("observation", "object"), ("ask", "object"), ("pullRequest", "string"), ("head", "string"),
+            ("mergeCommit", "string"), ("checkStatus", "string"), ("audit", "object"), ("auditAsk", "object"), ("problem", "object"),
+            ("historyFindings", "array"));
+        changeResponse["properties"]!["historyFindings"]!["description"] = "Each finding's source object, kind of place, and rule. Present when the history scan finds material to review. In a repository recorded as public they do not hold a push, unless its branch has one that the target does not have.";
+        changeResponse["properties"]!["historyFindings"]!["items"] = SchemaReference("HistoryScanFinding");
         return new JsonObject
         {
             ["AttentionAcknowledgeRequest"] = attentionRequest,
@@ -1383,6 +1396,7 @@ public static class OpenApiDocument
             ["OperatorRecordResponse"] = Object(("identity", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("nextStep", "string"), ("record", "object"), ("branch", "string"), ("head", "string"), ("change", "object"), ("problem", "object")),
             ["ChangesOpenRequest"] = Object(("product", "string"), ("branch", "string"), ("head", "string"), ("title", "string"), ("body", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string")),
             ["ChangesMergeRequest"] = Object(("product", "string"), ("pullRequest", "string"), ("head", "string"), ("by", "string"), ("reconciliation", "string"), ("repository", "string")),
+            ["ChangesScanRequest"] = Required(Object(("product", "string"), ("by", "string"), ("repository", "string")), "by"),
             ["ChangesObserveRequest"] = Object(("operation", "string"), ("by", "string"), ("cancel", "string"), ("resume", "boolean")),
             ["ChangesAuditRequest"] = Required(Object(("product", "string"), ("by", "string"), ("repository", "string"), ("from", "string")), "product", "by"),
             ["PackagesObserveRequest"] = Object(("by", "string"), ("product", "string"), ("version", "string"), ("operation", "string"), ("reserved", "boolean")),
@@ -1398,14 +1412,16 @@ public static class OpenApiDocument
             ["ObserversResponse"] = Object(("ok", "boolean"), ("message", "string"), ("asOf", "string"), ("observers", "array"), ("problem", "object")),
             ["SecurityReportsResponse"] = Object(("ok", "boolean"), ("message", "string"), ("reads", "array"), ("reports", "array"), ("held", "boolean"), ("triage", "object"), ("problem", "object")),
             ["PackagesResponse"] = Object(("ok", "boolean"), ("status", "string"), ("message", "string"), ("packages", "array"), ("intent", "object"), ("operation", "object"), ("instruction", "string"), ("problem", "object")),
-            ["ChangeResponse"] = Object(("identity", "string"), ("status", "string"), ("message", "string"), ("ok", "boolean"), ("operation", "object"), ("observation", "object"), ("ask", "object"), ("pullRequest", "string"), ("head", "string"), ("mergeCommit", "string"), ("checkStatus", "string"), ("audit", "object"), ("auditAsk", "object"), ("problem", "object")),
+            ["ChangeResponse"] = changeResponse,
+            ["HistoryScanFinding"] = Required(Object(("objectId", "string"), ("kind", "string"), ("rule", "string")),
+                "objectId", "kind", "rule"),
             ["ReleaseWithdrawRequest"] = Object(("release", "string"), ("by", "string"), ("expected", "string"), ("provider", "string"), ("reason", "string"), ("settings", "object")),
             ["ReleaseReviewAssignRequest"] = Object(("by", "string"), ("expected", "string"), ("product", "string"), ("decision", "string")),
             ["ReleaseReviewBriefResponse"] = Object(("text", "string"), ("hash", "string"), ("brief", "object"), ("reviewer", "string"), ("assignment", "object"), ("problem", "object"), ("requestedProgress", "string"), ("ok", "boolean")),
             ["WorkMovePlanRequest"] = Object(("by", "string"), ("expected", "string"), ("expectedWork", "object"), ("to", "string"), ("expectedTarget", "string"), ("version", "string")),
             ["WorkMovePlanResponse"] = Object(("written", "array"), ("problem", "object"), ("ok", "boolean")),
             ["ReleaseSubmitRequest"] = releaseSubmit,
-            ["ReleaseObserveRequest"] = Object(("version", "string"), ("repository", "string"), ("by", "string"), ("qualified", "array"), ("limitations", "array"), ("signing", "string"), ("cancel", "string"), ("product", "string"), ("provider", "string"), ("withdrawal", "string")),
+            ["ReleaseObserveRequest"] = Object(("version", "string"), ("repository", "string"), ("by", "string"), ("qualified", "array"), ("limitations", "array"), ("signing", "string"), ("cancel", "string"), ("product", "string"), ("provider", "string"), ("withdrawal", "string"), ("resume", "string"), ("previewRecovery", "boolean"), ("reconcile", "boolean")),
             ["ProviderRow"] = Object(("provider", "string"), ("kind", "string"), ("implementation", "string"), ("contract", "string"), ("status", "string"), ("operations", "array"), ("limitations", "array"), ("settings", "array"), ("destination", "string"), ("locations", "array"), ("execution", "object")),
             ["RunStartRequest"] = WithSearch(Object(("assignment", "string"), ("launcher", "string"), ("agent", "string"), ("by", "string"), ("repository", "string"), ("goal", "string"), ("branch", "string"), ("base", "string"), ("wallMinutes", "integer"), ("settings", "object"), ("configuration", "string"), ("execution", "object"), ("allocation", "object"), ("contextPackage", "string"), ("prompt", "object"))),
             ["SearchRequest"] = SearchRequestSchema(),
@@ -1434,6 +1450,8 @@ public static class OpenApiDocument
             ["RunRow"] = Object(("run", "string"), ("identity", "string"), ("launcher", "string"), ("agent", "string"), ("assignment", "string"), ("goal", "string"), ("workspace", "string"), ("status", "string"), ("cap", "object"), ("usage", "object"), ("charged", "object"), ("stop", "object"), ("heartbeat", "string"), ("observed", "boolean"), ("generic", "boolean"), ("liveness", "object"), ("scope", "object"), ("signals", "array"), ("execution", "object"), ("executionObserved", "object"), ("requestedProgress", "object"), ("operationHash", "string"), ("operationRevision", "string"), ("retainedSourcePins", "array"), ("machine", "string"), ("settlementProblem", "object")),
             ["RunsResponse"] = Object(("runs", "array"), ("goals", "array"), ("readingRunsByMachine", "array"), ("exposureStops", "array"), ("exposureRefusals", "array")),
             ["ReleaseResponse"] = releaseResponse,
+            ["ReleaseRecovery"] = Object(("stopOperation", "string"), ("request", "string"), ("requestHash", "string"),
+                ("evidence", "string"), ("nextAction", "string"), ("rendering", "object")),
             ["ReleaseCheckDetails"] = releaseCheck,
             ["ReleaseObjection"] = Object(("code", "string"), ("location", "string"), ("message", "string"), ("nextAction", "string")),
             ["UpgradeRequest"] = upgradeRequest,
@@ -1553,7 +1571,7 @@ public static class OpenApiDocument
         "/v1/releases/{version}/review-brief" => "ReleaseReviewAssignRequest",
         "/v1/releases/check" => "ReleaseSubmitRequest",
         "/v1/releases/submit" => "ReleaseSubmitRequest",
-        "/v1/releases/observe" => "ReleaseObserveRequest",
+        "/v1/releases/observe" or "/v1/releases/recover" => "ReleaseObserveRequest",
         "/v1/changes/push" => "ChangesPushRequest",
         "/v1/operator/record" => "OperatorRecordRequest",
         "/v1/operator/unfinished" => "OperatorFinishRequest",
@@ -1566,6 +1584,7 @@ public static class OpenApiDocument
         "/v1/operator/act" => "OperatorActRequest",
         "/v1/changes/open" => "ChangesOpenRequest",
         "/v1/changes/merge" => "ChangesMergeRequest",
+        "/v1/changes/scan" => "ChangesScanRequest",
         "/v1/changes/observe" => "ChangesObserveRequest",
         "/v1/changes/audit" => "ChangesAuditRequest",
         "/v1/packages/observe" => "PackagesObserveRequest",
@@ -1601,7 +1620,7 @@ public static class OpenApiDocument
         ("GET", "/v1/operator/requests") => "Every open operator request, oldest first; at most three complete requests delivered with the recommendation first, and all remaining identities queued in order. Reading writes nothing.",
         ("POST", "/v1/operator/requests") => "Record an operator request or a superseding draft with exact content hashes, destination and work or release subject. Revisions require the expected predecessor hash. Nothing is dispatched.",
         ("POST", "/v1/operator/asks/{id}/carry") => "Carry one exact open ask into a request, preserving its wording, requester and hash. The original remains readable and its decision semantics are unchanged.",
-        ("POST", "/v1/operator/requests/{id}/done") => "Record one signed done outcome for an exact open request. An agent cites the operator's verbatim words. A publication retains its observed link. No acceptance, publication or other external effect occurs.",
+        ("POST", "/v1/operator/requests/{id}/done") => "Record one signed done outcome for an exact open request. An agent cites the operator's verbatim words. A publication retains its observed link. For a repository publication, the addressed operator closes the request without a link. The runtime reads the host's current visibility and pins the public resource revision when the host reports public. No acceptance, publication or other external effect occurs.",
         ("POST", "/v1/operator/requests/{id}/dismiss") => "Record one signed dismissal for an exact open request, with a reason. An agent cites the addressed operator's verbatim words. Prior records are retained.",
         ("POST", "/v1/documents/pin") => "Pin exact estate document bytes as the next revision, superseding the current pin. Unchanged bytes, generated documents, stale expected record ids and forked current pins refuse without writing. Does not edit the document.",
         ("GET", "/v1/companions") => "Installed readable coverage, exact collection snapshots and declared destinations; no adoption is inferred.",
@@ -1705,8 +1724,8 @@ public static class OpenApiDocument
         ("POST", "/v1/operator/unfinished/abandon") => "End the pinned unfinished operator action and keep the reason in this clone. The local operator connection is required. Existing records, branches and outward effects are retained. Workbench and Remote read the cleared state through the existing GET. Not exposed through MCP.",
         ("GET", "/v1/operator/answers") => "From 0.9.4: every ask waiting on an operator, or on the one named by to, that an act may answer with its recommendation: the exact ask revision, its recommendation and that recommendation's SHA-256 first, then the question, the consequence of leaving it unanswered, its options and state. Reading answers nothing.",
         ("POST", "/v1/operator/answers") => "From 0.9.4: answer the exact displayed asks with their recommendations in one act signed by the operator's own admitted device: one decision for each ask naming the act, decidedAt the act's time, stored together. A changed ask or recommendation refuses the whole act; all also pins the complete membership of the asks waiting on the operator. Only the operator the asks are put to, a person, performs it; never through MCP.",
-        ("GET", "/v1/operator/act") => "From 0.9.4: every operator item whose command is ready for the operator named by by, or the root operator: acceptances of reviewed results, answers with their recommendations, a goal's, a release candidate's, a milestone's and a milestone result's acceptance, and action and publication requests' closes, each with what its signature records, its exact subject and basis, and whether it may be dismissed. Reading signs nothing.",
-        ("POST", "/v1/operator/act") => "From 0.9.4: sign the operator's chosen items in one reviewed act on their own admitted device: each item chosen to sign, wait or, for a request, dismiss with a reason; the records of the signed and dismissed items are authored completely, signed under one presence check per announced list of up to 16 exact records where sessions apply, and stored together; nothing outside the choices is signed. A publication close as done requires its observed link. A missing link or a changed item refuses the whole act; all also pins the complete list. Only a person holding the operator role performs it; never through MCP.",
+        ("GET", "/v1/operator/act") => "From 0.9.4: every operator item whose command is ready for the operator named by by, or the root operator: acceptances of reviewed results, answers with their recommendations, a goal's, a release candidate's, a milestone's and a milestone result's acceptance, and action and publication requests' closes, each with what its signature records, its exact subject and basis, and whether it may be dismissed. Repository publications appear among the held items with their separate operator done command. Reading signs nothing.",
+        ("POST", "/v1/operator/act") => "From 0.9.4: sign the operator's chosen items in one reviewed act on their own admitted device: each item chosen to sign, wait or, for a request, dismiss with a reason; the records of the signed and dismissed items are authored completely, signed under one presence check per announced list of up to 16 exact records where sessions apply, and stored together; nothing outside the choices is signed. Close repository publications separately with operator done. Closing any other publication as done requires its observed link. A missing link or a changed item refuses the whole act; all also pins the complete list. Only a person holding the operator role performs it; never through MCP.",
         ("POST", "/v1/goals") => "Propose a goal, or a revision of one (supersedes), from the goal record's body; a proposal authorizes and funds nothing, and a revision starts again from its sponsor's activation. Anyone may propose a new goal; a revision is recorded only by the sponsor of the revision it supersedes when the sponsor is a person, and by an operator when an agent sponsors it. The body's limits.deadline is validated and recorded but not yet enforced; goal next and goal step hold a run of a flow at limits.consecutiveFailures, which is otherwise validated and recorded but not enforced, and a direct worker run is not held by it.",
         ("POST", "/v1/goals/check") => "Preview the draft goal inputs and reachable step routes, assignment briefs, exposure facts, hand-offs, labels and verdicts. For a standing draft, also preview its declared needs. Grant availability uses the runtime's current time and local routing. Signs, records and dispatches nothing.",
         ("GET", "/v1/goals/{id}") => "A goal by the id of any of its revisions: its objective, sponsor, status and granted budget, each condition's verdict (met, not-met or unknown) with the records it read beside its current evaluation's verdict, its steps, and what stands between it and its acceptance.",
@@ -1746,6 +1765,7 @@ public static class OpenApiDocument
         ("POST", "/v1/operator/record") => "Sign the operator's own record on their admitted device, commit that record alone on a new estate branch, and scan, push, open, wait and merge through recorded changes operations. Requires a clean repository-synced estate at record format 3 and declared checks. Identical input resumes the original action; uncertain effects are observed before retry. waitSeconds bounds each check phase from 0 to 240 (default 120). Synchronous only; not exposed through MCP.",
         ("POST", "/v1/changes/open") => "Record intent and open a pull request from an exact head with a recorded successful scanned push. Repository is required for products with multiple entries.",
         ("POST", "/v1/changes/merge") => "Record intent and checks, refuse missing or unsuccessful checks, merge pinned to the head, and observe the target run. Repository is required for products with multiple entries. A failed target run raises an operator ask.",
+        ("POST", "/v1/changes/scan") => "Record an aggregate whole-history scan of every advertised ref. Supply a repository resource ID without a product, or a declaration key with a product. Repository is optional for a product with one entry. A repository becomes public in the records only after a passing scan of its current refs. One that is already public needs one completed scan on record before its first guarded or checked push, whatever it finds. Requires repository-write authority.",
         ("POST", "/v1/changes/observe") => "Observe a change at its original provider and head, recover an exact audit's ask, cancel an intent, or resume a stopped intent with a rendered operator approval.",
         ("POST", "/v1/changes/audit") => "Record the declared target's first-parent history against checked merges and raise an operator ask for discrepancies. The operator can name the exact starting commit.",
         ("POST", "/v1/packages/observe") => "Record nuget.org public API state and response digests for a product's packages or an original account-holder intent. An absent version is not found, never unlisted.",
@@ -1758,7 +1778,8 @@ public static class OpenApiDocument
         ("POST", "/v1/observers/report") => "From 0.9.4 (OPS-20): one report of a declared observer: passed, failed, or not-observing with its reason (quota-exhausted, schedule-disabled or unavailable), which is attention, never a pass. Kept on the runtime's machine; nothing is recorded.",
         ("POST", "/v1/observers/withdraw") => "From 0.9.4 (OPS-20): the operator withdraws a declared observer with a reason, so that its silence stops being attention. Nothing is recorded.",
         ("POST", "/v1/packages/deprecate") => "Record exact deprecation intent and return the account holder's nuget.org step. Observe the original operation afterwards to record the outcome.",
-        ("POST", "/v1/releases/observe") => "Observe a release's run, draft and publication and record what settled (the operation revision, the candidate, the observed publication); or cancel an intent that had no effect.",
+        ("POST", "/v1/releases/observe") => "Observe the original provider run and draft or its publication, cancel an intent, or observe a draft deletion. Recovery modes require POST /v1/releases/recover.",
+        ("POST", "/v1/releases/recover") => "Choose one recovery mode: previewRecovery to preview an exposure stop without recording or dispatching, resume with exact rendered operator approval and verified non-dispatch, or reconcile without repeating dispatch. Older runtimes refuse this route.",
         ("POST", "/v1/estate/upgrade") => "Plan or apply an upgrade to a published release.",
         ("POST", "/v1/estate/export") => "Write a verified export to a path on the runtime's machine; no keys or authority travel with it.",
         ("GET", "/v1/reconcile") => "Reconcile tasks left by diverged copies.",

@@ -55,6 +55,7 @@ public sealed class DisclosureHoldTests
             """);
         Assert.False(f.Estate.Load().Findings.HasErrors, string.Join('\n', f.Estate.Load().Findings));
         f.Adapter.Text = text;
+        if (pushed && visibility == "public") RecordMatchingHistory(f);
         ChangeResponse response = f.Service.ExerciseCheckedPush(f.Push);
         Assert.Equal(pushed, response.Ok);
         Assert.Equal(pushed ? 1 : 0, f.Adapter.Pushes);
@@ -182,6 +183,7 @@ public sealed class DisclosureHoldTests
         f.Adapter.Paths = set == "carried-paths-unreadable" ? null : paths;
         f.Adapter.Text = "From 9.9.9 (FIX-90), close the widget cache's unchecked path traversal before anyone can reach it.";
 
+        if (pushed) RecordMatchingHistory(f);
         ChangeResponse response = f.Service.ExerciseCheckedPush(f.Push);
         Assert.Equal(pushed, response.Ok);
         Assert.Equal(pushed ? 1 : 0, f.Adapter.Pushes);
@@ -205,6 +207,16 @@ public sealed class DisclosureHoldTests
             {"key":"FIX-91","kind":"ordinary","title":"Cache fix","intent":"Fix it.","scope":["Fix it."],"exitQuestion":"Fixed?","inputs":[],"deliverables":["The fix"],"disclosure":"public"}
             """);
         Assert.Contains(f.Estate.Load().Findings, finding => finding.Severity == Severity.Error && finding.Message.Contains("disclosure", StringComparison.Ordinal));
+    }
+
+    private static void RecordMatchingHistory(ChangesFlowTests.Fixture f)
+    {
+        f.Estate.AdmitFileSigner();
+        string refs = "sha256:" + new string('a', 64);
+        f.Adapter.HistorySnapshot = new(refs, new("scanner", "1.2.3", refs, "passed", 0), []);
+        f.Adapter.ObservedHistory = refs;
+        ChangeResponse history = f.Service.ChangesScan(new(f.Product, f.Estate.OperatorId));
+        Assert.True(history.Ok, history.Message);
     }
 
     private static RecordEnvelope Order(string id, string key, string title, bool held, JsonObject? placement = null)

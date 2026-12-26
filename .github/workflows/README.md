@@ -1,13 +1,16 @@
 # Workflow checks
 
-`actions.allow` is the action allow-list: one `owner/repository[/path]@full-commit-SHA`
-per line, with optional comments. Review an action and its exact revision, and confirm
+`actions.allow` is the action allow-list. Each line names an
+`owner/repository[/path]@full-commit-SHA` or a `docker://image@sha256:digest`,
+with optional comments. Review an action and its exact revision, and confirm
 the organization permits it, before adding or updating an entry. This repository's
 check enforces the declared list; it does not read the organization's live settings.
 Allowed owners are `actions`, `github`, and the specific action `NuGet/login`.
-Tags, short hashes, expressions, local actions and container action references are
-refused. Remote reusable workflows receive the same check. A reusable workflow in
-this directory is checked as part of the repository.
+Tags, short hashes, and expressions are refused. Remote reusable workflows receive
+the same pin check. Local reusable workflows in this directory and local composite
+actions under `.github/actions/` are checked from the same commit. Each workflow
+declares top-level `permissions`. Workflows may not use `write-all` permissions or
+the `pull_request_target` and `workflow_run` triggers.
 
 Dependabot proposes GitHub Actions updates and NuGet package updates monthly, each
 ecosystem in one grouped pull request, and only for versions published at least 7 days
@@ -19,19 +22,31 @@ Dependabot update alone cannot pass the workflow policy. A NuGet update changes
 `packages.distributable.lock.json` files, so the package job's locked restore refuses
 the update until the builder regenerates them as the software guide describes.
 
-Each entry also records its owner's and repository's GitHub ids after the action, as
+Each GitHub entry also records its owner's and repository's ids after the action, as
 `owner=<id> repository=<id>` (CI-08), read from `https://api.github.com/repos/<owner>/<repository>`
-when the entry is added. Every entry of one repository records the same ids. CI's
-`--identities` run asks GitHub for the repository under each action's name, with the
+when the entry is added. The shared offline policy requires both IDs and checks that
+entries for the same owner or repository agree on its ID. The offline policy and
+CI's identity check read the allow list as UTF-8, ignore an initial byte order mark
+and trim whitespace at entry edges. Use spaces or tabs between the pin and ID
+fields. CI's `--identities` run asks GitHub for the repository under each action's name, with the
 workflow's read token, and fails when its ids differ, when GitHub serves it only under
 another name (a rename or transfer), or when the pinned commit is not in it, so a
 repository deleted and re-created under the same name by another account fails.
 
-CI runs `ruby .github/scripts/check-workflow-actions.rb` over every `.yml` and `.yaml`
-workflow, including release-only workflows. It uses Ruby's bundled YAML syntax-tree
-parser, so quoted keys, flow mappings and folded values are checked too; comments
-and script bodies are data. No gem installation is needed. Run its regression cases
-with `ruby .github/scripts/test-workflow-actions.rb`.
+The workflow companion reports the validated pins for LF, CRLF, and CR line endings,
+including lists with an initial byte order mark or Unicode whitespace at entry edges.
+
+CI runs the checked-push policy over the committed workflow and action files,
+including release-only workflows. Its pinned YAML parser checks quoted keys, flow
+mappings, and folded values. Comments and script bodies are data. Run the same
+checkout check and policy regression tests with:
+
+```sh
+dotnet test --project tests/Vericairn.Runtime.Tests/Vericairn.Runtime.Tests.csproj --configuration Release \
+  -- --filter-class Vericairn.Runtime.Tests.WorkflowPolicyCheckoutTests
+```
+
+Run the GitHub identity regression cases with `ruby .github/scripts/test-workflow-actions.rb`.
 
 The `workflow-policy` job then lints every workflow with actionlint 1.7.12, running
 ShellCheck 0.11.0 over each run script; both are downloaded by pinned version and checked
@@ -415,10 +430,21 @@ change. The queue still runs the full gate.
 
 ## Runner failures
 
-GitHub has no job-level retry. `retry.yml` runs when a `ci.yml` run completes and
-fails, from the default branch's own files, and re-runs that run's failed jobs once
-(with the jobs that need them, `ci-gate` among them) when every job that neither
-passed nor was skipped, `ci-gate` apart, is a runner failure: GitHub's annotations
+GitHub has no job-level retry. `retry.yml` polls every five minutes from the
+default branch's own files at minutes 2, 7, and so on, away from the top of the
+hour. Only one poll runs at a time. `runner-failures.py` pages through `ci.yml`
+runs by creation time, so a run changing status stays in the listing. It
+reconciles completed failed first attempts from the last completed discovery
+with two hours of overlap (24 scheduled intervals). The first poll looks back
+two hours. A checkpoint artifact from this scheduled workflow carries the
+discovery time and unfinished judgments and retries into the next poll. When a
+pending run drops out of discovery and GitHub confirms it is gone, the poll
+removes it from the checkpoint. Unresolved lookups stay pending. If the artifact
+expires, the last successful scheduled run anchors a rescan.
+An incomplete listing leaves the previous discovery time in force.
+The script re-runs a candidate's failed jobs once (with the jobs that
+need them, `ci-gate` among them) when every job that neither passed nor was
+skipped, `ci-gate` apart, is a runner failure: GitHub's annotations
 say the process was killed (exit code 137) or the runner was lost, shut down or never
 acquired, and every step up to the one that ended the job is a setup step (its
 set-up, the checkout, the .NET SDK, a locked restore, a pinned tool or workload
@@ -441,6 +467,9 @@ builder's tools) handles it wherever the base branch's rules require `ci-gate`:
   `build-test`, since a pull request runs Linux shares only and a docs-only one none.
   When `ci-gate` fails, it runs `runner-failures.py` on that `ci.yml` run without
   `--rerun`; on exit 0 it waits for `retry.yml`'s second attempt, otherwise it stops.
+  Discovery can take up to five minutes plus GitHub scheduling and runner delay.
+  A delayed or missed poll can exhaust the builder's 15-poll wait (15 minutes by
+  default).
 - It counts the pull request as having left the queue only when its timeline records
   a removal for a reason other than its merge and it is still open, never on an empty
   queue entry alone. It then finds the group's run: the latest `merge_group` run of
@@ -459,9 +488,9 @@ builder's tools) handles it wherever the base branch's rules require `ci-gate`:
 cancels the run still testing the older head. A push, to main, a release branch or
 any other branch, a merge queue group and a manual run each have a group of their
 own, so none is ever cancelled or held back; a push's scan reads only the commits that
-push brings, so it must finish. `release.yml`, `package.yml`, `nuget.yml`,
-`mcp-registry.yml` and `retry.yml` define no group, so no release, publication or
-re-run is ever cancelled.
+push brings, so it must finish. `release.yml`, `package.yml`, `nuget.yml` and
+`mcp-registry.yml` define no group. The retry workflow serializes its polls and
+lets every poll already in progress finish.
 
 ## Caching
 

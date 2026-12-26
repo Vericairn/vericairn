@@ -11,17 +11,20 @@ internal sealed class GitHubGuardDestination : IGuardDestinationProvider
 {
     public string Provider => "github-pull-requests";
 
+    public bool UsesHostVisibility => true;
+
     public GuardDestination? Resolve(JsonElement location)
     {
         if (SoftwareGuardDestinations.Text(location, "github") is { } name && ValidRepository(name))
             return new("https://github.com/" + name + ".git", name);
-        return SoftwareGuardDestinations.Text(location, "url") is { } address && RepositoryName(address) is not null
-            ? new(address, null) : null;
+        return SoftwareGuardDestinations.Text(location, "url") is { } address && RepositoryName(address) is { } repository
+            ? new(address, null) { VisibilityKey = repository } : null;
     }
 
     public bool LocationsMatch(JsonElement first, JsonElement second) =>
-        Resolve(first) is { } left && Resolve(second) is { } right && MatchGuardAddress(left.Address, right.Address) is not null
-        || SoftwareGuardDestinations.SameRecordedSource(first, second);
+        Resolve(first) is { } left && Resolve(second) is { } right
+            ? MatchGuardAddress(left.Address, right.Address) is not null
+            : SoftwareGuardDestinations.SameRecordedSource(first, second);
 
     public bool MatchesSource(JsonElement location, string identity, string? address)
     {

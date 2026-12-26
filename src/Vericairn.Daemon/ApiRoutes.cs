@@ -9,7 +9,7 @@ using Vericairn.Runtime.Service;
 
 namespace Vericairn.Daemon;
 
-/// <summary>The routes of API version 1, one per operation of <see cref="IEstateApi"/>; the OpenAPI document in the protocol describes them.</summary>
+/// <summary>The routes of API version 1 for <see cref="IEstateApi"/>. The OpenAPI document in the protocol describes them.</summary>
 public static class ApiRoutes
 {
     /// <summary>Maps every route onto a service.</summary>
@@ -205,12 +205,14 @@ public static class ApiRoutes
         app.MapPost($"{v}/releases/{{version}}/review-brief", (string version, ReleaseReviewAssignRequest request) => Results.Json(service.ReleaseReviewAssign(version, request), ProtocolJson.Options));
         app.MapPost($"{v}/releases/check", (ReleaseSubmitRequest request) => Results.Json(service.ReleaseCheck(request), ProtocolJson.Options));
         app.MapPost($"{v}/releases/submit", (ReleaseSubmitRequest request) => Results.Json(service.ReleaseSubmit(request), ProtocolJson.Options));
-        app.MapPost($"{v}/releases/observe", (ReleaseObserveRequest request) => Results.Json(service.ReleaseObserve(request), ProtocolJson.Options));
+        app.MapPost($"{v}/releases/observe", (ReleaseObserveRequest request) => ObserveRelease(service, request, recovery: false));
+        app.MapPost($"{v}/releases/recover", (ReleaseObserveRequest request) => ObserveRelease(service, request, recovery: true));
         // From 0.9.6 (FIX-204) a checked change the daemon serves stops at its next safe point once its deadline passes, counted from the
         // request's arrival, and answers with what it recorded; a dispatched effect runs to its own bound.
         app.MapPost($"{v}/changes/push", (ChangesPushRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesPush), () => service.ChangesPush(request)), ProtocolJson.Options));
         app.MapPost($"{v}/changes/open", (ChangesOpenRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesOpen), () => service.ChangesOpen(request)), ProtocolJson.Options));
         app.MapPost($"{v}/changes/merge", (ChangesMergeRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesMerge), () => service.ChangesMerge(request)), ProtocolJson.Options));
+        app.MapPost($"{v}/changes/scan", (ChangesScanRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesScan), () => service.ChangesScan(request)), ProtocolJson.Options));
         app.MapPost($"{v}/changes/observe", (ChangesObserveRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesObserve), () => service.ChangesObserve(request)), ProtocolJson.Options));
         app.MapPost($"{v}/changes/audit", (ChangesAuditRequest request) => Results.Json(Deadlined(nameof(IEstateApi.ChangesAudit), () => service.ChangesAudit(request)), ProtocolJson.Options));
         app.MapPost($"{v}/packages/observe", async (PackagesObserveRequest request, CancellationToken cancellationToken) => Results.Json(await service.PackagesObserveAsync(request, cancellationToken).ConfigureAwait(false), ProtocolJson.Options));
@@ -284,6 +286,18 @@ public static class ApiRoutes
     {
         using IDisposable serving = ClientOperationActivity.Serving(ClientOperation.Deadline(operation, mayHaveEffect: true));
         return change();
+    }
+
+    private static IResult ObserveRelease(IEstateApi service, ReleaseObserveRequest request, bool recovery)
+    {
+        if (request.IsRecovery == recovery)
+            return Results.Json(service.ReleaseObserve(request), ProtocolJson.Options);
+
+        string message = recovery
+            ? "Choose previewRecovery, resume, or reconcile for POST /v1/releases/recover. Use POST /v1/releases/observe for ordinary observation."
+            : "Use POST /v1/releases/recover for release recovery.";
+        return Results.Json(new ReleaseResponse("release " + request.Version, "unknown", message, false,
+            Problem: new("refused", message, [])), ProtocolJson.Options);
     }
 
     private static IResult Outcome(WriteOutcome outcome) =>

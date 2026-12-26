@@ -964,6 +964,8 @@ public sealed class DaemonHost : IAsyncDisposable
                 "Use your admitted Workbench device on this desktop to open or remove this handoff.",
             "GET /v1/operator/act" when context.Request.Query.ContainsKey("reviewRequest") =>
                 "Use your admitted Workbench device on the runtime's desktop to open the exact review.",
+            "POST /v1/releases/observe" or "POST /v1/releases/recover" when context.Request.Headers.ContainsKey(RequestSigning.DeviceHeader) =>
+                "Use your admitted device on the runtime's desktop to open the exact release review.",
             "GET /v1/operator/act" when bool.TryParse(context.Request.Query["heldCommands"], out bool commands) && commands
                 && context.Request.Headers.ContainsKey(RequestSigning.DeviceHeader) =>
                 "Use your admitted device on the runtime's desktop to list its available held-change commands.",

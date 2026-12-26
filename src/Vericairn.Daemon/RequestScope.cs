@@ -115,6 +115,9 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
             !operation.Equals("POST /v1/presence", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/presence/{lease}/heartbeat", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/releases/check", StringComparison.OrdinalIgnoreCase) &&
+            // Preview reads, and the route refuses a mismatched mode before calling the service.
+            !context.Arguments.OfType<ReleaseObserveRequest>().Any(request => request.PreviewRecovery ||
+                request.IsRecovery != operation.Equals("POST /v1/releases/recover", StringComparison.OrdinalIgnoreCase)) &&
             !operation.Equals("POST /v1/resume", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/templates/render", StringComparison.OrdinalIgnoreCase) &&
             !operation.Equals("POST /v1/estate-policies/hash", StringComparison.OrdinalIgnoreCase) &&
@@ -414,9 +417,11 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         ["POST /v1/releases/check"] = typeof(ReleaseSubmitRequest),
         ["POST /v1/releases/submit"] = typeof(ReleaseSubmitRequest),
         ["POST /v1/releases/observe"] = typeof(ReleaseObserveRequest),
+        ["POST /v1/releases/recover"] = typeof(ReleaseObserveRequest),
         ["POST /v1/changes/push"] = typeof(ChangesPushRequest),
         ["POST /v1/changes/open"] = typeof(ChangesOpenRequest),
         ["POST /v1/changes/merge"] = typeof(ChangesMergeRequest),
+        ["POST /v1/changes/scan"] = typeof(ChangesScanRequest),
         ["POST /v1/changes/observe"] = typeof(ChangesObserveRequest),
         ["POST /v1/changes/audit"] = typeof(ChangesAuditRequest),
         ["POST /v1/packages/observe"] = typeof(PackagesObserveRequest),
@@ -560,6 +565,7 @@ internal sealed class RequestScope(EstateService service, LocalNetworkLedger led
         [typeof(ChangesPushRequest)] = (_, r, d) => Acting(((ChangesPushRequest)r).By, d),
         [typeof(ChangesOpenRequest)] = (_, r, d) => Acting(((ChangesOpenRequest)r).By, d),
         [typeof(ChangesMergeRequest)] = (_, r, d) => Acting(((ChangesMergeRequest)r).By, d),
+        [typeof(ChangesScanRequest)] = (_, r, d) => Acting(((ChangesScanRequest)r).By, d),
         [typeof(ChangesObserveRequest)] = (_, r, d) => Acting(((ChangesObserveRequest)r).By, d),
         [typeof(ChangesAuditRequest)] = (_, r, d) => Acting(((ChangesAuditRequest)r).By, d),
         [typeof(PackagesObserveRequest)] = (_, r, d) => Acting(((PackagesObserveRequest)r).By, d),

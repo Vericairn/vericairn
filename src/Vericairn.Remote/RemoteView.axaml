@@ -847,6 +847,28 @@
                   </DataTemplate>
                 </vm:RemoteListBox.ItemTemplate>
               </vm:RemoteListBox>
+              <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasReleaseExposureStops}" Text="Held releases" />
+              <vm:RemoteListBox Classes="in-page" ExposeCardContents="True" ItemsSource="{Binding ReleaseExposureStops}" IsVisible="{Binding HasReleaseExposureStops}" AutomationProperties.Name="Held releases">
+                <vm:RemoteListBox.Styles>
+                  <Style Selector="ListBoxItem" x:DataType="p:ExposureStopView">
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Heading}" />
+                  </Style>
+                </vm:RemoteListBox.Styles>
+                <vm:RemoteListBox.ItemTemplate>
+                  <DataTemplate x:DataType="p:ExposureStopView">
+                    <Border Classes="card">
+                      <StackPanel Spacing="4">
+                        <vm:RemoteCardSummary>
+                          <TextBlock FontWeight="SemiBold" Text="{Binding Heading}" TextWrapping="Wrap" />
+                        </vm:RemoteCardSummary>
+                        <SelectableTextBlock MinHeight="24" Text="{Binding Detail}" TextWrapping="Wrap" />
+                        <TextBlock IsVisible="{Binding ReleaseReviewAvailable}" Text="Open Ready items to review and sign with presence when this device can show the complete approval." TextWrapping="Wrap" />
+                        <vm:RemoteActionButton Content="Continue in Workbench" IsVisible="{Binding ReleaseHandoffAvailable}" CommandParameter="{Binding}" Click="OpenReleaseRecoveryHandoff" />
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </vm:RemoteListBox.ItemTemplate>
+              </vm:RemoteListBox>
               <TextBlock FontWeight="SemiBold" IsVisible="{Binding HasPossibleTodos}" Text="Possible todos: optional requests, which hold nothing" />
               <vm:RemoteListBox Classes="in-page" ExposeCardContents="True" ItemsSource="{Binding PossibleTodos}" IsVisible="{Binding HasPossibleTodos}" AutomationProperties.Name="Possible todos, each with its recommendation, guide and commands">
                 <vm:RemoteListBox.Styles>
@@ -970,6 +992,8 @@
                   <TextBlock x:Name="ReadActOutcome" AutomationProperties.AutomationId="Remote.Attention.ReadyReadOutcome" Text="{Binding ReadActMessage}" IsVisible="{Binding ReadActMessage, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" AutomationProperties.LiveSetting="Polite" />
                   <SelectableTextBlock x:Name="UnfinishedActionStatusText" AutomationProperties.Name="Unfinished operator action status" AutomationProperties.LiveSetting="Polite"
                                        Text="{Binding UnfinishedActionStatus}" TextWrapping="Wrap" IsVisible="{Binding UnfinishedActionStatus, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+                  <SelectableTextBlock x:Name="RepositoryPublicationGuidanceText" AutomationProperties.Name="Repository publication guidance" AutomationProperties.LiveSetting="Polite"
+                                       Text="{Binding RepositoryPublicationGuidance}" TextWrapping="Wrap" IsVisible="{Binding RepositoryPublicationGuidance, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
                   <ItemsControl ItemsSource="{Binding ActChoices}" AutomationProperties.Name="Ready items, each with what its signature records">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate x:DataType="vm:RemoteActChoice">

@@ -13,7 +13,7 @@ namespace Vericairn.Cli.Tests;
 public sealed class EventsWatchCommandTests
 {
     private const string Commit = "0123456789abcdef0123456789abcdef01234567";
-    private const string Resource = """{"kind":"repository","name":"Widget","role":"source","location":{"github":"Example/widget"},"visibility":"public"}""";
+    private const string Resource = """{"kind":"repository","name":"Widget","role":"source","location":{"github":"Example/widget"},"visibility":"private"}""";
 
     [Fact]
     public async Task WatchResumesFromACursorPrintsEachEventAndReportsAReset()

@@ -412,7 +412,7 @@ public partial interface IEstateApi
 
     /// <summary>The cancellable counterpart of <see cref="ReleaseObserve"/>; a stopped observation does not undo an effect.</summary>
     Task<ReleaseResponse> ReleaseObserveAsync(ReleaseObserveRequest request, CancellationToken cancellationToken = default) =>
-        ClientOperation.RunSynchronousAsync(nameof(ReleaseObserve), () => ReleaseObserve(request), true, this as IClientOperationLifetime, cancellationToken);
+        ClientOperation.RunSynchronousAsync(nameof(ReleaseObserve), () => ReleaseObserve(request), !request.PreviewRecovery, this as IClientOperationLifetime, cancellationToken);
 
     /// <summary>The cancellable counterpart of <see cref="ChangesPush"/>; a stopped observation does not undo an effect.</summary>
     Task<ChangeResponse> ChangesPushAsync(ChangesPushRequest request, CancellationToken cancellationToken = default) =>
@@ -425,6 +425,10 @@ public partial interface IEstateApi
     /// <summary>The cancellable counterpart of <see cref="ChangesMerge"/>; a stopped observation does not undo an effect.</summary>
     Task<ChangeResponse> ChangesMergeAsync(ChangesMergeRequest request, CancellationToken cancellationToken = default) =>
         ClientOperation.RunSynchronousAsync(nameof(ChangesMerge), () => ChangesMerge(request), true, this as IClientOperationLifetime, cancellationToken);
+
+    /// <summary>The cancellable counterpart of <see cref="ChangesScan"/>.</summary>
+    Task<ChangeResponse> ChangesScanAsync(ChangesScanRequest request, CancellationToken cancellationToken = default) =>
+        ClientOperation.RunSynchronousAsync(nameof(ChangesScan), () => ChangesScan(request), true, this as IClientOperationLifetime, cancellationToken);
 
     /// <summary>The cancellable counterpart of <see cref="ChangesObserve"/>; a stopped observation does not undo an effect.</summary>
     Task<ChangeResponse> ChangesObserveAsync(ChangesObserveRequest request, CancellationToken cancellationToken = default) =>

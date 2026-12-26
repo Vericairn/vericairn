@@ -42,7 +42,8 @@ internal static class BoundedProcess
     private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(1);
 
     internal static ProcessResult Run(ProcessStartInfo info, TimeSpan timeout, int outputLimit = DefaultOutputLimit, TimeProvider? clock = null, Action? launched = null, Action? rootExited = null,
-        Func<ProcessStartInfo, ContainedProcess>? start = null, Func<Task>? feedInput = null, CancellationToken cancellationToken = default)
+        Func<ProcessStartInfo, ContainedProcess>? start = null, Func<Task>? feedInput = null, bool sensitiveOutput = false,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(info);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
@@ -78,8 +79,8 @@ internal static class BoundedProcess
             return new(ProcessOutcome.NotStarted, false, null, string.Empty, string.Empty);
         }
 
-        var output = new Capture(outputLimit);
-        var error = new Capture(outputLimit);
+        using var output = new Capture(outputLimit, sensitiveOutput);
+        using var error = new Capture(outputLimit, sensitiveOutput);
         Task outputTask = Task.CompletedTask;
         Task errorTask = Task.CompletedTask;
         Task inputTask = Task.CompletedTask;
@@ -189,19 +190,43 @@ internal static class BoundedProcess
             }
         }
 
-        return new(outcome, true, exitCode, output.Text, error.Text);
+        return new(outcome, true, exitCode,
+            output.ReadText(includeSensitiveText: outcome == ProcessOutcome.Exited && exitCode == 0),
+            error.ReadText(includeSensitiveText: false));
     }
 
-    private sealed class Capture(int limit)
+    private sealed class Capture(int limit, bool sensitive) : IDisposable
     {
         private readonly object gate = new();
         private readonly StringBuilder text = new();
+        private readonly char[] confidential = sensitive ? new char[limit] : [];
+        private int length;
+        private bool finished;
         private volatile bool overflow;
         private volatile bool failed;
 
         internal bool Overflow => overflow;
         internal bool Failed => failed;
-        internal string Text { get { lock (gate) { return text.ToString(); } } }
+
+        internal string ReadText(bool includeSensitiveText)
+        {
+            lock (gate)
+            {
+                if (!sensitive) return text.ToString();
+                return includeSensitiveText ? confidential.AsSpan(0, length).Trim().ToString() : string.Empty;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (!sensitive) return;
+            lock (gate)
+            {
+                // A detached reader may still drain its pipe. It must never refill this capture after the caller leaves.
+                finished = true;
+                Array.Clear(confidential);
+            }
+        }
 
         internal void Drain(StreamReader reader)
         {
@@ -213,8 +238,15 @@ internal static class BoundedProcess
                 {
                     lock (gate)
                     {
-                        int retained = Math.Min(read, limit - text.Length);
-                        text.Append(buffer, 0, retained);
+                        if (finished) return;
+                        int retained = Math.Min(read, limit - length);
+                        if (sensitive)
+                        {
+                            buffer.AsSpan(0, retained).CopyTo(confidential.AsSpan(length));
+                            Array.Clear(buffer, 0, read);
+                        }
+                        else text.Append(buffer, 0, retained);
+                        length += retained;
                         if (retained != read)
                         {
                             overflow = true;
@@ -226,6 +258,10 @@ internal static class BoundedProcess
             catch (Exception exception) when (exception is IOException or ObjectDisposedException)
             {
                 failed = true;
+            }
+            finally
+            {
+                if (sensitive) Array.Clear(buffer);
             }
         }
     }

@@ -58,7 +58,7 @@ internal sealed partial class ReleaseCoordinationService
             return ReleaseProblem(identity, status, "refused", "The deletion intent lacks its provider's destination setting; reconcile that original intent before observing it.");
         string destination = destinationKey is null ? providerId : settings[destinationKey];
         ReleaseObservation? observed;
-        try { observed = provider.ObserveRelease(destination, ReleaseFlow.Tag(request.Version), settings); }
+        try { observed = provider.ObserveReleasePresence(destination, ReleaseFlow.Tag(request.Version), settings); }
         catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException)
         { return ReleaseProblem(identity, status, "provider", exception.Message); }
 

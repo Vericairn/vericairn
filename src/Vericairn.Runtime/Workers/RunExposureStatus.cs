@@ -11,6 +11,8 @@ using static Vericairn.Runtime.Workers.RunExposure;
 
 namespace Vericairn.Runtime.Workers;
 
+internal sealed record HeldEffectProjection(ReleaseRecovery? Recovery, string? NextStep = null, string? NextStepKind = null);
+
 /// <summary>The record-derived exposure shared by status and the worker's run listing.</summary>
 internal static class RunExposureStatus
 {
@@ -58,7 +60,8 @@ internal static class RunExposureStatus
             .OrderBy(group => group.Key, StringComparer.Ordinal)
             .Select(group => new ReadingRunsRow(group.Key, group.Select(run => run.Id).ToArray()))];
 
-    internal static IReadOnlyList<ExposureStopRow> Stops(EstateModel model, ExposureOrigins origins)
+    internal static IReadOnlyList<ExposureStopRow> Stops(EstateModel model, ExposureOrigins origins,
+        Func<EstateModel, RecordEnvelope, HeldEffectProjection?>? projectEffect = null)
     {
         var stops = new List<ExposureStopRow>();
         var unreadable = UnreadableStops(model).ToDictionary(operation => operation.Reference);
@@ -76,6 +79,18 @@ internal static class RunExposureStatus
             RecordEnvelope current = model.Latest(opened);
             RecordEnvelope heldRequest = current.Subject == opened.Subject && EstateModel.BodyString(current, "to") == addressed
                 && model.Counts(current) && HasNoErrors(model, current) ? current : opened;
+            if (projectEffect?.Invoke(model, operation) is { } projection)
+            {
+                if (projection.Recovery is { } recovery)
+                    stops.Add(Row(operation, heldRequest, null) with
+                    {
+                        Recovery = recovery,
+                        NextStep = projection.NextStep,
+                        NextStepKind = projection.NextStepKind,
+                    });
+                continue;
+            }
+
             OperatorRequests.Disposition? disposition = OperatorRequests.DescribeHeld(model, heldRequest);
             if (disposition is not null)
             {

@@ -149,10 +149,8 @@ public sealed class AnchoredDocumentReadTests
         using var selection = new Selection(estate, path);
         using IDisposable pin = selection.PinAndSelectOther();
         EstateModel model = EstateLoader.Load(selection.Root);
-        var provider = new FakeReleaseProvider();
-
         var checks = ReleaseCoordinationService.ReleaseDocumentChecks(model, estate.Estate.Id, "1.0.0", estate.OperatorId,
-            estate.Clock, null, provider.Descriptor, "Example/guide");
+            estate.Clock, null, new HashSet<string>(StringComparer.Ordinal));
 
         Assert.Contains(path + ": required generated regions are missing", checks.Changed);
     }

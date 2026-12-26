@@ -54,6 +54,13 @@ public sealed class MergeCoverageTests
     public void DirectAndQueuedMergesWaitForAnExactRenderedReviewOfTheIncomingCommits(bool queueRequired)
     {
         using var f = new Fixture(visibility: "public");
+        f.Estate.AdmitFileSigner();
+        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        string refs = ContentHash.Sha256("fixture advertised refs"u8);
+        f.Adapter.HistorySnapshot = new(refs, new("scanner", "1.2.3", refs, "passed", 0), []);
+        f.Adapter.ObservedHistory = refs;
+        ChangeResponse scanned = f.Service.ChangesScan(new(f.Product, f.Estate.OperatorId));
+        Assert.True(scanned.Ok, scanned.Message);
         var history = new MergeHistory();
         f.Service.Providers.Register(history);
         f.SeedPull();

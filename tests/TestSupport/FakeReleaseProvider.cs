@@ -15,6 +15,9 @@ internal sealed class FakeReleaseProvider : IReleaseProvider
     private readonly Dictionary<string, ReleaseObservation> releases = new(StringComparer.Ordinal);
     private readonly Dictionary<string, byte[]> assetContents = new(StringComparer.Ordinal);
     private readonly List<DispatchRequest> dispatches = [];
+    private readonly Dictionary<string, DispatchRequest> sentRuns = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> draftRuns = new(StringComparer.Ordinal);
+    private DispatchRequest? unreceipted;
     private int nextRun = 1000;
 
     /// <summary>How the next dispatch behaves.</summary>
@@ -58,6 +61,7 @@ internal sealed class FakeReleaseProvider : IReleaseProvider
                 new ProviderSetting("workflow", "The workflow file that builds the release into a draft.", false, "release.yml"),
                 new ProviderSetting("ref", "The branch or tag the workflow runs on.", false, "main"),
                 new ProviderSetting("checksums", "The release asset that lists every other asset's SHA-256.", false, "SHA256SUMS"),
+                new ProviderSetting("proof-profile", "The hosted proof contract used by the production provider.", false),
             ],
             "repository",
             ["github"]);
@@ -85,16 +89,56 @@ internal sealed class FakeReleaseProvider : IReleaseProvider
             case DispatchBehavior.Uncertain:
                 NextDispatch = DispatchBehavior.Normal;
                 dispatches.Add(request);
+                unreceipted = request;
                 return new DispatchReceipt(null, null, "The dispatch was sent but no run was identified within thirty seconds; observe the workflow's runs before any retry.", at);
             default:
                 dispatches.Add(request);
-                string id = (nextRun++).ToString(CultureInfo.InvariantCulture);
-                string url = $"https://github.com/{request.Destination}/actions/runs/{id}";
-                runs[request.Destination + "#" + id] = new RunObservation(id, "in_progress", null, HeadSha, url, at, "github-actions", new Dictionary<string, string>(StringComparer.Ordinal) { ["runner"] = "github-hosted" });
+                string id = StartRun(request, at);
+                string url = runs[request.Destination + "#" + id].Url;
                 string workflow = request.Setting("workflow", "release.yml");
                 return new DispatchReceipt(id, url, $"Workflow {workflow} dispatched on {request.Setting("ref", "main")}; run {id} started.", at);
         }
     }
+
+    private string StartRun(DispatchRequest request, string at)
+    {
+        string id = (nextRun++).ToString(CultureInfo.InvariantCulture);
+        string url = $"https://github.com/{request.Destination}/actions/runs/{id}";
+        runs[request.Destination + "#" + id] = new RunObservation(id, "in_progress", null, HeadSha, url, at,
+            "github-actions", new Dictionary<string, string>(StringComparer.Ordinal) { ["runner"] = "github-hosted" });
+        sentRuns[id] = request;
+        return id;
+    }
+
+    /// <summary>Completes the provider-side effect of the last request whose run ID was not returned.</summary>
+    public void CompleteUnreceiptedDispatch(string repository, string version, IReadOnlyList<string> names)
+    {
+        if (unreceipted is not { } request || request.Destination != repository
+            || request.Inputs["version"] != version || request.ExpectedCommit != HeadSha)
+            throw new InvalidOperationException("No unreceipted dispatch matches the completed run.");
+        unreceipted = null;
+        string run = StartRun(request, RecordParser.FormatTimestamp(Now()));
+        CompleteRun(repository, run, success: true, version, names);
+    }
+
+    /// <inheritdoc />
+    public ReleaseDispatchObservation? ObserveDispatch(DispatchRequest request)
+    {
+        if (!request.Inputs.TryGetValue("version", out string? version))
+            return null;
+        string[] matches = sentRuns.Where(pair => pair.Value.Destination == request.Destination
+            && pair.Value.ExpectedCommit == request.ExpectedCommit && SameValues(pair.Value.Settings, request.Settings)
+            && SameValues(pair.Value.Inputs, request.Inputs)).Select(pair => pair.Key).ToArray();
+        if (matches is not [var runId] || ObserveRun(request.Destination, runId) is not { Status: "completed", Conclusion: "success" } run
+            || ObserveRelease(request.Destination, "v" + version, request.Settings) is not { Draft: true } draft
+            || draftRuns[request.Destination + "#v" + version] != runId || run.HeadSha != draft.TargetCommit || run.HeadSha != request.ExpectedCommit)
+            return null;
+
+        return new(run, draft);
+    }
+
+    private static bool SameValues(IReadOnlyDictionary<string, string> left, IReadOnlyDictionary<string, string> right) =>
+        left.Count == right.Count && left.All(pair => right.TryGetValue(pair.Key, out string? value) && pair.Value == value);
 
     /// <summary>
     /// Completes a run; on success a draft release appears with its assets and a checksum file. Without names, the assets are
@@ -116,6 +160,7 @@ internal sealed class FakeReleaseProvider : IReleaseProvider
         }
 
         string tag = "v" + version;
+        draftRuns[repository + "#" + tag] = runId;
         foreach (string stale in assetContents.Keys.Where(k => k.StartsWith(repository + "#" + tag + "#", StringComparison.Ordinal)).ToList())
         {
             assetContents.Remove(stale);

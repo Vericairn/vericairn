@@ -6,6 +6,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="YamlDotNet" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="vericairn" />
     <InternalsVisibleTo Include="Vericairn.Cli.Tests" />
     <InternalsVisibleTo Include="Vericairn.Runtime.Tests" />

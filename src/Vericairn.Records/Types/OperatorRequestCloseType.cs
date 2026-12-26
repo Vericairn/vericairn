@@ -24,10 +24,11 @@ public sealed class OperatorRequestCloseType : IRecordType
     [
         new("outcome", "done|dismissed", true, "The operator's disposition.", 3),
         new("reason", "string", false, "Required when dismissed.", 3),
-        new("link", "string", false, "Optional evidence or observed destination; required for a completed publication.", 3),
+        new("link", "string", false, "Optional evidence or observed destination. Required for a completed publication that does not use repository visibility proof.", 3),
         new("evidence", "object[]", false, "Evidence with summary and optional hash and location.", 3),
         new("operatorWords", "object", false, "Required for an agent: by (the operator), statement (verbatim), source (citation) and at (when said). The agent remains the record's author. From 0.9.4 a standing agent's publication request is closed by an operator who is a person directly, never by an agent citing words.", 3),
         new("renderedHash", "hash", false, "Hash of the runtime's canonical rendering of the exact request, its material and its disposition.", 3),
+        new(RepositoryPublication.ProofField, "object", false, "The exact public repository resource revision, required when the runtime observes its publication on the host and closes the request.", 3),
     ];
 
     /// <inheritdoc />
@@ -45,7 +46,9 @@ public sealed class OperatorRequestCloseType : IRecordType
         if (outcome == "dismissed" && reason is not null && string.IsNullOrWhiteSpace(reason))
             context.BodyError("operator-request.reason", "A dismissal needs the operator's reason, not blank text.");
         RecordEnvelope? request = context.Find(context.Record.Subject?.Id);
-        context.Body.Text("link", outcome == "done" && request is not null && EstateModel.BodyString(request, "kind") == "publication", 2000);
+        bool publishesRepository = request is not null && RepositoryPublication.IsRequest(request);
+        context.Body.Text("link", outcome == "done" && request is not null && OperatorRequests.RequiresObservedLink(request), 2000);
+        RepositoryPublication.ValidateProof(context, context.Body.Nested(RepositoryPublication.ProofField, publishesRepository && outcome == "done"), request, outcome);
         foreach (BodyReader evidence in context.Body.NestedArray("evidence", false, allowEmpty: false) ?? [])
         {
             evidence.Text("summary", true, 2000);
@@ -100,6 +103,10 @@ internal static class OperatorRequestRules
                 && (context.Record.Type != "operator-request-close" || context.Record.By != EstateModel.BodyString(first, "to")
                     || !GoalRules.IsPerson(context.Model, context.Record.By) || !context.HasRole(context.Record.By, Roles.Operator)))
                 context.Error("operator-request.instructions", "The addressed operator closes the upgrade instruction request directly.");
+            if (RepositoryPublication.IsRequest(request)
+                && (context.Record.Type != "operator-request-close" || context.Record.By != EstateModel.BodyString(request, "to")
+                    || !GoalRules.IsPerson(context.Model, context.Record.By) || !context.HasRole(context.Record.By, Roles.Operator)))
+                context.Error("operator-request.repository-publication", "The addressed operator closes the repository publication directly through the runtime's host visibility check.");
             // From 0.9.4 (GOAL-08): a standing agent's publication request is closed by an operator who is a person, directly.
             if (request.Type == "operator-request")
                 StandingOutputs.ValidateClosure(context, request);

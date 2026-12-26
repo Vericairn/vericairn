@@ -261,7 +261,7 @@ public sealed class WorkingTreeLockTests : IDisposable
     /// <summary>A recorded-only operation under an identity, never dispatched.</summary>
     public static NewRecordRequest Operation(TestEstate estate, string identity) => new("operation", estate.OperatorId, JsonSerializer.SerializeToElement(new
     {
-        provider = "github-releases", action = "dispatch-release-workflow", identity,
+        provider = "fixture", action = "fixture-effect", identity,
         intent = "Recorded only, never dispatched.",
         target = new { repository = "Example/widget", workflow = "release.yml", @ref = "main", version = "0.2.0" },
         status = "not-started", evidence = Array.Empty<object>(),

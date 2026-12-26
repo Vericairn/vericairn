@@ -22,11 +22,34 @@ public sealed class TestDirectoryCleanupTests : IDisposable
         string link = rootLink ? root : Path.Combine(Directory.CreateDirectory(Path.Combine(root, "nested")).FullName, "link");
         EstateExportTests.DirectoryLink(link, target.FullName);
 
-        TestDirectoryCleanup.Delete(root);
+        TestDirectoryCleanup.Delete(root, clearReadOnlyFiles: true);
 
         Assert.DoesNotContain(scratch.EnumerateFileSystemInfos(), entry => entry.FullName == root);
         Assert.Equal("retained", File.ReadAllText(marker));
         Assert.NotNull(new DirectoryInfo(retainedLink).LinkTarget);
+    }
+
+    [Fact]
+    public void ReadOnlyGitObjectsAreRemoved()
+    {
+        DirectoryInfo root = scratch.CreateSubdirectory("checkout");
+        DirectoryInfo git = root.CreateSubdirectory(".git");
+        if (OperatingSystem.IsWindows()) git.Attributes |= FileAttributes.Hidden;
+        string path = Path.Combine(git.CreateSubdirectory("objects/01").FullName, "object");
+        File.WriteAllText(path, "fixture object");
+        FileAttributes attributes = File.GetAttributes(path);
+        File.SetAttributes(path, attributes | FileAttributes.ReadOnly);
+
+        try
+        {
+            TestDirectoryCleanup.Delete(root.FullName, clearReadOnlyFiles: true);
+
+            Assert.False(Directory.Exists(root.FullName));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.SetAttributes(path, attributes);
+        }
     }
 
     [Fact]
