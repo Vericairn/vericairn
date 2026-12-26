@@ -10,8 +10,9 @@ internal sealed record GitCommitText(string Tree, ReadOnlyMemory<byte> Header, R
     GitIdentityLocation Author, GitIdentityLocation Committer)
 {
     /// <summary>
-    /// The header without the tree and parent ids that it begins with: the author, the committer and every other line. No person writes
-    /// those ids, and one token rule finds any bare commit id beside its keyword, which an author's name can hold (FIX-168, FIX-250).
+    /// The header without the tree and parent ids that it begins with and without the line that names the object of a merged signed tag:
+    /// the author, the committer and every other line. No person writes those ids, and one token rule finds any bare commit id beside its
+    /// keyword, which an author's or a tagger's name can hold (FIX-168, FIX-250).
     /// </summary>
     internal ReadOnlyMemory<byte> HeaderWithoutIds
     {
@@ -19,12 +20,25 @@ internal sealed record GitCommitText(string Tree, ReadOnlyMemory<byte> Header, R
         {
             // Read has established the tree line. Only an exact parent line is passed over, so any other line is kept.
             ReadOnlyMemory<byte> rest = Header[(Header.Span.IndexOf((byte)'\n') + 1)..];
-            while (rest.Span.StartsWith("parent "u8) && rest.Span.IndexOf((byte)'\n') is var end
-                && GitBlobBatch.IsObjectId(Encoding.ASCII.GetString(rest.Span["parent ".Length..end])))
-                rest = rest[(end + 1)..];
-            return rest;
+            while (rest.Span.IndexOf((byte)'\n') is >= 0 and var end && HoldsOnlyId(rest.Span[..end], "parent "u8)) rest = rest[(end + 1)..];
+            if (rest.Span.IndexOf(MergedTag) < 0) return rest;
+
+            var kept = new MemoryStream(rest.Length);
+            while (!rest.IsEmpty)
+            {
+                int length = rest.Span.IndexOf((byte)'\n') is >= 0 and var end ? end + 1 : rest.Length;
+                if (!HoldsOnlyId(rest.Span[..length].TrimEnd((byte)'\n'), MergedTag)) kept.Write(rest.Span[..length]);
+                rest = rest[length..];
+            }
+            return kept.ToArray();
         }
     }
+
+    // How the header line begins under which git embeds a merged signed tag. The tag's own first line names its object.
+    private static ReadOnlySpan<byte> MergedTag => "mergetag object "u8;
+
+    private static bool HoldsOnlyId(ReadOnlySpan<byte> line, ReadOnlySpan<byte> name) =>
+        line.StartsWith(name) && GitBlobBatch.IsObjectId(Encoding.ASCII.GetString(line[name.Length..]));
 
     internal static GitCommitText? Read(GitBlobBatch source, string commit)
     {

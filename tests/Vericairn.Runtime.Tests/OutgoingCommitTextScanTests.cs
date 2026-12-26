@@ -57,6 +57,7 @@ public sealed class OutgoingCommitTextScanTests : IDisposable
     [InlineData("extra header", false)]
     [InlineData("line before the author", false)]
     [InlineData("merged signed tag", false)]
+    [InlineData("merged tag's object line", false)]
     public void ACredentialInACommitsTextRefusesThePushAsOneInAFileDoes(string place, bool guarded)
     {
         string basis = Start();
@@ -76,6 +77,7 @@ public sealed class OutgoingCommitTextScanTests : IDisposable
             "older commit's message" => Commit([Commit([basis], "Older " + material + "\n")], "Newer change"),
             "extra header" => Commit([basis], "Change", header: "fixture-review " + material),
             "line before the author" => Commit([basis + "\nfixture-review " + material], "Change", Git(Work, "rev-parse", basis + "^{tree}")),
+            "merged tag's object line" => Commit([clean, basis], "Merge a signed tag", header: "mergetag object " + basis + " " + material + "\n type commit\n tag held\n tagger " + Person + "\n \n Tagged"),
             _ => Commit([clean, basis], "Merge a signed tag", header: "mergetag object " + basis + "\n type commit\n tag held\n tagger " + Person + "\n \n " + material),
         };
 
@@ -173,6 +175,7 @@ public sealed class OutgoingCommitTextScanTests : IDisposable
     [InlineData("merge commit")]
     [InlineData("root commit")]
     [InlineData("an author whose name is a token rule's keyword")]
+    [InlineData("a merged tag whose tagger's name is that keyword")]
     public void ACleanRangePassesThroughTheGuardAndTheCheckedPush(string range)
     {
         string basis = Start();
@@ -185,6 +188,8 @@ public sealed class OutgoingCommitTextScanTests : IDisposable
             "merge commit" => Commit([first, Commit([basis], "Other side")], "Merge the other side"),
             // The rule finds any bare commit id beside its keyword (FIX-168), and a header begins with the ids of its tree and parents.
             "an author whose name is a token rule's keyword" => Commit([first], "Change", author: "Sourcegraph <batch-changes@example.invalid> 1790000000 +0000"),
+            "a merged tag whose tagger's name is that keyword" => Commit([first, basis], "Merge a signed tag",
+                header: "mergetag object " + basis + "\n type commit\n tag held\n tagger Sourcegraph <batch-changes@example.invalid> 1790000000 +0000\n \n Tagged"),
             _ => Commit([first, Commit([], "First import")], "Take in the import"),
         };
 
