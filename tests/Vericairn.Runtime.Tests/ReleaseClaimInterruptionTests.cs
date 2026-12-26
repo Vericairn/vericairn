@@ -8,22 +8,11 @@ namespace Vericairn.Runtime.Tests;
 
 /// <summary>
 /// The rule on the claims of a version when a process ends in the middle of a step. The letters of a chain are those of
-/// <see cref="ReleaseClaimRuleTests.Chains"/>.
+/// <see cref="ReleaseClaimRuleTests.Chains"/>. The chains stand in three classes of about equal length, which can run beside each other.
 /// </summary>
-public sealed class ReleaseClaimInterruptionTests
+public abstract class ReleaseClaimInterruption
 {
-    [Theory]
-    [InlineData("hcsf")]
-    [InlineData("bhbs")]
-    [InlineData("acs")]
-    [InlineData("ebhs")]
-    [InlineData("hebsf")]
-    [InlineData("bebl")]
-    [InlineData("ebc")]
-    [InlineData("ems")]
-    [InlineData("hemas")]
-    [InlineData("eac")]
-    public void AChainInterruptedAtAnyOfItsStepsKeepsTheRule(string chain)
+    protected static void InterruptedAtAnyOfItsSteps(string chain)
     {
         using var world = new World();
         int cases = 0;
@@ -45,4 +34,35 @@ public sealed class ReleaseClaimInterruptionTests
 
         TestContext.Current.TestOutputHelper?.WriteLine($"{chain}: {cases} cases, {world.Commands} commands.");
     }
+}
+
+/// <summary>The first part of the chains.</summary>
+public sealed class ReleaseClaimInterruptionTests : ReleaseClaimInterruption
+{
+    [Theory]
+    [InlineData("bhbs")]
+    [InlineData("ebhs")]
+    public void AChainInterruptedAtAnyOfItsStepsKeepsTheRule(string chain) => InterruptedAtAnyOfItsSteps(chain);
+}
+
+/// <summary>The second part of the chains.</summary>
+public sealed class ReleaseClaimInterruptionMoreTests : ReleaseClaimInterruption
+{
+    [Theory]
+    [InlineData("acs")]
+    [InlineData("hebsf")]
+    [InlineData("bebl")]
+    public void AChainInterruptedAtAnyOfItsStepsKeepsTheRule(string chain) => InterruptedAtAnyOfItsSteps(chain);
+}
+
+/// <summary>The third part of the chains.</summary>
+public sealed class ReleaseClaimInterruptionLastTests : ReleaseClaimInterruption
+{
+    [Theory]
+    [InlineData("hcsf")]
+    [InlineData("ebc")]
+    [InlineData("ems")]
+    [InlineData("hemas")]
+    [InlineData("eac")]
+    public void AChainInterruptedAtAnyOfItsStepsKeepsTheRule(string chain) => InterruptedAtAnyOfItsSteps(chain);
 }
