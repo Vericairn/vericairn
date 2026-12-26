@@ -1600,10 +1600,16 @@ any live files.
   A file loses its mark when the return puts back another committed version of it. When only the hidden edit differed,
   the mark stays.
   The steps give the same result whatever your Git settings for searches, colors, signatures, submodules, hooks and encodings
-  are, and their commits are not signed. Your name, ignore rules, filters and line endings apply as always. Newer versions of
-  Git can also run hooks that the configuration names. If such a hook fails after a checkout, the steps stop: set its
-  `hook.<name>.enabled` to `false`, then run the same steps again. A folder of records or of the estate that cannot be opened
-  stops the steps by name before they change anything.
+  are, and whatever Git attributes say about differences, merges or binary files. Their commits are not signed. Your name,
+  ignore rules, line endings and filters apply as in any checkout. A filter that stores records or pages in another form, as
+  encryption and Git LFS do, is a limit. If a revision record in that form shows no page name, the steps stop by name before
+  they change anything, and say how to go back by hand. If only pages are stored so, the return works, but the step for sibling
+  branches brings records back without their generated pages. Bring those back by path. If a filter was added after the upgrade
+  and cannot read the earlier pages, the return stops half way with everything saved: take its line out of the Git attributes,
+  run the same steps again, and follow the command that they print if they name a page as unsaved. Newer versions of Git can
+  also run hooks that the configuration names. If such a hook fails, the steps stop: set its `hook.<name>.enabled` to `false`,
+  then run the same steps again. A folder of records or of the estate that cannot be opened stops the steps by name before they
+  change anything.
 - The repository return puts the records, the estate folder, the generated registers and the pages named by document
   revision records back to the pre-upgrade commit in one marked commit. Other files and their staging stay in place.
   A file and a directory that conflict at a path the return puts back stop it before staging. The output names the paths

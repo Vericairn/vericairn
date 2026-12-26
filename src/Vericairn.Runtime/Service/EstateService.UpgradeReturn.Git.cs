@@ -128,6 +128,10 @@ public sealed partial class EstateService
                 fi
                 """;
 
+    private const string StoredFormAdvice = "Nothing changed. If the record is damaged, move it aside, commit the move and run the steps again. "
+        + "Otherwise a filter is the usual reason, such as one that encrypts the records. Then commit everything on a branch of its own, and put the "
+        + "records, the estate folder and the pages back from commit %s by hand.";
+
     private static string PrepareShellGitReturn => $$"""
         export LC_ALL=C
         G check-ref-format "$savedRef" || exit
@@ -193,11 +197,19 @@ public sealed partial class EstateService
         printf '\n' > "$scratch/names" || exit
         for tree in "$before" "$head" "$original" "$savedTree" "$savedIndex" "$stagedTree" "$workingTree"; do
             test -n "$tree" || continue
-            generated=$(G grep -l -I -E {{RegisterHeaderArguments(false)}} "$tree" -- docs/registers) ||
+            generated=$(G grep -l -a -E {{RegisterHeaderArguments(false)}} "$tree" -- docs/registers) ||
                 test "$?" -eq 1 || exit
             printf '%s\n' "$generated" | sed 's/^[^:]*://' | grep -E {{ReturnQuote(RegisterNamePattern(), false)}} >> "$scratch/names" ||
                 test "$?" -eq 1 || exit
-            revisions=$(G grep -h -I -e '^[[:space:]]*"path"[[:space:]]*:' "$tree" -- records/document-revision) || test "$?" -eq 1 || exit
+            # A filter can store a record in another form, as encryption does. Git then shows no page name in it.
+            unread=$(G grep -L -a -e '^[[:space:]]*"path"[[:space:]]*:' "$tree" -- records/document-revision) || test "$?" -eq 1 || exit
+            unread=$(printf '%s\n' "$unread" | sed -n '/[.]json$/{s/^[^:]*://p;q;}')
+            if test -n "$unread"; then
+                printf '%s\n' "The page that this revision record names cannot be read in the form that Git stores: $unread" >&2
+                printf '{{StoredFormAdvice}}\n' "$before" >&2
+                exit 1
+            fi
+            revisions=$(G grep -h -a -e '^[[:space:]]*"path"[[:space:]]*:' "$tree" -- records/document-revision) || test "$?" -eq 1 || exit
             printf '%s\n' "$revisions" | while IFS= read -r line; do
                 test -n "$line" || continue
                 name=$(printf '%s\n' "$line" | sed -n 's/^[[:space:]]*"path"[[:space:]]*:[[:space:]]*"\([^"\\]*\)"[,]\{0,1\}[[:space:]]*$/\1/p')
@@ -209,7 +221,7 @@ public sealed partial class EstateService
                 printf '%s\n' "$name" || exit
             done >> "$scratch/names" || exit
         done
-        generated=$(G grep -l -I -E {{RegisterHeaderArguments(false)}} --untracked --no-exclude-standard -- docs/registers) || test "$?" -eq 1 || exit
+        generated=$(G grep -l -a -E {{RegisterHeaderArguments(false)}} --untracked --no-exclude-standard -- docs/registers) || test "$?" -eq 1 || exit
         printf '%s\n' "$generated" | grep -E {{ReturnQuote(RegisterNamePattern(), false)}} >> "$scratch/names" || test "$?" -eq 1 || exit
         awk 'NR==FNR {names[$0]=1; next} $0 in names' "$scratch/names" "$scratch/ignored" > "$scratch/candidates" || exit
         workingTree=$(save_ignored < "$scratch/candidates") || exit
@@ -435,7 +447,7 @@ public sealed partial class EstateService
         $estatePrefix = G rev-parse --show-prefix
         foreach ($tree in @($before, $head, $original, $savedTree, $savedIndex, $stagedTree, $workingTree) | Where-Object { $_ }) {
             # grep's exit 1 means that this tree contains no generated register members.
-            $generated = G grep -l -I -E {{RegisterHeaderArguments(true)}} $tree '--' docs/registers
+            $generated = G grep -l -a -E {{RegisterHeaderArguments(true)}} $tree '--' docs/registers
             foreach ($line in @($generated)) {
                 if (!$line) { continue }
                 $name = $line.Substring($line.IndexOf(':') + 1)
@@ -443,14 +455,19 @@ public sealed partial class EstateService
             }
             foreach ($path in @(G ls-tree -r --name-only $tree '--' records/document-revision)) {
                 CheckPath $path
+                if ($path -cnotlike '*.json') { continue }
                 $json = (G show "${tree}:${estatePrefix}$path") -join "`n"
-                $record = ConvertFrom-Json -InputObject $json -ErrorAction Stop
-                $name = $record.body.path
+                # A filter can store a record in another form, as encryption does. Git then shows no page name in it.
+                $name = try { (ConvertFrom-Json -InputObject $json -ErrorAction Stop).body.path } catch { $null }
+                if (!$name) {
+                    Write-Output ('{{StoredFormAdvice}}'.Replace('%s', $before))
+                    throw "The page that this revision record names cannot be read in the form that Git stores: $path"
+                }
                 CheckPath $name
                 [void]$names.Add($name)
             }
         }
-        foreach ($name in @(G grep -l -I -E {{RegisterHeaderArguments(true)}} --untracked --no-exclude-standard '--' docs/registers)) {
+        foreach ($name in @(G grep -l -a -E {{RegisterHeaderArguments(true)}} --untracked --no-exclude-standard '--' docs/registers)) {
             if ($name -cmatch {{ReturnQuote(RegisterNamePattern(), true)}}) { [void]$names.Add($name) }
         }
         $workingTree = SaveIgnored @($ignoredNames | Where-Object { $names.Contains($_) })
@@ -747,7 +764,7 @@ public sealed partial class EstateService
                 foreach ($savedRef in $savedRefs) {
                     $savedBranch = $savedRef.Substring('refs/heads/'.Length)
                     $pages = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-                    foreach ($line in (G grep -h -I -e '^[[:space:]]*.path.[[:space:]]*:' $savedRef '--' records/document-revision)) {
+                    foreach ($line in (G grep -h -a -e '^[[:space:]]*.path.[[:space:]]*:' $savedRef '--' records/document-revision)) {
                         if ($line -cmatch '^\s*"path"\s*:\s*(?<page>".*"),?\s*$') { [void]$pages.Add((ConvertFrom-Json -InputObject "{`"path`":$($Matches.page)}").path) }
                     }
                     $selected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -765,12 +782,12 @@ public sealed partial class EstateService
                     }
                     if (!$selected.Count) { continue }
                     $registers = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-                    foreach ($name in (G grep -l -I -E {{RegisterHeaderArguments(windows)}} $savedRef '--' docs/registers)) {
+                    foreach ($name in (G grep -l -a -E {{RegisterHeaderArguments(windows)}} $savedRef '--' docs/registers)) {
                         [void]$registers.Add($name)
                     }
                     $paths = [Collections.Generic.List[string]]::new()
                     $paths.AddRange($selected)
-                    foreach ($line in (G grep -I -e '^Source: \[' $savedRef '--' docs/registers)) {
+                    foreach ($line in (G grep -a -e '^Source: \[' $savedRef '--' docs/registers)) {
                         if ($line -cmatch '^(?<page>.*):Source: \[.*\]\(\.\./\.\./\.\./\.\./(?<record>records/[^)]+)\) at sha256:[0-9a-f]+\.$' -and
                             $registers.Contains($Matches.page) -and $selected.Contains($Matches.record)) {
                             $paths.Add($Matches.page.Substring($savedRef.Length + 1))
@@ -866,7 +883,7 @@ public sealed partial class EstateService
                     while IFS= read -r savedRef; do
                         savedBranch="${savedRef#refs/heads/}"
                         G diff --relative --raw --no-abbrev --no-renames --diff-filter=AM "$returned" "$savedRef" > "$scratch/left"
-                        G grep -h -I -e '^[[:space:]]*"path"[[:space:]]*:' "$savedRef" -- records/document-revision > "$scratch/revisions" || test "$?" -eq 1
+                        G grep -h -a -e '^[[:space:]]*"path"[[:space:]]*:' "$savedRef" -- records/document-revision > "$scratch/revisions" || test "$?" -eq 1
                         sed -n 's/^[[:space:]]*"path"[[:space:]]*:[[:space:]]*"\([^"\\]*\)"[,]\{0,1\}[[:space:]]*$/\1/p' "$scratch/revisions" > "$scratch/pages"
                         : > "$scratch/selected"
                         RETURN_RECOVERY="$scratch" RETURN_GIT="$returnGit" awk -v ref="$savedRef" -v branch="$savedBranch" '
@@ -894,8 +911,8 @@ public sealed partial class EstateService
                         paths="$scratch/$savedBranch"
                         cp "$scratch/selected" "$paths"
                         if ! test -s "$paths"; then continue; fi
-                        G grep -l -I -E {{RegisterHeaderArguments(windows)}} "$savedRef" -- docs/registers > "$scratch/generated" || test "$?" -eq 1
-                        G grep -I -e '^Source: \[' "$savedRef" -- docs/registers > "$scratch/sources" || test "$?" -eq 1
+                        G grep -l -a -E {{RegisterHeaderArguments(windows)}} "$savedRef" -- docs/registers > "$scratch/generated" || test "$?" -eq 1
+                        G grep -a -e '^Source: \[' "$savedRef" -- docs/registers > "$scratch/sources" || test "$?" -eq 1
                         awk '
                             FILENAME==ARGV[1] {selected[$0]=1; next}
                             FILENAME==ARGV[2] {generated[$0]=1; next}

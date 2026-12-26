@@ -13,7 +13,7 @@ using static Vericairn.Runtime.Tests.UpgradeReturnFixture;
 
 namespace Vericairn.Runtime.Tests;
 
-/// <summary>FIX-252: the printed steps give the same result whatever Git settings the person has at home.</summary>
+/// <summary>FIX-252: the printed steps give the same result whatever Git settings and attributes the person has at home.</summary>
 [Collection("upgrade")]
 public sealed class UpgradeReturnSettingsTests
 {
@@ -28,6 +28,7 @@ public sealed class UpgradeReturnSettingsTests
     public static TheoryData<string> Homes() =>
     [
         "the settings that failed", "every setting that the steps turn off", "variables",
+        "attributes: *.json -diff", "attributes: *.json binary", "attributes: *.md -diff",
         .. TurnedOff[..^2],
     ];
 
@@ -35,7 +36,7 @@ public sealed class UpgradeReturnSettingsTests
     [MemberData(nameof(Homes))]
     public async Task TheReturnAndTheListGiveTheSameResultWithThesePersonalSettings(string home)
     {
-        OnWindowsRunOnly(home is "the settings that failed" or "every setting that the steps turn off");
+        OnWindowsRunOnly(home is "the settings that failed" or "every setting that the steps turn off" or "attributes: *.json -diff");
         using var estate = new TestEstate(recordFormat: 3);
         using var person = new TestEstate();
         estate.AdmitFileSigner();
@@ -65,9 +66,15 @@ public sealed class UpgradeReturnSettingsTests
         Pin(root, op, guide);
         Put(late, "# A later page");
         Pin(root, op, late);
+        await Commit(repository, "Commit the upgrade");
+        string fork = await Git(root, "rev-parse", "HEAD");
+        await Git(root, "switch", "-q", "-c", "sibling");
         RecordWritten work;
         using (EstateService upgraded = EstateService.Open(root)) work = WriteWorkOrder(upgraded, op, "TASK-1");
-        await Commit(repository, "Commit the upgrade");
+        await Commit(repository, "Commit a record and its generated page");
+        string tip = await Git(root, "rev-parse", "HEAD");
+        await Git(root, "switch", "-q", "main");
+        await Git(root, "merge", "-q", "--no-ff", "--no-edit", "sibling");
         RecordWritten deleted = WriteOne(root, op, "Deleted again");
         await CommitPaths(root, "Commit a record", deleted.Path);
         await Sign(root, person.Root);
@@ -81,7 +88,8 @@ public sealed class UpgradeReturnSettingsTests
         Assert.Equal("# Before the upgrade", File.ReadAllText(Path.Combine(root, guide)));
         Assert.False(File.Exists(Path.Combine(root, late)));
         Assert.False(File.Exists(Path.Combine(root, mixed)));
-        Assert.Empty(Directory.GetFiles(Path.Combine(root, "docs"), $"*-{work.Id}.md", SearchOption.AllDirectories));
+        string[] GeneratedPage() => Directory.GetFiles(Path.Combine(root, "docs"), $"*-{work.Id}.md", SearchOption.AllDirectories);
+        Assert.Empty(GeneratedPage());
         Assert.Empty(await Git(root, "status", "--porcelain"));
         string saved = "vericairn-after-upgrade-" + applied.RestorePoint!.Id;
         foreach (string path in new[] { guide, late, mixed, work.Path }) Assert.NotEmpty(await Git(root, "ls-tree", saved, "--", path));
@@ -97,10 +105,14 @@ public sealed class UpgradeReturnSettingsTests
         Assert.True(named.Success, list.Output);
         ProcessResult recovered = await commands.RunOptional(applied, "one wanted record", named.Groups["commit"].Value, deleted.Path, string.Empty);
         Assert.True(recovered.ExitCode == 0, recovered.Error + recovered.Output);
+        ProcessResult sibling = await RunPrintedSiblingRecovery(commands, applied, tip, fork);
+        Assert.True(sibling.ExitCode == 0, sibling.Error + sibling.Output);
+        Assert.Single(GeneratedPage());
         using (EstateService returned = EstateService.Open(root))
         {
             EstateModel model = returned.Session.Load();
             Assert.Contains(deleted.Id, model.ById.Keys);
+            Assert.Contains(work.Id, model.ById.Keys);
             Assert.DoesNotContain(EstateChecks.Run(model), finding => finding.Severity == Severity.Error);
         }
 
@@ -109,6 +121,78 @@ public sealed class UpgradeReturnSettingsTests
         Assert.Equal(0, repeated.ExitCode);
         Assert.Contains("Already returned.", repeated.Output, StringComparison.Ordinal);
         Assert.Equal(head, await Git(root, "rev-parse", "HEAD"));
+    }
+
+    [Fact]
+    public async Task AFilterThatStoresTheRevisionRecordsInAnotherFormStopsTheReturnByName()
+    {
+        OnWindowsRunOnly(false);
+        using var estate = new TestEstate(recordFormat: 3);
+        estate.AdmitFileSigner();
+        string root = estate.Root;
+        ReturnShell commands = await InitRepository(root);
+        // The simplest filter whose stored form shows no name, as that of an encryption filter does.
+        await Git(root, "config", "filter.sealed.clean", "sed 's/^/sealed /'");
+        await Git(root, "config", "filter.sealed.smudge", "sed 's/^sealed //'");
+        estate.WriteFile(".gitattributes", "records/document-revision/** filter=sealed\n");
+        const string guide = "docs/guide.md";
+        estate.WriteFile(guide, "# Before the upgrade");
+        RecordWritten revision = Pin(root, estate.OperatorId, guide);
+        await Commit(root, "Before upgrade");
+        string earlier = await Git(root, "rev-parse", "HEAD");
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, estate.OperatorId, check: false);
+        estate.WriteFile(guide, "# After the upgrade");
+        Pin(root, estate.OperatorId, guide);
+        await Commit(root, "Commit the upgrade");
+        string before = await Git(root, "for-each-ref") + await Git(root, "ls-files", "--stage");
+
+        ProcessResult refused = await commands.RunReturn(applied);
+
+        Assert.NotEqual(0, refused.ExitCode);
+        AssertRefusalNames(revision.Path, refused);
+        AssertRefusalNames("Nothing changed.", refused);
+        AssertRefusalNames(earlier, refused);
+        Assert.Equal(before, await Git(root, "for-each-ref") + await Git(root, "ls-files", "--stage"));
+        Assert.Empty(await Git(root, "status", "--porcelain"));
+        Assert.Equal("# After the upgrade", File.ReadAllText(Path.Combine(root, guide)));
+    }
+
+    [Fact]
+    public async Task AFilterAddedAfterTheUpgradeThatCannotReadTheEarlierPagesIsLeftBehindAsTheGuideSays()
+    {
+        OnWindowsRunOnly(false);
+        using var estate = new TestEstate(recordFormat: 3);
+        estate.AdmitFileSigner();
+        string root = estate.Root;
+        ReturnShell commands = await InitRepository(root);
+        const string guide = "docs/guide.md";
+        estate.WriteFile(guide, "# Before the upgrade");
+        Pin(root, estate.OperatorId, guide);
+        await Commit(root, "Before upgrade");
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, estate.OperatorId, check: false);
+        estate.WriteFile(guide, "# After the upgrade");
+        Pin(root, estate.OperatorId, guide);
+        await Commit(root, "Commit the upgrade");
+        await Git(root, "config", "filter.sealed.clean", "sed 's/^/sealed /'");
+        await Git(root, "config", "filter.sealed.smudge", "exit 1");
+        await Git(root, "config", "filter.sealed.required", "true");
+        const string attributes = ".git/info/attributes";
+        estate.WriteFile(attributes, "docs/*.md filter=sealed\n");
+
+        ProcessResult stopped = await commands.RunReturn(applied);
+
+        Assert.NotEqual(0, stopped.ExitCode);
+        string saved = "vericairn-after-upgrade-" + applied.RestorePoint!.Id;
+        Assert.Equal("sealed # After the upgrade", await Git(root, "show", saved + ":" + guide));
+        File.Delete(Path.Combine(root, attributes));
+        // Git had already taken the page away, so the steps name it once.
+        ProcessResult named = await commands.RunReturn(applied);
+        Assert.NotEqual(0, named.ExitCode);
+        AssertRefusalNames("An unsaved version would be replaced: " + guide, named);
+        await Git(root, "restore", "--source=" + saved, "--staged", "--worktree", "--", guide);
+        await commands.Follow(applied);
+        Assert.Equal("# Before the upgrade", File.ReadAllText(Path.Combine(root, guide)));
+        Assert.Empty(await Git(root, "status", "--porcelain"));
     }
 
     [Theory]
@@ -177,8 +261,12 @@ public sealed class UpgradeReturnSettingsTests
             commands.Variables["GIT_GLOB_PATHSPECS"] = "1";
             return;
         }
+        const string given = "attributes: ";
+        string attributes = Path.Combine(person, "personal attributes");
+        if (home.StartsWith(given, StringComparison.Ordinal)) File.WriteAllText(attributes, home[given.Length..] + "\n");
         string[] settings = home switch
         {
+            _ when File.Exists(attributes) => ["core.attributesFile=" + attributes],
             "the settings that failed" => ["submodule.recurse=true", "grep.lineNumber=true", "grep.column=true", "color.ui=always", "color.grep=always",
                 "log.showSignature=true"],
             "every setting that the steps turn off" => TurnedOff,
