@@ -314,8 +314,9 @@ with the reason and what to do.
    the moves before copying back the pre-upgrade files and state. A retry skips completed copies. Move a different
    file at an unfinished copy's destination aside before retrying.
 3. For a repository-synced estate, the steps save the current state of Git on one named branch, including uncommitted
-   files and any distinct staged versions. Review that branch before pushing it. One marked commit restores the older
-   estate's records, estate folder, generated registers and revision pages. Other files and their staging stay in place.
+   files, later estate files that Git ignores and any distinct staged versions. Review that branch before pushing it. One marked
+   commit restores the older estate's records, estate folder, generated registers and revision pages. Other files and their
+   staging stay in place.
    The return stops before staging if a file and directory conflict at a path it puts back. Move the blocking version
    aside, and commit the move if that version is committed. The steps refuse a sparse checkout before they change
    anything. Run the `git sparse-checkout disable` command that they print, then run them again. If records or other estate files were committed after an
@@ -326,9 +327,9 @@ with the reason and what to do.
 
 The retained databases hold later local-only records. The saved branch holds later repository-synced records. Use the
 optional commands to bring back a compatible record and its generated page, or choose a sibling branch's tip and fork
-commit to bring back its records. The script lists the records left on each saved branch, and the pages with the command
-that brings each one back. Run the earlier release's estate check before committing and leave records it cannot read on
-their saved branch.
+commit to bring back its records. The script lists the records left on each saved branch, the records that only another
+commit holds, such as one that was deleted again, and the pages with the command that brings each one back. Run the earlier
+release's estate check before committing and leave records it cannot read where they are.
 See [the operator's guide](operator-guide.md#the-restore-point-and-the-way-back-094).
 
 From 0.9.2 the upgrade also names the estate's first authority in the manifest's `firstAuthority`, the root

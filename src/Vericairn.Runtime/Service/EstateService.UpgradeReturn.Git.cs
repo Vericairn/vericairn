@@ -3,6 +3,7 @@
 
 using System.Text.RegularExpressions;
 using Vericairn.Records.Estate;
+using Vericairn.Runtime.Upgrade;
 
 namespace Vericairn.Runtime.Service;
 
@@ -105,10 +106,26 @@ public sealed partial class EstateService
             printf '%s\n' 'The index cannot be written as a tree. Finish or abort the merge before running these steps again.' >&2
             exit 1
         }
-        workingTree=$(
+        (export GIT_INDEX_FILE="$scratch/working-index"; G read-tree "$stagedTree" && G add -A) || exit
+        G ls-files --others --ignored --exclude-standard > "$scratch/ignored" && : > "$scratch/saved-ignored" && : > "$scratch/staying" || exit
+        # Git ignores these estate files. The later ones are saved like all others. One that is older than the restore point stays
+        # in place, because the earlier release may need it and no commit holds it.
+        save_ignored() {
+            : > "$scratch/newer" || exit
+            while IFS= read -r name; do
+                case "/$name" in */.DS_Store) continue ;; esac
+                full="$estateRoot/$name"
+                list=newer
+                if test -f "$full" && ! test -L "$full" && test "$point/{{UpgradeReturns.StatePathsFileName}}" -nt "$full"; then list=staying; fi
+                printf '%s\n' "$name" >> "$scratch/$list" || exit
+            done
+            cat "$scratch/newer" >> "$scratch/saved-ignored" || exit
             export GIT_INDEX_FILE="$scratch/working-index"
-            G read-tree "$stagedTree" && G add -A && G write-tree
-        ) || exit
+            if test -s "$scratch/newer"; then G add --force --pathspec-from-file="$scratch/newer" || exit; fi
+            G write-tree
+        }
+        grep -E '^"?(records|estate)/' "$scratch/ignored" > "$scratch/candidates" || test "$?" -eq 1 || exit
+        workingTree=$(save_ignored < "$scratch/candidates") || exit
         original= savedTree= savedIndex=
         refs=$(G for-each-ref --format='%(HEAD) %(refname)' "$savedRef" "$savedRef-[0-9]*") || exit
         checkedOut=$(printf '%s\n' "$refs" | sed -n 's/^[*] refs\/heads\///p')
@@ -152,13 +169,17 @@ public sealed partial class EstateService
                 printf '%s\n' "$name" || exit
             done >> "$scratch/names" || exit
         done
+        generated=$(G grep -l -I -E {{RegisterHeaderArguments(false)}} --untracked --no-exclude-standard -- docs/registers) || test "$?" -eq 1 || exit
+        printf '%s\n' "$generated" | grep -E {{ReturnQuote(RegisterNamePattern(), false)}} >> "$scratch/names" || test "$?" -eq 1 || exit
+        awk 'NR==FNR {names[$0]=1; next} $0 in names' "$scratch/names" "$scratch/ignored" > "$scratch/candidates" || exit
+        workingTree=$(save_ignored < "$scratch/candidates") || exit
         entries() {
             if test -n "$1"; then G ls-tree -r "$1"; fi
         }
         entries "$before" > "$scratch/before" && entries "$head" > "$scratch/head" &&
         entries "$original" > "$scratch/original" && entries "$savedTree" > "$scratch/saved" &&
         entries "$savedIndex" > "$scratch/saved-index" && entries "$stagedTree" > "$scratch/staged" &&
-        entries "$workingTree" > "$scratch/working" && G ls-files --others --ignored --exclude-standard > "$scratch/ignored" || exit
+        entries "$workingTree" > "$scratch/working" || exit
         # The index can name a file that no tree holds, such as one that is marked with intent to add.
         G ls-files > "$scratch/indexed" || exit
         # Each later branch holds what was committed between an interrupted run and its repeat.
@@ -229,7 +250,7 @@ public sealed partial class EstateService
                             other=conflict(current[i],p)
                             if (other!="") refuseCollision(p,other,current[i])
                         }
-                        if (p in ignored) unsaved=p
+                        if (p in ignored && entry["working",p]=="") unsaved=p
                         print p >> (dir "/put-back")
                     }
                     if (retry!="" && entry["head",p]!="" && !kept(p,entry["head",p])) { print p >> (dir "/since"); since=1 }
@@ -286,6 +307,14 @@ public sealed partial class EstateService
             number=$((number - 1))
             printf 'Saved Git branch: %s\n' "$savedBranch-$number"
         done
+        if test -s "$scratch/saved-ignored"; then
+            printf '%s\n' "Git ignores these files. $savedBranch holds them now, so look at them before you push it:"
+            sort -u "$scratch/saved-ignored"
+        fi
+        if grep -E '^(records|estate)/' "$scratch/staying" > "$scratch/candidates"; then
+            printf '%s\n' 'Git ignores these files too. They are older than the upgrade and stay in place:'
+            sort "$scratch/candidates"
+        fi
         """;
 
     private static string PrepareWindowsGitReturn => $$"""
@@ -307,11 +336,37 @@ public sealed partial class EstateService
             $env:GIT_INDEX_FILE = Join-Path $scratch 'working-index'
             G read-tree $stagedTree
             G add -A
-            $workingTree = G write-tree
         } finally {
             Remove-Item Env:GIT_INDEX_FILE -ErrorAction Ignore
             if ($null -ne $oldIndex) { $env:GIT_INDEX_FILE = $oldIndex }
         }
+        $ignoredNames = @(G ls-files --others --ignored --exclude-standard)
+        $savedIgnored = [Collections.Generic.List[string]]::new()
+        $staying = [Collections.Generic.List[string]]::new()
+        $upgraded = (Get-Item -LiteralPath (Join-Path $point '{{UpgradeReturns.StatePathsFileName}}') -Force -ErrorAction Stop).LastWriteTimeUtc
+        # Git ignores these estate files. The later ones are saved like all others. One that is older than the restore point stays
+        # in place, because the earlier release may need it and no commit holds it.
+        function SaveIgnored($candidates) {
+            $later = [Collections.Generic.List[string]]::new()
+            foreach ($name in $candidates) {
+                if ($name -cmatch '(^|/)\.DS_Store$') { continue }
+                $item = Get-Item -LiteralPath (Join-Path $estateRoot $name) -Force -ErrorAction SilentlyContinue
+                $plain = $item -is [IO.FileInfo] -and !($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+                if ($plain -and $item.LastWriteTimeUtc -lt $upgraded) { $staying.Add($name) } else { $later.Add($name) }
+            }
+            $savedIgnored.AddRange($later)
+            $list = Join-Path $scratch 'newer'
+            [IO.File]::WriteAllLines($list, $later, [Text.UTF8Encoding]::new($false))
+            try {
+                $env:GIT_INDEX_FILE = Join-Path $scratch 'working-index'
+                if ($later.Count) { G add --force "--pathspec-from-file=$list" }
+                G write-tree
+            } finally {
+                Remove-Item Env:GIT_INDEX_FILE -ErrorAction Ignore
+                if ($null -ne $oldIndex) { $env:GIT_INDEX_FILE = $oldIndex }
+            }
+        }
+        $workingTree = SaveIgnored @($ignoredNames | Where-Object { $_ -cmatch '^"?(records|estate)/' })
         $original = $savedTree = $savedIndex = $null
         $refs = @(G for-each-ref '--format=%(HEAD) %(refname)' $savedRef "$savedRef-[0-9]*")
         foreach ($ref in $refs) {
@@ -355,6 +410,10 @@ public sealed partial class EstateService
                 [void]$names.Add($name)
             }
         }
+        foreach ($name in @(G grep -l -I -E {{RegisterHeaderArguments(true)}} --untracked --no-exclude-standard '--' docs/registers)) {
+            if ($name -cmatch {{ReturnQuote(RegisterNamePattern(), true)}}) { [void]$names.Add($name) }
+        }
+        $workingTree = SaveIgnored @($ignoredNames | Where-Object { $names.Contains($_) })
         function Selected($path) {
             return $names.Contains($path) -or $path -cmatch '^(records|estate)(/|$)'
         }
@@ -423,7 +482,7 @@ public sealed partial class EstateService
             if ($blocking) { throw "File and directory paths conflict: $path and $blocking. Move the blocking version aside$advice before retrying." }
         }
         $ignored = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
-        foreach ($path in @(G ls-files --others --ignored --exclude-standard)) { $ignored[$path.Trim('"')] = '' }
+        foreach ($path in $ignoredNames) { $ignored[$path.Trim('"')] = '' }
         # Only a path that the return puts back can collide.
         $current = @($headEntries, $stageEntries, $workEntries, $ignored)
         $moves = @(' and commit the move', ' and stage the move', '', '')
@@ -456,7 +515,7 @@ public sealed partial class EstateService
         $removeStaged = [Collections.Generic.List[string]]::new()
         $removeWorking = [Collections.Generic.List[string]]::new()
         foreach ($path in $paths) {
-            if ($beforeEntries.ContainsKey($path) -and $ignored.ContainsKey($path)) { Unsaved $path }
+            if ($beforeEntries.ContainsKey($path) -and $ignored.ContainsKey($path) -and !$workEntries.ContainsKey($path)) { Unsaved $path }
             if ($beforeEntries.ContainsKey($path) -or $workEntries.ContainsKey($path)) { GuardReturnPath $path }
             if ($savedTree) {
                 $known = @($headEntries[$path]) + @(foreach ($map in $kept) { $map[$path] })
@@ -484,6 +543,15 @@ public sealed partial class EstateService
         }
         Write-Output "Saved Git branch: $savedBranch"
         while (--$number -gt 1) { Write-Output "Saved Git branch: $savedBranch-$number" }
+        if ($savedIgnored.Count) {
+            Write-Output "Git ignores these files. $savedBranch holds them now, so look at them before you push it:"
+            Write-Output ($savedIgnored | Sort-Object -Unique -CaseSensitive)
+        }
+        $stayingFiles = @($staying | Where-Object { $_ -cmatch '^(records|estate)/' } | Sort-Object)
+        if ($stayingFiles.Count) {
+            Write-Output 'Git ignores these files too. They are older than the upgrade and stay in place:'
+            Write-Output $stayingFiles
+        }
         """;
 
     // Restoring from an empty tree removes the listed files alone. The temporary index of the working tree lets Git remove
@@ -532,10 +600,11 @@ public sealed partial class EstateService
         windows
             ? $$"""
                 $ErrorActionPreference = 'Stop'
-                $savedBranch = Read-Host 'Saved Git branch'
+                $savedBranch = Read-Host 'Saved Git branch, or commit'
                 $wanted = Read-Host 'Estate-relative record path'
                 $page = Read-Host 'Estate-relative generated page path, or Enter'
                 {{RefuseSparseCheckout(git, windows)}}
+                $source = if ($savedBranch -cmatch '^[0-9a-f]+$') { $savedBranch } else { "refs/heads/$savedBranch" }
                 $paths = @($wanted)
                 if ($page) { $paths += $page }
                 $repositoryRoot = {{git}} rev-parse --show-toplevel
@@ -559,19 +628,20 @@ public sealed partial class EstateService
                 }
                 $changes = {{git}} status --porcelain --ignored --untracked-files=all -- @paths
                 if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Copy changes to the selected files aside before restoring them.' }
-                {{git}} restore --ignore-skip-worktree-bits "--source=refs/heads/$savedBranch" --staged --worktree -- @paths
+                {{git}} restore --ignore-skip-worktree-bits "--source=$source" --staged --worktree -- @paths
                 if ($LASTEXITCODE -ne 0) { throw 'Could not restore the selected files.' }
                 """
             : $$"""
                 set -e
                 (
-                    printf '%s\n' 'Saved Git branch:'
+                    printf '%s\n' 'Saved Git branch, or commit:'
                     IFS= read -r savedBranch || exit
                     printf '%s\n' 'Estate-relative record path:'
                     IFS= read -r wanted || exit
                     printf '%s\n' 'Estate-relative generated page path, or Enter:'
                     IFS= read -r page || exit
                     {{RefuseSparseCheckout(git, windows)}}
+                    case "$savedBranch" in ''|*[!0-9a-f]*) source="refs/heads/$savedBranch" ;; *) source="$savedBranch" ;; esac
                     repositoryRoot=$({{git}} rev-parse --show-toplevel)
                     prefix=$({{git}} rev-parse --show-prefix)
                     estateRoot="$repositoryRoot/$prefix."
@@ -592,11 +662,17 @@ public sealed partial class EstateService
                     done
                     changes=$({{git}} status --porcelain --ignored --untracked-files=all -- "$@") || exit
                     if test -n "$changes"; then printf '%s\n' 'Copy changes to the selected files aside before restoring them.' >&2; exit 1; fi
-                    {{git}} restore --ignore-skip-worktree-bits --source="refs/heads/$savedBranch" --staged --worktree -- "$@"
+                    {{git}} restore --ignore-skip-worktree-bits --source="$source" --staged --worktree -- "$@"
                 )
                 """;
 
-    private static string RestoreSiblingRecords(string git, bool windows) =>
+    // Every record that a commit added since the one before the upgrade: also one that was deleted again, and one on another branch, in
+    // the stash or in a commit that only a reflog names. The first commit that is found holds the record's bytes.
+    private static string RecordsInCommits(string before, bool windows) =>
+        " --full-history --root --no-follow --no-renames --diff-merges=separate --diff-filter=AM --name-only --relative "
+            + ReturnQuote("--format=commit %H", windows) + " " + ReturnQuote("^" + before, windows) + (windows ? " '--' records" : " -- records");
+
+    private static string RestoreSiblingRecords(string git, string before, bool windows) =>
         windows
             ? $$"""
                 $ErrorActionPreference = 'Stop'
@@ -688,6 +764,28 @@ public sealed partial class EstateService
                         if (G diff --name-only $returned HEAD '--' $name) { throw "The returned path $name has since changed. Recover it manually from $savedBranch." }
                     }
                     $restores.Add(@($savedRef, $paths))
+                }
+                foreach ($name in (G ls-files '--' records)) { [void]$seen.Add($name) }
+                foreach ($from in 'HEAD', '--all', '--reflog') {
+                    foreach ($line in (G log $from{{RecordsInCommits(before, windows)}})) {
+                        if ($line.StartsWith('commit ', [StringComparison]::Ordinal)) { $commit = $line.Substring(7) }
+                        elseif ($line -and $seen.Add($line)) { Write-Output "Left in commit $commit. To recover by name: $line" }
+                    }
+                }
+                # Git names the checkout of a submodule or of a separate Git folder by its Git folder. This checkout is not another one.
+                $common = G rev-parse --path-format=absolute --git-common-dir
+                $worktrees = [Collections.Generic.List[string]]::new()
+                foreach ($line in (G worktree list --porcelain)) {
+                    if ($line.StartsWith('worktree ', [StringComparison]::Ordinal)) { $worktrees.Add($line.Substring(9)) }
+                    elseif ($line -ceq 'bare') { $worktrees[$worktrees.Count - 1] = '' }
+                }
+                if ((G rev-parse --path-format=absolute --git-dir) -ceq $common) { $worktrees[0] = '' }
+                $worktree = G rev-parse --show-toplevel
+                foreach ($other in $worktrees) {
+                    if (!$other -or $other -ieq $worktree) { continue }
+                    $state = if ($other -ceq $common) { ', known by its Git folder alone' }
+                        elseif (Test-Path -LiteralPath $other -PathType Container) { '' } else { ', which cannot be reached' }
+                    Write-Output "Another worktree${state}: $other. A record that is not committed there stays there. Look for it there."
                 }
                 # Every selected path is checked before the first is restored.
                 foreach ($restore in $restores) {
@@ -801,6 +899,30 @@ public sealed partial class EstateService
                             if test -n "$changed"; then printf 'The returned path %s has since changed. Recover it manually from %s.\n' "$name" "$savedBranch" >&2; exit 1; fi
                         done < "$paths"
                     done < "$scratch/refs"
+                    G ls-files -- records >> "$scratch/seen"
+                    for from in HEAD --all --reflog; do G log "$from"{{RecordsInCommits(before, windows)}}; done > "$scratch/commits"
+                    awk '
+                        FILENAME==ARGV[1] {seen[$0]=1; next}
+                        /^commit / {commit=$2; next}
+                        $0!="" && !seen[$0]++ {print "Left in commit " commit ". To recover by name: " $0}
+                    ' "$scratch/seen" "$scratch/commits"
+                    # Git names the checkout of a submodule or of a separate Git folder by its Git folder. This checkout is not another one.
+                    common=$(G rev-parse --path-format=absolute --git-common-dir)
+                    gitDir=$(G rev-parse --path-format=absolute --git-dir)
+                    G worktree list --porcelain > "$scratch/worktrees"
+                    awk '/^worktree / {path[++n]=substr($0,10)} /^bare$/ {path[n]=""} END {for (i=1; i<=n; i++) print path[i]}' \
+                        "$scratch/worktrees" > "$scratch/others"
+                    first=yes
+                    while IFS= read -r other; do
+                        if test "$first" = yes && test "$gitDir" = "$common"; then other=; fi
+                        first=no
+                        if test -z "$other" || test "$other" = "$repositoryRoot"; then continue; fi
+                        state=
+                        if test "$other" = "$common"; then state=', known by its Git folder alone'
+                        elif ! test -d "$other"; then state=', which cannot be reached'
+                        fi
+                        printf 'Another worktree%s: %s. A record that is not committed there stays there. Look for it there.\n' "$state" "$other"
+                    done < "$scratch/others"
                     # Every selected path is checked before the first is restored.
                     while IFS= read -r savedRef; do
                         paths="$scratch/${savedRef#refs/heads/}"

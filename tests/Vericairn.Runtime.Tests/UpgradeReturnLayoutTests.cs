@@ -58,6 +58,8 @@ public sealed class UpgradeReturnLayoutTests
         Assert.Equal(manifest, File.ReadAllBytes(Path.Combine(root, EstateLayout.ManifestPath)));
         Assert.Equal(upgraded, await Git(checkout, "rev-parse", "HEAD^"));
         ProcessResult list = await RunPrintedSiblingRecovery(commands, applied, string.Empty, string.Empty);
+        // The checkout in which the steps run is not another one, whatever Git calls it.
+        Assert.Equal(layout == "linked worktree" ? 1 : 0, Occurrences(list, "Another worktree"));
         await RecoverListed(commands, applied, list, later, "vericairn-after-upgrade-" + applied.RestorePoint.Id);
         using (EstateService returned = EstateService.Open(root))
         {

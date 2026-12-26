@@ -1574,9 +1574,11 @@ any live files.
   preview and the applied output warn about other uncommitted changes. When the working tree could not be checked, the
   command line says so before it applies anything, and the steps, the restore point and the migration record say it too.
   On return, one named
-  local branch saves the current files that Git does not ignore, including uncommitted files. Look at that branch before
-  pushing it. A distinct staged version is available from `git show <branch>^2:./<estate-relative path>` when the saved commit has a second
-  parent. If an unfinished merge prevents a save, finish or abort it before running the steps again. The steps refuse a
+  local branch saves the current files that Git does not ignore, including uncommitted files. It also saves the records,
+  estate files and estate pages that Git ignores and that are newer than the upgrade, and the output names them. An older
+  ignored one stays in place, because the earlier release may need it and no commit holds it. Look at that branch before pushing
+  it. A distinct staged version is available from `git show <branch>^2:./<estate-relative path>` when the saved commit has a
+  second parent. If an unfinished merge prevents a save, finish or abort it before running the steps again. The steps refuse a
   sparse checkout before they change anything. Run the `git sparse-checkout disable` command that they print, then run
   the same steps again. An edit that a `skip-worktree` or `assume-unchanged` mark hides from Git is saved like any other.
   A file loses its mark when the return puts back another committed version of it. When only the hidden edit differed,
@@ -1592,8 +1594,12 @@ any live files.
 - The optional recovery commands bring back a record with its generated page or records from sibling branches. Run
   them from the estate folder. For sibling records, enter the branch tip and the commit where it branched. The script
   lists the records left on each saved branch, with the branch and path to use for individual recovery, and each page
-  with the command that brings it back. Run the earlier release's estate check before committing. Leave records that it
-  cannot read on their saved branch.
+  with the command that brings it back. A record that only another commit holds, such as one that was deleted again, is listed
+  with that commit. Enter the commit in place of the branch to bring it back. A record that is not committed in another worktree
+  or clone stays there. The list names the repository's other worktrees and does not look into them. It cannot find a commit that
+  Git has cleaned away, as Git does after some weeks with a commit that no branch, tag or stash holds, or one that nothing names
+  any more, such as a dropped stash. Run the earlier release's estate check before committing. Leave records that it cannot read
+  where they are.
 
 The earlier release starts with a fresh event journal. Clients with saved cursors are told to re-read state. Start
 the earlier release with the printed command, which uses the restored manifest for a release-pinned estate.

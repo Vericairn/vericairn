@@ -82,6 +82,7 @@ public sealed class TestHomeTests
                 typeof(UpgradeReturnLocalTests),
                 typeof(UpgradeReturnMarkTests),
                 typeof(UpgradeReturnPageTests),
+                typeof(UpgradeReturnPlaceTests),
                 typeof(UpgradeReturnRecoveryTests),
                 typeof(UpgradeReturnRepeatTests),
                 typeof(UpgradeReturnResumeTests),

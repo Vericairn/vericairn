@@ -66,7 +66,7 @@ public sealed partial class EstateService
             : ""), PreflightReturnCopies(clone, legacyNames, windows, localOnly));
 
         if (repositoryCommit is not null)
-            Step("Save the current repository on one branch through a temporary index. It holds every file Git does not ignore. Look at it before pushing it. If staging had its own version, it is in the saved commit's second parent. Run git show <branch>^2:./<estate-relative path> to see that version. After an interruption, the steps reuse that branch. If records or other estate files were committed since, the steps stop before they change anything, name them, and print the command that saves them on a second branch. Run it, then run the steps again.",
+            Step("Save the current repository on one branch through a temporary index. It holds every file Git does not ignore. It also holds the records, the estate folder's files and the estate's pages that Git ignores and that are newer than the upgrade, and the output names them. Look at it before pushing it. If staging had its own version, it is in the saved commit's second parent. Run git show <branch>^2:./<estate-relative path> to see that version. After an interruption, the steps reuse that branch. If records or other estate files were committed since, the steps stop before they change anything, name them, and print the command that saves them on a second branch. Run it, then run the steps again.",
                 PrepareGitReturn(git, windows));
 
         Step("Move the present local state, including the event journal and database companions, to after-upgrade before copying anything back." + (localOnly
@@ -100,7 +100,7 @@ public sealed partial class EstateService
 
         string retained = localOnly ? "in the saved live.db and objects.db in after-upgrade"
             : repositoryCommit is null ? "in the separate copy of the repository's current working tree and history"
-            : "on the saved Git branch, or on the second branch if a repeat had you make one";
+            : "on the saved Git branch, on the second branch if a repeat had you make one, or in the commit that the list below names";
         Step(readability.Readability switch
         {
             UpgradeReadability.Readable => $"The readability check covers the upgrade itself. Records written afterward stay {retained}. A record can be carried back only if {previousPin} reads its format and kind and all dependencies are available in the returned estate.",
@@ -110,10 +110,10 @@ public sealed partial class EstateService
 
         if (repositoryCommit is not null)
         {
-            Step($"Optional recovery. From the estate folder {root}, run this separately to bring back one wanted record with its generated page, if it has one. Enter paths relative to that folder. Run the earlier release's estate check before committing. Leave any record that it cannot read on its saved branch.",
+            Step($"Optional recovery. From the estate folder {root}, run this separately to bring back one wanted record with its generated page, if it has one. Enter the branch or the commit that the list below names, and paths relative to that folder. Run the earlier release's estate check before committing. Leave any record that it cannot read where it is.",
                 RestoreWantedRecord(git, windows));
-            Step($"Optional recovery. From the estate folder {root}, run this separately to bring back wanted records from sibling branches. Enter the sibling tip and the commit where it branched. Press Enter at the tip prompt to list what is available. The list covers every branch the return saved. To recover a record from it, enter its branch and path in the one-record step. A page that stays on a saved branch is listed with the command that brings it back. Run the earlier release's estate check before committing.",
-                RestoreSiblingRecords(git, windows));
+            Step($"Optional recovery. From the estate folder {root}, run this separately to bring back wanted records from sibling branches. Enter the sibling tip and the commit where it branched. Press Enter at the tip prompt to list what is available. The list covers every branch the return saved. It also names each record that only another commit of this repository has held since the upgrade, such as one that was deleted again, one on another branch or one in the stash. To recover a record from it, enter its branch or commit and its path in the one-record step. A page that stays on a saved branch is listed with the command that brings it back. The list names the repository's other worktrees and does not look into them. A record that is not committed there stays there, as in another clone. The list cannot find a commit that Git has cleaned away or that nothing names any more, such as a dropped stash. Run the earlier release's estate check before committing.",
+                RestoreSiblingRecords(git, repositoryCommit, windows));
         }
 
         return new UpgradeReturn(previousPin, readability.Readability, readability.Reasons, steps);
