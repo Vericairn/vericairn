@@ -41,23 +41,30 @@ class CompanionWorkflowTests < Minitest::Test
       FileUtils.cp(File.expand_path('../.github/scripts/check-workflow-actions.rb', __dir__), File.join(root, '.github/scripts'))
       commit = 'a' * 40
       action = "actions/example@#{commit}"
-      File.write(File.join(workflows, 'actions.allow'), "#{action} owner=1 repository=2 # fixture\n")
+      container = 'docker://registry.example.com/example@sha256:' + 'b' * 64
+      local = './.github/actions/example'
+      File.write(File.join(workflows, 'actions.allow'), "#{action} owner=1 repository=2 # fixture\n#{container}\n")
       File.write(File.join(workflows, 'ci.yml'), <<~YAML)
         jobs:
           build:
             steps:
               - {'uses': '#{action}'}
-              - uses: >-
+              - uses: &pin >-
                   #{action}
               - run: |
                   uses: fake/action@main
+              - uses: *pin
+              - uses: #{container}
+              - uses: #{local}
+                with:
+                  uses: an application input
       YAML
       output, error, status = Open3.capture3('ruby', File.expand_path('../tools/Vericairn.DocsTool/workflow-inputs.rb', __dir__), root, commit)
       assert status.success?, error
       document = JSON.parse(output)
-      assert_equal [action], document.fetch('allowed')
-      assert_equal [4, 5], document.fetch('uses').map { |u| u.fetch('line') }
-      assert_equal [action, action], document.fetch('uses').map { |u| u.fetch('action') }
+      assert_equal [action, container], document.fetch('allowed')
+      assert_equal [4, 5, 9, 10, 11], document.fetch('uses').map { |u| u.fetch('line') }
+      assert_equal [action, action, action, container, local], document.fetch('uses').map { |u| u.fetch('action') }
       document.fetch('sources').each do |source|
         assert_equal "sha256:#{Digest::SHA256.file(File.join(root, source.fetch('path'))).hexdigest}", source.fetch('hash')
       end
@@ -65,6 +72,40 @@ class CompanionWorkflowTests < Minitest::Test
       output, _error, status = Open3.capture3('ruby', File.expand_path('../tools/Vericairn.DocsTool/workflow-inputs.rb', __dir__), root, commit)
       refute status.success?
       assert_empty output
+    end
+  end
+
+  def test_the_default_list_reports_the_same_pins_across_accepted_formats
+    Dir.mktmpdir('companion-workflows-') do |root|
+      source = File.expand_path('../.github', __dir__)
+      scripts = File.join(root, '.github/scripts')
+      FileUtils.mkdir_p(scripts)
+      FileUtils.cp(File.join(source, 'scripts/check-workflow-actions.rb'), scripts)
+      FileUtils.cp_r(File.join(source, 'workflows'), File.join(root, '.github'))
+
+      list = File.join(root, '.github/workflows/actions.allow')
+      bytes = File.binread(list).force_encoding(Encoding::UTF_8)
+      lines = bytes.split(/\r\n|\r|\n/)
+      padded = lines.map { |line| "\u00A0#{line.partition('#').first}\u2003" }
+      adapter = File.expand_path('../tools/Vericairn.DocsTool/workflow-inputs.rb', __dir__)
+      command = ['ruby', adapter, root, 'a' * 40]
+
+      output, error, status = Open3.capture3(*command, binmode: true)
+      assert status.success?, error
+      expected = JSON.parse(output).fetch('allowed')
+      refute_empty expected
+
+      {
+        'UTF-8 byte order mark' => "\uFEFF#{bytes}",
+        'CRLF lines' => lines.join("\r\n") + "\r\n",
+        'CR lines' => lines.join("\r") + "\r",
+        'Unicode whitespace at the edges' => padded.join("\n") + "\n"
+      }.each do |format, contents|
+        File.binwrite(list, contents)
+        output, error, status = Open3.capture3(*command, binmode: true)
+        assert status.success?, "#{format}: #{error}"
+        assert_equal expected, JSON.parse(output).fetch('allowed'), format
+      end
     end
   end
 end

@@ -27,6 +27,11 @@ internal sealed class TallyReleaseJourney : IExampleJourneySurface
     public CliHarness.Outcome Run(ExampleCommand command, Func<ExampleCommand, CliHarness.Outcome> invoke) => command.Arguments switch
     {
         ["repository", "start"] => Repository(command, "0.1.0", create: true),
+        ["records", "new", "resource", ..] => invoke(command with
+        {
+            Providers = ReleaseGateSource.RegistrationProviders("Example/tally"),
+            Executable = null,
+        }),
         ["git", "-C", var root, "commit", "-am", var message] => Repository(command, message switch
         {
             "Document the tally formula" => "0.1.0",
