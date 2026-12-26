@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Security.Cryptography;
+using Vericairn.Protocol;
 using Vericairn.Records.Model;
 using static Vericairn.Runtime.Tests.ReleaseClaimWorld;
 using World = Vericairn.Runtime.Tests.ReleaseClaimWorld;
@@ -200,6 +201,28 @@ public sealed class ReleaseClaimRefusedAttemptTests
         }
 
         Assert.True(moments > 0, "No moment of the journal holds the first refusal.");
+    }
+
+    [Theory]
+    [InlineData("el")]
+    [InlineData("hel")]
+    public void AFailureThatAPersonRecordedIsNotTheRuntimesOwnRefusal(string chain)
+    {
+        // The answer was lost, and the build runs. A person then records by hand that nothing was started.
+        using var world = new World();
+        world.Run(chain);
+        IReadOnlyDictionary<string, byte[]>[] journals = [.. world.Journals];
+        WriteOutcome written = world.FailByHand();
+        Assert.True(written.Ok, written.Problem?.Message);
+        Copy newest = world.Take();
+        RecordReference[] signed = world.Operations();
+        for (int moment = 0; moment < journals.Length; moment++)
+        {
+            world.Restore(newest, newest with { Journal = journals[moment] }, $"{chain}, a failure by hand, and the journal of moment {moment}");
+            world.Do(Command.Resume);
+            world.TryEveryWayOut();
+            Assert.True(world.Builds == 1 && signed.SequenceEqual(world.Operations()), world.Trace);
+        }
     }
 
     [Theory]

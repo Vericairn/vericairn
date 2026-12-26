@@ -62,6 +62,7 @@ public sealed class ReleaseClaimHomesTests
     [InlineData("e")]
     [InlineData("he")]
     [InlineData("ae")]
+    [InlineData("em")]
     public void AHomeThatDidNotHoldTheReleaseIsToldWhereToCancelIt(string chain)
     {
         using var world = new World(secondHome: true);
@@ -78,6 +79,15 @@ public sealed class ReleaseClaimHomesTests
             + "no build was started, and nothing was canceled. Next: cancel or resume the release in the folder and Vericairn home that held it. "
             + "If that was here, use the next version number, for example 1.0.1.", refused.Message);
         Assert.Equal(before, world.Operations());
+        if (chain == "em")
+        {
+            // The record says that the last check refused the attempt. There is nothing to reconcile, and this home cannot go on.
+            world.Do(Command.Resume);
+            ReleaseResponse held = Assert.Single(world.Answers);
+            Assert.Equal("none", held.Recovery?.NextAction);
+            Assert.Equal(refused.Message.Replace(" and nothing was canceled", " and the release does not go on here", StringComparison.Ordinal), held.Message);
+            Assert.Equal(before, world.Operations());
+        }
 
         // There the cancellation works, and it ends the version in both homes.
         world.GoTo(1);
