@@ -139,6 +139,12 @@ internal static partial class UpgradeReturnFixture
         };
         foreach (string argument in args) info.ArgumentList.Add(argument);
         RepositoryProgramProbe.Allowlist(info);
+        if (OperatingSystem.IsWindows())
+        {
+            // Windows PowerShell keeps its list of the machine's modules here. Without the list, it can read every module at each start.
+            foreach (string name in new[] { "PSModuleAnalysisCachePath", "LOCALAPPDATA" })
+                if (Environment.GetEnvironmentVariable(name) is { } value) info.Environment[name] = value;
+        }
         if (tools is not null) info.Environment["PATH"] = tools + Path.PathSeparator + info.Environment["PATH"];
         info.Environment["GIT_AUTHOR_NAME"] = "Test";
         info.Environment["GIT_AUTHOR_EMAIL"] = "test@example.invalid";
