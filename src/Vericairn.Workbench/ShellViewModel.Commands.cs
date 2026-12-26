@@ -324,7 +324,7 @@ public sealed partial class ShellViewModel
                 }
                 switch (page)
                 {
-                    case AssignmentComposer composer: composer.Status = failure.Message; break;
+                    case AssignmentComposer composer: composer.ShowNotice(composer.UncertainEffect is not null ? composer.UncertainNotice : failure.Message); break;
                     case ReviewWorkspace review: review.ShowNotice(review.UncertainEffect is not null ? review.UncertainNotice : failure.Message); break;
                     case ReleaseWorkspace release: release.Status = failure.Message; break;
                     case LivingDocumentsWorkspace document: document.Status = failure.Message; break;
@@ -450,15 +450,16 @@ public sealed partial class ShellViewModel
     /// <summary>Sends an assignment and refreshes the views, preserving the composer's result.</summary>
     public Task SubmitAssignmentAsync(AssignmentComposer? page, CancellationToken cancellationToken = default)
     {
-        if (page is null || IsBusy) return Task.CompletedTask;
+        if (page is null || IsBusy || (page.UncertainEffect is null && !page.CanSubmit)) return Task.CompletedTask;
         IEstateApi? api = Api;
         string? author = page.OpenedPrincipal;
+        AssignmentComposer.Submission submission = page.Capture(author);
         string? lastReceipt = page.WrittenId;
         IEstateConnection? target = page.OpenedConnection;
         string? refusal = null;
         return DocumentCommandAsync(page, "Send assignment for " + page.WorkOrderKey, async token =>
         {
-            if (Matches()) await WithPresenceAsync(api, t => Matches() ? page.SubmitAsync(api!, author, t) : Task.CompletedTask,
+            if (Matches()) await WithPresenceAsync(api, t => Matches() ? page.SendAsync(api!, submission, t) : Task.CompletedTask,
                 token).ConfigureAwait(true);
             if (refusal is not null) ShowShellRefusal(refusal);
         }, submission: true, followPresence: false, refreshWhenWritten: () => lastReceipt != page.WrittenId, cancellationToken: cancellationToken);
@@ -467,7 +468,7 @@ public sealed partial class ShellViewModel
         {
             refusal = DraftMismatch(page, target, api, author);
             if (refusal is null) return true;
-            page.Status = refusal;
+            page.ShowNotice(refusal);
             return false;
         }
     }
@@ -482,7 +483,7 @@ public sealed partial class ShellViewModel
 
     private Task SubmitReviewDraftAsync(ReviewWorkspace? page, string type, CancellationToken cancellationToken)
     {
-        if (page is null || IsBusy) return Task.CompletedTask;
+        if (page is null || IsBusy || (page.UncertainEffect is null && !page.CanSend(type))) return Task.CompletedTask;
         IEstateApi? api = Api;
         ReviewWorkspace.Submission? submission = api is null ? null : page.Capture(api, type);
         string? lastReceipt = page.WrittenId;
@@ -518,7 +519,10 @@ public sealed partial class ShellViewModel
             : currentApi is null ? $"{connection.Root} (unavailable)" : connection.Root;
         string openedAs = page.OpenedPrincipalName ?? ActingName(page.OpenedPrincipal);
         string currentAs = ActingName(currentAuthor);
-        return $"This tab was opened over {openedRuntime} as {openedAs}. The current runtime is {currentRuntime} and the acting principal is {currentAs}. Return to the intended runtime, select the intended principal and reopen the subject. Your draft is kept and nothing was sent.";
+        string kept = page.UncertainEffect is null ? "Your draft is kept and nothing was sent." : "Your draft is kept.";
+        if (openedRuntime == currentRuntime && openedAs == currentAs && page.OpenedPrincipal == currentAuthor)
+            return $"The runtime at {openedRuntime} was started or connected again since this tab was opened as {openedAs}. Open the subject again. {kept}";
+        return $"This tab was opened over {openedRuntime} as {openedAs}. The current runtime is {currentRuntime} and the acting principal is {currentAs}. Return to the intended runtime, select the intended principal and reopen the subject. {kept}";
     }
 
     /// <summary>Rechecks a prepared subject without sending its draft.</summary>
@@ -530,8 +534,17 @@ public sealed partial class ShellViewModel
             string? mismatch = DraftMismatch(page, page.OpenedConnection, api, page.ActingPrincipal);
             if (mismatch is not null)
             {
-                page.ShowNotice(mismatch);
-                ShowShellRefusal(mismatch);
+                if (page.UncertainEffect is not null)
+                {
+                    page.ShowCheckResult(mismatch);
+                    Status = string.Empty;
+                }
+                else
+                {
+                    page.ShowNotice(mismatch);
+                    ShowShellRefusal(mismatch);
+                }
+
                 return;
             }
 

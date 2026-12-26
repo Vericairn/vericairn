@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -69,12 +70,66 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
             new HistoryScanText(branch, "ref name", "refs/heads/active"),
             new HistoryScanText(basis, "ref name", "refs/heads/main"),
             new HistoryScanText(tag, "ref name", "refs/tags/reviewed"),
+            new HistoryScanText(tag, "tag name", "reviewed"),
             new HistoryScanText(tag, "message", "Tag annotation\n"),
         }, result.PolicyText);
         Assert.Equal(refs, Git(Clone, "for-each-ref", "--format=%(refname) %(objectname)"));
         Assert.Equal(objects, Git(Clone, "count-objects", "-v"));
         Assert.NotNull(snapshot);
         Assert.False(Directory.Exists(snapshot));
+    }
+
+    [Theory]
+    [InlineData(true, "message", true)]
+    [InlineData(true, "message", false)]
+    [InlineData(true, "tag name", true)]
+    [InlineData(true, "tag name", false)]
+    [InlineData(false, "tag name", true)]
+    [InlineData(false, "tag name", false)]
+    public void TagObjectTextIsCheckedByTheHistoryPolicy(bool merged, string kind, bool held)
+    {
+        const string HeldKey = "FIX-90";
+        const string BlockedTerm = "privatecitrus";
+        string basis = Start();
+        string match = held ? HeldKey : BlockedTerm;
+        string name = kind == "tag name" ? "fixture/" + match : "reviewed";
+        string message = kind == "message" ? "Reviewed " + match : "Tag annotation";
+        string objectId;
+        if (merged)
+        {
+            objectId = MergeWithSignedTag(basis, name, message);
+            Git(Source, "push", "--", Remote, objectId + ":refs/heads/merged");
+        }
+        else
+        {
+            Git(Source, "tag", "-a", name, "-m", message, basis);
+            objectId = Git(Source, "rev-parse", "refs/tags/" + name);
+            // The advertised ref does not carry the name stored inside the tag.
+            Git(Source, "push", "--", Remote, objectId + ":refs/tags/reviewed");
+        }
+
+        using var fixture = new ChangesFlowTests.Fixture(clone: Clone);
+        fixture.Provider.Remote = Remote;
+        fixture.Service.Providers.PushAdapter = Adapter();
+        fixture.Service.Providers.SecretScanner = new HistoryScanner((_, _) => { });
+        var signer = fixture.Estate.AdmitFileSigner();
+        CommitMessageTests.Declare(fixture.Estate, signer, "fixture-terms",
+            CommitMessageTests.Rule("terms", BlockedTerms.Kind, new() { ["terms"] = new JsonArray(BlockedTerm) }));
+        fixture.Estate.Add("work-order", fixture.Estate.OperatorId, $$"""
+            {"key":"{{HeldKey}}","kind":"ordinary","title":"Widget cache","intent":"Review a private widget cache change.",
+             "scope":["Widget cache release"],"exitQuestion":"Is the release ready?","inputs":[],"deliverables":["The change"],"disclosure":"held"}
+            """);
+
+        ChangeResponse scan = fixture.Service.ChangesScan(new(fixture.Product, fixture.Estate.OperatorId));
+
+        Assert.False(scan.Ok);
+        Assert.Null(scan.Problem);
+        Assert.Equal(new HistoryScanFinding(objectId, kind, held ? "disclosure-hold" : "blocked-term"),
+            Assert.Single(scan.HistoryFindings!));
+        Assert.False(JsonSerializer.Serialize(scan).Contains(match, StringComparison.Ordinal));
+        RecordEnvelope observation = fixture.Estate.Load().ById[Assert.IsType<RecordWritten>(scan.Operation).Id];
+        Assert.Equal(1, observation.Body.GetProperty("scan").GetProperty("findingCount").GetInt32());
+        Assert.False(observation.Body.GetRawText().Contains(match, StringComparison.Ordinal));
     }
 
     [Theory]
@@ -347,11 +402,7 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
                 kind = "header";
                 break;
             case "merged signed tag":
-                string parent = CommitFrom(basis, "Tagged parent");
-                commit = CommitWithRawHeader(parent, header => header.Insert(header.IndexOf("\nauthor ", StringComparison.Ordinal),
-                        "\nparent " + parent)
-                    + "\nmergetag object " + parent + "\n type commit\n tag held\n tagger Test <test@example.invalid> 1 +0000\n \n "
-                    + material + "\n -----BEGIN PGP SIGNATURE-----\n fixture-signature\n -----END PGP SIGNATURE-----");
+                commit = MergeWithSignedTag(basis, "held", material);
                 kind = "header";
                 break;
             case "author suffix":
@@ -393,6 +444,282 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         Assert.False(publication.Ok);
         Assert.Equal("change.public-unscanned", publication.Problem?.Code);
         Assert.False(JsonSerializer.Serialize(publication.Problem).Contains(material, StringComparison.Ordinal));
+    }
+
+    // What is already public holds no push: one completed scan names it, and refs that appear on the host later ask for no other scan.
+    [Theory]
+    [InlineData("default branch")]
+    [InlineData("tag")]
+    [InlineData("pull request")]
+    public void AnAlreadyPublicRepositoryTakesCleanPushesAfterOneScanWhateverItFound(string place)
+    {
+        string material = SecretScanConfigurationTests.Token();
+        GitleaksScanner scanner = InstalledScanner(material);
+        string held = PublishFinding(Start(), place, material);
+        int refReads = 0;
+        using ChangesFlowTests.Fixture fixture = HistoryFixture("public", RepositoryVisibility.Public, scanner,
+            info => refReads += info.ArgumentList.Contains("ls-remote") && info.ArgumentList[^1] == Remote ? 1 : 0);
+        string first = CleanCommit("First reviewed content");
+        string required = "This repository is public, and no completed scan of its whole history is on record. "
+            + $"Run vericairn changes scan --history --repository default --product {fixture.Product} --by {fixture.Estate.OperatorId}, then push again. "
+            + "One completed scan is enough, whatever it finds.";
+        Assert.Equal(("change.public-unscanned", required), Refused(NewBranch(first)));
+
+        ChangeResponse found = fixture.Service.ChangesScan(new(fixture.Product, fixture.Estate.OperatorId));
+
+        Assert.Equal(new HistoryScanFinding(held, "content", "github-pat"), Assert.Single(found.HistoryFindings!));
+        Assert.Contains("This repository is recorded as public. ", found.Message, StringComparison.Ordinal);
+        JsonElement receipt = fixture.Estate.Load().ById[found.Operation!.Id].Body.GetProperty("scan");
+        Assert.Equal(("findings", 1), (receipt.GetProperty("verdict").GetString(), receipt.GetProperty("findingCount").GetInt32()));
+        refReads = 0;
+        Assert.Empty(Judge(NewBranch(first)));
+        Git(Clone, "push", "--quiet", "--", Remote, first + ":refs/heads/topic");
+
+        // The host's other users go on: a new branch, a new tag and a pull request that holds the finding again.
+        Git(Remote, "update-ref", "refs/heads/outside", held);
+        Git(Remote, "update-ref", "refs/tags/outside", held);
+        Git(Remote, "update-ref", "refs/pull/9/head", held);
+        string second = CleanCommit("Second reviewed content");
+        Assert.Empty(Judge($"refs/heads/topic {second} refs/heads/topic {first}\n"));
+        Assert.Empty(Judge($"(delete) {None} refs/heads/outside {held}\n"));
+        Assert.Equal(0, refReads);
+
+        // The guide's two commands name every ref that holds the finding.
+        Git(Clone, "fetch", "--quiet", Remote, "+refs/pull/*/head:refs/pull/*/head");
+        string[] holders = Git(Clone, "for-each-ref", "--contains", held, "--format=%(refname)").Split('\n');
+        Assert.Contains("refs/pull/9/head", holders);
+        if (place == "pull request") Assert.Contains("refs/pull/7/head", holders);
+
+        string own = CleanCommit("credential = " + material);
+        Assert.Equal("guard.scan", Refused($"refs/heads/topic {own} refs/heads/topic {first}\n").Code);
+        Assert.Equal(first, Git(Remote, "rev-parse", "refs/heads/topic"));
+
+        IReadOnlyList<string> Judge(string updates) => GuardJudgmentTests.Judge(fixture, updates, remote: Remote, directory: Clone);
+
+        (string Code, string Message) Refused(string updates)
+        {
+            GuardRefusedException refusal = Assert.Throws<GuardRefusedException>(() => Judge(updates));
+            Assert.False(refusal.Message.Contains(material, StringComparison.Ordinal));
+            return (refusal.Code, refusal.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData("default branch")]
+    [InlineData("tag")]
+    [InlineData("pull request")]
+    public void TheSameHistoryDoesNotMakeAPrivateRepositoryPublic(string place)
+    {
+        string material = SecretScanConfigurationTests.Token();
+        GitleaksScanner scanner = InstalledScanner(material);
+        string held = PublishFinding(Start(), place, material);
+        using ChangesFlowTests.Fixture fixture = HistoryFixture("private", RepositoryVisibility.Private, scanner);
+
+        ChangeResponse found = fixture.Service.ChangesScan(new(fixture.Product, fixture.Estate.OperatorId));
+
+        Assert.Equal(new HistoryScanFinding(held, "content", "github-pat"), Assert.Single(found.HistoryFindings!));
+        Assert.StartsWith("The advertised history scan found material requiring review. This repository cannot be recorded as public until a scan passes. ",
+            found.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("do not hold", found.Message, StringComparison.Ordinal);
+        RecordEnvelope repository = Assert.Single(fixture.Estate.Load().Current("resource"));
+        JsonObject updated = JsonNode.Parse(repository.Body.GetRawText())!.AsObject();
+        updated["visibility"] = "public";
+        WriteOutcome publication = fixture.Service.NewRecord(new("resource", fixture.Estate.OperatorId, JsonSerializer.SerializeToElement(updated), Supersedes: repository.Id));
+        Assert.Equal("change.public-unscanned", publication.Problem?.Code);
+    }
+
+    private static readonly string None = new('0', 40);
+
+    private static string NewBranch(string head) => $"refs/heads/topic {head} refs/heads/topic {None}\n";
+
+    private string PublishFinding(string basis, string place, string material)
+    {
+        string held = Publish(basis, place switch { "default branch" => "refs/heads/main", "tag" => "refs/tags/v1", _ => "refs/pull/7/head" },
+            "Add fixture content", "credential = " + material + "\n");
+        Git(Clone, "pull", "--quiet", "--ff-only");
+        return held;
+    }
+
+    private ChangesFlowTests.Fixture HistoryFixture(string visibility, RepositoryVisibility host, ISecretScanner scanner,
+        Action<ProcessStartInfo>? before = null)
+    {
+        var fixture = new ChangesFlowTests.Fixture(visibility: visibility, clone: Clone);
+        fixture.Provider.Remote = Remote;
+        fixture.Provider.Memory.HostVisibility = host;
+        fixture.Service.Providers.PushAdapter = Adapter(before);
+        fixture.Service.Providers.SecretScanner = scanner;
+        fixture.Estate.AdmitFileSigner();
+        return fixture;
+    }
+
+    private string CleanCommit(string content)
+    {
+        File.WriteAllText(Path.Combine(Clone, "topic.txt"), content + "\n");
+        Git(Clone, "add", "--", "topic.txt");
+        Git(Clone, "commit", "--quiet", "-m", "Change the topic");
+        return Git(Clone, "rev-parse", "HEAD");
+    }
+
+    // Rules that accept a credential only before a quote, a space, a semicolon or the line's end, and one that needs no end. Git closes an
+    // address with a bracket. Each value is made here, so that no file holds one.
+    private static readonly (string Rule, string Prefix, string Characters, int Length, string End)[] Credentials =
+    [
+        ("npm-access-token", "np" + "m_", "abcdefghijklmnopqrstuvwxyz0123456789", 36, ""),
+        ("stripe-access-token", "sk" + "_live_", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 32, ""),
+        ("gcp-api-key", "AI" + "za", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 35, ""),
+        ("anthropic-api-key", "sk-" + "ant-ap" + "i03-", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 93, "AA"),
+        ("openai-api-key", "s" + "k-", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 20, "T3Blbk" + "FJ"),
+        ("digitalocean-pat", "do" + "p_v1_", "0123456789abcdef", 64, ""),
+        ("rubygems-api-token", "ruby" + "gems_", "0123456789abcdef", 48, ""),
+        ("github-pat", "gh" + "p_", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 36, ""),
+    ];
+
+    [Theory]
+    [InlineData("author", "author", false)]
+    [InlineData("author", "author", true)]
+    [InlineData("author's name", "author", true)]
+    [InlineData("committer", "author", false)]
+    [InlineData("committer", "author", true)]
+    [InlineData("tagger", "author", false)]
+    [InlineData("tagger", "author", true)]
+    [InlineData("merged tag's tagger", "header", false)]
+    [InlineData("merged tag's tagger", "header", true)]
+    [InlineData("Co-authored-by", "message", false)]
+    [InlineData("Co-authored-by", "message", true)]
+    [InlineData("Signed-off-by", "message", false)]
+    [InlineData("Signed-off-by", "message", true)]
+    [InlineData("merged tag's sign-off", "header", false)]
+    [InlineData("merged tag's sign-off", "header", true)]
+    public void ACredentialInAPersonsAddressIsFoundOnceWhateverEndItsRuleNeeds(string person, string kind, bool beforeAtSign)
+    {
+        GitleaksScanner scanner = InstalledScanner();
+        string basis = Start();
+        var expected = new List<HistoryScanFinding>();
+        foreach ((string rule, string prefix, string characters, int length, string end) in Credentials)
+        {
+            string value = prefix + RandomNumberGenerator.GetString(characters, length) + end
+                + (rule == "openai-api-key" ? RandomNumberGenerator.GetString(characters, length) : "");
+            string address = beforeAtSign ? value + "@example.invalid" : value;
+            string trailer = $"Change the fixture\n\n{(person.Contains('-', StringComparison.Ordinal) && !person.Contains(' ', StringComparison.Ordinal) ? person : "Signed-off-by")}: Test Person <{address}>";
+            string id;
+            switch (person)
+            {
+                case "author": id = CommitFrom(basis, "Fixture metadata", rule, ("GIT_AUTHOR_EMAIL", address)); break;
+                case "author's name": id = CommitFrom(basis, "Fixture metadata", rule, ("GIT_AUTHOR_NAME", address)); break;
+                case "committer": id = CommitFrom(basis, "Fixture metadata", rule, ("GIT_COMMITTER_EMAIL", address)); break;
+                case "tagger":
+                    Git(Source, ("GIT_COMMITTER_EMAIL", address), "tag", "-a", rule, "-m", "Tag annotation", basis);
+                    id = Git(Source, "rev-parse", "refs/tags/" + rule);
+                    break;
+                case "merged tag's tagger": id = MergeWithSignedTag(CommitFrom(basis, "Tagged parent", rule), rule, "Tag annotation", address); break;
+                case "merged tag's sign-off": id = MergeWithSignedTag(CommitFrom(basis, "Tagged parent", rule), rule, trailer.Replace("\n", "\n ", StringComparison.Ordinal)); break;
+                default: id = CommitFrom(basis, trailer, rule); break;
+            }
+            Git(Source, "push", "--quiet", "--", Remote, id + ":refs/tags/" + rule);
+            expected.Add(new(id, kind, rule));
+        }
+
+        RepositoryHistoryScan scan = Adapter().ScanHistory(Clone, Remote, scanner);
+
+        Assert.Equal(expected.Select(finding => finding.Rule + " " + finding.Kind + " " + finding.ObjectId).Order(StringComparer.Ordinal),
+            scan.Findings.Select(finding => finding.Rule + " " + finding.Kind + " " + finding.ObjectId).Order(StringComparer.Ordinal));
+        Assert.Equal(("findings", expected.Count), (scan.Secrets.Verdict, scan.Secrets.FindingCount));
+    }
+
+    [Theory]
+    [InlineData(3_000, 2_000)]
+    [InlineData(20_000, 200)]
+    public void AHistoryChangingOneFilePerCommitInAWideFolderCanBeScanned(int commits, int files)
+    {
+        GitleaksScanner scanner = InstalledScanner();
+        _ = Start();
+        using var history = new MemoryStream();
+        using (var writer = new StreamWriter(history, new UTF8Encoding(false), leaveOpen: true))
+        {
+            writer.Write("blob\nmark :1\ndata 8\nInitial.\n");
+            for (int index = 0; index < commits; index++)
+            {
+                writer.Write("commit refs/heads/wide\ncommitter Fixture <fixture@example.invalid> ");
+                writer.Write((1_790_000_000 + index).ToString(CultureInfo.InvariantCulture));
+                writer.Write(" +0000\ndata 7\nFixture\n");
+                if (index == 0)
+                {
+                    for (int file = 0; file < files; file++)
+                        writer.Write(FormattableString.Invariant($"M 100644 :1 wide/file-{file:D4}.txt\n"));
+                }
+                else
+                {
+                    string content = index.ToString(CultureInfo.InvariantCulture);
+                    writer.Write(FormattableString.Invariant($"M 100644 inline wide/file-{index % files:D4}.txt\ndata {content.Length}\n{content}\n"));
+                }
+                writer.Write('\n');
+            }
+            writer.Write("done\n");
+        }
+        history.Position = 0;
+        using GitHardening hardening = GitHardening.Create();
+        Assert.Equal(0, GitFileSource.Run(GitPushAdapter.Local(Source, hardening, ["fast-import", "--quiet", "--done"]), out _, history));
+        Git(Source, "push", "--", Remote, "refs/heads/wide");
+
+        Stopwatch elapsed = Stopwatch.StartNew();
+        RepositoryHistoryScan scan;
+        try { scan = Adapter().ScanHistory(Clone, Remote, scanner); }
+        finally
+        {
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                FormattableString.Invariant($"History scan ({commits} commits, {files} files): {elapsed.Elapsed.TotalSeconds:F2} s."));
+        }
+
+        Assert.Equal("passed", scan.Secrets.Verdict);
+        Assert.Equal(commits + 1, scan.Commits.Count);
+    }
+
+    [Theory]
+    [InlineData("deleted")]
+    [InlineData("two folders")]
+    [InlineData("restored")]
+    public void ASecretNameIsReportedOnceAtTheFirstCommitThatHoldsItInScanOrder(string history)
+    {
+        string material = SecretScanConfigurationTests.Token();
+        GitleaksScanner scanner = InstalledScanner(material);
+        _ = Start();
+        string filename = material + ".txt";
+        string expected = Add("first", "Original content.\n");
+        if (history == "deleted")
+        {
+            File.WriteAllText(Path.Combine(Source, "first", "other.txt"), "New neighboring file.\n");
+            expected = Record("Change a file beside the historical name");
+        }
+        if (history != "two folders")
+        {
+            File.Delete(Path.Combine(Source, "first", filename));
+            Record("Remove the historical name");
+        }
+        if (history == "two folders") expected = Add("second", "Content in the second folder.\n");
+        if (history == "restored") expected = Add("first", "Content after restoring the name.\n");
+        Git(Source, "push", "--", Remote, "HEAD:refs/heads/historical");
+
+        RepositoryHistoryScan scan = Adapter().ScanHistory(Clone, Remote, scanner);
+
+        Assert.Equal("findings", scan.Secrets.Verdict);
+        Assert.Equal(1, scan.Secrets.FindingCount);
+        Assert.Equal(new HistoryScanFinding(expected, "file name", "github-pat"), Assert.Single(scan.Findings));
+        Assert.False(JsonSerializer.Serialize(scan.Findings).Contains(material, StringComparison.Ordinal));
+
+        string Add(string folder, string content)
+        {
+            string directory = Path.Combine(Source, folder);
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, filename), content);
+            return Record("Add a historical name");
+        }
+
+        string Record(string message)
+        {
+            Git(Source, "add", "-A");
+            Git(Source, "commit", "--quiet", "-m", message);
+            return Git(Source, "rev-parse", "HEAD");
+        }
     }
 
     [Fact]
@@ -481,6 +808,15 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         return (Git(Source, "rev-parse", "HEAD"), named);
     }
 
+    private string MergeWithSignedTag(string basis, string name, string message, string tagger = "test@example.invalid")
+    {
+        string parent = CommitFrom(basis, "Tagged parent");
+        return CommitWithRawHeader(parent, header => header.Insert(header.IndexOf("\nauthor ", StringComparison.Ordinal),
+                "\nparent " + parent)
+            + "\nmergetag object " + parent + "\n type commit\n tag " + name + "\n tagger Test <" + tagger + "> 1 +0000\n \n "
+            + message + "\n -----BEGIN PGP SIGNATURE-----\n fixture-signature\n -----END PGP SIGNATURE-----");
+    }
+
     private string CommitWithRawHeader(string basis, Func<string, string> edit)
     {
         string body = Git(Source, "cat-file", "commit", basis);
@@ -557,7 +893,8 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         info.Environment["VERICAIRN_HISTORY_FIXTURE"] = "1";
         Configure(info);
         if (identity is { } field) info.Environment[field.Name] = field.Value;
-        foreach (string setting in new[] { "user.name=Test", "user.email=test@example.invalid", "commit.gpgsign=false", "tag.gpgSign=false", "core.autocrlf=false" })
+        foreach (string setting in new[] { "user.name=Test", "user.email=test@example.invalid", "commit.gpgsign=false", "tag.gpgSign=false", "core.autocrlf=false",
+            "maintenance.auto=false", "gc.auto=0" })
         {
             info.ArgumentList.Add("-c");
             info.ArgumentList.Add(setting);

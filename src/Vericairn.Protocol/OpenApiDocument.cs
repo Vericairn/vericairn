@@ -173,6 +173,7 @@ public static class OpenApiDocument
         ("POST", "/v1/releases/check"),
         ("POST", "/v1/releases/submit"),
         ("POST", "/v1/releases/observe"),
+        ("POST", "/v1/releases/recover"),
         ("POST", "/v1/changes/push"),
         ("POST", "/v1/changes/open"),
         ("POST", "/v1/changes/merge"),
@@ -1188,7 +1189,7 @@ public static class OpenApiDocument
             ("operation", "object"), ("observation", "object"), ("ask", "object"), ("pullRequest", "string"), ("head", "string"),
             ("mergeCommit", "string"), ("checkStatus", "string"), ("audit", "object"), ("auditAsk", "object"), ("problem", "object"),
             ("historyFindings", "array"));
-        changeResponse["properties"]!["historyFindings"]!["description"] = "Each finding's source object, kind of place, and rule. Present when the history scan finds material to review.";
+        changeResponse["properties"]!["historyFindings"]!["description"] = "Each finding's source object, kind of place, and rule. Present when the history scan finds material to review. In a repository recorded as public they do not hold a push, unless its branch has one that the target does not have.";
         changeResponse["properties"]!["historyFindings"]!["items"] = SchemaReference("HistoryScanFinding");
         return new JsonObject
         {
@@ -1570,7 +1571,7 @@ public static class OpenApiDocument
         "/v1/releases/{version}/review-brief" => "ReleaseReviewAssignRequest",
         "/v1/releases/check" => "ReleaseSubmitRequest",
         "/v1/releases/submit" => "ReleaseSubmitRequest",
-        "/v1/releases/observe" => "ReleaseObserveRequest",
+        "/v1/releases/observe" or "/v1/releases/recover" => "ReleaseObserveRequest",
         "/v1/changes/push" => "ChangesPushRequest",
         "/v1/operator/record" => "OperatorRecordRequest",
         "/v1/operator/unfinished" => "OperatorFinishRequest",
@@ -1764,7 +1765,7 @@ public static class OpenApiDocument
         ("POST", "/v1/operator/record") => "Sign the operator's own record on their admitted device, commit that record alone on a new estate branch, and scan, push, open, wait and merge through recorded changes operations. Requires a clean repository-synced estate at record format 3 and declared checks. Identical input resumes the original action; uncertain effects are observed before retry. waitSeconds bounds each check phase from 0 to 240 (default 120). Synchronous only; not exposed through MCP.",
         ("POST", "/v1/changes/open") => "Record intent and open a pull request from an exact head with a recorded successful scanned push. Repository is required for products with multiple entries.",
         ("POST", "/v1/changes/merge") => "Record intent and checks, refuse missing or unsuccessful checks, merge pinned to the head, and observe the target run. Repository is required for products with multiple entries. A failed target run raises an operator ask.",
-        ("POST", "/v1/changes/scan") => "Record an aggregate whole-history scan of every advertised ref. Supply a repository resource ID without a product, or a declaration key with a product. Repository is optional for a product with one entry. Requires repository-write authority.",
+        ("POST", "/v1/changes/scan") => "Record an aggregate whole-history scan of every advertised ref. Supply a repository resource ID without a product, or a declaration key with a product. Repository is optional for a product with one entry. A repository becomes public in the records only after a passing scan of its current refs. One that is already public needs one completed scan on record before its first guarded or checked push, whatever it finds. Requires repository-write authority.",
         ("POST", "/v1/changes/observe") => "Observe a change at its original provider and head, recover an exact audit's ask, cancel an intent, or resume a stopped intent with a rendered operator approval.",
         ("POST", "/v1/changes/audit") => "Record the declared target's first-parent history against checked merges and raise an operator ask for discrepancies. The operator can name the exact starting commit.",
         ("POST", "/v1/packages/observe") => "Record nuget.org public API state and response digests for a product's packages or an original account-holder intent. An absent version is not found, never unlisted.",
@@ -1777,7 +1778,8 @@ public static class OpenApiDocument
         ("POST", "/v1/observers/report") => "From 0.9.4 (OPS-20): one report of a declared observer: passed, failed, or not-observing with its reason (quota-exhausted, schedule-disabled or unavailable), which is attention, never a pass. Kept on the runtime's machine; nothing is recorded.",
         ("POST", "/v1/observers/withdraw") => "From 0.9.4 (OPS-20): the operator withdraws a declared observer with a reason, so that its silence stops being attention. Nothing is recorded.",
         ("POST", "/v1/packages/deprecate") => "Record exact deprecation intent and return the account holder's nuget.org step. Observe the original operation afterwards to record the outcome.",
-        ("POST", "/v1/releases/observe") => "Observe the original provider run and draft or its publication. Preview a release exposure stop, explicitly resume it with exact rendered operator approval and verified non-dispatch, or reconcile without repeating dispatch.",
+        ("POST", "/v1/releases/observe") => "Observe the original provider run and draft or its publication, cancel an intent, or observe a draft deletion. Recovery modes require POST /v1/releases/recover.",
+        ("POST", "/v1/releases/recover") => "Choose one recovery mode: previewRecovery to preview an exposure stop without recording or dispatching, resume with exact rendered operator approval and verified non-dispatch, or reconcile without repeating dispatch. Older runtimes refuse this route.",
         ("POST", "/v1/estate/upgrade") => "Plan or apply an upgrade to a published release.",
         ("POST", "/v1/estate/export") => "Write a verified export to a path on the runtime's machine; no keys or authority travel with it.",
         ("GET", "/v1/reconcile") => "Reconcile tasks left by diverged copies.",

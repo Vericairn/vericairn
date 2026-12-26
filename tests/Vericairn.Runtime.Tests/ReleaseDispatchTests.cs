@@ -25,7 +25,7 @@ public sealed class ReleaseDispatchTests
     public void ProviderRefusalTellsTheOperatorWhatToRepairInHumanAndJsonOutput()
     {
         using var fixture = new ReleaseFixture(null);
-        const string reason = "The reviewed release tag is missing. Set up the protected tag under PROC-25.";
+        const string reason = "The reviewed release tag is missing. Create it at the reviewed commit and protect it.";
         fixture.Provider.BeforeHandoff = () => throw new ProviderRefusedException(reason);
 
         ReleaseResponse response = fixture.Service.ReleaseSubmit(fixture.Request);
@@ -381,7 +381,8 @@ public sealed class ReleaseDispatchTests
             {
                 using WorkingTreeLock.Hold held = Service.Session.HoldWriteLock();
                 RecordEnvelope settled = Assert.Single(Service.Session.Load().Current("operation"));
-                Assert.True(new ReleaseDispatchJournal(Service.Session).RecordOrdinaryRefusal(settled));
+                Assert.True(new ReleaseDispatchJournal(Service.Session).TakeOver(
+                    EstateModel.BodyString(settled, "identity")!, null, settled));
             }
         }
 

@@ -206,6 +206,74 @@ public sealed class SdkOperationsTests
     }
 
     [Theory]
+    [InlineData("check", false)]
+    [InlineData("resume", false)]
+    [InlineData("reconcile", false)]
+    [InlineData("check", true)]
+    [InlineData("resume", true)]
+    [InlineData("reconcile", true)]
+    public async Task ReleaseRecoveryCannotBecomeAnObservationOnAnOlderRuntime(string mode, bool problemBody)
+    {
+        const string version = "1.0.0";
+        const string repository = "fixture/widget";
+        const string by = "operator";
+        int records = 0, signatures = 0, dispatches = 0;
+        var requests = new List<string>();
+        using var client = Client(async (request, cancellationToken) =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            requests.Add(path);
+            switch (path)
+            {
+                case "/v1/health":
+                    return Json(new HealthResponse(ApiVersion.Current, "0.9.6", by, "fixture", "repository-synced", 3, "now", 1));
+                case "/v1/releases/observe":
+                    // The old service binds only the ordinary observation fields and records a finished release.
+                    Assert.Equal(new LegacyReleaseObservation(version, repository, by),
+                        await request.Content!.ReadFromJsonAsync<LegacyReleaseObservation>(ProtocolJson.Options, cancellationToken));
+                    records += 2;
+                    signatures += 2;
+                    return Json(new ReleaseResponse("fixture:widget:v" + version, "candidate", "Candidate recorded.", true));
+                case "/v1/releases/submit":
+                    dispatches++;
+                    return Json(new ReleaseResponse("fixture:widget:v" + version, "started", "Dispatch started.", true));
+                default:
+                    HttpResponseMessage missing = problemBody
+                        ? Json(new Problem("not-found", "No route.", []), HttpStatusCode.NotFound)
+                        : new HttpResponseMessage(HttpStatusCode.NotFound);
+                    missing.RequestMessage = request;
+                    return missing;
+            }
+        });
+        var observation = new ReleaseObserveRequest(version, repository, by)
+        {
+            PreviewRecovery = mode == "check",
+            Resume = mode == "resume" ? "fixture-stop" : null,
+            Reconcile = mode == "reconcile",
+        };
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+        Exception? sync = Record.Exception(() => client.ReleaseObserve(observation));
+        Exception? asyncFailure = await Record.ExceptionAsync(() => client.ReleaseObserveAsync(observation, cancellation));
+        Exception? bound = Record.Exception(() => new CancellationBoundApi(client, cancellation).ReleaseObserve(observation));
+
+        Assert.Equal(0, records);
+        Assert.Equal(0, signatures);
+        Assert.Equal(0, dispatches);
+        Assert.Equal(3, requests.Count(path => path == "/v1/releases/recover"));
+        Assert.All(new[] { sync, asyncFailure, bound }, failure =>
+        {
+            ClientRefusedException refused = Assert.IsType<ClientRefusedException>(failure);
+            Assert.Equal(HttpStatusCode.NotFound, refused.StatusCode);
+            Assert.False(refused.OutcomeUnknown);
+            Assert.Contains("0.9.6", refused.Message, StringComparison.Ordinal);
+            Assert.Contains("vericairn runtime stop", refused.Message, StringComparison.Ordinal);
+            Assert.Contains("vericairn runtime start", refused.Message, StringComparison.Ordinal);
+        });
+    }
+
+    private sealed record LegacyReleaseObservation(string Version, string Repository, string By);
+
+    [Theory]
     [InlineData(HttpStatusCode.BadRequest)]
     [InlineData(HttpStatusCode.Unauthorized)]
     [InlineData(HttpStatusCode.ServiceUnavailable)]

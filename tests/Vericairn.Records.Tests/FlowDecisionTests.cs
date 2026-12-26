@@ -1040,6 +1040,50 @@ public class FlowDecisionTests
         Assert.Equal(("done", "ship", "done"), (run.Step("gate").State, run.Step("gate").Decision!.Paths[0], run.Step("release").State));
     }
 
+    [Theory]
+    [InlineData("accepted", "rule", "1")]
+    [InlineData("accepted (earlier revision)", "rule-then-role", "none")]
+    public void AStoredRuleDecisionKeepsTheWorkOrderStateItReadAfterASameSecondRevision(string state, string decider, string rule)
+    {
+        JsonObject flow = Gate(transition => transition["rules"]![0]!["when"] = new JsonArray(new JsonObject
+        {
+            ["type"] = "work-order", ["fields"] = new JsonObject { ["key"] = "SHIP" }, ["state"] = state,
+        }));
+        using var run = new FlowFixture(flow, options: new JsonObject { ["decider.gate"] = decider }, rolesOf: f => Approvers(f, agent: false));
+        RecordEnvelope order = run.Marked("SHIP");
+        JsonObject assignmentBody = FlowFixture.AssignmentBody("inspection", run.Estate.BuilderId);
+        assignmentBody.Remove("step");
+        RecordEnvelope result = run.Result(run.Add("assignment", assignmentBody, subject: order.Reference));
+        RecordEnvelope acceptance = run.Policies.Add("acceptance", new JsonObject
+        {
+            ["statement"] = "Accepted the exact result.", ["basis"] = new JsonArray(), ["self"] = false,
+        }, subject: result.Reference, id: "01M00000000000000000000001");
+        run.Estate.SetClock(acceptance.AtTime.AddSeconds(-1));
+        JsonObject wording = PolicyFixture.Body(order);
+        wording["title"] = "Revised shipping instructions";
+        RecordEnvelope revision = run.Policies.Add("work-order", wording, supersedes: order.Id, id: "01M00000000000000000000002");
+        Assert.Equal(acceptance.At, revision.At);
+        Assert.True(GoalRules.Before(acceptance, revision));
+        Draft(run);
+
+        // The earlier reader counted the order as accepted after this edit. Record its rule and the exact evidence it read.
+        FlowPosition.StepInstance pending = run.Step("gate");
+        var admitted = pending.Decision! with
+        {
+            Paths = rule == "none" ? [] : ["ship"], Rule = rule, Evidence = [revision.Reference, acceptance.Reference],
+        };
+        RecordEnvelope observation = run.Add("observation", FlowDecisions.RuleBody(pending with { Decision = admitted }), subject: run.Goal.Reference);
+        RecordEnvelope decided = rule == "none"
+            ? Decide(run, run.Assign("gate", run.Estate.OperatorId), ["ship"], "No rule held. Ship the work.")
+            : observation;
+
+        AssertNoErrors(run);
+        Assert.DoesNotContain(Findings(run.Estate.Load(), observation), f => f.Code == FlowDecisions.StateCode);
+        FlowPosition.StepInstance gate = run.Step("gate");
+        Assert.Equal(("done", "ship", decided.Id), (gate.State, gate.Decision!.Paths[0], gate.Decision.Record?.Id));
+        Assert.Equal("next", run.Step("release").State);
+    }
+
     [Fact]
     public void ARoundsKindTheWriteBoundaryWouldRefuseCountsForNothingAndTheRoundStaysPending()
     {

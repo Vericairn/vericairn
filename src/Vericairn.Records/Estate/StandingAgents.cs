@@ -1163,7 +1163,7 @@ internal static partial class StandingAgents
     /// The occurrences of a work order whose settling result awaits review, judged from the records before a record when one is given:
     /// each key once, whichever of its assignments carried the result, one withdrawn by a reconciliation included.
     /// </summary>
-    private static int AwaitingCount(EstateModel model, RecordEnvelope? order, RecordEnvelope? before)
+    private static int AwaitingCount(EstateModel model, RecordEnvelope? order, RecordEnvelope? before, bool historicalDispatch = false)
     {
         if (order is null)
         {
@@ -1173,16 +1173,21 @@ internal static partial class StandingAgents
         IReadOnlyList<string> chain = model.Chain(model.Latest(order));
         return model.OfType("assignment").Where(a => a.Subject is not null && chain.Contains(a.Subject.Id) && (before is null || GoalRules.Before(a, before)))
             .Select(KeyOf).OfType<string>().Distinct(StringComparer.Ordinal)
-            .Count(key => Settled(model, key, before) is RecordEnvelope result && Awaiting(model, result, before));
+            .Count(key => Settled(model, key, before) is RecordEnvelope result && Awaiting(model, result, before, historicalDispatch));
     }
 
-    /// <summary>A settling result awaits review when the cutoff has no review by another principal and no standing acceptance of the exact revision.</summary>
-    private static bool Awaiting(EstateModel model, RecordEnvelope result, RecordEnvelope? before)
+    /// <summary>
+    /// A settling result awaits review when the cutoff has no review by another principal and no qualifying acceptance. The cap for a
+    /// stored dispatch counts any acceptance on the result's line, as it did when those dispatches were admitted.
+    /// </summary>
+    private static bool Awaiting(EstateModel model, RecordEnvelope result, RecordEnvelope? before, bool historicalDispatch)
     {
         bool Counts(RecordEnvelope record) => before is null || GoalRules.Before(record, before);
         IReadOnlyList<string> chain = model.Chain(result);
         return !model.OfType("review").Any(r => r.Subject is not null && chain.Contains(r.Subject.Id) && r.By != result.By && Counts(r))
-            && !HasExactAcceptance(model, result, before);
+            && (historicalDispatch
+                ? !chain.SelectMany(id => model.About(id, "acceptance")).Any(Counts)
+                : !HasExactAcceptance(model, result, before));
     }
 
     private static bool HasExactAcceptance(EstateModel model, RecordEnvelope result, RecordEnvelope? before)
@@ -1294,7 +1299,7 @@ internal static partial class StandingAgents
         }
 
         // Results awaiting review hold dispatch at the goal's cap (§ 10).
-        int awaiting = AwaitingCount(model, FlowRuns.Work(model, goal), before);
+        int awaiting = AwaitingCount(model, FlowRuns.Work(model, goal), before, historicalDispatch);
         int cap = AwaitingReviewCap(goal);
         if (awaiting >= cap)
         {
@@ -1347,10 +1352,13 @@ internal static partial class StandingAgents
         string identity = model.ById.ContainsKey(goal.Id) ? model.Chain(model.Latest(goal))[0] : goal.Id;
         string? role = RoleForValidation(context, goal);
         string subject = CanonicalJson.Serialize(TJson.Object(Plan(goal), "subject"));
+        // When a goal's acceptance was replaced, an activation already on record keeps the earlier uniqueness judgment.
+        bool storedActivation = context.Find(record.Id)?.Reference == record.Reference && !model.IsProposed(record);
         foreach (RecordEnvelope other in model.Current("goal").Where(g => IsStanding(g) && model.Chain(g)[0] != identity))
         {
             RecordEnvelope? revision = AgentRuns.GoalAt(model, other.Id, record);
-            if (revision is null || GoalRules.Status(model, revision, record) != "active" || CanonicalJson.Serialize(TJson.Object(Plan(revision), "subject")) != subject)
+            if (revision is null || GoalRules.Status(model, revision, record, requireStandingAcceptance: !storedActivation) != "active"
+                || CanonicalJson.Serialize(TJson.Object(Plan(revision), "subject")) != subject)
             {
                 continue;
             }

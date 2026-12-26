@@ -212,9 +212,10 @@ public class SoftwareJourneyTests
             provider.CompleteRun("Example/widget", run, true, "0.2.0");
             CliHarness.Outcome built = CliHarness.Ok("--estate", root, "--json", "release", "observe", "--version", "0.2.0", "--repository", "Example/widget", "--by", op, "--qualified", "linux-x64", "--limitation", "Nothing signed.");
             Assert.Equal("observed-success", built.Json.GetProperty("status").GetString());
-            Assert.Contains("--draft=false", built.Json.GetProperty("publish").GetString(), StringComparison.Ordinal);
             string candidateId = built.Json.GetProperty("candidate").GetProperty("id").GetString()!;
             string candidateHash = built.Json.GetProperty("candidate").GetProperty("hash").GetString()!;
+            Assert.Equal(JsonValueKind.Null, built.Json.GetProperty("publish").ValueKind);
+            Assert.Contains($"Accept candidate {candidateId} at its exact hash", built.Json.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.Contains("0.2.0  candidate", CliHarness.Ok("--estate", root, "release", "list").Out, StringComparison.Ordinal);
             Assert.Contains("not published", CliHarness.Run("--estate", root, "estate", "upgrade", "--to", "0.2.0", "--check").Err, StringComparison.Ordinal);
             Assert.Equal(2, ReleaseJourney.RunHeld(provider.HeadSha, "--estate", root, "release", "submit", "--provider", "github-releases", "--product", product, "--version", "0.2.0", "--repository", "Example/widget", "--by", op).Code);

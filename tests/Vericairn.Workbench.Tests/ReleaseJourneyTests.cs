@@ -131,7 +131,8 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
             await ObserveWithKeyboardAsync(workspace);
             Assert.Equal("observed-success", workspace.LastResponse!.Status);
             Assert.NotNull(workspace.LastResponse.Candidate);
-            Assert.Contains("--draft=false", workspace.Publish, StringComparison.Ordinal);
+            Assert.Empty(workspace.Publish);
+            Assert.Contains("Accept candidate", workspace.Status, StringComparison.Ordinal);
             destination = Assert.Single(workspace.Destinations);
             Assert.Equal("run succeeded and the draft was observed", destination.ExternalReview);
             Assert.Equal("draft observed; candidate recorded, not published", destination.Availability);
@@ -186,6 +187,7 @@ public partial class ReleaseJourneyTests(HeadlessFixture fixture)
             Assert.Contains("a draft", workspace.Status, StringComparison.Ordinal);
             Assert.Equal("candidate", workspace.LastResponse!.Status);
             Assert.Equal(destination.ReleaseId, workspace.LastResponse.ReleaseId);
+            Assert.Contains("--draft=false", workspace.Publish, StringComparison.Ordinal);
             provider.Publish("Example/widget", "v0.9.0");
             await ObserveWithKeyboardAsync(workspace);
             Assert.Equal("published", workspace.LastResponse!.Status);

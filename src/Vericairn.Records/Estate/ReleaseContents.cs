@@ -60,14 +60,20 @@ public static class ReleaseContents
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(window);
         ArgumentNullException.ThrowIfNull(upTo);
-        return window.Where(r => !model.SupersededBy.TryGetValue(r.Id, out string? next) ||
-            !model.ById.TryGetValue(next, out RecordEnvelope? successor) || string.CompareOrdinal(successor.At, upTo) > 0).ToList();
+        return window.Where(r => KeepsRevisionAt(model, r, upTo)).ToList();
     }
+
+    // The kept successor still bounds context such as decisions and document revisions.
+    private static bool KeepsRevisionAt(EstateModel model, RecordEnvelope record, string upTo, RecordEnvelope? publication = null) =>
+        !model.SupersededBy.TryGetValue(record.Id, out string? next) ||
+        !model.ById.TryGetValue(next, out RecordEnvelope? successor) ||
+        (publication is null ? string.CompareOrdinal(successor.At, upTo) > 0 : GoalRules.Before(publication, successor));
 
     internal static IReadOnlyList<RecordEnvelope> CurrentRevisions(EstateModel model, IReadOnlyList<RecordEnvelope> window,
         string upTo, RecordEnvelope? publication) =>
         publication is null ? CurrentRevisions(model, window, upTo)
-            : window.Where(r => r.Id == publication.Id || (model.IsCurrentAt(r, publication) && r.Id != publication.Supersedes)).ToList();
+            : window.Where(r => r.Type is "acceptance" or "work-order" or "result"
+                ? model.IsCurrentAt(r, publication) : KeepsRevisionAt(model, r, upTo, publication)).ToList();
 
     /// <summary>
     /// One accepted entry per work order in the window, naming its latest accepted current result by time and then identifier.

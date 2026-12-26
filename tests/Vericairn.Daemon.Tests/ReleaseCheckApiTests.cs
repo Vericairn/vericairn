@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -16,6 +17,39 @@ namespace Vericairn.Daemon.Tests;
 [Collection("daemon")]
 public sealed class ReleaseCheckApiTests
 {
+    [Theory]
+    [InlineData("/v1/releases/observe", "check", "refused")]
+    [InlineData("/v1/releases/observe", "resume", "refused")]
+    [InlineData("/v1/releases/observe", "reconcile", "refused")]
+    [InlineData("/v1/releases/recover", "observe", "refused")]
+    [InlineData("/v1/releases/recover", "check", "not-found")]
+    public async Task ObserveAndRecoveryRoutesAcceptOnlyTheirOwnModes(string path, string mode, string problem)
+    {
+        DaemonTestHome.Ensure();
+        using var f = new PolicyFixture();
+        using var service = EstateService.Open(f.Estate.Root);
+        using var http = new HttpClient(new PolicyAdoptionApiTests.RouteHandler(service)) { BaseAddress = new Uri("http://fixture.invalid") };
+        var request = new ReleaseObserveRequest("1.0.0", null, f.Estate.OperatorId)
+        {
+            PreviewRecovery = mode == "check",
+            Resume = mode == "resume" ? f.Estate.Estate.Id : null,
+            Reconcile = mode == "reconcile",
+        };
+        service.BeforeSigningRecord = () => Assert.Fail("A mismatched route or a recovery preview signs no record.");
+        string[] before = Snapshot(f.Estate.Root);
+        CancellationToken cancellation = TestContext.Current.CancellationToken;
+
+        using HttpResponseMessage raw = await http.PostAsJsonAsync(path, request, ProtocolJson.Options, cancellation);
+        raw.EnsureSuccessStatusCode();
+        ReleaseResponse response = Assert.IsType<ReleaseResponse>(
+            await raw.Content.ReadFromJsonAsync<ReleaseResponse>(ProtocolJson.Options, cancellation));
+
+        Assert.False(response.Ok);
+        Assert.Equal(problem, response.Problem?.Code);
+        Assert.Equal(before, Snapshot(f.Estate.Root));
+        Assert.Empty(service.Records("operation"));
+    }
+
     [Fact]
     public async Task CheckUsesTheMappedReadRouteAndPreservesItsExactRequestAndAllObjections()
     {

@@ -14,7 +14,7 @@ using Vericairn.Runtime.Release;
 namespace Vericairn.Providers.GitHub;
 
 /// <summary>The GitHub release provider over the REST API with the operator's existing GitHub CLI login.</summary>
-public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDispatchSettings, IReleaseDispatchProof
+public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDispatchSettings, IReleaseDispatchProof, IReleaseDispatchRecordFacts
 {
     private const string Host = "github.com";
     private const string RefSetting = "ref";
@@ -80,6 +80,13 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
 
     bool IReleaseDispatchSettings.IsDispatchOnly(string setting) => setting == RefSetting;
 
+    bool IReleaseDispatchRecordFacts.ValidCommit(string? declared) => declared is not null && Patterns.Commit.IsMatch(declared);
+
+    bool IReleaseDispatchRecordFacts.ValidAuthorities(string? declared) => ParseAuthorities(declared) is not null;
+
+    IReadOnlyDictionary<string, string> IReleaseDispatchRecordFacts.WithLegacyAuthorities(IReadOnlyDictionary<string, string> settings) =>
+        new Dictionary<string, string>(settings, StringComparer.Ordinal) { [AuthoritiesSetting] = DefaultAuthorities };
+
     /// <inheritdoc />
     public string? ResolveCommit(string destination, IReadOnlyDictionary<string, string> settings)
     {
@@ -102,7 +109,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
         string reference = request.Setting("ref", "");
         if (!reference.StartsWith(TagPrefix, StringComparison.Ordinal) ||
             !reference[TagPrefix.Length..].Split('/').All(FileName))
-            throw new ProviderRefusedException("Pin the operator-approved protected release tag as refs/tags/<name> in the reviewed release flow under PROC-25.");
+            throw new ProviderRefusedException("GitHub dispatch needs a protected release tag. Create a tag at the reviewed commit, protect it against updates and deletion, and give its full name, refs/tags/<name>, as the release's ref.");
         if (request.ExpectedCommit is not { } expected || !Patterns.Commit.IsMatch(expected))
             throw new ProviderRefusedException("Supply the exact reviewed commit for the protected release tag before dispatch.");
 
@@ -114,7 +121,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
         RequireProtectedTag(requests, request.Destination, reference, expected);
         DateTimeOffset dispatchedAt = DateTimeOffset.UtcNow;
         string payload = JsonSerializer.Serialize(new { @ref = reference, inputs = request.Inputs });
-        byte[]? response = requests.Dispatch($"repos/{request.Destination}/actions/workflows/{workflow}/dispatches", payload, handedOff);
+        byte[]? response = requests.Dispatch(request.Destination, workflow, expected, payload, handedOff);
         string? url = null;
         long? id = null;
         if (response is { Length: > 0 })
@@ -155,16 +162,18 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
             ExactHtmlUrl(Text(run, "html_url"), $"/{destination}/actions/runs/{id.ToString(CultureInfo.InvariantCulture)}") is not { } url)
             return null;
 
-        string status = Text(run, "status") switch
-        {
-            "completed" => "completed", "queued" => "queued", "in_progress" => "in_progress",
-            "requested" => "requested", "waiting" => "waiting", "pending" => "pending", _ => "unknown",
-        };
+        string status = RunStatus(run) ?? "unknown";
         string? conclusion = RunConclusion(run);
         if (status == "completed" && conclusion is null) return null;
         return new RunObservation(runId, status, conclusion, commit, url, RecordParser.FormatTimestamp(DateTimeOffset.UtcNow),
             "github-actions", new Dictionary<string, string>(StringComparer.Ordinal) { ["runner"] = "github-hosted" })
         { Redirects = requests.Redirects };
+    }
+
+    private static string? RunStatus(JsonElement run)
+    {
+        string? status = Text(run, "status");
+        return status is "completed" or "queued" or "in_progress" or "requested" or "waiting" or "pending" ? status : null;
     }
 
     private static string? RunConclusion(JsonElement run) => Text(run, "conclusion") switch
@@ -225,7 +234,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
         }
         string? publishedAt = Time(Text(release, "published_at")) is { } at ? RecordParser.FormatTimestamp(at) : null;
         return new ReleaseObservation(tag, Field(release, "draft").GetBoolean(),
-            ExactHtmlUrl(Text(release, "html_url"), $"/{destination}/releases/tag/{tag}"), target, publishedAt,
+            ReleaseHtmlUrl(release, destination, tag), target, publishedAt,
             assets.OrderBy(asset => asset.Name, StringComparer.Ordinal).ToList(), RecordParser.FormatTimestamp(DateTimeOffset.UtcNow))
         { ChecksumNames = names, Redirects = requests.Redirects };
     }
@@ -261,7 +270,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
             throw new ProviderRefusedException($"GitHub returned ambiguous release presence at {ApiHost}.");
         JsonElement found = matches[0];
         return new ReleaseObservation(tag, Field(found, "draft").GetBoolean(),
-            ExactHtmlUrl(Text(found, "html_url"), $"/{destination}/releases/tag/{tag}"), null, null, [], RecordParser.FormatTimestamp(DateTimeOffset.UtcNow))
+            ReleaseHtmlUrl(found, destination, tag), null, null, [], RecordParser.FormatTimestamp(DateTimeOffset.UtcNow))
         { Redirects = requests.Redirects };
     }
 
@@ -340,9 +349,26 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
     }
 
     private static string? ExactHtmlUrl(string? value, string path) =>
+        GitHubHtmlUri(value) is { } url && url.AbsolutePath.Equals(path, StringComparison.OrdinalIgnoreCase) ? url.AbsoluteUri : null;
+
+    private static string? ReleaseHtmlUrl(JsonElement release, string repository, string tag)
+    {
+        const string untagged = "untagged-";
+        string path = $"/{repository}/releases/tag/";
+        if (GitHubHtmlUri(Text(release, "html_url")) is not { } url || !url.AbsolutePath.StartsWith(path, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        string suffix = url.AbsolutePath[path.Length..];
+        return suffix.Equals(tag, StringComparison.OrdinalIgnoreCase) ||
+            Field(release, "draft").ValueKind == JsonValueKind.True &&
+            suffix.StartsWith(untagged, StringComparison.Ordinal) && suffix.Length > untagged.Length &&
+            suffix[untagged.Length..].All(char.IsAsciiLetterOrDigit)
+            ? url.AbsoluteUri : null;
+    }
+
+    private static Uri? GitHubHtmlUri(string? value) =>
         Uri.TryCreate(value, UriKind.Absolute, out Uri? url) && url.Scheme == Uri.UriSchemeHttps && url.IdnHost == Host &&
-        url.IsDefaultPort && url.UserInfo.Length == 0 && url.Query.Length == 0 && url.Fragment.Length == 0 &&
-        url.AbsolutePath.Equals(path, StringComparison.OrdinalIgnoreCase) ? url.AbsoluteUri : null;
+        url.IsDefaultPort && url.UserInfo.Length == 0 && url.Query.Length == 0 && url.Fragment.Length == 0 ? url : null;
 
     private static void RequireRepository(string destination)
     {

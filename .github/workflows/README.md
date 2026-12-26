@@ -120,7 +120,7 @@ Every runnable job has an explicit `timeout-minutes` limit:
 | `ci.yml` | `docs-check` | 30 |
 | `ci.yml` | `ci-gate` | 10 |
 | `retry.yml` | `runner-failures` | 10 |
-| `release.yml` | `verify` (each platform and share) | 60 |
+| `release.yml` | `verify` (each platform and share) | 90 |
 | `package.yml` | `enclave-helper` | 20 |
 | `package.yml` | `package` | 45 |
 | `package.yml` | `published-cli` (each platform) | 30 |
@@ -138,7 +138,10 @@ including a hung test and its retry. In `ci.yml`, the Windows launcher bounds it
 share to 40 minutes from launcher entry, including Visual C++ setup, discovery,
 tests, retries and hang diagnostics. It reserves the last minute for diagnostics
 and process cleanup. `VERICAIRN_CI_TEST_TIMEOUT_SECONDS` can shorten the launcher
-limit. The Windows job's 60-minute limit remains the backstop.
+limit. The Windows job's 60-minute limit remains the backstop. In `release.yml`, the
+`verify` jobs have 90 minutes: they run three shares on every platform where CI runs up
+to six, and a release is dispatched once, so a job that ran out of time could cost the
+version.
 
 The `package` callers in `ci.yml` and `release.yml` use a reusable workflow.
 GitHub does not support `timeout-minutes` on those caller jobs; the limits apply

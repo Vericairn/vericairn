@@ -12,7 +12,12 @@
 > all advertised refs. The scan fetches directly from the remote if the
 > registered clone is shallow or partial. It reports each finding's object ID,
 > kind of place and rule. Use the Git commands in the checked repository changes
-> guide to inspect the object locally.
+> guide to inspect the object locally. A finding blocks publication in 0.9.7,
+> including when local review determines it contains harmless text. In a
+> repository recorded as public, a finding does not hold a push, unless the pushed
+> branch has one that the target does not have. Start a new branch from the target
+> then. Revoke a real credential first. If the host does not show the repository
+> to the public yet, keep it private there until a scan passes.
 >
 > Review the remaining host content, record a resource revision with public
 > visibility, and only then change the host's visibility to public. A revision
@@ -22,29 +27,49 @@
 > destination. The addressed operator closes the request with `operator done`
 > after the provider confirms public visibility. `operator act` lists the
 > separate close command. A public registration requires a public host and
-> public visibility in any existing resource for that destination. For a host
+> public visibility in any existing repository resource that can name the same
+> repository. The write compares each location field of one record with each
+> field of the other, also if the private resource's declared provider cannot
+> resolve it. If the records share one field and otherwise name different
+> repositories, correct the record that is wrong. A private resource that holds
+> only a root commit refuses a registration with the same root commit until its
+> own HTTPS address or GitHub name is recorded. Two resources that each have a
+> name or an address are never matched by the root commit alone. For a host
 > without a visibility reader, register the repository as private, scan its
-> history and revise the record directly.
+> history and revise the record directly. If the resource records only a root
+> commit, add the HTTPS address or GitHub name and register the clone first.
+> For a product's GitHub declaration, record the GitHub `owner/name` and point
+> the declaration at the revised private resource before scanning. If the
+> declared resource holds only the address, the scan and the guard refuse and
+> name the field to record. A repository on a host that no installed provider
+> serves needs no declaration, and both refusals name what to remove.
 >
 > The guard and checked dispatch refuse when the host reports public but the
-> resource does not. A checked push also refuses if visibility is unavailable.
+> resource does not. If only one branch or tag then holds a finding, delete that
+> branch or tag at the host and scan again, because the guard refuses its deletion
+> too. A checked push also refuses if visibility is unavailable.
 > The public disclosure hold applies when the resource records public visibility
 > or the host reports it. When the guard cannot read visibility, it reports
 > that it applied the public hold. The estate's outside-record check still
 > requires either the record or the host to say public. For a guarded push,
-> public visibility in either the hook resource or the product's declared
-> resource requires a receipt for the public resource.
+> public visibility in any current resource that can name the repository requires
+> a completed scan of that public resource. If that resource or the clone's own names a
+> second repository, so that the scan would read the wrong one, the guard refuses
+> the push until the record is corrected.
 >
-> The first guarded or checked push to a repository already public at registration
-> or upgrade needs a passing signed scan of its current advertised refs.
-> `change.public-unscanned` names the scan command whether the repository is
-> declared or undeclared. Until a recorded checked push establishes that first
-> success, a plain guarded push needs a matching receipt. In 0.9.7 only
-> `operator record` makes a checked push, for the record it commits in the estate's
-> own repository. Each guarded push to another repository still subject to this
-> check needs a new scan until it can record a checked push. A repository
-> first made public through the publication write check can use the outgoing-range
-> scan after the refs move.
+> A repository that was already public at registration or upgrade needs one
+> completed scan of its whole history on record before its first guarded or
+> checked push. `change.public-unscanned` names the command to run, whether the
+> repository is declared or undeclared. One completed scan is enough, whatever it
+> finds. An incomplete or stopped scan, or the scan of another repository, admits
+> nothing. Branches, tags and pull requests that appear on the host later ask for
+> no new scan, so a new one is worth running now and then. The scan of a push
+> covers every commit that the target does not hold, and a finding there refuses it.
+> It reads the files of those commits and, with FIX-250, their messages and the
+> names and addresses of the people in them. Only a scan of the whole history reads
+> the names of files, folders, branches and tags. If the
+> estate has blocked terms, old commit messages that hold one are findings of the
+> scan too.
 >
 > A target audit pins the resource revision used for the visibility comparison.
 > It raises a visibility ask only when the host reports public and the resource
@@ -58,8 +83,16 @@
 > From 0.9.7, a repository history scan covers Git objects reachable from
 > advertised refs, including content, file and folder names across history, all
 > commit headers and messages, tag messages, and all advertised ref names.
-> The estate's blocked terms and active disclosure hold keys are also checked
-> in commit messages, branch and tag names, and tag messages. Review objects unreachable
+> Each distinct file or folder name is checked once and reported at the first
+> object that holds it in scan order. The estate's blocked terms and active
+> disclosure hold keys are checked in commit messages, branch and tag names,
+> and tag messages, including names stored in tag objects and tag messages
+> embedded in merge commits. The name and the address of an author, committer or
+> tagger are read on lines of their own, and so are those in `Co-authored-by`,
+> `Signed-off-by` and similar trailers. In a repository recorded as public,
+> one completed scan admits the pushes that follow. It says nothing about branches,
+> tags and pull requests that appear on the host later. The scan of a push reads
+> less: no names of files, folders, branches or tags. Review objects unreachable
 > from those refs, pull-request, issue and discussion text, release assets,
 > Actions logs and artifacts, and the wiki on the host. Review the repositories
 > that submodules point to, the contents of compressed archives, and files kept
@@ -77,7 +110,9 @@
 > methods are `ChangesScan` and `ChangesScanAsync`. The shared `ChangeResponse`
 > returns the signed `change-scan` operation when the runtime records an
 > observation. When it finds material to review, `historyFindings` names the
-> `objectId`, `kind` and `rule` of each finding. The record's aggregate evidence
+> `objectId`, `kind` and `rule` of each finding. `message` says whether the
+> findings keep the repository from being recorded as public or, if it is recorded
+> so, which push they hold. The record's aggregate evidence
 > includes `tool`, `version`, `verdict`, `refsDigest` and `findingCount` when
 > available. A passing scan of a nonpublic
 > repository also pins that exact resource revision in its target.
@@ -96,14 +131,18 @@
 > with its product ID or a registered repository resource ID. A revision that
 > makes a repository public or moves a public repository to another destination
 > needs a signed passing scan matching the current advertised refs.
-> A new public registration must agree with the host's visibility and current
-> records for its destination. A repository publication closes through the
+> A new public registration must agree with the host's visibility and with every
+> current repository resource that can name the same repository in any of its
+> location fields, or that holds only the same root commit. A repository
+> publication closes through the
 > existing done route with a live host observation and pins the public revision
 > and hash in `repositoryVisibility`. It appears as held in the ready act
 > response with its separate close command. A checked push observes host
 > visibility before dispatch and can return `change.visibility-mismatch` or
-> `change.visibility-unavailable`. A missing or stale required scan receipt
-> returns `change.public-unscanned`.
+> `change.visibility-unavailable`. A guarded or checked push to a public
+> repository without one completed scan on record returns
+> `change.public-unscanned`, and so does a resource revision to public without a
+> passing scan of the current refs.
 
 ## Design
 

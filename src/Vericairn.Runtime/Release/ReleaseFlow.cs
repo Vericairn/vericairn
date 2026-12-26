@@ -169,7 +169,9 @@ public static class ReleaseFlow
     internal static string DescribeRedirect(ProviderRedirect hop) => $"Provider followed HTTP {hop.Status} from {hop.From} to {hop.To}.";
 
     /// <summary>The revision after the provider refused before any effect.</summary>
-    public static JsonObject AfterRefusal(JsonElement previous, string reason) => Observed(previous, "known-failure", $"Refused before any dispatch: {reason}", null, null);
+    public static JsonObject AfterRefusal(JsonElement previous, string reason) => Observed(previous, "known-failure", RefusedBeforeDispatch + reason, null, null);
+
+    internal const string RefusedBeforeDispatch = "Refused before any dispatch: ";
 
     /// <summary>The revision after the provider could not say whether an effect happened.</summary>
     public static JsonObject AfterUncertainty(JsonElement previous, string reason)

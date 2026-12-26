@@ -231,21 +231,22 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
         using var reader = new StreamReader(report);
         if (!int.TryParse(reader.ReadLine()?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out count)) return false;
 
-        var reported = new List<HistoryScanFinding>();
+        var reported = new List<GitScanRow>();
         while (reader.ReadLine() is { } row)
         {
             string[] fields = row.Split('\t');
             if (reported.Count == count || fields.Length != 6 || !RuleIds.Contains(fields[1])
                 || !int.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out int line)
                 || !int.TryParse(fields[3], NumberStyles.None, CultureInfo.InvariantCulture, out int firstColumn)
-                || !int.TryParse(fields[4], NumberStyles.None, CultureInfo.InvariantCulture, out int lastColumn)
-                || locations.Resolve(fields[0], fields[5], fields[1], line, firstColumn, lastColumn) is not { } finding)
+                || !int.TryParse(fields[4], NumberStyles.None, CultureInfo.InvariantCulture, out int lastColumn))
                 return false;
-            reported.Add(finding);
+            reported.Add(new(fields[0], fields[5], fields[1], line, firstColumn, lastColumn));
         }
 
-        if (reported.Count != count) return false;
-        findings = reported;
+        if (reported.Count != count || locations.Resolve(reported) is not { } resolved) return false;
+        // The report counts a credential of a person's line in the line and in its parts. The scan counts it once.
+        findings = resolved;
+        count = resolved.Count;
         return true;
     }
 

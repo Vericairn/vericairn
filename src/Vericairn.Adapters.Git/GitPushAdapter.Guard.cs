@@ -38,6 +38,18 @@ public sealed partial class GitPushAdapter
     }
 
     /// <inheritdoc />
+    void IPushGuardAdapter.RequireTargetUntouched(IReadOnlyList<GuardUpdate> updates, string target)
+    {
+        foreach (GitGuardUpdate update in updates.OfType<GitGuardUpdate>()) RequireTargetUntouched(update, target);
+    }
+
+    private static void RequireTargetUntouched(GitGuardUpdate update, string target)
+    {
+        if (!update.IsTag && update.Destination == target)
+            throw new GuardRefusedException("guard.target", "The push guard protects the target branch. Push a topic branch and use checked merge.");
+    }
+
+    /// <inheritdoc />
     GuardPreparation IPushGuardAdapter.PrepareGuard(string directory, string remote, GuardUpdate update, string target,
         Func<IReadOnlyList<string>> recorded, GuardRules rules)
     {
@@ -63,8 +75,7 @@ public sealed partial class GitPushAdapter
     {
         ArgumentNullException.ThrowIfNull(update);
         ArgumentNullException.ThrowIfNull(recorded);
-        if (!update.IsTag && update.Destination == target)
-            throw new GuardRefusedException("guard.target", "The push guard protects the target branch. Push a topic branch and use checked merge.");
+        RequireTargetUntouched(update, target);
         try
         {
             string reference = update.Reference;
