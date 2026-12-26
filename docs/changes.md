@@ -777,26 +777,46 @@ From 0.9.7 (FIX-250), the scan reads the message, the author and the committer o
 every commit the push carries that its target does not hold, by the same rules as the
 lines the commits add. It reads the author and the committer with their names and
 addresses, and any other line of the commit's header, such as a merged signed tag. It
-leaves out only the tree and parent ids at the start of the header, which git writes.
-It reads the message by its bytes, whatever its encoding. Before 0.9.7 it read the
-added lines alone, so a credential in one of these texts was pushed after a scan that
-passed. `changes scan --history` finds those that a repository already holds.
+leaves out only the ids that git writes there: those of the tree and the parents, and
+that of the object a merged tag names. Before 0.9.7 it read the added lines alone, so a
+credential in one of these texts was pushed after a scan that passed.
+`changes scan --history` finds those that a repository already holds.
+
+Most rules accept a credential only before a space, a quote or the end of its line, and
+git closes an address with a bracket. The scan therefore also reads each person's name,
+the address and the parts around its at signs on lines of their own, for the author, the
+committer, a merged tag's tagger and trailers such as `Co-authored-by`. The scan of a
+[whole history](#make-a-repository-public-097) reads them in the same way.
 
 A finding there refuses the push as one in a file does. The answer and the record hold
 the count of findings and name neither the text nor its place. If the files of the
 range hold no secret, read its messages and authors with
 `git log --format=raw <base>..<head>`. Change the message or the author of that commit
-before it is pushed. If the remote branch already holds the commit, do not rewrite the
-branch, and review the commit with the repository maintainer.
+before it is pushed.
+
+If the remote branch already holds the commit, the credential has left. Revoke it first.
+Then push the corrected commits on a new branch. The old branch stays refused, because
+the commit stays in its range, and a pushed branch is never rewritten.
+
+The scan of a push has two limits here:
+
+- It reads a message by its bytes. A message in an encoding that is not based on ASCII,
+  such as IBM037, can hide a credential from the scan while `git log` shows it. The scan
+  of a whole history has this limit too.
+- It does not read the names of files, folders, branches and tags. The scan of a whole
+  history does.
 
 If a message or an author cannot be read whole, such as a message that holds a zero
-byte, the scan is incomplete and the push refuses. The scan only reads the clone. It
-puts these texts into a repository in its own temporary folder, which only the account
-that runs it can open, and deletes the folder when it ends, fails or is canceled.
+byte, the scan is incomplete and the push refuses.
 
-The scan of a push does not look for a credential in a file or folder name, a branch
-name or a tag object. The scan of a [whole history](#make-a-repository-public-097)
-does.
+The scan only reads the clone. It puts these texts into its own folder,
+`vericairn-scan-` and an id in the temporary folder, which only the account that runs it
+can open. It deletes the folder when it ends, fails or is canceled. On macOS and Linux
+it also does so when a termination signal or a hang-up ends its process, such as when the
+terminal window is closed. The folder stays, with every message and author of the range,
+when the process is killed outright, as `kill -9` does, or the machine stops. On Windows
+it also stays when the console window is closed or the process is ended from outside.
+Delete such a folder yourself.
 
 ### Disclosure holds (0.9.0)
 

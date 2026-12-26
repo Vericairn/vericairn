@@ -40,8 +40,13 @@ public sealed class RepositoryHistoryGuideTests
         string scan = Section("### Commit messages and authors in the scan (0.9.7)");
         Assert.Contains("the message, the author and the committer", scan, StringComparison.Ordinal);
         Assert.Contains("git log --format=raw", scan, StringComparison.Ordinal);
+        // What a person does about a commit that has left, what the scan does not find, and what can stay of it.
+        Assert.Contains("Revoke it first. Then push the corrected commits on a new branch.", scan, StringComparison.Ordinal);
+        Assert.Contains("A message in an encoding that is not based on ASCII, such as IBM037, can hide a credential", scan, StringComparison.Ordinal);
+        Assert.Contains("It does not read the names of files, folders, branches and tags.", scan, StringComparison.Ordinal);
+        Assert.Contains("when the process is killed outright", scan, StringComparison.Ordinal);
 
-        string Section(string title) => string.Join(' ', lines.SkipWhile(line => !line.StartsWith(title, StringComparison.Ordinal)).Skip(1)
+        string Section(string title) => string.Join(' ', lines.Select(line => line.TrimStart()).SkipWhile(line => !line.StartsWith(title, StringComparison.Ordinal)).Skip(1)
             .TakeWhile(line => !line.StartsWith("## ", StringComparison.Ordinal) && !line.StartsWith("### ", StringComparison.Ordinal)));
     }
 

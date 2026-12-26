@@ -216,7 +216,7 @@ public sealed class OutgoingCommitTextScanTests : IDisposable
         GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() => Judge(head, pushed ? first : null));
         Assert.Equal($"Commit `{head}` could not pass the required secret scan. The scan found a possible secret in the covered range. "
             + "Review its files and each commit's message, author and committer. If the secret is in a message or an author, change that commit before it is pushed."
-            + (pushed ? " If the remote branch already holds the commit, review it with the repository maintainer." : ""), refused.Message);
+            + (pushed ? " If the remote branch already holds the commit, revoke the credential first, then push the corrected commits on a new branch." : ""), refused.Message);
     }
 
     [Fact]

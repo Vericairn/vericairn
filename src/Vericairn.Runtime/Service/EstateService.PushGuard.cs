@@ -131,7 +131,7 @@ public sealed partial class EstateService
                     // The scan reads the commits' texts too (FIX-250), and its answer does not say where the finding is.
                     "findings" => "The scan found a possible secret in the covered range. Review its files and each commit's message, author and committer. "
                         + "If the secret is in a message or an author, change that commit before it is pushed."
-                        + (plan.RemoteHead is null ? string.Empty : " If the remote branch already holds the commit, review it with the repository maintainer."),
+                        + (plan.RemoteHead is null ? string.Empty : " If the remote branch already holds the commit, revoke the credential first, then push the corrected commits on a new branch."),
                     "incomplete" => "The scanner could not read the complete range. Check the clone and scanner before retrying.",
                     _ => error.Message,
                 };
