@@ -310,6 +310,9 @@ internal static partial class OperatorRecordSettingsRoute
             string path = Path.Combine([Root, .. CheckedPushStatus.QueueWorkflow.Split('/')]);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path, example);
+            // The guide's sentence below the example, for a repository that has no list yet.
+            Assert.Contains("empty `.github/workflows/actions.allow` is enough where the repository has none yet.", contract, StringComparison.Ordinal);
+            File.WriteAllText(Path.Combine(Path.GetDirectoryName(path)!, "actions.allow"), string.Empty);
         }
 
         // Lands that workflow by hand while the host requires neither the job nor the status, and then requires the job unless told otherwise.
