@@ -80,6 +80,37 @@ public sealed class TargetAuditVerdictTests
         }
     }
 
+    [Fact]
+    public void OlderRecordsOfAnotherCloneLeaveEveryReceiptValid()
+    {
+        using var host = new Host();
+        string other = Path.Combine(Path.GetTempPath(), "vericairn-clone-" + host.Fixture.Estate.OperatorId);
+        try
+        {
+            Copy(host.Fixture.Estate.Root, other);
+            using (EstateService clone = EstateService.Open(other))
+            {
+                clone.Providers = host.Fixture.Service.Providers;
+                // The other clone merges and audits first, and this one does not have its records yet.
+                Assert.Null(host.Merge(clone, "1", 1).AuditAsk);
+                Assert.Null(host.Merge(clone, "2", 2).AuditAsk);
+                string question = host.Question(host.Merge(host.Fixture.Service, "3", 3).AuditAsk);
+                Assert.Contains(Line[1], question, StringComparison.Ordinal);
+                Assert.Contains(Line[2], question, StringComparison.Ordinal);
+            }
+            Copy(Path.Combine(other, "records"), Path.Combine(host.Fixture.Estate.Root, "records"));
+            host.Fixture.Reopen();
+
+            Assert.Equal(0, host.Fixture.Service.Validate().Errors);
+            // The next audit goes on from the other clone's audits, and nothing is asked about again.
+            ChangeResponse next = host.Merge(host.Fixture.Service, "4", 4);
+            Assert.Null(next.AuditAsk);
+            Assert.Equal(Line[2], host.Record(next.Audit).Body.GetProperty("target").GetProperty("baseline").GetString());
+            Assert.Equal(0, host.Fixture.Service.Validate().Errors);
+        }
+        finally { Directory.Delete(other, recursive: true); }
+    }
+
     // The facts of a whole audit without a finding.
     private static void Start(JsonObject target, int start, int end)
     {
@@ -97,6 +128,16 @@ public sealed class TargetAuditVerdictTests
     {
         JsonArray evidence = body["evidence"]!.AsArray();
         foreach (JsonNode? item in evidence.Where(item => item!["summary"]!.GetValue<string>().StartsWith("Target commit", StringComparison.Ordinal)).ToArray()) evidence.Remove(item);
+    }
+
+    private static void Copy(string from, string to)
+    {
+        foreach (string file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+        {
+            string target = Path.Combine(to, Path.GetRelativePath(from, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            if (!File.Exists(target)) File.Copy(file, target);
+        }
     }
 
     private sealed class Host : IDisposable

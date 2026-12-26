@@ -227,15 +227,16 @@ internal sealed partial class SoftwareTargetHistory
             _ => false,
         };
 
-        /// <summary>Whether it credits exactly the commits that checked merges on record stand behind.</summary>
+        /// <summary>
+        /// Whether checked merges on record stand behind each commit that it credits. One that it does not credit can have a merge that came
+        /// on record later, from another clone. The ask about it stands then, and nothing is hidden.
+        /// </summary>
         internal bool Credits(Func<string, IEnumerable<string?>> merges, Func<string, bool> isQueueGroup)
         {
             // Older receipts retain their exact attribution so their signed asks remain recoverable.
-            bool IsMerged(string landing) => merges(landing).Any() || Fact("historyVersion") is null && isQueueGroup(landing);
-            if (Line.Any(landing => credited.Contains(landing) ? !IsMerged(landing) : Findings.ContainsKey(Unmatched(landing)) && IsMerged(landing))) return false;
+            if (Line.Any(landing => credited.Contains(landing) && !merges(landing).Any() && !(Fact("historyVersion") is null && isQueueGroup(landing)))) return false;
             bool omitted = Fact("historyAttention") is not null || Fact("omittedAdditions") is not (null or "0");
-            return CoveredAdditions(merges, additions, Fact("historyVersion") == CurrentVersion, omitted ? Line : null)
-                .SetEquals(additions.Keys.Where(credited.Contains));
+            return additions.Keys.Where(credited.Contains).All(CoveredAdditions(merges, additions, Fact("historyVersion") == CurrentVersion, omitted ? Line : null).Contains);
         }
 
         private IEnumerable<string[]> Rows(string prefix)
