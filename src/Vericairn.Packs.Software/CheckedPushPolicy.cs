@@ -122,7 +122,7 @@ internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy, ICheckedCha
         string host = $" the status, make the host's rules for {declaration.Target} require it. With a queue: the job, once a workflow you add (see guide) reports it.";
         if (passes) return new(true, Change: Rows(queueNeeds + "in queueChecks.", withoutQueue), HostStep: "If you added" + host);
         return new(false, (status ? "the queue's job for the" : "the commit") + $" status {CheckedPushStatus.Context}",
-            Rows($"- {(status ? "Keep that status in" : "Add that status to")} requiredChecks. Only operator record can merge.",
+            Rows($"- {(status ? "Keep that status in" : "Add that status to")} requiredChecks. Other pull requests get blocked.",
                 $"- Or relax it: {HostStatus}: none and {ReaderMarker}: true in settings, a decision in relaxations (guide, step 1). Unchecked changes can land.",
                 queueNeeds + "in queueChecks, or taken out if you relax.", withoutQueue),
             (status ? "If you keep" : "If you added") + host);

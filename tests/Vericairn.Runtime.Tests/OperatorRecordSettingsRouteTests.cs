@@ -76,6 +76,34 @@ public sealed class OperatorRecordSettingsRouteTests
         AssertCompleted(e.Record("First decision"));
     }
 
+    // A public repository takes no push before one completed scan of its history (CODE-100). The settings are refused first, before a signature.
+    // The push of their revision is then held with the command of the scan. With the scan's record on the same branch, the next record completes.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void InAnUnscannedPublicRepositoryTheSettingsComeFirstAndThePushOfTheirRevisionNamesTheScan(bool lacksTheMarker)
+    {
+        using var e = new Env(presence: true, isPublic: true) { Guarded = false };
+        e.Upgrade();
+        e.Convert();
+        if (lacksTheMarker)
+        {
+            JsonObject body = e.Revision("relax");
+            Assert.True(body["changes"]!["repositories"]![0]!["settings"]!.AsObject().Remove("requiresReader"));
+            e.NewProduct(body);
+            Assert.True(e.LandByHand("work/settings"));
+        }
+        e.Guarded = true;
+
+        OperatorRecordResponse refused = RefusedWithoutATrace(e, () => e.Record("First decision"));
+        Assert.StartsWith("Nothing was signed. The settings of this repository allow no merge yet. ", refused.Message, StringComparison.Ordinal);
+        Assert.Null(e.HeldForAScan);
+        e.Follow(refused, relax: lacksTheMarker);
+        Assert.StartsWith("This repository is public, and no completed scan of its whole history is on record. ", e.HeldForAScan, StringComparison.Ordinal);
+
+        AssertCompleted(e.Record("First decision"));
+    }
+
     // The entry declares a queue, and the person relaxes the status, or has relaxed it without the marker. A host without a queue needs the
     // queue taken out. On one with a queue the job reports itself as skipped on a pull request, which only the queue without its job allows.
     [Theory]

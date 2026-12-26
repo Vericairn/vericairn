@@ -27,7 +27,7 @@ public static class OperatorRecordRefusals
     /// The two ways that the Software Domain Pack offers, and what it says of a merge queue for both. <paramref name="named"/> says that the entry
     /// already names the status, and <paramref name="queue"/> that it declares a queue.
     /// </summary>
-    public static string Ways(bool queue = false, bool named = false) => (named ? "- Keep that status in" : "- Add that status to") + " requiredChecks. Only operator record can merge."
+    public static string Ways(bool queue = false, bool named = false) => (named ? "- Keep that status in" : "- Add that status to") + " requiredChecks. Other pull requests get blocked."
         + "\n- Or relax it: hostStatus: none and requiresReader: true in settings, a decision in relaxations (guide, step 1). Unchecked changes can land."
         + "\n- A merge queue also needs mergeQueue: required, and its job, vericairn-checked-push, in queueChecks, or taken out if you relax."
         + (queue ? "\n" + WithoutQueue : "");

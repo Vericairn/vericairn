@@ -52,11 +52,16 @@ internal static partial class OperatorRecordSettingsRoute
         private string Root => f.Estate.Root;
         private EstateModel Model => Service.Session.Load();
 
-        internal Env(bool queue = false, bool presence = false, bool anotherProduct = false)
+        // Whether the guard judges a person's own push. What another machine without the guard landed was not judged.
+        internal bool Guarded { get; set; } = true;
+        // What the guard said when it held a push for a scan of a public repository's history.
+        internal string? HeldForAScan { get; private set; }
+
+        internal Env(bool queue = false, bool presence = false, bool anotherProduct = false, bool isPublic = false)
         {
             f.Follow(version: "0.9.6");
             repository = f.Estate.Add("resource", By,
-                """{"kind":"repository","name":"Widget estate","role":"Estate","location":{"github":"Example/widget"},"visibility":"private"}""").Id;
+                $$"""{"kind":"repository","name":"Widget estate","role":"Estate","location":{"github":"Example/widget"},"visibility":"{{(isPublic ? "public" : "private")}}"}""").Id;
             JsonObject body = ReleaseLineFixture.ProductBody();
             body["changes"] = new JsonObject
             {
@@ -79,7 +84,7 @@ internal static partial class OperatorRecordSettingsRoute
             // Keep the clone's object store stable: the runtime's copied view of it refuses while git's background maintenance packs objects.
             Quiet(Root);
             RunGit(Root, "remote", "add", "origin", "https://github.com/Example/widget");
-            Host = new HostStandIn(bare, Path.Combine(scratch, "host-work"), queue);
+            Host = new HostStandIn(bare, Path.Combine(scratch, "host-work"), queue) { IsPublic = isPublic };
             RepositoryClones.Register(f.Estate.Estate.Id, repository, Root);
             var push = new GitPushAdapter();
             Service = EstateService.Open(Root);
@@ -406,10 +411,33 @@ internal static partial class OperatorRecordSettingsRoute
         {
             string head = Git("rev-parse", "HEAD");
             string remote = Git("ls-remote", bare, "refs/heads/" + branch) is { Length: > 40 } held ? held[..40] : new string('0', 40);
-            Service.ChangesGuard(repository, Root, bare,
+            void Judge() => Service.ChangesGuard(repository, Root, bare,
                 GitPrePushUpdates.Read(new StringReader($"refs/heads/{branch} {head} refs/heads/{branch} {remote}\n"), includeTags: true));
+            if (Guarded)
+            {
+                try { Judge(); }
+                catch (GuardRefusedException unscanned) when (unscanned.Code == "change.public-unscanned")
+                {
+                    // The scan leaves a signed record, which the guide's step 3 puts on the same branch before the push is tried again.
+                    string scan = ScanAsTold(HeldForAScan = unscanned.Message);
+                    Git("add", "--", scan);
+                    Git("commit", "-m", "Land the scan's record");
+                    head = Git("rev-parse", "HEAD");
+                    Judge();
+                }
+            }
             Git("push", bare, $"HEAD:refs/heads/{branch}");
             return Host.OpenByHand(branch);
+        }
+
+        // Runs the scan with the command that the refusal names, and returns the path of its record.
+        private string ScanAsTold(string refusal)
+        {
+            Match command = HistoryScanCommand().Match(refusal);
+            Assert.True(command.Success, refusal);
+            ChangeResponse scanned = Service.ChangesScan(new(command.Groups["product"].Value, command.Groups["by"].Value, command.Groups["key"].Value));
+            Assert.True(scanned.Ok, scanned.Message);
+            return Assert.IsType<RecordWritten>(scanned.Operation ?? scanned.Observation).Path;
         }
 
         private bool MergeOnTheHost(string number)
@@ -435,8 +463,9 @@ internal static partial class OperatorRecordSettingsRoute
         }
     }
 
-    private sealed class NothingFound : ISecretScanner
+    private sealed class NothingFound : ISecretScanner, IHistorySecretScanner
     {
+        public SecretScan ScanHistory(string directory, string refsDigest) => new("scanner", "1.0.0", refsDigest, "passed", 0);
         public SecretScan Scan(string directory, PushPlan plan) => new("scanner", "1.0.0", plan.Range, "passed", 0);
     }
 
@@ -451,6 +480,9 @@ internal static partial class OperatorRecordSettingsRoute
 
     [GeneratedRegex(@"needs mergeQueue: required, and its job, (?<job>\S+), (?<rest>[^.\n]+)\.")]
     private static partial Regex QueueNeeds();
+
+    [GeneratedRegex(@"Run vericairn changes scan --history --repository (?<key>\S+) --product (?<product>\S+) --by (?<by>\S+), then push again\.")]
+    private static partial Regex HistoryScanCommand();
 
     [GeneratedRegex(@"```yaml\n(?<workflow>.+?)```", RegexOptions.Singleline)]
     private static partial Regex WorkflowExample();
@@ -524,6 +556,7 @@ internal static partial class OperatorRecordSettingsRoute
         internal bool Queue { get; set; } = queue;
         // Whether a change that the host keeps out of its queue is told why. A provider that only sees its command fail cannot say it.
         internal bool SaysWhy { get; set; } = true;
+        internal bool IsPublic { get; init; }
         // Whether a person's own merge on the host's page lands as one new commit. A checked merge asks for a merge commit.
         internal bool Squashes { get; set; }
 
@@ -651,8 +684,9 @@ internal static partial class OperatorRecordSettingsRoute
 
         public void SetCheckedPushStatus(string destination, string head) => statuses.Add(head);
         public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => new(true, Rules, Queue);
-        public string? ObserveVisibility(string destination) => "private";
-        public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default) => RepositoryVisibility.Private;
+        public string? ObserveVisibility(string destination) => IsPublic ? "public" : "private";
+        public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default) =>
+            IsPublic ? RepositoryVisibility.Public : RepositoryVisibility.Private;
 
         public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through, CancellationToken cancellationToken)
         {

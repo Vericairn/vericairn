@@ -185,7 +185,9 @@ before it.
      from the registered clone with `git push`. Merge its pull request on the host, through
      the host's merge queue if it has one. Then check out the target branch and update it.
      From the branch that you pushed, the next `operator record` is held where the host
-     squashes, because the target does not have that commit.
+     squashes, because the target does not have that commit. If the guard holds the push of a
+     public repository [for a scan](#first-push-to-an-already-public-repository-097), run the
+     command that it names, commit the scan's record on the same branch, and push again.
    - **The host requires the status, or the queue job that checks it.** The host blocks that pull
      request, since only `operator record` sets the status. Commit every new record and every
      generated file on a new branch and stay on it. Render the range from the target's head
@@ -204,8 +206,9 @@ before it.
    required job that nothing reports keeps every change out of the queue. Without the rule, or
    without the job's report, the action stops at its merge. Once both are there, the same command
    with `--reconciliation` continues it. An answer that says that the request may have taken effect
-   needs one step before that, as when GitHub did not take the pull request into its queue. Check
-   on the host that the pull request is open and not in the queue. Then run
+   needs one step before that, as when GitHub did not take the pull request into its queue. So
+   does the later answer that the queued merge remains unconfirmed. Check on the host that the
+   pull request is open and not in the queue. Then run
    `vericairn changes observe --operation <merge-id> --by <operator-id> --cancel <why>` with the
    operation that the answer names, and after it the same command.
 

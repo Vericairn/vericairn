@@ -18,6 +18,8 @@ public sealed partial class OperatorRecordSettingsGuideTests
         "vericairn records new product --supersedes <product-id> --by <operator-id> --body product.json", "with `git push`",
         "vericairn --embedded operator record review", "set `mergeQueue: required`. If you added the status, also name `vericairn-checked-push` in `queueChecks`", "If you relaxed the status, keep that job out of `queueChecks`",
         "`hostStatus: none` and `requiresReader: true`", "with `--reconciliation` continues it", "`vericairn changes observe --operation <merge-id> --by <operator-id> --cancel <why>`",
+        "An answer that says that the request may have taken effect needs one step before that", "So does the later answer that the queued merge remains unconfirmed",
+        "commit the scan's record on the same branch, and push again",
         "sign that one first", "For a target without a merge queue, leave both fields out", "Then check out the target branch and update it",
         "You write that workflow for the repository. The [queue job contract](#queue-job-contract) has an example", "Commit every new record and every generated file",
     ];
