@@ -23,15 +23,17 @@ public abstract class ReleaseClaimPerson
 
     // What a person can say, one record a letter: canceled (C), failed (F), dispatched (D), of unknown outcome (U) or observed (O). A small
     // letter names the run. Every statement and every first command run with VERICAIRN_TEST_CLAIM_ENDS=1, and the shorter lists otherwise.
-    private static readonly string[] Said = ["C", "F", "f", "D", "d", "U", "uo", "UC", "UF", "CD", "FD"],
-        MoreSaid = ["u", "UO", "uC", "uf", "DF", "df", "Cd", "CU", "FC", "Fd", "FU", "FUC"];
+    private static readonly string[] Said = ["C", "F", "f", "D", "u", "uo", "UC", "CD"],
+        MoreSaid = ["d", "U", "UO", "uC", "UF", "uf", "DF", "df", "Cd", "CU", "FC", "FD", "Fd", "FU", "FUC"];
 
     /// <summary>A release in each state, and whether a person writes on its own record or on its stop's.</summary>
     protected static TheoryData<string, bool> Statements(int part)
     {
         // Refused and then held on a line of its own, held at once, held again, ended by a change, resumed with each outcome, canceled, and never held.
         string[] chains = ["he", "be", "ae", "e", "eh", "ae+n", "hem", "hel", "hes", "el", "es", "em", "hec", "h", "a", "l", "s"];
-        return new(chains.SelectMany(chain => chain.Contains('e') ? new[] { (chain, false), (chain, true) } : [(chain, false)]).Where((_, index) => index % 3 == part));
+        // A release that was held at once is its own stop, so both records are the same one there.
+        return new(chains.SelectMany(chain => chain.Contains('e') && chain is not ("e" or "el" or "es" or "em") ? new[] { (chain, false), (chain, true) } : [(chain, false)])
+            .Where((_, index) => index % 3 == part));
     }
 
     protected static void WhatAPersonSays(string chain, bool ofTheStop)
@@ -49,7 +51,8 @@ public abstract class ReleaseClaimPerson
             wrote++;
             for (int moment = 0; moment < journals.Length; moment++)
             {
-                foreach (Command first in all ? Enum.GetValues<Command>() : [Command.Cancel, Command.Resume])
+                // A resumption that is refused writes nothing, so the cancellation after it stands where it would have stood first.
+                foreach (Command first in all ? Enum.GetValues<Command>() : [Command.Resume])
                 {
                     world.Restore(newest, newest, $"{chain}: {said} on the {(ofTheStop ? "stop's" : "release's")} record, and the journal of moment {moment} of {journals.Length}");
                     if (said is not ("C" or "F" or "FC") && world.Builds == 0) world.StartOutside();
