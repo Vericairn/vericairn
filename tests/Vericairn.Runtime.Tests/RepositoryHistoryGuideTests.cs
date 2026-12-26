@@ -71,8 +71,7 @@ public sealed class RepositoryHistoryGuideTests
 
     // Review 1351: each sentence says what the rule does, also where it does less than a reader could hope for.
     [Theory]
-    [InlineData("The scan of a push reads the files of every commit that the target does not hold.")]
-    [InlineData("From 0.9.7 (FIX-250) it also reads their messages and the names and addresses of the people in them. A finding there refuses the push.")]
+    [InlineData("What a push adds to files, and the [message, author and committer](#commit-messages-and-authors-in-the-scan-097) of each of its commits, is scanned each time. The names of files, folders, branches and tags are not. A finding refuses the push.")]
     [InlineData("Only a scan of the whole history reads the names of files, folders, branches and tags.")]
     [InlineData("If a branch has a finding in what this scan reads, and the target does not have it, the branch takes no push, not even one that takes the content out. Start a new branch from the target.")]
     [InlineData("If only one branch or tag holds a finding, delete that branch or tag at the host, then scan again.")]
@@ -80,7 +79,11 @@ public sealed class RepositoryHistoryGuideTests
     public void TheGuideSaysWhatAPushAndAFindingDo(string sentence)
     {
         Assert.Contains(sentence, Section("### First push to an already-public repository"), StringComparison.Ordinal);
-        Assert.DoesNotContain("Everything that a push itself brings", string.Join(' ', File.ReadAllLines(Guide())), StringComparison.Ordinal);
+        string guide = string.Join(' ', File.ReadAllLines(Guide()));
+        Assert.DoesNotContain("Everything that a push itself brings", guide, StringComparison.Ordinal);
+        // Both changes come in 0.9.7. The change note is the text of the release's other documents.
+        Assert.DoesNotContain("with FIX-250", guide + File.ReadAllText(Path.Combine(Path.GetDirectoryName(Guide())!, "changes", "0.9.7", "CODE-100.md")),
+            StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

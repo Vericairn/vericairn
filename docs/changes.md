@@ -493,10 +493,11 @@ branch from the target.
 
 What this protects, and what it does not:
 
-- The scan of a push reads the files of every commit that the target does not hold.
-  From 0.9.7 (FIX-250) it also reads their messages and the names and addresses of
-  the people in them. A finding there refuses the push. The commit-message rules, the
-  blocked terms and the disclosure holds are checked too.
+- What a push adds to files, and the
+  [message, author and committer](#commit-messages-and-authors-in-the-scan-097) of
+  each of its commits, is scanned each time. The names of files, folders, branches and
+  tags are not. A finding refuses the push. The commit-message rules, the blocked terms
+  and the disclosure holds are checked too.
 - Only a scan of the whole history reads the names of files, folders, branches and
   tags. A credential in such a name goes out with a push, holds no later one, and is
   found when you scan the history again. A later release is to read these names at a

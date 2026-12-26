@@ -65,8 +65,8 @@
 > nothing. Branches, tags and pull requests that appear on the host later ask for
 > no new scan, so a new one is worth running now and then. The scan of a push
 > covers every commit that the target does not hold, and a finding there refuses it.
-> It reads the files of those commits and, with FIX-250, their messages and the
-> names and addresses of the people in them. Only a scan of the whole history reads
+> It reads the files of those commits, their messages, and the names and addresses
+> of the people in them. Only a scan of the whole history reads
 > the names of files, folders, branches and tags. If the
 > estate has blocked terms, old commit messages that hold one are findings of the
 > scan too.
