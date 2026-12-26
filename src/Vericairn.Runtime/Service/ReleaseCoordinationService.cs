@@ -914,7 +914,7 @@ internal sealed partial class ReleaseCoordinationService(
                                 : "the admission changed before dispatch, so the intent is canceled instead");
                     WriteOutcome settled = cannotSign
                         ? WriteOutcome.Fail(new("refused", signerRefusal ?? "No admitted held signer that signed the intent remains to record cancellation.", []))
-                        : recordAccess.WriteLocked(new("operation", request.By, Element(canceled), new("product", request.Product, null), previousId, now()), currentModel);
+                        : recordAccess.WriteLocked(new("operation", request.By, Element(canceled), new("product", request.Product, null), previousId, now()) { Submitted = true }, currentModel);
                     if (settled.Ok)
                     {
                         RecordEnvelope? prior = claimRevision.Supersedes is { } predecessor ? currentModel.ById.GetValueOrDefault(predecessor) : null;
@@ -1414,6 +1414,7 @@ internal sealed partial class ReleaseCoordinationService(
             return failedRunId is not null ? HeldFailedRun(waitingForExactProof, waitingRunUrl)
                 : new(identity, "held", waitingForExactProof + " Dispatch remains held."
                         + (releaseStop is not null && HeldElsewhere(session.Load(), request.Version, identity, request.By) is { } holder ? " " + holder.Message
+                            : usedReceiptProof && (runId is null || RecordedDispatchRun(session.Load(), current, runId) is null) ? " " + WithoutItsRun(request.Version, identity, current, pinnedCommit)
                             : releaseStop is not null && waitingRunUrl is null && OutcomeUnknown(current, releaseStop) ? $" {CountsAsStarted}. {NoBuildFound(request.Version)}" : string.Empty), true,
                     Operation: OperationPin(releaseStop ?? current), Pending: "provider reconciliation", Run: runId, Url: waitingRunUrl) { Recovery = recovery };
 

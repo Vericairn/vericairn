@@ -63,7 +63,7 @@ internal sealed partial class ReleaseCoordinationService
         + "Next: submit the release again in the folder and Vericairn home that made the attempt. If that was here, use the next version number.";
 
     // How every version since 0.8.0 begins the reason of an intent that its last check canceled before the provider was called.
-    private const string NoProviderCalled = "Admission changed before dispatch; no provider was called. ";
+    internal const string NoProviderCalled = "Admission changed before dispatch; no provider was called. ";
 
     // Every release submit signs the basis of its admission in the version's first record, and has since 0.8.0.
     private const string AdmissionBasis = "Release admission basis ";
@@ -163,7 +163,8 @@ internal sealed partial class ReleaseCoordinationService
             return new("release.reconcile", "A claim is unresolved. Observe and verify the original provider outcome before cancellation.", []);
         return new("release.claim", dispatchJournal.Knows(stop) ? OlderRecords(version) + " " + RestoreNewest : resumed && !RefusedByLastCheck(current)
             ? $"Operation {current.Id} claimed release {version} for the approved stop {stop.Id}. The release journal of this folder has no entry of that claim, so nothing here proves that no build was started, and nothing was canceled. "
-                + $"Next: settle the release in the folder and Vericairn home that resumed it, or observe it here to record its build. If that was here and there is no build, {NextNumber(version)}"
+                + "Next: settle the release in the folder and Vericairn home that resumed it" + (NeedsItsRun(stop) ? $". If that was here, {LookForTheRun(version, ReleasePin(stop.Body.GetProperty("target"), "releaseCommit"))}"
+                    : $", or observe it here to record its build. If that was here and there is no build, {NextNumber(version)}")
             : HeldInAnotherHome(version, stop, " and nothing was canceled"), []);
     }
 
@@ -172,9 +173,36 @@ internal sealed partial class ReleaseCoordinationService
             + $"Next: cancel or resume the release in the folder and Vericairn home that held it. If that was here, {NextNumber(version)}";
 
     // The records show that the approved stop was to be resumed, and not what followed. This home's journal can be older than that.
-    private static string UnknownOutcome(string version, RecordEnvelope attempt, RecordEnvelope stop) =>
+    private string UnknownOutcome(string version, RecordEnvelope attempt, RecordEnvelope stop) =>
         $"Operation {attempt.Id} was to resume release {version} from the approved stop {stop.Id}, and its outcome is not known. {CountsAsStarted}, so the release is neither resumed nor canceled. "
-            + $"Next: observe the release, which records its build when there is one. {NoBuildFound(version)}";
+            + "Next: " + (NeedsItsRun(stop) ? LookForTheRun(version, ReleasePin(stop.Body.GetProperty("target"), "releaseCommit"))
+                : $"observe the release, which records its build when there is one. {NoBuildFound(version)}");
+
+    /// <summary>
+    /// Whether the release's provider proves a build by the run that its answer named, and by nothing else. When that answer was lost, no
+    /// observation can record the build. The provider says so without a request.
+    /// </summary>
+    private bool NeedsItsRun(RecordEnvelope stop)
+    {
+        JsonElement target = stop.Body.GetProperty("target");
+        if (Providers.Release(EstateModel.BodyString(stop, "provider") ?? "") is not IReleaseDispatchProof proof) return false;
+        try
+        {
+            return proof.ObserveReceiptProof(DispatchFor(ReleasePin(target, "releaseDestination") ?? "", ReleaseSettings(target), ReleasePin(target, "version") ?? "",
+                ReleasePin(target, "releaseCommit")), null) is not null;
+        }
+        catch (ProviderRefusedException) { return false; }
+    }
+
+    private static string LookForTheRun(string version, string? commit) =>
+        $"look at the provider for a run of {(commit is { Length: >= 12 } ? "commit " + commit[..12] : "the submitted commit")}. If there is one, finish the release by hand as Vericairn's guide describes under "
+            + $"\"When checked observation cannot finish a release\". {NoBuildFound(version)}";
+
+    // An observation that cannot be made without the run, which no answer named.
+    private string WithoutItsRun(string version, string identity, RecordEnvelope current, string? commit) =>
+        dispatchJournal.State(JournalIdentity(identity), current) == ReleaseClaimState.NothingStarted
+            ? "The release journal of this folder proves that nothing was started. Next: use release observe --cancel <reason>, then submit the release again."
+            : $"{CountsAsStarted}. Next: {LookForTheRun(version, commit)}";
 
     private const string CountsAsStarted = "Nothing here proves that no build was started";
 

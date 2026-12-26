@@ -17,7 +17,7 @@ public sealed partial class GitHubReleaseProvider
         if (ProofProfile(request) != GeneralProofProfile)
             return null;
         if (recordedRunId is null)
-            return new(Pending: "There is no recorded dispatch receipt run number, so the GitHub release proof cannot be made. Reconcile the original identity. Use release observe --cancel <reason> to record its disposition after verified non-dispatch.");
+            return new(Pending: "There is no recorded dispatch receipt run number, so the GitHub release proof cannot be made.");
         string repository = request.Destination;
         RequireRepository(repository);
         if (!request.Inputs.TryGetValue("version", out string? version) || !FileName(version))

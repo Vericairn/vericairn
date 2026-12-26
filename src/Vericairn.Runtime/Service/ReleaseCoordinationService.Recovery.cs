@@ -208,7 +208,9 @@ internal sealed partial class ReleaseCoordinationService
             _ when view.Evidence == "claimed" && RefusedByLastCheck(current) => HeldInAnotherHome(ReleasePin(stopped.Body.GetProperty("target"), "version") ?? "", stopped),
             _ when view.Evidence == VerifiedNonDispatch => "The release is held before dispatch. Its exact operator request is unavailable or closed without an applicable approval.",
             _ when view.Evidence == "settled" => "The stopped release has a reconciled provider outcome.",
-            _ => "The stopped release was canceled. Its disposition supplies no dispatch authority.",
+            _ => "The stopped release was canceled. Its disposition supplies no dispatch authority. Next: " + (dispatchJournal.Knows(stopped) ? ""
+                : "go on in the folder and Vericairn home that held it, if a later step is recorded there. Otherwise ")
+                + NextNumber(ReleasePin(stopped.Body.GetProperty("target"), "version") ?? ""),
         };
         string code = reason?.Code ?? RunExposure.Text(RunExposure.Child(stopped.Body, "exposure"), "code") ?? "operation.exposure";
         return new(identity, "held", reason?.Message ?? message, preview && reason is null, Operation: OperationPin(stopped),
@@ -237,9 +239,13 @@ internal sealed partial class ReleaseCoordinationService
     }
 
     /// <summary>Whether the record of an attempt says itself that the last check refused it before the provider was called.</summary>
-    private static bool RefusedByLastCheck(RecordEnvelope attempt) => EstateModel.BodyString(attempt, "status") == "known-failure"
-        && ReleasePin(attempt.Body.GetProperty("target"), "run") is null && RunExposure.Child(attempt.Body, "observed") is { ValueKind: JsonValueKind.Object } observed
-        && ReleasePin(observed, "reference") is null && ReleasePin(observed, "summary")?.StartsWith(ReleaseFlow.RefusedBeforeDispatch + NoProviderCalled, StringComparison.Ordinal) == true;
+    private static bool RefusedByLastCheck(RecordEnvelope attempt) => SaysRefusedByLastCheck(attempt.Body);
+
+    // A record by hand cannot say this: the words are refused at its writing.
+    internal static bool SaysRefusedByLastCheck(JsonElement body) => PolicyRecords.Text(body, "status") == "known-failure"
+        && PolicyRecords.Text(PolicyRecords.Property(body, "target"), "run") is null && PolicyRecords.Property(body, "observed") is { ValueKind: JsonValueKind.Object } observed
+        && PolicyRecords.Text(observed, "reference") is null
+        && PolicyRecords.Text(observed, "summary")?.StartsWith(ReleaseFlow.RefusedBeforeDispatch + NoProviderCalled.TrimEnd(), StringComparison.Ordinal) == true;
 
     /// <summary>Whether the records show an attempt to resume a stop of the release, and not that it was refused or ended before any dispatch.</summary>
     private static bool MayHaveStarted(RecordEnvelope current) => ReleasePin(current.Body.GetProperty("target"), "releaseStop") is not null

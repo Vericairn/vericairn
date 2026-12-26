@@ -49,6 +49,11 @@ public sealed partial class EstateService
             || PolicyRecords.Text(draft.Body, "provider") is not { } provider)
             return null;
 
+        // Only the runtime's own last check writes a failure in these words, and the release can then be resumed.
+        if (!draft.Submitted && ReleaseCoordinationService.SaysRefusedByLastCheck(draft.Body))
+            return $"This record of a release carries the words \"{ReleaseFlow.RefusedBeforeDispatch}{ReleaseCoordinationService.NoProviderCalled.TrimEnd()}\", which only the runtime's own last check writes. "
+                + "It would be read as that check's refusal, and the release could be resumed although its build may run. Say in your own words what you found out.";
+
         RecordEnvelope? predecessor = draft.Supersedes is { } id ? model.ById.GetValueOrDefault(id) : null;
         bool first = predecessor?.Type != "operation"
             || EstateModel.BodyString(predecessor, "provider") != provider

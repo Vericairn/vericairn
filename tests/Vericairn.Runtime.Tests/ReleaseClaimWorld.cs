@@ -212,11 +212,11 @@ internal sealed class ReleaseClaimWorld : IDisposable
         Check([], known);
     }
 
-    /// <summary>A person records by hand that the unknown attempt failed, without its run.</summary>
-    public WriteOutcome FailByHand()
+    /// <summary>A person records by hand that the unknown attempt failed, without its run, for this reason.</summary>
+    public WriteOutcome FailByHand(string reason)
     {
         RecordEnvelope attempt = Unknown!;
-        WriteOutcome written = Service.NewRecord(new("operation", fixture.Operator, JsonSerializer.SerializeToElement(ReleaseFlow.AfterRefusal(attempt.Body, "I found no run.")),
+        WriteOutcome written = Service.NewRecord(new("operation", fixture.Operator, JsonSerializer.SerializeToElement(ReleaseFlow.AfterRefusal(attempt.Body, reason)),
             $"product:{attempt.Subject!.Id}", attempt.Id, Expected: attempt.ComputedHash));
         // That statement is the person's own. What the runtime signs after it is judged as ever.
         if (written.Written is { } record) judged.Add(record.Id);

@@ -266,7 +266,7 @@ public sealed partial class GitHubProductReleaseProofTests
         Assert.Equal(1, fixture.Dispatches);
         if (submitted.Run is null)
         {
-            Assert.Contains("disposition", observed.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("finish the release by hand", observed.Message, StringComparison.Ordinal);
             Assert.Empty(fixture.Reads.Skip(before));
         }
         else

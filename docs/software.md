@@ -374,9 +374,10 @@ file from the destination settings, `SHA256SUMS` by default. List every other at
 with its SHA-256. The provider compares the list and hashes to GitHub's attachments and reported
 digests. The exact successful run supplies the candidate commit. An exact draft target or an
 existing release tag must agree with it. The workflow can use its own notes, jobs and packaging.
-Missing or ambiguous evidence holds the release. A receipt without a run number cannot prove a general release. Keep the original identity
-held and use the existing release disposition after reconciliation establishes the outcome.
-Cancellation requires verified non-dispatch.
+Missing or ambiguous evidence holds the release. When GitHub's answer to the dispatch is lost or names no
+run number, no observation can record that build. Look at GitHub for a run of the submitted commit. If there
+is one, finish the release by hand, as described under "When checked observation cannot finish a release"
+below. If there is none, use the next version number. Cancellation requires verified non-dispatch.
 
 The general proof establishes the run, its commit, its successful finish and the draft's matching
 checksums. It does not establish that the run produced the files. Someone who can write to the
@@ -513,7 +514,13 @@ The release as intent, then observed effect:
    When the computer stops in the short time between a resumption's record and its claim, that release can be
    neither resumed nor canceled: observe it, and use the next version number if there is no build. The records
    then show a resumption whose outcome nobody knows, and it counts as started whatever the release journal
-   says, because a journal that was put back from a backup looks the same.
+   says, because a journal that was put back from a backup looks the same. Under GitHub's general proof no
+   observation can record such a build. Look at GitHub for a run of the commit, and finish the release by hand
+   if there is one, as described below.
+
+   A second moment ends a version. When the last check cancels an attempt because the product or the approved
+   evidence has changed, and the computer stops before the release journal knows of that cancellation, nothing
+   was started, but the release does not go on. Use the next version number.
 
    When the release journal, or the list of claims that the folders of an estate share, cannot be read, every
    version stays held and the answer names the file. Do not delete it, and do not put an older one in its

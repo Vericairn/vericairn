@@ -212,13 +212,39 @@ public sealed class ReleaseClaimRefusedAttemptTests
         using var world = new World();
         world.Run(chain);
         IReadOnlyDictionary<string, byte[]>[] journals = [.. world.Journals];
-        WriteOutcome written = world.FailByHand();
+        WriteOutcome written = world.FailByHand("I found no run.");
         Assert.True(written.Ok, written.Problem?.Message);
         Copy newest = world.Take();
         RecordReference[] signed = world.Operations();
         for (int moment = 0; moment < journals.Length; moment++)
         {
             world.Restore(newest, newest with { Journal = journals[moment] }, $"{chain}, a failure by hand, and the journal of moment {moment}");
+            world.Do(Command.Resume);
+            world.TryEveryWayOut();
+            Assert.True(world.Builds == 1 && signed.SequenceEqual(world.Operations()), world.Trace);
+        }
+    }
+
+    [Theory]
+    [InlineData("el", "")]
+    [InlineData("el", "A registered clone was changed.")]
+    [InlineData("hel", "A registered clone was changed.")]
+    public void AFailureByHandInTheRuntimesOwnWordsIsNotWritten(string chain, string rest)
+    {
+        // The answer was lost, and the build runs. A person takes the record of an earlier refusal as a template for this one.
+        using var world = new World();
+        world.Run(chain);
+        IReadOnlyDictionary<string, byte[]>[] journals = [.. world.Journals];
+        RecordReference[] signed = world.Operations();
+
+        WriteOutcome written = world.FailByHand("Admission changed before dispatch; no provider was called. " + rest);
+
+        Assert.Equal("This record of a release carries the words \"Refused before any dispatch: Admission changed before dispatch; no provider was called.\", which only the runtime's own last "
+            + "check writes. It would be read as that check's refusal, and the release could be resumed although its build may run. Say in your own words what you found out.", written.Problem?.Message);
+        Copy newest = world.Take();
+        for (int moment = 0; moment < journals.Length; moment++)
+        {
+            world.Restore(newest, newest with { Journal = journals[moment] }, $"{chain}, a failure in the runtime's words, and the journal of moment {moment}");
             world.Do(Command.Resume);
             world.TryEveryWayOut();
             Assert.True(world.Builds == 1 && signed.SequenceEqual(world.Operations()), world.Trace);

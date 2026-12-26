@@ -97,6 +97,7 @@ public sealed class ReleaseClaimHoldTests
             {
                 // The last check had canceled the attempt itself, and the process ended before the journal knew of it.
                 Assert.True(canceled && world.Builds == 0 && world.Answers[^1].Recovery is { Evidence: "canceled", NextAction: "none" }, world.Trace);
+                Assert.Equal("The stopped release was canceled. Its disposition supplies no dispatch authority. Next: use the next version number, for example 1.0.1.", world.Answers[^1].Message);
                 over++;
             }
         }
