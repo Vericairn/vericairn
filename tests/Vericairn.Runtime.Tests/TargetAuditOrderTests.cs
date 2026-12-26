@@ -79,8 +79,11 @@ public sealed class TargetAuditOrderTests
                 break;
         }
 
+        // The audit of a part placed the newest commit. The branch is at an older one now, so a receipt says that the newest is gone. What
+        // cannot be read again still closes nothing.
         host.Tip = OutsideMerge;
-        ChangeResponse returned = host.Audit(Head, closes ? 4 : 0);
+        bool gone = evidence == "an audit of a part of the interval";
+        ChangeResponse returned = host.Audit(Head, closes ? 4 : gone ? 3 : 0);
         if (closes)
         {
             AssertGap(host.Fixture, returned.Observation, returned.Ask, Unread);
@@ -89,7 +92,8 @@ public sealed class TargetAuditOrderTests
         }
         else
         {
-            Assert.Equal(first.Observation, returned.Observation);
+            if (gone) Assert.NotEqual(first.Observation, returned.Observation);
+            else Assert.Equal(first.Observation, returned.Observation);
             Assert.Equal(first.Ask, returned.Ask);
         }
         ChangeResponse repeated = host.Audit(Head, 0);
@@ -171,8 +175,12 @@ public sealed class TargetAuditOrderTests
         }
         Assert.NotNull(host.Fixture.Service.ChangesObserve(new(supersedes!, host.By)).Ask);
 
+        // The gap keeps its ask. The other clone's audit named a newer commit, and a receipt says that the branch is without it.
         ChangeResponse repeated = host.Fixture.Service.ChangesAudit(host.Request(Head));
-        Assert.Equal((gap.Observation, gap.Ask), (repeated.Observation, repeated.Ask));
+        Assert.Equal(gap.Ask, repeated.Ask);
+        Assert.NotEqual(gap.Observation, repeated.Observation);
+        ChangeResponse again = host.Fixture.Service.ChangesAudit(host.Request(Head));
+        Assert.Equal((repeated.Observation, gap.Ask), (again.Observation, again.Ask));
         host.Valid();
     }
 
@@ -875,7 +883,11 @@ public sealed class TargetAuditOrderTests
         internal string? Fact(RecordWritten? written, string name) =>
             Record(written).Body.GetProperty("target").TryGetProperty(name, out JsonElement value) ? value.GetString() : null;
         internal RecordEnvelope[] Asks() => [.. Fixture.Service.Session.Load().Current("ask").OrderBy(ask => ask.Id, StringComparer.Ordinal)];
-        internal void Valid() => Assert.Equal(0, Fixture.Service.Validate().Errors);
+        internal void Valid()
+        {
+            Assert.Equal(0, Fixture.Service.Validate().Errors);
+            TargetAuditStarts.Compare(Fixture.Service.Session.Load(), Assert.True);
+        }
         public void Dispose() => Fixture.Dispose();
     }
 }

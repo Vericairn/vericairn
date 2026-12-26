@@ -15,15 +15,17 @@ using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using static Vericairn.Runtime.Tests.TargetAuditGapTests;
 using static Vericairn.Runtime.Tests.TargetAuditModel;
+using Fault = Vericairn.Runtime.Tests.TargetBranch.Fault;
 using Finding = Vericairn.Runtime.Tests.TargetAuditModel.Finding;
 
 namespace Vericairn.Runtime.Tests;
 
 /// <summary>
 /// Random orders of events on one target: operator actions that merge, wait and finish, audits on demand and observations in two processes
-/// on one clone, direct pushes and side commits, parts of the history and host settings that cannot be read or change for a while,
+/// on one clone, direct pushes and side commits, a branch that loses its newest commits and checked merges, gets them back, is pushed from an
+/// old copy or takes an old commit in under a new merge, parts of the history and host settings that cannot be read or change for a while,
 /// interruptions at each write of an audit, and what the other process does while one reads. <see cref="TargetAuditModel"/> says after
-/// every record which question must stand for what. A failure states its seed and its steps.
+/// every record which question must stand for what, by what the branch held. A failure states its seed and its steps.
 /// </summary>
 public sealed class TargetAuditRandomOrderTests
 {
@@ -51,12 +53,6 @@ public sealed class TargetAuditRandomOrderTests
     // The writes of an audit. The question is lost more often than the others, because that leaves something behind.
     private static readonly string[] AuditWrites = ["not-started", "dispatched", "settle", "ask", "ask"];
 
-    /// <summary>One commit on the target's first-parent line. A direct push can bring a side commit in or change the queue workflow.</summary>
-    private sealed record Landing(string Id, string? Parent, bool Direct, string? Side = null, bool ChangesWorkflow = false);
-
-    /// <summary>What the host cannot read now: the link of a landing to its parent, its side commit, its workflow, or the end of the line.</summary>
-    private sealed record Fault(string Kind, string Landing, string Reason);
-
     /// <summary>One command in one process: what it last read, what it wrote, and the write at which it is interrupted, once or each time.</summary>
     private sealed class Run(int process, string command, string? interruptedAt, bool once, bool waits, int began)
     {
@@ -83,7 +79,7 @@ public sealed class TargetAuditRandomOrderTests
         }
     }
 
-    private sealed record OperatorAction(OperatorRecordRequest Request, string Merge, string Landing);
+    private sealed record OperatorAction(OperatorRecordRequest Request, string Merge, string Landing, int Requested);
 
     private sealed class World : IDisposable
     {
@@ -100,11 +96,13 @@ public sealed class TargetAuditRandomOrderTests
         private readonly Stack<Run> running = new();
         private readonly List<string> steps = [];
 
-        // The target's line, every landing that was ever on it, the merges whose checks have passed, and a push that is off the line now.
-        private readonly List<Landing> line = [];
-        private readonly Dictionary<string, Landing> landings = new(StringComparer.Ordinal);
+        // The target's branch, its first commit, the tips that it was moved away from, the merges whose checks have passed, and the starts of
+        // the audits on demand.
+        private readonly TargetBranch branch = new();
+        private readonly string root;
+        private readonly List<string> earlier = [];
         private readonly HashSet<string> passed = new(StringComparer.Ordinal);
-        private readonly List<Landing> dropped = [];
+        private readonly List<string> starts = [];
         private Fault? fault;
         private string? visibility = "private";
         private CheckedPushRulesObservation rules = Rules(false, CheckedPushStatus.Context);
@@ -119,12 +117,13 @@ public sealed class TargetAuditRandomOrderTests
         private Action? during;
         private int clock;
         private int commits;
+        private int requested;
 
         internal World(int seed)
         {
             this.seed = seed;
             random = new(seed);
-            model = new(id => landings[id].Parent, Check);
+            model = new(branch, Check);
             string by = estate.OperatorId;
             RecordEnvelope repository = estate.Add("resource", by, """{"kind":"repository","name":"Widget","role":"Estate","location":{"github":"Example/widget"},"visibility":"private"}""");
             product = estate.Add("product", by, $$"""
@@ -139,8 +138,8 @@ public sealed class TargetAuditRandomOrderTests
                     $"work-order:{order.Id}:{order.ComputedHash}", WaitSeconds: 0));
             }
             RepositoryClones.Register(estate.Estate.Id, repository.Id, estate.Root);
-            line.Add(landings[Commit()] = new(Id(commits), null, false));
-            tree = new(estate.Root, Commit) { Head = line[0].Id };
+            root = branch.Tip = branch.Add(Commit());
+            tree = new(estate.Root, Commit) { Head = root };
             host = new(this);
             processes = [Open(0), Open(1)];
             string device = processes[0].DeviceCreate(new(by, "Operator device", "file")).Written!.Id;
@@ -149,7 +148,6 @@ public sealed class TargetAuditRandomOrderTests
         }
 
         private string By => estate.OperatorId;
-        private Landing Tip => line[^1];
         private OperatorAction? Active => unfinished ? actions[^1] : null;
 
         private EstateService Open(int process)
@@ -175,15 +173,15 @@ public sealed class TargetAuditRandomOrderTests
         {
             if (actions.Count == 0) { NextAction(); return; }
             // A lost question often meets an action or an observation before the next audit.
-            switch (model.Lost.Length > 0 && random.Next(2) == 0 ? random.Next(10, 16) : random.Next(16))
+            switch (model.Lost.Length > 0 && random.Next(2) == 0 ? random.Next(12, 18) : random.Next(18))
             {
-                case 0 or 1: Push(); break;
-                case 2 or 3: BreakOrMend(); break;
-                case 4 or 5: ChangeSettings(); break;
-                case 6: Pass(); break;
-                case 7 or 8 or 9: Audits(); break;
-                case 10 or 11: Observe(); break;
-                case 12 or 13 when Active is not null: Finish(); break;
+                case <= 3: Push(); break;
+                case 4 or 5 or 6: BreakOrMend(); break;
+                case 7: ChangeSettings(); break;
+                case 8: Pass(); break;
+                case 9 or 10 or 11: Audits(); break;
+                case 12 or 13: Observe(); break;
+                case 14 or 15 when Active is not null: Finish(); break;
                 default: NextAction(); break;
             }
         }
@@ -192,7 +190,7 @@ public sealed class TargetAuditRandomOrderTests
         internal void Settle()
         {
             steps.Add("settle");
-            passed.UnionWith(line.Select(landing => landing.Id));
+            passed.UnionWith(actions.Select(action => action.Landing));
             settling = true;
             if (Active is not null) Finish();
             Audit(from: null);
@@ -204,28 +202,82 @@ public sealed class TargetAuditRandomOrderTests
             foreach (OperatorAction action in actions)
                 Check(processes[0].OperatorRecord(action.Request, TestContext.Current.CancellationToken) is { Ok: true }, "a finished action no longer answers");
             Check(processes[0].Validate().Errors == 0, "the estate has errors");
+            foreach (string difference in TargetAuditStarts.Compare(processes[0].Session.Load(), Check)) TestContext.Current.TestOutputHelper?.WriteLine(difference);
+            TestContext.Current.TestOutputHelper?.WriteLine($"Seed {seed}: {model.Judged.All} findings, {model.Judged.Doubtful} of them doubtful.");
         }
 
+        // The branch grows, or is moved as somebody with the right to push can move it. What leaves it mostly comes back, and somebody often
+        // looks in between, because only that says what the branch was without.
         private void Push()
         {
-            if (dropped.Count > 0 && random.Next(2) == 0)
+            for (int more = random.Next(1, 4); more > 0; more--) Grow();
+            if (random.Next(3) == 0) return;
+            string? start = Start();
+            LookAround(start);
+            for (int moves = random.Next(1, 4); moves > 0; moves--)
             {
-                foreach (Landing back in dropped.Where(landing => landing.Parent == Tip.Id).ToArray()) line.Add(back);
-                dropped.Clear();
-                steps.Add($"the branch goes back to {Short(Tip.Id)}");
-                return;
+                Move();
+                LookAround(start);
             }
-            if (Tip.Direct && random.Next(4) == 0)
+        }
+
+        // The looks around a move mostly come from the same start.
+        private void LookAround(string? start)
+        {
+            switch (random.Next(8))
             {
-                dropped.Clear();
-                dropped.Add(Tip);
-                line.RemoveAt(line.Count - 1);
-                steps.Add($"{Short(dropped[0].Id)} is taken off the branch");
-                return;
+                case 0: break;
+                case 1 or 2: Observe(); break;
+                case 3: Audit(Start()); break;
+                default: Audit(start); break;
             }
-            string id = Commit();
-            line.Add(landings[id] = new(id, Tip.Id, true, random.Next(2) == 0 ? Commit() : null, random.Next(5) == 0));
-            steps.Add($"direct push {Short(id)}{(Tip.Side is { } side ? " with side commit " + Short(side) : "")}{(Tip.ChangesWorkflow ? " and a workflow change" : "")}");
+        }
+
+        private void Grow()
+        {
+            string before = branch.Tip;
+            string[] parents = random.Next(2) == 0 ? [before, branch.Add(Commit(), before)] : [before];
+            branch.Tip = branch.Add(new TargetBranch.Commit(Commit(), parents, random.Next(5) == 0));
+            steps.Add($"direct push {Short(branch.Tip)}{(parents is [_, var side] ? " with side commit " + Short(side) : "")}{(branch[branch.Tip].ChangesWorkflow ? " and a workflow change" : "")}");
+        }
+
+        private void Move()
+        {
+            string before = branch.Tip;
+            string[] line = [.. branch.Line(before).Skip(1)];
+            switch (random.Next(8))
+            {
+                case <= 2 when earlier.Count > 0:
+                    branch.Tip = random.Next(2) == 0 ? earlier[^1] : earlier[random.Next(earlier.Count)];
+                    steps.Add($"the branch goes back to {Short(branch.Tip)}");
+                    break;
+                case <= 5 when line.Length > 0:
+                    branch.Tip = line[random.Next(Math.Min(line.Length, 5))];
+                    steps.Add($"the branch is reset to {Short(branch.Tip)}");
+                    break;
+                case 6 when line.Length > 0:
+                    string old = line[random.Next(line.Length)];
+                    branch.Tip = branch.Add(Commit(), old);
+                    steps.Add($"push {Short(branch.Tip)} from an old copy at {Short(old)}");
+                    break;
+                case 7 when Elsewhere() is { } other:
+                    branch.Tip = random.Next(3) == 0 ? branch.Add(Commit(), other, before) : branch.Add(Commit(), before, other);
+                    steps.Add($"direct merge {Short(branch.Tip)} of {string.Join(" and ", branch[branch.Tip].Parents.Select(Short))}");
+                    break;
+                default:
+                    Grow();
+                    break;
+            }
+            earlier.Remove(before);
+            if (!branch.Line(branch.Tip).Contains(before)) earlier.Add(before);
+        }
+
+        // An earlier tip that the branch does not have now.
+        private string? Elsewhere()
+        {
+            HashSet<string> held = branch.Reach(branch.Tip);
+            string[] others = [.. earlier.Where(tip => !held.Contains(tip))];
+            return others.Length == 0 ? null : others[random.Next(others.Length)];
         }
 
         private void BreakOrMend()
@@ -233,9 +285,10 @@ public sealed class TargetAuditRandomOrderTests
             if (fault is not null && random.Next(2) == 0) fault = null;
             else
             {
-                Landing at = line[random.Next(1, line.Count)];
-                string kind = random.Next(at.Side is null ? 3 : 4) switch { 0 => "end", 1 => "workflow", 2 => "link", _ => "side" };
-                fault = new(kind, at.Id, kind switch
+                string[] line = [.. branch.Line(branch.Tip).Where(landing => landing != root).DefaultIfEmpty(root)];
+                string at = line[random.Next(line.Length)];
+                string kind = random.Next(branch[at].Parents.Length < 2 ? 4 : 6) switch { 0 => "end", 1 => "workflow", 2 => "link", 3 => "list", _ => "side" };
+                fault = new(kind, at, kind switch
                 {
                     "workflow" => "The queue workflow could not be read there.",
                     "end" => "The end of the branch could not be read.",
@@ -268,13 +321,16 @@ public sealed class TargetAuditRandomOrderTests
 
         private string? Start()
         {
-            int unread = line.FindIndex(landing => landing.Id == fault?.Landing);
-            return random.Next(3) switch
+            string[] line = [.. branch.Line(branch.Tip)];
+            string? start = random.Next(6) switch
             {
                 0 => null,
-                1 when unread >= 0 && unread < line.Count - 1 => line[unread].Id,
-                _ => line[random.Next(line.Count - 1)].Id,
+                1 when fault is not null && branch.Reach(branch.Tip).Contains(fault.Landing) => fault.Landing,
+                2 or 3 when starts.Count > 0 => starts[random.Next(starts.Count)],
+                _ => line[random.Next(line.Length)],
             };
+            if (start is not null && !starts.Contains(start)) starts.Add(start);
+            return start;
         }
 
         private void Audit(string? from)
@@ -320,7 +376,7 @@ public sealed class TargetAuditRandomOrderTests
             }
             OperatorAction? before = Active;
             bool clean = foreign.Count == 0;
-            tree.Switch(Tip.Id);
+            tree.Switch(branch.Tip);
             nextPasses = settling || random.Next(2) == 0;
             int wait = Wait();
             OperatorRecordRequest request = requests.Peek() with { WaitSeconds = wait };
@@ -413,6 +469,7 @@ public sealed class TargetAuditRandomOrderTests
         {
             if (run.Look is not { } look || run.LookInterrupted) return;
             if (run.Receipt is null) model.Repeat(look);
+            else model.Answered(run.Receipt);
             Check(model.Lost.Length == 0, "a lost question was not asked before a newer look");
             EstateModel records = processes[0].Session.Load();
             Check(answer.Audit is not null, "the answer has no audit: " + answer.Message);
@@ -442,9 +499,10 @@ public sealed class TargetAuditRandomOrderTests
             string? observation = target.TryGetProperty("observation", out JsonElement kind) ? kind.GetString() : null;
             bool demanded = observation == "target-history" && !target.TryGetProperty("operation", out _);
             if (demanded) foreign.Add(record.ExpectedPath);
+            if (EstateModel.BodyString(record, "action") == "change-merge" && record.Supersedes is null) requested = ++clock;
             if (EstateModel.BodyString(record, "action") == "change-merge" && settled)
             {
-                actions.Add(new(requests.Peek(), record.Id, target.GetProperty("mergeCommit").GetString()!));
+                actions.Add(new(requests.Peek(), record.Id, target.GetProperty("mergeCommit").GetString()!, requested));
                 unfinished = true;
             }
             else if (observation == "target-run" && settled && record.Body.GetProperty("checks").GetArrayLength() > 0)
@@ -463,54 +521,48 @@ public sealed class TargetAuditRandomOrderTests
         // One read of the target. What it saw is fixed here, whatever the other process does before the read is recorded.
         private TargetHistoryObservation Read(string baseline, string? through)
         {
-            int start = line.FindIndex(landing => landing.Id == baseline);
-            int end = through is null ? line.Count - 1 : line.FindIndex(landing => landing.Id == through);
-            Check(start >= 0 && end > start, $"a look from {Short(baseline)} to {Short(through ?? Tip.Id)}");
-            Landing[] range = [.. line.Skip(start + 1).Take(end - start)];
-            Fault? hidden = fault is null || fault.Kind != "end" && !range.Any(landing => landing.Id == fault.Landing) ? null : fault;
-            bool endSeen = hidden?.Kind != "end";
-            int first = hidden?.Kind == "link" ? Array.FindIndex(range, landing => landing.Id == hidden.Landing) : 0;
-            Landing[] placed = endSeen ? range[first..] : [];
-            bool commitsRead = hidden is null or { Kind: "workflow" };
-            Landing[] sides = [.. placed.Where(landing => landing.Side is not null && (commitsRead || landing.Id != hidden!.Landing))];
-            Landing[] workflows = [.. placed.Where(landing => landing.ChangesWorkflow && landing.Id != hidden?.Landing)];
-
-            List<Finding> found = [.. placed.Where(landing => landing != line[0] && !actions.Exists(action => action.Landing == landing.Id)).Select(landing => Unmatched(landing.Id, landing.Id)),
-                .. sides.Select(landing => Unmatched(landing.Side!, landing.Id)),
-                .. workflows.Select(landing => new Finding($"Target commit `{landing.Id}` changed the checked-push queue workflow.", About.Workflow, landing.Id))];
-            if (hidden is not null) found.Add(new(hidden.Reason, commitsRead ? About.UnreadWorkflow : About.UnreadCommits));
+            TargetHistoryObservation observed = branch.Read(baseline, through, fault);
+            List<Finding> found = [.. observed.Commits.Select(row => (row.Commit, Landing: row.Commit)).Concat(observed.AdditionalCommits.Select(row => (row.Commit, row.Landing)))
+                    .Where(row => !actions.Exists(action => action.Landing == row.Commit)).Select(row => new Finding(Unmatched(row.Commit), About.Commit, row.Commit, row.Landing)),
+                .. observed.Commits.Where(row => row.QueueWorkflowChanged)
+                    .Select(row => new Finding($"Target commit `{row.Commit}` changed the checked-push queue workflow.", About.Workflow, row.Commit, row.Commit))];
+            if (observed.BaselineMissing)
+                found.AddRange([new("The first-parent path no longer reaches the recorded baseline.", About.Rewritten), new("The target may have been rewritten.", About.Rewritten)]);
+            if (observed.Reason is { } reason)
+                found.Add(new(reason, reason switch
+                {
+                    TargetBranch.Absent => About.Rewritten,
+                    TargetBranch.Missing => About.Missing,
+                    _ => observed.CommitHistoryRead == true ? About.UnreadWorkflow : About.UnreadCommits,
+                }));
             string? seen = visibility;
             if (seen != "private") found.Add(new(seen is null ? VisibilityUnread : "The host reports public visibility.", About.Visibility));
             CheckedPushRulesObservation required = rules;
             found.AddRange(Unmet(required).Select(sentence => new Finding(sentence, About.Rules)));
-            var look = new Look(++clock, baseline, through ?? (endSeen ? Tip.Id : null), through is null && endSeen)
+            var look = new Look(++clock, baseline, through ?? observed.Head, branch.Tip, actions.Find(action => action.Landing == through)?.Requested)
             {
-                Found = found, Placed = [.. placed.Select(landing => landing.Id)], Linked = [.. placed.Skip(hidden?.Kind == "link" ? 1 : 0).Select(landing => landing.Id)],
-                EndSeen = endSeen, CommitsRead = commitsRead, WorkflowRead = hidden is null, VisibilityRead = seen is not null, RulesRead = required.Complete,
+                Found = found, Landings = [.. observed.Commits.Select(row => row.Commit)], Sides = [.. observed.AdditionalCommits.Select(row => row.Commit)],
+                Linked = [.. observed.Commits.Where(row => row.FirstParent is not null).Select(row => row.Commit), .. observed.AdditionalCommits.Select(row => row.Commit)],
+                EndSeen = observed.Head is not null, Rewritten = observed.BaselineMissing, CommitsRead = observed.CommitHistoryRead == true, WorkflowRead = observed.Complete,
+                VisibilityRead = seen is not null, RulesRead = required.Complete,
             };
             Run run = running.Peek();
             // The look before this one recorded nothing, because nothing was new or because another process had recorded something meanwhile.
             if (run is { Look: { } last, LookInterrupted: false, Receipt: null } && last.Began > model.Recorded) model.Repeat(last);
             run.Read(look);
             if (through is not null)
-                for (Landing at = landings[baseline]; at.Parent is not null; at = landings[at.Parent])
-                    Check(actions.Exists(action => action.Landing == at.Id) || model.WasAsked(Unmatched(at.Id, at.Id).Sentence), $"the audit starts after {Short(at.Id)}, about which nobody was asked");
-            steps.Add($"    reads {Short(baseline)} to {(through is null ? "the tip " : "")}{Short(through ?? Tip.Id)}: {string.Join(' ', found.Select(finding => finding.Sentence))}");
+                foreach (string commit in branch.Reach(baseline).Where(commit => commit != root && !actions.Exists(action => action.Landing == commit)))
+                    Check(model.IsAsked(Unmatched(commit)), $"the audit starts after {Short(commit)}, about which no question stands");
+            steps.Add($"    reads {Short(baseline)} to {(through is null ? "the tip " : "")}{Short(look.End ?? look.Tip)}: {string.Join(' ', found.Select(finding => finding.Sentence))}");
 
             Action? meanwhile = during;
             during = null;
             meanwhile?.Invoke();
             host.Visibility = seen;
             host.AuditRules = required;
-            return new(endSeen ? line_(end) : null, [.. placed.Select((landing, index) => new TargetHistoryCommit(landing.Id, workflows.Contains(landing), hidden?.Kind == "link" && index == 0 ? null : landing.Parent))],
-                Complete: hidden is null, Reason: hidden?.Reason)
-            {
-                CommitHistoryRead = commitsRead,
-                AdditionalCommits = [.. sides.Select(landing => new TargetHistoryAddition(landing.Side!, landing.Id, [landing.Parent!]))],
-            };
+            return observed;
 
-            string line_(int index) => range[index - start - 1].Id;
-            static Finding Unmatched(string commit, string landing) => new($"Target commit `{commit}` has no recorded checked merge.", About.Commit, landing);
+            static string Unmatched(string commit) => $"Target commit `{commit}` has no recorded checked merge.";
         }
 
         private static CheckedPushRulesObservation Rules(bool queue, params string[] checks) => new(true, checks, queue);
@@ -560,8 +612,8 @@ public sealed class TargetAuditRandomOrderTests
             public PushPlan Prepare(string directory, string remote, string branch, string target, string head, IReadOnlyList<string> recorded)
             {
                 memory.Checks = [new("tests", head, "completed", "success")];
-                memory.TargetHead = world.Tip.Id;
-                return new(branch, target, head, world.Tip.Id, null, world.Tip.Id);
+                memory.TargetHead = world.branch.Tip;
+                return new(branch, target, head, world.branch.Tip, null, world.branch.Tip);
             }
             public SecretScan Scan(string directory, PushPlan plan) => new("scanner", "1.0.0", plan.Range, "passed", 0);
             public void Push(string directory, string remote, PushPlan plan, SecretScan scan) => throw new NotSupportedException();
@@ -572,12 +624,12 @@ public sealed class TargetAuditRandomOrderTests
             public PullRequestObservation? Observe(string destination, string numberOrBranch) => memory.Observe(destination, numberOrBranch);
             public ChangeReceipt Merge(string destination, string number, string head)
             {
-                string id = world.Commit();
-                world.dropped.Clear();
-                world.line.Add(world.landings[id] = new(id, world.Tip.Id, false));
+                // The merge can also bring in commits of an old copy, which its own head does not have.
+                string? old = world.random.Next(3) == 0 ? world.Elsewhere() : null;
+                string id = world.branch.Tip = world.branch.Add(world.Commit(), old is null ? [world.branch.Tip] : [world.branch.Tip, old]);
                 if (world.nextPasses) world.passed.Add(id);
                 memory.MergeCommit = id;
-                world.steps.Add($"    merge {Short(id)}");
+                world.steps.Add($"    merge {Short(id)}{(old is null ? "" : " with " + Short(old))}");
                 return memory.Merge(destination, number, head);
             }
             public TargetObservation ObserveTarget(string destination, string branch, string commit)

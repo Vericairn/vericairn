@@ -102,7 +102,7 @@ internal static class SoftwareTargetAudit
         }
         bool unconfirmedHistory = history is { CommitHistoryRead: null };
         if (unconfirmedHistory) gaps.Add("The target commit history could not be read completely.");
-        if (rewrite) gaps.Add("The first-parent path no longer reaches the recorded baseline. The target may have been rewritten.");
+        if (rewrite) gaps.Add(SoftwareTargetHistory.Rewrite);
         if (linkGap is not null) gaps.Add(linkGap);
         else if (!linked && history?.Reason is { Length: > 0 and <= 220 } reason) gaps.Add(reason);
         else if (!linked && !rewrite && !unconfirmedHistory) gaps.Add("The provider could not establish the target's first-parent interval.");

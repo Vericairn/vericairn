@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Vericairn.Records.Estate;
@@ -31,59 +32,64 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
 
     internal static bool Commit(string? value) => value is { Length: 40 } && Patterns.Commit.IsMatch(value);
 
-    private static bool Within(EstateModel model, ChangeAuditScope scope, RecordEnvelope record) =>
-        EstateModel.BodyString(record, "provider") == scope.Provider && Fact(record, "target") == scope.Target
-        && Fact(record, "destination") == scope.Destination && Fact(record, "repository") is { } repository
-        && model.ById.TryGetValue(repository, out RecordEnvelope? recorded) && model.ById.TryGetValue(scope.Repository, out RecordEnvelope? current)
-        && model.Chain(recorded)[0] == model.Chain(current)[0];
+    private static bool Within(EstateModel model, ChangeAuditScope scope, RecordEnvelope record) => ScopeOf(record) is var own
+        && own.Provider == scope.Provider && own.Target == scope.Target && own.Destination == scope.Destination
+        && model.ById.TryGetValue(own.Repository, out RecordEnvelope? recorded) && model.ById.TryGetValue(scope.Repository, out RecordEnvelope? current)
+        && (recorded == current || model.Chain(recorded)[0] == model.Chain(current)[0]);
+
+    // Every model judges all records again. What a record says is in its own bytes and never changes, so it is read once and kept only as
+    // long as the record itself is in memory. Nothing here rests on another record.
+    private static readonly ConditionalWeakTable<RecordEnvelope, Statement> Statements = new();
+    private static Statement StatementOf(RecordEnvelope record) => Statements.GetValue(record, static record => new(record));
+    private static ChangeAuditScope ScopeOf(RecordEnvelope record) => StatementOf(record).Scope;
+    private static Reading? ReadingOf(RecordEnvelope receipt) => StatementOf(receipt).Reading.Value;
+    private static new string? Fact(RecordEnvelope record, string name) =>
+        StatementOf(record).Facts is { } facts ? facts.GetValueOrDefault(name) : ChangeAuditProfile.Fact(record, name);
+
+    /// <summary>What a record says about a target: whether it is a confirmed merge or the receipt of an audit, its facts, and what it read.</summary>
+    private sealed class Statement
+    {
+        internal Statement(RecordEnvelope record)
+        {
+            Scope = new(ChangeAuditProfile.Fact(record, "repository") ?? "", EstateModel.BodyString(record, "provider") ?? "",
+                ChangeAuditProfile.Fact(record, "destination") ?? "", ChangeAuditProfile.Fact(record, "target") ?? "");
+            Reading = new(() => ReadForm(record));
+            IsReceipt = Shipped.IsReceipt(record);
+            IsLanded = EstateModel.BodyString(record, "action") == "change-merge" && EstateModel.BodyString(record, "status") == "observed-success"
+                && Commit(ChangeAuditProfile.Fact(record, "mergeCommit"));
+            if (!IsLanded && !Shipped.IsAudit(record)) return;
+            Facts = new(StringComparer.Ordinal);
+            foreach (JsonProperty fact in record.Body.GetProperty("target").EnumerateObject())
+                if (fact.Value.ValueKind == JsonValueKind.String) Facts[fact.Name] = fact.Value.GetString()!;
+        }
+
+        internal ChangeAuditScope Scope { get; }
+        internal bool IsLanded { get; }
+        internal bool IsReceipt { get; }
+        internal Dictionary<string, string>? Facts { get; }
+        internal Lazy<Reading?> Reading { get; }
+    }
 
     internal override bool MatchesTarget(EstateModel model, ChangeAuditScope scope, RecordEnvelope receipt) =>
         Within(model, scope, receipt);
 
-    private static IEnumerable<RecordEnvelope> Merges(EstateModel model, ChangeAuditScope scope, RecordEnvelope? before) =>
-        model.OfType("operation").Where(record => EstateModel.BodyString(record, "action") == "change-merge"
-            && EstateModel.BodyString(record, "status") == "observed-success" && Commit(Fact(record, "mergeCommit"))
-            && (before is null || GoalRules.Before(record, before)) && Within(model, scope, record) && model.Counts(record)
-            && ChangeOperationRules.LastMergeDispatch(model, record) is not null);
-
-    internal override ChangeAuditRange? Range(EstateModel model, ChangeAuditScope scope, RecordEnvelope? merge,
-        RecordEnvelope? endpointReceipt, RecordEnvelope? before) => Range(model, scope, merge, endpointReceipt, before, beforeFix267: false);
-
-    // Before FIX-267 an audit could start after its own endpoint, and only its own ask let the next one start after it.
-    private ChangeAuditRange? Range(EstateModel model, ChangeAuditScope scope, RecordEnvelope? merge,
-        RecordEnvelope? endpointReceipt, RecordEnvelope? before, bool beforeFix267)
+    internal override ChangeAuditRange? Range(EstateModel model, ChangeAuditScope scope, RecordEnvelope? merge, RecordEnvelope? endpointReceipt)
     {
-        RecordEnvelope? first = Merges(model, scope, before).OrderBy(record => record.AtTime).ThenBy(record => record.Id, StringComparer.Ordinal).FirstOrDefault();
-        string? baseline = first is null ? null : Commit(Fact(first, "targetHead")) ? Fact(first, "targetHead") : Fact(first, "mergeCommit");
-        if (merge is null) return baseline is null ? null : new(baseline);
-        string? landing = Fact(merge, "mergeCommit");
-        if (baseline is null || !Commit(landing)) return null;
-        string? group = endpointReceipt is null ? null : QueueGroup(model, merge, endpointReceipt);
-        string through = group ?? landing!;
-        Audits audits = AuditsOf(model, scope);
-        // Ad hoc observations never advance automatic coverage. A discrepancy advances it only once asks answer for all that it found.
-        foreach (RecordEnvelope receipt in model.OfType("operation").Where(receipt => IsReceipt(receipt)
-            && Fact(receipt, "complete") == "true" && Fact(receipt, "operation") is { } operation
-            && (operation != merge.Id || Fact(receipt, "through") != through)
-            && Within(model, scope, receipt) && model.Counts(receipt) && (before is null || GoalRules.Before(receipt, before)))
-            .OrderBy(receipt => receipt.AtTime).ThenBy(receipt => receipt.Id, StringComparer.Ordinal))
-        {
-            // A later merge's audit can reach past this endpoint. A range that started at its end would not hold the endpoint.
-            if (Fact(receipt, "baseline") == baseline && audits.Reading(receipt) is { } reading
-                && (beforeFix267 || reading.Head == through || !reading.Parents.ContainsKey(through)) && ProvenCoverage(model, scope, receipt)
-                && audits.Standing(reading, before) is { Open.Count: 0 } standing
-                && (!beforeFix267 || !reading.NeedsAsk || standing.Asks.Any(ask => ask.Subject == receipt.Reference)))
-                baseline = reading.Head;
-        }
-        return new(baseline!, through, through == landing ? null : endpointReceipt);
+        string? through = null;
+        if (merge is not null && !Commit(through = Endpoint(model, merge, endpointReceipt))) return null;
+        return AuditsOf(model, scope).Start(merge, through) is not { } start ? null
+            : new(start, through, through == (merge is null ? null : Fact(merge, "mergeCommit")) ? null : endpointReceipt);
     }
 
-    private static bool ProvenCoverage(EstateModel model, ChangeAuditScope scope, RecordEnvelope receipt)
+    // An audit of a merge ends at the merge, or at the queue group that a pinned run proves to have brought it in.
+    private static string? Endpoint(EstateModel model, RecordEnvelope merge, RecordEnvelope? run) =>
+        (run is null ? null : QueueGroup(model, merge, run)) ?? Fact(merge, "mergeCommit");
+
+    private static bool ProvenCoverage(EstateModel model, Audits audits, ChangeAuditScope scope, RecordEnvelope receipt)
     {
         string? operation = Fact(receipt, "operation");
         if (operation is null || !model.ById.TryGetValue(operation, out RecordEnvelope? merge)
-            || receipt.Subject != merge.Reference || !KeepsMergePins(receipt, merge)
-            || !Merges(model, scope, receipt).Any(candidate => candidate.Id == merge.Id)
+            || receipt.Subject != merge.Reference || !KeepsMergePins(receipt, merge) || !audits.Lands(merge, receipt)
             || EstateModel.BodyString(receipt, "action") != "change-observe"
             || EstateModel.BodyString(receipt, "status") != "observed-success"
             || !model.Chain(receipt).Any(id => EstateModel.BodyString(model.ById[id], "status") == "dispatched")) return false;
@@ -97,8 +103,7 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
         }
         else if (runId is null || !model.ById.TryGetValue(runId, out RecordEnvelope? run) || run.ComputedHash != runHash
             || !GoalRules.Before(run, receipt) || QueueGroup(model, merge, run) != through) return false;
-        return SettledFactsAgree(model, receipt, scope)
-            && ValidFindings(model, false, scope, receipt, receipt.Body.GetProperty("target"));
+        return SettledFactsAgree(model, receipt, scope) && audits.Credits(receipt);
     }
 
     private static bool KeepsMergePins(RecordEnvelope receipt, RecordEnvelope merge) =>
@@ -123,34 +128,21 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
         return Fact(run, "queueGroup");
     }
 
-    private static ILookup<string, string?> CheckedLandings(EstateModel model, ChangeAuditScope scope, RecordEnvelope? before = null) =>
-        Merges(model, scope, before).ToLookup(merge => Fact(merge, "mergeCommit")!, merge => Fact(merge, "head"), StringComparer.Ordinal);
-
-    private static HashSet<string> LegacyQueueLandings(EstateModel model, ChangeAuditScope scope, RecordEnvelope before)
-    {
-        var merges = Merges(model, scope, before).ToDictionary(merge => merge.Id, StringComparer.Ordinal);
-        var landings = new HashSet<string>(StringComparer.Ordinal);
-        foreach (RecordEnvelope run in model.OfType("operation"))
-            if (GoalRules.Before(run, before) && Fact(run, "operation") is { } id
-                && merges.TryGetValue(id, out RecordEnvelope? merge) && QueueGroup(model, merge, run) is { } group) landings.Add(group);
-        return landings;
-    }
-
     internal sealed record Addition(string Commit, string Landing, IReadOnlyList<string> Parents, int OmittedParents = 0);
 
-    private static HashSet<string> CoveredAdditions(ILookup<string, string?> checkedMerges, IReadOnlyDictionary<string, Addition> additions,
+    private static HashSet<string> CoveredAdditions(Func<string, IEnumerable<string?>> checkedMerges, IReadOnlyDictionary<string, Addition> additions,
         bool excludeFirstParent = true, HashSet<string>? knownLandings = null)
     {
         var covered = new HashSet<string>(StringComparer.Ordinal);
         foreach (Addition addition in additions.Values)
         {
             // A first-parent landing owns only its newly reachable side commits.
-            if (checkedMerges[addition.Landing].Contains(addition.Commit, StringComparer.Ordinal))
+            if (checkedMerges(addition.Landing).Contains(addition.Commit, StringComparer.Ordinal))
                 covered.UnionWith(SideAncestry(addition));
 
             // A checked merge reached as a side commit may share its introducing landing with
             // commits behind its first parent. Only the head's contribution is covered.
-            foreach (string? head in checkedMerges[addition.Commit])
+            foreach (string? head in checkedMerges(addition.Commit))
             {
                 if (head is null || !additions.TryGetValue(head, out Addition? source)
                     || !SideAncestry(addition).Contains(head, StringComparer.Ordinal)) continue;
@@ -161,7 +153,7 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
                     covered.UnionWith(SideAncestry(source).Except(excluded, StringComparer.Ordinal));
             }
         }
-        covered.UnionWith(additions.Keys.Where(checkedMerges.Contains));
+        covered.UnionWith(additions.Keys.Where(commit => checkedMerges(commit).Any()));
         return covered;
 
         HashSet<string>? FirstParentAncestry(Addition merge)
@@ -203,7 +195,7 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
         $"{VisibilityStart}{host} visibility. The repository resource records {recorded ?? "no visibility"}.";
 
     internal override ILookup<string, string?> CoveredLandings(EstateModel model, ChangeAuditScope scope) =>
-        CheckedLandings(model, scope);
+        AuditsOf(model, scope).Merges.ToLookup(merge => Fact(merge, "mergeCommit")!, merge => Fact(merge, "head"), StringComparer.Ordinal);
 
     internal override bool AllowsBaseline(EstateModel model, string by, string baseline) =>
         Commit(baseline) && model.HasRole(by, Roles.Operator);
@@ -219,7 +211,7 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
         bool historyComplete = false, long availableBytes = EstateLayout.MaxFileBytes, bool historyAttention = false,
         Func<ChangeAuditRead, long>? measureReceipt = null)
     {
-        HashSet<string> originallyCovered = CoveredAdditions(covered, additions.ToDictionary(addition => addition.Commit, StringComparer.Ordinal));
+        HashSet<string> originallyCovered = CoveredAdditions(commit => covered[commit], additions.ToDictionary(addition => addition.Commit, StringComparer.Ordinal));
         IReadOnlyList<Addition> eligible = additions;
         long parentCount = additions.Sum(addition => (long)addition.Parents.Count);
         ChangeAuditRead complete = Build(rows.Count, additions.Count, parentCount);
@@ -322,7 +314,7 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
             HashSet<string>? knownLandings = (historyAttention || additionCount != additions.Count) && !lower
                 ? rows.Skip(rows.Count - rowCount).Select(row => row.Commit).Append(range.Baseline).ToHashSet(StringComparer.Ordinal) : null;
             HashSet<string> stillCovered = (omittedEvidence || historyAttention) && !lower
-                ? CoveredAdditions(covered, retained, knownLandings: knownLandings) : originallyCovered;
+                ? CoveredAdditions(commit => covered[commit], retained, knownLandings: knownLandings) : originallyCovered;
             int notEstablished = 0;
             for (int index = 0; index < additionCount; index++)
             {
@@ -472,10 +464,8 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
         string? operation = Fact(receipt, "operation");
         string? baseline = Fact(receipt, "baseline");
         string? status = EstateModel.BodyString(receipt, "status");
-        string? provider = EstateModel.BodyString(receipt, "provider");
         string? through = Fact(receipt, "through");
-        var scope = new ChangeAuditScope(Fact(receipt, "repository") ?? "", provider ?? "",
-            Fact(receipt, "destination") ?? "", Fact(receipt, "target") ?? "");
+        ChangeAuditScope scope = ScopeOf(receipt);
         if (EstateModel.BodyString(receipt, "action") != "change-observe" || (baseline is not null && !Commit(baseline)))
             context.BodyError(code, "A target-history observation uses an exact starting commit.");
         if (operation is null)
@@ -484,11 +474,11 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
                 || product.Hash != Fact(receipt, "productHash") || !Commit(baseline) || baseline != Fact(receipt, "head"))
                 context.BodyError(code, "An on-demand target audit pins the declared product and its exact baseline.");
             if (!context.CheckingBody && !context.HasRole(receipt.By, Roles.Operator)
-                && Range(context.Model, scope, null, null, receipt)?.Baseline != baseline)
+                && !AuditsOf(context.Model, scope).MayStart(receipt, baseline, afterAudit: false))
                 context.Error(code, "Only the operator can choose a different audit baseline.");
         }
         else if (context.Find(operation) is not { } merge || receipt.Subject != merge.Reference || !GoalRules.Before(merge, receipt)
-            || !Merges(context.Model, scope, receipt).Any(candidate => candidate.Id == merge.Id)
+            || !AuditsOf(context.Model, scope).Lands(merge, receipt)
             || !KeepsMergePins(receipt, merge))
             context.BodyError(code, "An automatic target audit names its confirmed checked merge and keeps its pins.");
         else if (Fact(receipt, "complete") is not null && !context.CheckingBody)
@@ -496,11 +486,12 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
             string? runId = Fact(receipt, "targetRun");
             string? runHash = Fact(receipt, "targetRunHash");
             RecordEnvelope? run = context.Find(runId);
-            ChangeAuditRange? expected = Range(context.Model, scope, merge, run, receipt);
-            if (expected?.Baseline != baseline) expected = Range(context.Model, scope, merge, run, receipt, beforeFix267: true);
-            if (expected is null || expected.Baseline != baseline || expected.Through != through
-                || expected.EndpointReceipt?.Id != runId || expected.EndpointReceipt?.ComputedHash != runHash
-                || run is not null && !GoalRules.Before(run, receipt))
+            string? end = Endpoint(context.Model, merge, run);
+            RecordEnvelope? proof = end == Fact(merge, "mergeCommit") ? null : run;
+            // Where the next audit starts depends on all that is on record. This one rests on what was there when it was made, so it keeps
+            // its start whatever comes later, also from another clone. What it covers is judged where the next audit starts.
+            if (!AuditsOf(context.Model, scope).MayStart(receipt, baseline, afterAudit: true) || end != through
+                || proof?.Id != runId || proof?.ComputedHash != runHash || run is not null && !GoalRules.Before(run, receipt))
                 context.Error(code, "An automatic target audit continues eligible coverage and ends at its exact merge or pinned queue group.");
         }
 
@@ -513,11 +504,11 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
         if (!SettledFactsAgree(context.Model, receipt, scope))
             context.BodyError(code, "The audit's coverage and observation facts must agree.");
 
-        if (!ValidFindings(context.Model, context.CheckingBody, scope, receipt, target))
+        if (ReadingOf(receipt) is null || !context.CheckingBody && !AuditsOf(context.Model, scope).Credits(receipt))
             context.Error(code, "The target audit must preserve ordered first-parent links, exact counts, and attention consistent with its findings.");
     }
 
-    private static bool SettledFactsAgree(EstateModel model, RecordEnvelope receipt, ChangeAuditScope scope)
+    internal static bool SettledFactsAgree(EstateModel model, RecordEnvelope receipt, ChangeAuditScope scope)
     {
         string? status = EstateModel.BodyString(receipt, "status");
         string? head = Fact(receipt, "observedHead");
@@ -539,10 +530,16 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
                 ? EstateModel.BodyString(repository, "visibility") : null);
     }
 
-    private static bool ValidFindings(EstateModel model, bool checkingBody, ChangeAuditScope scope, RecordEnvelope receipt, JsonElement target)
+    /// <summary>Whether a receipt has a valid form, and checked merges stand behind each commit that it credits.</summary>
+    internal static bool ValidFindings(RecordEnvelope receipt, Func<string, IEnumerable<string?>> checkedMerges, Func<string, bool> isQueueGroup) =>
+        ReadingOf(receipt)?.Credits(checkedMerges, isQueueGroup) == true;
+
+    // The receipt's own form and links, judged without the merges that were known when it was written.
+    private static Reading? ReadForm(RecordEnvelope receipt)
     {
+        if (!receipt.Body.TryGetProperty("target", out JsonElement target)) return null;
         string? head = Fact(receipt, "observedHead");
-        string? baseline = Fact(receipt, "baseline");
+        if (Fact(receipt, "baseline") is not { } baseline) return null;
         string? host = Fact(receipt, "hostVisibility");
         string? recorded = Fact(receipt, "recordedVisibility");
         string? gap = Fact(receipt, "gap");
@@ -554,7 +551,7 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
         int rowCount = 0, additionCount = 0, parentPieces = 0;
         foreach (JsonProperty property in target.EnumerateObject())
         {
-            if (property.Value.ValueKind != JsonValueKind.String || !facts.TryAdd(property.Name, property.Value.GetString()!)) return false;
+            if (property.Value.ValueKind != JsonValueKind.String || !facts.TryAdd(property.Name, property.Value.GetString()!)) return null;
             if (property.Name.StartsWith("history-", StringComparison.Ordinal)) rowCount++;
             if (property.Name.StartsWith("addition-", StringComparison.Ordinal)) additionCount++;
             if (property.Name.StartsWith("parents-", StringComparison.Ordinal)) parentPieces++;
@@ -565,7 +562,7 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
         if (!Count("commits", out int total) || !Count("matched", out int matched) || !Count("unmatched", out int unmatched)
             || !Count("queueWorkflowChanges", out int workflowCount) || !pieces && version is not (null or "2")
             || facts.ContainsKey("notEstablished") && (!compact || !Count("notEstablished", out notEstablished) || notEstablished == 0)
-            || total - matched - (long)notEstablished != unmatched) return false;
+            || total - matched - (long)notEstablished != unmatched) return null;
 
         string? retentionGap = facts.GetValueOrDefault("retentionGap");
         bool historyAttention = facts.ContainsKey("historyAttention");
@@ -576,13 +573,10 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
             || retentionGap is not null && (linked || !Count("omittedHistory", out omittedHistory)
                 || !Count("omittedAdditions", out omittedAdditions))
             || retentionGap is null && (facts.ContainsKey("omittedHistory") || facts.ContainsKey("omittedAdditions")))
-            return false;
+            return null;
         var uncheckedCommits = new List<string>();
         var workflows = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        ILookup<string, string?>? checkedCommits = checkingBody ? null : CheckedLandings(model, scope, receipt);
-        // Older receipts retain their exact attribution so their signed asks remain recoverable.
-        HashSet<string>? legacyGroups = !checkingBody && version is null ? LegacyQueueLandings(model, scope, receipt) : null;
         int priorCount = 0;
         string? prior = linked ? baseline : null;
         for (int i = 0; i < rowCount; i++)
@@ -591,21 +585,18 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
             string[] parts = row?.Split(' ') ?? [];
             if (parts.Length != 4 || !Commit(parts[0]) || parts[0] == baseline || !seen.Add(parts[0])
                 || parts[1] != "-" && !Commit(parts[1]) || (prior is not null && prior != parts[1])
-                || parts[3] is not ("changed" or "same")) return false;
+                || parts[3] is not ("changed" or "same")) return null;
             if (parts[2] == "prior" && version is not null && rewrite) priorCount++;
-            else if (parts[2] is not ("checked" or "unmatched")
-                || checkedCommits is not null && (parts[2] == "checked") != (checkedCommits.Contains(parts[0])
-                    || legacyGroups?.Contains(parts[0]) == true)) return false;
+            else if (parts[2] is not ("checked" or "unmatched")) return null;
             if (parts[2] == "unmatched") uncheckedCommits.Add(Unmatched(parts[0]));
             if (parts[3] == "changed") workflows.Add(Workflow(parts[0]));
             prior = parts[0];
         }
         if ((rowCount > 0 || linked) && (head is null || head != prior) || total != rowCount - priorCount + additionCount
             || workflows.Count != workflowCount)
-            return false;
+            return null;
         var landings = new HashSet<string>(seen, StringComparer.Ordinal);
         var additions = new Dictionary<string, Addition>(StringComparer.Ordinal);
-        var claimed = new HashSet<string>(StringComparer.Ordinal);
         int unknown = 0;
         long omittedParents = 0;
         int usedPieces = 0;
@@ -614,7 +605,7 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
             string? row = facts.GetValueOrDefault($"addition-{i.ToString(CultureInfo.InvariantCulture)}");
             string[] parts = row?.Split(' ') ?? [];
             if (parts.Length < 3 || !Commit(parts[0]) || parts[0] == baseline || !seen.Add(parts[0]) || !landings.Contains(parts[1])
-                || parts[2] is not ("checked" or "unmatched") && (!compact || parts[2] != "unknown")) return false;
+                || parts[2] is not ("checked" or "unmatched") && (!compact || parts[2] != "unknown")) return null;
             string[]? parents;
             int omitted = 0;
             if (compact && (parts.Length == 3 || Commit(parts[3]) || parts[3].StartsWith('/')))
@@ -622,48 +613,44 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
                 int end = parts.Length;
                 if (end > 3 && parts[^1].StartsWith('/'))
                 {
-                    if (!CanonicalCount(parts[--end][1..], out omitted) || omitted == 0) return false;
+                    if (!CanonicalCount(parts[--end][1..], out omitted) || omitted == 0) return null;
                     omittedParents += omitted;
                 }
                 parents = parts[3..end];
-                if (parents.Length + (long)omitted > InlineParents) return false;
+                if (parents.Length + (long)omitted > InlineParents) return null;
             }
             else if (pieces)
             {
                 if (parts.Length != 5 || !ReadParentCounts(parts[3], compact, out int kept, out omitted)
-                    || kept > parentPieces * (long)ParentsPerPiece) return false;
+                    || kept > parentPieces * (long)ParentsPerPiece) return null;
                 omittedParents += omitted;
                 parents = ReadParents(facts, i, parts[0], kept);
-                if (parents is null || parts[4] != ParentDigest(parents)) return false;
+                if (parents is null || parts[4] != ParentDigest(parents)) return null;
                 usedPieces += Pieces(parents.Length);
             }
             else parents = parts[3..];
             if (parents.Any(parent => parent == parts[0] || !Commit(parent)) || parents.Distinct(StringComparer.Ordinal).Count() != parents.Length)
-                return false;
+                return null;
             additions.Add(parts[0], new(parts[0], parts[1], parents, omitted));
             if (parts[2] == "unmatched") uncheckedCommits.Add(Unmatched(parts[0]));
             else if (parts[2] == "unknown") unknown++;
-            else claimed.Add(parts[0]);
         }
-        landings.Add(baseline!);
-        bool exactCredit = version == CurrentVersion;
         if (usedPieces != parentPieces || retentionGap != RetentionGap(omittedHistory, omittedAdditions, omittedParents, version)
-            || unknown != notEstablished || unknown > 0 && omittedParents == 0 && omittedAdditions == 0 && !(exactCredit && historyAttention)
-            || uncheckedCommits.Count != unmatched || checkedCommits is not null
-                && !CoveredAdditions(checkedCommits, additions, exactCredit, historyAttention || omittedAdditions > 0 ? landings : null)
-                    .SetEquals(claimed)) return false;
+            || unknown != notEstablished || unknown > 0 && omittedParents == 0 && omittedAdditions == 0 && !(version == CurrentVersion && historyAttention)
+            || uncheckedCommits.Count != unmatched) return null;
         var findings = new List<string>(uncheckedCommits);
         if (unknown > 0) findings.Add(NotEstablished(unknown));
         findings.AddRange(workflows);
         if (host is not null && host != recorded) findings.Add(Visibility(host, recorded));
         string[] mismatches = Drifts(Findings(receipt));
-        if (drift != mismatches.Length > 0 || mismatches.Length > 1 && mismatches.Contains(UnnamedDrift, StringComparer.Ordinal)) return false;
+        if (drift != mismatches.Length > 0 || mismatches.Length > 1 && mismatches.Contains(UnnamedDrift, StringComparer.Ordinal)) return null;
         findings.AddRange(mismatches);
         if (gap is not null) findings.Add(gap);
         if (retentionGap is not null) findings.Add(retentionGap);
         bool attention = uncheckedCommits.Count != 0 || workflows.Count != 0 || host is not null && host != recorded || drift
             || rewrite || retentionGap is not null || historyAttention;
-        return Fact(receipt, "attention") == (attention ? "true" : "false") && findings.SequenceEqual(Findings(receipt), StringComparer.Ordinal);
+        return Fact(receipt, "attention") == (attention ? "true" : "false") && findings.SequenceEqual(Findings(receipt), StringComparer.Ordinal)
+            ? new(receipt, facts, findings, additions) : null;
 
         bool Count(string name, out int value) => int.TryParse(facts.GetValueOrDefault(name), NumberStyles.None, CultureInfo.InvariantCulture, out value);
     }

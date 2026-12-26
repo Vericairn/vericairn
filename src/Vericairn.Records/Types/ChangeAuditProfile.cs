@@ -20,17 +20,15 @@ internal abstract partial class ChangeAuditProfile
     private static partial ChangeAuditProfile ShippedProfile();
 
     internal abstract string Kind { get; }
-    internal abstract ChangeAuditRange? Range(EstateModel model, ChangeAuditScope scope,
-        RecordEnvelope? merge = null, RecordEnvelope? endpointReceipt = null, RecordEnvelope? before = null);
+    /// <summary>Where the next audit starts and ends: one on demand, or one of a merge.</summary>
+    internal abstract ChangeAuditRange? Range(EstateModel model, ChangeAuditScope scope, RecordEnvelope? merge = null, RecordEnvelope? endpointReceipt = null);
     internal abstract void Validate(ValidationContext context, JsonElement target);
     internal abstract ILookup<string, string?> CoveredLandings(EstateModel model, ChangeAuditScope scope);
     internal abstract bool AllowsBaseline(EstateModel model, string by, string baseline);
     internal abstract ChangeAuditRead Unavailable(ChangeAuditRange range, RecordEnvelope resource);
     internal abstract bool MatchesTarget(EstateModel model, ChangeAuditScope scope, RecordEnvelope receipt);
-    /// <summary>Which asks answer for what a recorded audit found.</summary>
+    /// <summary>Which asks answer for what a recorded audit found. An ask that did once always does.</summary>
     internal abstract ChangeAuditStanding Standing(EstateModel model, RecordEnvelope receipt);
-    /// <summary>Whether this ask answers for something that a recorded audit found. An ask that did at its time always does.</summary>
-    internal abstract bool Answers(EstateModel model, RecordEnvelope receipt, string ask);
     /// <summary>The recorded audits of a target with a finding that no ask answers for, oldest first.</summary>
     internal abstract IEnumerable<RecordEnvelope> Unasked(EstateModel model, ChangeAuditScope scope);
     /// <summary>The receipt that already says what a reading says, when asks answer for all that it found and it closes nothing.</summary>

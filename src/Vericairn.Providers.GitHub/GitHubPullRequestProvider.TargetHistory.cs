@@ -38,8 +38,6 @@ public sealed partial class GitHubPullRequestProvider
 
         const string canceled = "The target history read was canceled.";
         const string endpointUnreadable = "The exact target history endpoint could not be read.";
-        const string baselineAbsent = "The audit baseline is absent from the target's first-parent history.";
-        const string selectedMissing = "The selected landing was not found between the live target head and the audit baseline.";
         string tip;
         PinnedHistoryCommit? branchCommit;
         try
@@ -64,7 +62,7 @@ public sealed partial class GitHubPullRequestProvider
 
         string endpoint = through ?? tip;
         if (tip == baseline)
-            return new(endpoint == baseline ? endpoint : null, [], endpoint == baseline, endpoint == baseline ? null : selectedMissing)
+            return new(endpoint == baseline ? endpoint : null, [], endpoint == baseline, endpoint == baseline ? null : SoftwareTargetHistory.MissingLanding)
             {
                 CommitHistoryRead = endpoint == baseline,
             };
@@ -82,13 +80,13 @@ public sealed partial class GitHubPullRequestProvider
         else if (walk.Cycle)
             reason = SoftwareTargetHistory.WithHostCount("The host reported a cycle in the target's first-parent history.", count);
         else if (!comparison.Complete || !walk.ReachedEveryCommit)
-            reason = SoftwareTargetHistory.WithHostCount((comparison.BaselineAbsent ? baselineAbsent + " " : "")
+            reason = SoftwareTargetHistory.WithHostCount((comparison.BaselineAbsent ? SoftwareTargetHistory.AbsentBaseline + " " : "")
                 + "The target's pinned newly reachable range could not be read completely.", count);
         else if (walk.Head is null)
-            reason = selectedMissing;
+            reason = SoftwareTargetHistory.MissingLanding;
         else if (walk.BaselineMissing)
         {
-            reason = baselineAbsent;
+            reason = SoftwareTargetHistory.AbsentBaseline;
             if (walk.NoCommonFirstParent) reason += " A common first parent with the baseline could not be established.";
         }
 

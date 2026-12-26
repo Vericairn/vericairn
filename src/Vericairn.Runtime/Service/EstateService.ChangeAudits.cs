@@ -331,9 +331,8 @@ public sealed partial class EstateService
             // Completion checks the current range. Replay uses the receipt and ask the completed action pinned.
             if (checkCurrentBaseline && ChangeAuditProfile.Fact(receipt, "baseline") != range.Baseline) return false;
         }
-        return !ChangeAuditProfile.NeedsAsk(receipt) || AuditProfile.Standing(model, receipt).Open.Count == 0
-            && response.AuditAsk is { } recordedAsk && model.ById.TryGetValue(recordedAsk.Id, out RecordEnvelope? ask)
-            && ask.ComputedHash == recordedAsk.Hash && AuditProfile.Answers(model, receipt, ask.Id);
+        return !ChangeAuditProfile.NeedsAsk(receipt) || AuditProfile.Standing(model, receipt) is { Open.Count: 0 } standing
+            && response.AuditAsk is { } recorded && standing.Asks.Any(ask => ask.Id == recorded.Id && ask.ComputedHash == recorded.Hash);
     }
 
     private static RecordEnvelope? AuditRun(EstateModel model, ChangeResponse response) =>
