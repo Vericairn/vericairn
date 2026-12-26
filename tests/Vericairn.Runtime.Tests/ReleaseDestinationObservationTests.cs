@@ -380,7 +380,9 @@ public class ReleaseDestinationObservationTests
             JsonArray evidence = body["evidence"]!.AsArray();
             JsonObject pin = evidence.Select(item => item!.AsObject()).Single(item =>
                 item["location"]?.GetValue<string>().StartsWith(ReleaseDestinationBinding.EvidenceLocation, StringComparison.Ordinal) == true);
-            string absent = Ulid(accepted.Id);
+            // The ids of a test run can count up by one, so an id near a real one can be real too.
+            string absent = accepted.Id[..10] + new string('0', 16);
+            Assert.False(model.ById.ContainsKey(absent));
             pin["location"] = ReleaseDestinationBinding.EvidenceLocation + absent;
             if (publication) Observed(body, absent, url, at, CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(new
             {
@@ -402,7 +404,7 @@ public class ReleaseDestinationObservationTests
             Assert.False(InEstate(earlier, latest));
         }
 
-        static string Ulid(string? like = null) => like is null ? Vericairn.Records.Identity.Ulid.NewUlid().Value : like[..^1] + (like[^1] == '0' ? '1' : '0');
+        static string Ulid() => Vericairn.Records.Identity.Ulid.NewUlid().Value;
 
         static byte[] Observation(RecordEnvelope operation, string url, string at) => CanonicalJson.SerializeUtf8(JsonSerializer.SerializeToElement(new
         {
