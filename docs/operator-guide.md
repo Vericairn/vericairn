@@ -1579,7 +1579,8 @@ any live files.
   parent. If an unfinished merge prevents a save, finish or abort it before running the steps again. The steps refuse a
   sparse checkout before they change anything. Run the `git sparse-checkout disable` command that they print, then run
   the same steps again. An edit that a `skip-worktree` or `assume-unchanged` mark hides from Git is saved like any other.
-  A file loses its mark when the return puts back another version of it.
+  A file loses its mark when the return puts back another committed version of it. When only the hidden edit differed,
+  the mark stays.
 - The repository return puts the records, the estate folder, the generated registers and the pages named by document
   revision records back to the pre-upgrade commit in one marked commit. Other files and their staging stay in place.
   A file and a directory that conflict at a path the return puts back stop it before staging. The output names the paths
