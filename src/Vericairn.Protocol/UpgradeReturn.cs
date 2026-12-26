@@ -29,8 +29,15 @@ public sealed record UpgradeReturn(string PreviousPin, string Readability, IRead
 /// <param name="Id">Its id.</param>
 /// <param name="CreatedAt">When it was made.</param>
 /// <param name="Commit">The estate repository's checked-out commit before the upgrade; null for a local-only estate or one with no repository.</param>
-/// <param name="Clean">Whether the working tree had no change beside that commit.</param>
+/// <param name="Clean">True only when the working tree was seen to have no change beside that commit. <see cref="WorkingTree"/> says why it is false.</param>
 /// <param name="Directory">Where it is kept on the runtime's machine.</param>
 /// <param name="StateHash">The hash of its inventory of exported files.</param>
 /// <param name="Files">The exported files, by name.</param>
-public sealed record UpgradeRestorePoint(string Id, string CreatedAt, string? Commit, bool Clean, string Directory, string StateHash, IReadOnlyList<string> Files);
+public sealed record UpgradeRestorePoint(string Id, string CreatedAt, string? Commit, bool Clean, string Directory, string StateHash, IReadOnlyList<string> Files)
+{
+    /// <summary>
+    /// From 0.9.7 (FIX-252): what was seen of the working tree beside <see cref="Commit"/>: clean, uncommitted-changes or not-checked.
+    /// Null when the restore point names no commit.
+    /// </summary>
+    public string? WorkingTree { get; init; }
+}

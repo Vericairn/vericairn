@@ -772,16 +772,39 @@ predates (the manifest's verified-dependency pin and the `vericairn-release` obs
 0.9.0, the first authority and history checkpoints from 0.9.2); or `unconfirmed`, when the previous pin is a source build whose release
 is unknown and the upgrade adds such a thing. `--check` and an applied upgrade print the verdict with each reason, and a one-way upgrade
 is refused (`one-way`), with nothing changed, unless `--one-way` confirms it. Before it writes anything, an applied upgrade records a
-restore point: the estate repository's checked-out commit (none for a local-only estate) and an export of this machine's local state for
-the clone, a consistent copy of its live store and the files beside it, under `restore-points/<id>` beside the live store, with an
-inventory of their hashes in `restore-point.json`. The migration record's changes name the restore point's id, commit and inventory
-hash and the verdict, never its directory. The output then states the way back to the previous release, step by step with this
-machine's paths: stop the runtime, return the estate's files to the commit with their exact bytes (`git -c core.autocrlf=false stash
---include-untracked` before the upgrade is committed, `git -c core.autocrlf=false revert` of its commit after, so that no line
-ending changes on Windows), copy the exported state back beside the live store, and run the previous release. With
-`--json`, the response adds `return`: `previousPin`, `readability`, `oneWay`, `reasons`, `steps` and, once applied, `restorePoint`
-(`id`, `createdAt`, `commit`, `clean`, `directory`, `stateHash`, `files`). A restore point is removed again when the upgrade is not
-applied.
+restore point under `restore-points/<id>` beside the live store. It keeps the repository's checked-out commit for a repository-synced
+estate and an export of this machine's local state for the clone. From 0.9.7 (FIX-252), it also keeps the exact contents of
+`estate/manifest.json` and the other estate files the upgrade replaces. The paths and hashes are in `restore-point.json`.
+The migration record names the restore point's id, commit and inventory hash and the verdict, never its directory.
+
+`--check` and an applied upgrade print the same return steps. The applied response identifies the restore point directory.
+Run the printed scripts from the named estate folder.
+In a repository-synced Git estate, both forms refuse the upgrade if the current manifest or the release observation it
+names is uncommitted. Other uncommitted work, or a working tree that could not be checked, produces a warning, which an
+applied upgrade prints on standard error before it writes anything. The pin is also read in a linked worktree, in a submodule
+and beside a separate Git folder. When it cannot be read, the upgrade is refused with the reason and what to do, and
+nothing is written. The return saves the working files that Git does not
+ignore and any distinct staged versions on one local branch. Review it before pushing. One marked commit restores the
+estate paths from the pre-upgrade commit, leaving other files and their staging in place. A file and a directory that
+conflict at a path the return puts back stop it before staging. Move the blocking version aside, and commit the move
+if that version is committed. The steps refuse a sparse checkout before they change anything, and print the
+`git sparse-checkout disable` command to run before you repeat them. When records or other estate files were committed after an interrupted run, the repeat stops
+before it changes anything, names them and prints the command that saves them on a second branch. A repeat after the mark
+changes nothing. Use the printed recovery commands to recover compatible records by path or by selecting the sibling
+branch tip and fork commit. They list what is left on each saved branch, and the command that brings back a page. Run the
+earlier release's estate check before committing.
+
+For local-only estates, the return finishes and marks all moves to `after-upgrade` before restoring the saved files and
+state. A retry skips completed copies and stops if an unfinished copy would replace a different file. Move that
+version aside before retrying. The retained databases hold the later records. The steps check for
+missing saved copies before moving live files. The earlier runtime starts a fresh event journal. See
+[the operator's guide](operator-guide.md#the-restore-point-and-the-way-back-094).
+
+With `--json`, `return` has `previousPin`, `readability`, `oneWay`, `reasons`, `steps` and, once applied, `restorePoint`
+(`id`, `createdAt`, `commit`, `clean`, `workingTree`, `directory`, `stateHash`, `files`). `clean` is true only when the working
+tree was seen to be clean. From 0.9.7 (FIX-252), `workingTree` says `clean`, `uncommitted-changes` or `not-checked`, and is null
+without a commit. The `restore point` line and the migration record say the same. A restore point is removed again when the
+upgrade is not applied.
 
 ```sh
 vericairn estate upgrade --to <published-version> --check
@@ -799,9 +822,9 @@ does, so no writable session opens meanwhile. While a daemon, an MCP server (`ve
 it) or another command has the estate open for writing, the upgrade is refused with nothing changed, and the message says to run it
 through the daemon serving the estate, or after stopping the daemon and closing any MCP server. A change detected while a database is
 copied refuses the upgrade too; the check catches some changes by a process that writes without the lock, not all of them
-([limitations](limitations-and-platforms.md)). The
-way back names each database's `-wal` and `-shm` to remove before the exported state is copied back, and the clone's live store too
-when it kept none before the upgrade.
+([limitations](limitations-and-platforms.md)). The way back moves the current databases and their `-wal`, `-shm`
+and `-journal` files aside before restoring the pre-upgrade exports. If a repository-synced clone kept no live store before the
+upgrade, the earlier release builds one from the repository.
 
 `vericairn runtime status` adds a `release` line with the serving daemon's release against the estate's pin and, while they
 differ, a `mismatch:` line with the commands that settle it. Its `--json` adds `servingRelease`, `pin` (the manifest's pin as

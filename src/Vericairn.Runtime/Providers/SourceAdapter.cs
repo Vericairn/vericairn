@@ -46,6 +46,15 @@ internal interface ISourceRepositoryIdentity
     RepositoryIdentityObservation InspectIdentity(string path);
 }
 
+internal sealed record SourceHeadFiles(string? Commit, IReadOnlyDictionary<string, byte[]> Files);
+
+// An upgrade pins the checked-out commit and requested file bytes without consulting the working tree or index.
+internal interface ISourceHeadFiles
+{
+    // Null outside a repository; a null commit denotes an unborn branch. Unavailable data refuses with its reason.
+    SourceHeadFiles? ReadFilesAtHead(string root, IReadOnlyList<string> paths);
+}
+
 // A consumer that judges every regular file needs exact names, including nonportable names it will never materialize.
 internal interface IPreservedSourceTree
 {

@@ -28,11 +28,11 @@ internal sealed class GitHardening : IDisposable
 
     private GitHardening(string control) => Control = control;
 
-    internal AcquisitionGitView Acquire(string source)
+    internal AcquisitionGitView Acquire(string source, (string Administration, string Common)? folders = null)
     {
         if (acquisitionSource is null)
         {
-            acquisition = new GitCommandAdapter().Acquire(this, source, null);
+            acquisition = new GitCommandAdapter().Acquire(this, source, null, folders: folders);
             acquisitionSource = source;
         }
         else if (acquisitionSource != source)

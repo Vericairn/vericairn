@@ -297,26 +297,39 @@ remains where the estate has no recorded Vericairn release, because the serving 
 published dependency. `vericairn runtime status` and `vericairn status` show the serving daemon's
 release against the estate's pin, with a mismatch line and its commands while they differ.
 
-From 0.9.4 (FIX-145), an upgrade can be undone, and says beforehand when the previous release could not come back to the estate.
-`--check` and the applied upgrade say whether the release pinned before can still read the estate after the upgrade: `readable`,
-`one-way` (the upgrade moves the record format, or adds to the manifest or the records something that release predates, each named) or
-`unconfirmed` (a source pin whose release is unknown). A one-way upgrade is refused, with nothing changed, until you confirm it with
-`--one-way`. Before it writes anything, the applied upgrade records a restore point: the estate repository's commit and an export of
-this machine's local state for the clone, its live store included, beside the live store under your Vericairn home. The migration
-record names the restore point by id, commit and inventory hash. The output ends with the way back to the previous release:
+From 0.9.4 (FIX-145), the upgrade says whether the release pinned before can still read the estate immediately after the upgrade.
+The verdict is `readable`, `one-way` (the upgrade adds a format, field or record the previous release predates) or `unconfirmed`
+(the previous pin is a source build of unknown release). A one-way upgrade requires `--one-way`. From 0.9.7 (FIX-252),
+`--check` and the applied upgrade print the same return steps for the estate, with commands for the shell the output names.
+Keep the applied upgrade's output. It identifies the restore point to use. For a repository-synced estate in Git,
+commit `estate/manifest.json` and the release observation it names before upgrading. Other uncommitted work
+produces a warning in the check and applied output, and so does a working tree that could not be checked. A linked worktree,
+a submodule and a separate Git folder are upgraded the same way. If the committed pin cannot be read, the upgrade is refused
+with the reason and what to do.
 
-1. Stop the runtime serving the estate on this machine (`vericairn runtime stop`).
-2. Return the estate's files to the restore point's commit: `git -c core.autocrlf=false stash --include-untracked` before you
-   commit the upgrade, or `git -c core.autocrlf=false revert` of its commit after. With line-ending conversion off, every file
-   returns with its exact bytes on Windows too, as the estate's `.gitattributes` (`eol=lf`) keeps them on a checkout.
-   `estate/manifest.json` then pins the previous release again.
-3. With no runtime serving the estate, copy the restore point's exported state back beside the live store, removing the live
-   store's `-wal` and `-shm` files first; the output names both directories.
-4. Run the previous release: `./bootstrap runtime start` (`.\bootstrap.ps1 runtime start` on Windows) fetches the release the
-   manifest pins.
+1. From the estate folder named in the output, close other writers and run the printed return script. Its stop step uses
+   the estate's bootstrap when present.
+2. The return checks that the listed saved copies exist before moving live files. For a local-only estate, it retains
+   the current databases, their companions and the replaced estate files in `after-upgrade`. It finishes and marks
+   the moves before copying back the pre-upgrade files and state. A retry skips completed copies. Move a different
+   file at an unfinished copy's destination aside before retrying.
+3. For a repository-synced estate, the steps save the current state of Git on one named branch, including uncommitted
+   files and any distinct staged versions. Review that branch before pushing it. One marked commit restores the older
+   estate's records, estate folder, generated registers and revision pages. Other files and their staging stay in place.
+   The return stops before staging if a file and directory conflict at a path it puts back. Move the blocking version
+   aside, and commit the move if that version is committed. The steps refuse a sparse checkout before they change
+   anything. Run the `git sparse-checkout disable` command that they print, then run them again. If records or other estate files were committed after an
+   interrupted run, the repeat stops before it changes anything, names them and prints the command that saves them on a
+   second branch. Run it, then run the steps again. Rerunning after the marked commit changes nothing.
+4. Start the earlier release with the command in the output. The bootstrap for a release-pinned estate reads the
+   restored manifest. The earlier release starts a fresh event journal and tells clients with old cursors to refresh.
 
-Records written after a one-way upgrade stay behind on the way back, since the previous release cannot read them. A local-only
-estate's records are in its live store, so its restore point names no commit and the exported state carries them.
+The retained databases hold later local-only records. The saved branch holds later repository-synced records. Use the
+optional commands to bring back a compatible record and its generated page, or choose a sibling branch's tip and fork
+commit to bring back its records. The script lists the records left on each saved branch, and the pages with the command
+that brings each one back. Run the earlier release's estate check before committing and leave records it cannot read on
+their saved branch.
+See [the operator's guide](operator-guide.md#the-restore-point-and-the-way-back-094).
 
 From 0.9.2 the upgrade also names the estate's first authority in the manifest's `firstAuthority`, the root
 operator's admission of its own first device, when the manifest names none, and the migration's changes say so.

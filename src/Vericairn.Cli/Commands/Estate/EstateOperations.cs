@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Vericairn.Adapters.Git;
 using Vericairn.Daemon;
 using Vericairn.Protocol;
 using Vericairn.Records.Authoring;
@@ -10,6 +11,8 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Updates;
 using Vericairn.Runtime.Portability;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Store;
 using Vericairn.Sdk;
 using static Vericairn.Cli.CommandContext;
@@ -401,6 +404,20 @@ internal sealed class EstateOperations(CommandContext context)
     public int Upgrade(string root, string version, string? by, bool check, bool json, string? from = null, string? buildIdentity = null, string? line = null, string? channel = null, bool oneWay = false,
         string? confirmInventory = null, IReadOnlyList<string>? excludeHeads = null, IReadOnlyList<string>? includeHeads = null, IReadOnlyList<string>? removeDeclarations = null)
     {
+        if (!check)
+        {
+            try
+            {
+                if (EstateManifest.Load(root, new FindingList())?.Profile == "repository-synced"
+                    && EstateService.EarlyUpgradeWarning(new GitCommandAdapter(), root) is { } early)
+                    context.Error.WriteLine("warning: " + early);
+            }
+            catch (Exception exception) when (exception is ProviderRefusedException or IOException or UnauthorizedAccessException)
+            {
+                // The upgrade determines whether it can read the repository for the restore point.
+            }
+        }
+
         UpgradeResponse? upgraded = null;
         int code = context.WithApi(root, api =>
         {
@@ -480,7 +497,16 @@ internal sealed class EstateOperations(CommandContext context)
                     _ => $"previous release unconfirmed: {string.Join("; ", back.Reasons)}",
                 });
                 if (back.RestorePoint is { } point)
-                    context.Output.WriteLine($"restore point {point.Id}: {(point.Commit is null ? "no repository commit" : "commit " + point.Commit + (point.Clean ? string.Empty : " (with uncommitted changes)"))}; local state {point.Directory} ({point.StateHash})");
+                {
+                    string tree = point.WorkingTree switch
+                    {
+                        "uncommitted-changes" => " (with uncommitted changes)",
+                        "not-checked" => " (the working tree could not be checked)",
+                        // A daemon from before 0.9.7 does not say what it saw.
+                        _ => point.Clean ? string.Empty : " (working tree not confirmed clean)",
+                    };
+                    context.Output.WriteLine($"restore point {point.Id}: {(point.Commit is null ? "no repository commit" : "commit " + point.Commit + tree)}; local state {point.Directory} ({point.StateHash})");
+                }
                 context.Output.WriteLine(plan.Applied ? $"way back to {back.PreviousPin}:" : "restore point and way back:");
                 for (int step = 0; step < back.Steps.Count; step++)
                     context.Output.WriteLine($"  {step + 1}. {back.Steps[step]}");

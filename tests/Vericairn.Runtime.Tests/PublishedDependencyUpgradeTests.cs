@@ -438,7 +438,9 @@ public sealed class PublishedDependencyUpgradeTests
         Assert.Equal(["live.db", "objects.db"], point.Files);
         Assert.Equal(records, RestorePointInspection.Rows(Path.Combine(point.Directory, "state", "live.db")));
         Assert.Equal(objects, RestorePointInspection.Rows(Path.Combine(point.Directory, "state", "objects.db")));
-        Assert.Contains("first removing live.db-wal, live.db-shm, objects.db-wal and objects.db-shm there.", plan.Return.Steps[2], StringComparison.Ordinal);
+        Assert.Contains(plan.Return.Steps, step => step.StartsWith("Move the present local state", StringComparison.Ordinal)
+            && step.Contains("live.db", StringComparison.Ordinal) && step.Contains("objects.db", StringComparison.Ordinal)
+            && step.Contains("-wal", StringComparison.Ordinal) && step.Contains("-shm", StringComparison.Ordinal));
     }
 
     private static EstateService Open(TestEstate estate, PublishedReleaseFixture fixture, HttpClient client, bool readOnly = false)
