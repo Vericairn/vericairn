@@ -81,7 +81,7 @@ public sealed partial class EstateService
     {
         RecordEnvelope? stop = LatestOperatorReview(model, claim.Configuration, claim.By, review);
         if (stop is null || OperatorStopApproval(model, stop, claim.By) is not { } approval
-            || WidenedChangeExposure(stop, intent, retainEarlierFacts: false))
+            || WidenedOutwardExposure(stop, intent, retainEarlierFacts: false))
             return null;
         return approval;
     }

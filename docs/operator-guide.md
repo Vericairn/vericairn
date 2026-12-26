@@ -1136,19 +1136,20 @@ published change across lines, supply both `--backport-of <release-id>` and
 `--backport-hash <exact-hash>`. The source must be a current published release of
 the same product in another line. Every channel permits this reference.
 
-The GitHub provider prints these manual publication commands:
+The GitHub provider uses these options for manual publication.
 
-| Channel | Command |
+| Channel | Example command |
 | --- | --- |
 | `stable` | `gh release edit <tag> -R <repo> --draft=false --latest` |
 | `lts` | `gh release edit <tag> -R <repo> --draft=false --latest=false` |
 | `prerelease` | `gh release edit <tag> -R <repo> --draft=false --prerelease` |
 | `nightly` | `gh release edit <tag> -R <repo> --draft=false --prerelease` |
 
-Only stable marks GitHub latest. The operator still accepts the exact candidate
-and runs the publication command; every channel follows the existing acceptance
-and observation procedure. An older provider without channel support supplies
-its original stable command and reports other channels as unsupported.
+Only stable marks GitHub latest. After accepting the exact candidate, use the
+command from a fresh `vericairn release observe` before publishing on any channel.
+The provider can include `--target <commit>` when publishing would otherwise tag
+a branch. An older provider without channel support supplies its original stable
+command and reports other channels as unsupported.
 
 `docs notes --line <name> --from <version> --to <version> --out <set>` selects a
 line's release history and shows backports into and out of that line, with both
@@ -1194,7 +1195,7 @@ publishes a release automatically.
 From 0.9.2 a release can run as a goal on the software pack's release flow, which orders the steps below and checks the traps of
 earlier releases before each ([the software release and upgrade flows](#the-software-release-and-upgrade-flows-092)).
 
-A release of a software product is recorded as intent before effect, through a release provider: a module that builds a release on a destination, observes the run and the draft, and names the operator's manual publication without ever running it. 0.9.6 carries one, the GitHub Releases provider (`github-releases`), which dispatches a GitHub Actions workflow and observes it through the GitHub CLI logged in as you on the runtime's machine; Vericairn never sees or stores the token, and never publishes. `vericairn release providers` lists the providers and adapters this build carries, each with the settings it declares, their defaults and the setting that names the destination.
+A release of a software product is recorded as intent before effect through a release provider. The 0.9.6 GitHub Releases provider (`github-releases`) uses the GitHub CLI on the runtime's machine to dispatch a GitHub Actions workflow and observe the run and draft. The GitHub CLI handles the login, and the operator publishes by hand. `vericairn release providers` lists the available providers and adapters, their settings and defaults, and the setting that names each destination.
 
 A release goes through the provider its request names (`--provider`) or the one its product declares, and is refused when neither does. A product declares how its releases are made in the optional `release` object of its product record: the destination (the provider and the settings the product fixes, for GitHub at least `repository`), the checksum asset, and the artifacts a complete release carries, each a name with `{version}` and optionally `{platform}`, a role (distributable, bill of materials, notices, documentation or other) and its platforms. Without declared artifacts, a generic rule reads the draft: a platform identifier in an asset's name gives its platform, and a draft is complete when its checksum file names every other asset. From 0.9.4 (FIX-140) a draft is complete only when it also attaches every file its checksum file names; once its run has succeeded, a draft that leaves one out is observed as a known failure naming each missing file, no candidate is recorded, and `release submit --check` names those files until the retry gives a reconciliation. `software.md` has the record's shape. Published releases before 0.4.2 refuse a product record that declares a release profile, so an estate records one only after every clone that writes to it runs 0.4.2 or later.
 
@@ -1315,12 +1316,27 @@ On POSIX the runtime must run under an init process, not as PID 1, without ignor
 `SA_NOCLDWAIT` or a separate child reaper. Unsupported hosts refuse before launch. Process-group escape
 and the existing containment limits still apply.
 
-The operator accepts the exact candidate before publishing:
+Before publishing, the operator accepts the exact candidate and observes its draft again.
 
 ```sh
-vericairn records new acceptance --by <operator id> --subject release:<candidate id>:<candidate hash> --body accept-release.json
-gh release edit v0.9.6 -R owner/name --draft=false --latest
-vericairn release observe --version 0.9.6 --product <product id> --by <builder id>
+vericairn records new acceptance --by <operator-id> --subject release:<candidate-id>:<candidate-hash> --body accept-release.json
+vericairn release observe --version <version> --product <product-id> --by <operator-id>
+```
+
+From 0.9.7, the runtime repeats the original draft proof and checks the tag, commit, artifact names, hashes, and sizes
+against the candidate. It gives no publish command if the draft is missing, differs, or cannot be proven. For GitHub,
+the checksum manifest must list exactly the recorded artifacts. A manifest with the same valid lines in a different
+order still matches. If the draft names a branch and the tag does not exist, the command sets the accepted commit as
+the target.
+
+Run the command returned by that observation by hand. The draft can change after the comparison, so observe again
+immediately before running the command. If you can restore the accepted draft at its recorded destination, observe
+it again. For another build, use the corrective release procedure for a new version.
+
+After publishing, observe again to record the publication.
+
+```sh
+vericairn release observe --version <version> --product <product-id> --by <operator-id>
 vericairn release list
 ```
 
@@ -3563,6 +3579,10 @@ Accepting and publishing stay the operator's. `accept` shows
 `vericairn records new acceptance --by <operator-id> --subject release:<candidate id>:<hash> --body accept-release.json`, and
 `publish` shows `gh release edit v<version> -R <owner/name> --draft=false --latest && vericairn release observe <version> --by <operator-id>`,
 each only when it is next. Only records an operator signed count for them.
+
+The shipped flow's publish request renders that command from its template without comparing it with the current draft.
+Before publishing, run `vericairn release observe --version <version> --product <product-id> --by <operator-id>` and use the
+command it returns after the draft comparison.
 
 The `withdraw` branch is entered by the candidate's withdrawal (`release withdraw`, which records the draft's deletion intent).
 `delete-draft` is reserved `publish`: its request carries `gh release delete v<version> -R <owner/name> --yes`, and it is done once

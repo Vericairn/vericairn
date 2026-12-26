@@ -9,6 +9,9 @@ using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
+using Vericairn.Records.Types;
+using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Store;
 
 namespace Vericairn.Runtime.Service;
@@ -37,11 +40,52 @@ public sealed partial class EstateService
         return (refusal is null ? signer?.DeviceId : null, refusal);
     }
 
+    // The two facts that fence what a provider reads after a dispatch, by their names in the operation's target. An installed provider that
+    // declares them needs both in a first record. A revision never takes away one that an earlier record of its chain signed, whichever
+    // provider is installed now; every other setting can change with a retry. This rule judges new writes only, never stored records.
+    private string? ReleaseDispatchWriteRefusal(RecordDraft draft, EstateModel model)
+    {
+        if (draft.Type != "operation" || PolicyRecords.Text(draft.Body, "action") != ReleaseFlow.DispatchAction
+            || PolicyRecords.Text(draft.Body, "provider") is not { } provider)
+            return null;
+
+        RecordEnvelope? predecessor = draft.Supersedes is { } id ? model.ById.GetValueOrDefault(id) : null;
+        bool first = predecessor?.Type != "operation"
+            || EstateModel.BodyString(predecessor, "provider") != provider
+            || EstateModel.BodyString(predecessor, "action") != ReleaseFlow.DispatchAction
+            || EstateModel.BodyString(predecessor, "identity") != PolicyRecords.Text(draft.Body, "identity");
+        var facts = Providers.Release(provider) as IReleaseDispatchRecordFacts;
+        JsonElement target = PolicyRecords.Property(draft.Body, "target");
+        JsonElement[] earlier = first ? []
+            : [.. model.Chain(predecessor!).Select(record => PolicyRecords.Property(model.ById[record].Body, "target"))];
+        string[] missing = [.. new[] { IReleaseDispatchRecordFacts.Commit, IReleaseDispatchRecordFacts.Authorities }
+            .Where(name => (first ? facts is not null : earlier.Any(previous => PolicyRecords.Property(previous, name).ValueKind != JsonValueKind.Undefined))
+                && !States(name))];
+        // Only release submit signs this line, and without the two facts it marks a release that an earlier version submitted. A record by
+        // hand that copies it from an older record would be read as one.
+        string? copied = first && !draft.Submitted && ReleaseCoordinationService.CarriesAdmissionBasis(draft.Body)
+            && !(States(IReleaseDispatchRecordFacts.Commit) && States(IReleaseDispatchRecordFacts.Authorities))
+            ? "This first record of a release carries the evidence line \"Release admission basis ...\", which only release submit writes. Without the signed "
+                + $"{IReleaseDispatchRecordFacts.Commit} and {IReleaseDispatchRecordFacts.Authorities} it would be read as a release that an earlier version of Vericairn submitted. "
+                + "Leave that line out of the record's evidence." : null;
+        if (missing.Length == 0) return copied;
+
+        string names = string.Join(" and ", missing);
+        return first
+            ? $"A release dispatch through '{provider}' needs its signed {names}. Use release submit to prepare and record it." + (copied is null ? "" : " " + copied)
+            : $"This revision does not state {names}, which an earlier record of this release signed. Keep every signed fact in the revision's target.";
+
+        // Without the provider that declared a fact, only its presence can be judged.
+        bool States(string name) => PolicyRecords.Text(target, name) is { } value && !string.IsNullOrWhiteSpace(value)
+            && (facts is null || (name == IReleaseDispatchRecordFacts.Commit ? facts.ValidCommit(value) : facts.ValidAuthorities(value)));
+    }
+
     // The proposal exists only in memory. Signature availability is checked without invoking Sign or presence.
     // Actual writes still run AuthorLocked and the complete signed-record validation under the same gate.
     private List<FindingDto> CheckReleaseRecord(RecordDraft draft, EstateModel model)
     {
         List<FindingDto> objections = [];
+        if (ReleaseDispatchWriteRefusal(draft, model) is string dispatchRefusal) objections.Add(new("error", "release.dispatch-facts", "release", dispatchRefusal));
         if (CommunicationWriteRefusal(draft, model) is { } communication) objections.Add(new("error", "release.author", "release", communication));
         string? refusal = ResolveSigner(model, draft, out IRecordSigner? signer);
         if (refusal is not null || model.Manifest?.RecordFormat >= 3 && signer is null)

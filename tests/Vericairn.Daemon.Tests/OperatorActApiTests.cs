@@ -229,6 +229,43 @@ public sealed class OperatorActApiTests
     }
 
     [Fact]
+    public async Task ReleasePreviewOnTheLocalSocketAuthenticatesTheRequestedOperator()
+    {
+        using var fixture = new StoppedChangeFixture();
+        using var signer = fixture.DesktopSigner();
+        EstateService runtime = fixture.Service;
+        var time = new ManualTime(DateTimeOffset.UtcNow);
+        await using var host = new DaemonHost(runtime, Path.Combine(runtime.Root, "endpoint.json"), runtime.Root,
+            new DaemonOptions { Time = time }, certificates: null, identity: null);
+        host.Authenticator.StartAccepting();
+        time.Advance(TimeSpan.FromSeconds(1));
+
+        await using ServiceProvider services = new ServiceCollection().AddLogging().AddRouting().BuildServiceProvider();
+        var routes = new MemoryRoutes(services);
+        RouteGroupBuilder group = routes.MapGroup(string.Empty);
+        group.AddEndpointFilter(new RequestScope(runtime, new LocalNetworkLedger(runtime.Root)));
+        ApiRoutes.Map(group, runtime, () => Assert.Fail("A release preview cannot shut down the runtime."));
+        using var unsigned = new VericairnClient(new HttpClient(new RouteTransport(routes, services, host))
+            { BaseAddress = new Uri("http://localhost/") });
+        using var signed = new VericairnClient(new HttpClient(new RouteTransport(routes, services, host, new DesktopRequestSigner(signer)))
+            { BaseAddress = new Uri("http://localhost/") });
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string by = fixture.Resume.By;
+        string other = runtime.Records("principal").First(principal => principal.Id != by).Id;
+        var preview = new ReleaseObserveRequest("1.0.0", null, by) { PreviewRecovery = true };
+
+        Assert.Equal("not-found", (await unsigned.ReleaseObserveAsync(preview, token)).Problem?.Code);
+        Assert.Equal("not-found", (await signed.ReleaseObserveAsync(preview, token)).Problem?.Code);
+        ClientRefusedException refused = await Assert.ThrowsAsync<ClientRefusedException>(
+            () => signed.ReleaseObserveAsync(preview with { By = other }, token));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        Assert.Equal(2, signer.Signatures);
+        Assert.Empty(runtime.Records("operator-request-close"));
+        Assert.Equal(0, fixture.Pushes);
+    }
+
+    [Fact]
     public async Task SignedLocalCompleteReadReturnsExactMaterialOnBothSidesOfTheDisplayLimit()
     {
         const int limit = 512 * 1024;

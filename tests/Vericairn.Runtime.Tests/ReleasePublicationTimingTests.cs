@@ -36,7 +36,8 @@ public class ReleasePublicationTimingTests
         {
             ["kind"] = "human", ["name"] = "Current publisher", ["roles"] = new JsonArray("operator"),
         }) : null;
-        string op = actingHolder?.Id ?? run.Estate.OperatorId;
+        // The current operator observes. The flow can put its publication to another person with the operator role.
+        string op = run.Estate.OperatorId;
         var signer = run.Estate.AdmitFileSigner(op, issuer: run.Policies.OperatorSigner);
         var operatorBody = new JsonObject { ["kind"] = "human", ["name"] = "Temporary operator", ["roles"] = new JsonArray("operator") };
         RecordEnvelope formerHolder = run.Add("principal", operatorBody);
@@ -54,7 +55,7 @@ public class ReleasePublicationTimingTests
         DateTimeOffset dueAt = run.Estate.Clock.AddHours(1);
         var options = new JsonObject { ["when.publish"] = $$$"""{"at":{"time":"{{{RecordParser.FormatTimestamp(dueAt)}}}"}}""" };
         RecordEnvelope goal = run.Add("goal", run.GoalBody(options,
-            roles: new JsonArray(FlowFixture.Role("publisher", op)),
+            roles: new JsonArray(FlowFixture.Role("publisher", actingHolder?.Id ?? op)),
             subject: new JsonObject { ["product"] = new JsonObject { ["type"] = "product", ["id"] = product.Id } }));
         run.Add("goal-status", new JsonObject { ["status"] = "active", ["note"] = "Activated for the test." }, subject: goal.Reference);
         Checkpoint(run.Policies, "adoption");
@@ -122,7 +123,7 @@ public class ReleasePublicationTimingTests
                     {
                         ["kind"] = "human", ["name"] = "Current publisher", ["roles"] = new JsonArray("contributor"),
                     }, supersedes: actingHolder!.Id);
-                    Assert.False(FlowPosition.HoldsReservedAct(run.Estate.Load(), op));
+                    Assert.False(FlowPosition.HoldsReservedAct(run.Estate.Load(), actingHolder.Id));
                     break;
                 case "release":
                     JsonObject withdrawn = PolicyFixture.Body(release);

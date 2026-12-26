@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>The GitHub provider: releases built by a dispatched GitHub Actions workflow and observed as runs and draft releases, through the GitHub CLI logged in as the user. Shipped inside Vericairn Community until packages exist.</Description>
+    <Description>The GitHub provider: releases built by a dispatched GitHub Actions workflow and observed as runs and draft releases, through the GitHub API using the existing operator login. Shipped inside Vericairn Community until packages exist.</Description>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 

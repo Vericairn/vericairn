@@ -30,7 +30,8 @@ internal sealed partial class RunAdmissionService(
     Func<WorkerOptions> workerOptions,
     Func<EstateModel, IReadOnlyList<RecordFile>, RecordEnvelope, RecordEnvelope, long?, string?, string?, JsonObject?, IReadOnlyList<string>?, string?, BriefResponse> assembleBrief,
     Func<EstateModel, string, PromptSelection, string?, (JsonObject? Use, Problem? Problem)> preparePrompt,
-    Func<IReadOnlySet<string>>? observeUnlaunchedWrites = null)
+    Func<IReadOnlySet<string>>? observeUnlaunchedWrites = null,
+    Func<string, SplitObjectContent>? readCutEvidence = null)
 {
     private readonly object gate = recordAccess.Gate;
     private readonly EstateSession session = recordAccess.Session;

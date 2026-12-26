@@ -1461,6 +1461,9 @@ public sealed class RuntimeDocument : Document
 /// <summary>One destination of a release as the records show it, with the four stages the design keeps apart.</summary>
 public sealed record DestinationRow(string Identity, string Version, string Repository, string OperationId, string OperationStatus, string? Run, string? ReleaseId, string? ReleaseStatus, string Preparation, string Submission, string ExternalReview, string Availability, string Provider = "", string? Product = null)
 {
+    /// <summary>The runtime's disposition and available next step for an exposure stop.</summary>
+    public ExposureStopView? ExposureStop { get; init; }
+
     /// <summary>The runtime's format-3 destination evidence and edition authority.</summary>
     public ReleaseDestinationStatus? Evidence { get; init; }
 
@@ -1518,7 +1521,7 @@ public sealed class SettingField(ProviderSettingRow setting, string? declared) :
 /// the draft, the publication), accept the exact candidate, and the operator's manual publication shown as a command the client
 /// never runs.
 /// </summary>
-public sealed class ReleaseWorkspace : Document
+public sealed partial class ReleaseWorkspace : Document
 {
     private string version = string.Empty, commit = string.Empty, reconciliation = string.Empty, qualified = string.Empty, limitations = string.Empty, signing = "unsigned developer build", cancelReason = string.Empty, status = "Nothing sent.", publish = string.Empty;
     private ProductRow? product;
@@ -1550,6 +1553,13 @@ public sealed class ReleaseWorkspace : Document
         set
         {
             if (!Set(ref selected, value)) return;
+            ClearRecoveryPreview();
+            Raise(nameof(HasRecovery));
+            Raise(nameof(RecoveryDetails));
+            Raise(nameof(CanPreviewRecovery));
+            Raise(nameof(NeedsRecoveryHandoff));
+            Raise(nameof(CanResumeRelease));
+            Raise(nameof(CanReconcileRelease));
             Raise(nameof(Publish));
             Raise(nameof(CanAcceptDestination));
         }
@@ -1720,10 +1730,12 @@ public sealed class ReleaseWorkspace : Document
         ReleaseObserveRequest request = Selected is not null
             ? new ReleaseObserveRequest(targetVersion, Selected.Repository, by, Lines(Qualified), Lines(Limitations), signingState, cancel, Selected.Product, Selected.Provider)
             : new ReleaseObserveRequest(targetVersion, null, by, Lines(Qualified), Lines(Limitations), signingState, cancel, Product!.Id);
-        PublicationTarget? target = Selected?.UsesDestinationBinding == true || Destinations.Any(row => row.UsesDestinationBinding)
-            ? CurrentPublicationTarget() : null;
-        await AnswerAsync(() => api.ReleaseObserveAsync(request, cancellationToken: cancellationToken), target).ConfigureAwait(true);
+        await AnswerAsync(() => api.ReleaseObserveAsync(request, cancellationToken: cancellationToken), BoundPublicationTarget()).ConfigureAwait(true);
     }
+
+    // The destination a command belongs to, wherever the rows are bound to their destinations. It shows for that selection alone.
+    private PublicationTarget? BoundPublicationTarget() => Selected?.UsesDestinationBinding == true || Destinations.Any(row => row.UsesDestinationBinding)
+        ? CurrentPublicationTarget() : null;
 
     private const string MissingDestinationEvidenceStatus =
         "The runtime did not supply the destination evidence. Refresh the estate or connect to a runtime that can identify this release operation.";
@@ -1758,10 +1770,10 @@ public sealed class ReleaseWorkspace : Document
 
     private async Task AnswerAsync(Func<Task<ReleaseResponse>> call, PublicationTarget? target = null)
     {
+        SetPublication(string.Empty, target, null);
         try
         {
             LastResponse = null;
-            if (target is not null) SetPublication(string.Empty, target, null);
             ReleaseResponse response = await call().ConfigureAwait(true);
             LastResponse = response;
             string message = response.Problem is null ? response.Message : AssignmentComposer.Refusal(response.Problem);
@@ -1777,10 +1789,7 @@ public sealed class ReleaseWorkspace : Document
                     $"\nBasis size: {check.BasisBytes} bytes; nothing retained.";
             if (response.Policies is { } policies) Status += "\n" + policies.Text;
             foreach (string hash in response.BasisEvidence ?? []) Status += "\nRetained evidence: vericairn release basis " + hash;
-            if (response.Publish is not null)
-            {
-                SetPublication(response.Publish, target, response.Candidate?.Id ?? response.ReleaseId);
-            }
+            if (response.Ok) SetPublication(response.Publish, target, response.Candidate?.Id ?? response.ReleaseId);
         }
         catch (Exception exception) when (ClientFailure.FromException(exception) is not null)
         {
@@ -1804,9 +1813,9 @@ public sealed class ReleaseWorkspace : Document
         Status = string.Empty;
     }
 
-    private void SetPublication(string command, PublicationTarget? target, string? candidate)
+    private void SetPublication(string? command, PublicationTarget? target, string? candidate)
     {
-        publish = command;
+        publish = command ?? string.Empty;
         publicationTarget = target;
         publicationCandidate = candidate;
         Raise(nameof(Publish));

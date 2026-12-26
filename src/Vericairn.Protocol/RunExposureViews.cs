@@ -40,6 +40,10 @@ public sealed record ExposureStopRow(AttentionReference Operation, AttentionRefe
     /// <remarks>Only command-enabled consumers show it.</remarks>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? CompleteReviewCommand { get; init; }
+
+    /// <summary>The release recovery decision, present on release exposure stops.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ReleaseRecovery? Recovery { get; init; }
 }
 
 /// <summary>A refusal observed by this worker installation; the refused run has no signed intent.</summary>
@@ -88,7 +92,8 @@ public static class RunExposurePresentation
         + (row.Request is { } request ? $", request {request.Id} at {request.Hash}" : row.State == "request-pending" ? ", request pending" : "")
         + ": " + row.Reason + (row.NextStep is { Length: > 0 } next ? "\n    " + next : "")
         + (row.RecoveryCommand is { Length: > 0 } recover ? "\n    Recover: " + recover : "")
-        + (row.CompleteReviewCommand is { Length: > 0 } review ? "\n    Read the complete rendering on the runtime's desktop: " + review : "");
+        + (row.CompleteReviewCommand is { Length: > 0 } review ? "\n    Read the complete rendering on the runtime's desktop: " + review : "")
+        + (row.Recovery is { } recovery ? $" Dispatch evidence is {recovery.Evidence}. Authorized next action is {recovery.NextAction}." : "");
 
     /// <summary>Identifies a refused launch and explains the local observation in words.</summary>
     public static string Refusal(ExposureRefusalRow row) =>

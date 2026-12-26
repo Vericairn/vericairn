@@ -570,6 +570,32 @@ public sealed partial class ShellViewModel
         return DocumentCommandAsync(page, "Observe release " + page?.Version, token => page!.ObserveAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, signs: true);
     }
 
+    /// <summary>Opens the selected release recovery's exact rendering without writing or dispatching.</summary>
+    public Task PreviewReleaseRecoveryAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default) =>
+        DocumentCommandAsync(page, "Read exact release recovery", async token =>
+        {
+            string? by = ActingPrincipalId;
+            (DeviceRequestSigner? signer, string? restriction) = HeldPreviewAccess(by);
+            page!.ClearRecoveryPreview();
+            page.Status = restriction ?? string.Empty;
+            if (restriction is not null) return;
+
+            IEstateApi api = AvailableApi;
+            using VericairnClient? signed = api is VericairnClient runtime && signer is not null
+                ? DaemonConnection.Signing(runtime, signer) : null;
+            await page.PreviewRecoveryAsync(signed ?? api, by, token).ConfigureAwait(true);
+        }, refresh: false, cancellationToken: cancellationToken);
+
+    /// <summary>Submits one checked resume request to the local runtime.</summary>
+    public Task ResumeReleaseAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default) =>
+        DocumentCommandAsync(page, "Resume approved release", token => page!.ResumeReleaseAsync(AvailableApi, ActingPrincipalId, token),
+            cancellationToken: cancellationToken, signs: true);
+
+    /// <summary>Reconciles the original provider identity of the selected release.</summary>
+    public Task ReconcileReleaseAsync(ReleaseWorkspace? page, CancellationToken cancellationToken = default) =>
+        DocumentCommandAsync(page, "Reconcile the original release", token => page!.ReconcileReleaseAsync(AvailableApi, ActingPrincipalId, token),
+            cancellationToken: cancellationToken, signs: true);
+
     /// <summary>Submits a living document's review through the runtime.</summary>
     public Task SubmitDocumentReviewAsync(LivingDocumentsWorkspace? page, CancellationToken cancellationToken = default) =>
         DocumentCommandAsync(page, "Review document", token => page!.SubmitAsync(AvailableApi, ActingPrincipalId, token), cancellationToken: cancellationToken, submission: true);

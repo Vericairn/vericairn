@@ -8,22 +8,21 @@ namespace Vericairn.Cli.Tests;
 
 /// <summary>
 /// ID-16 (0.9.4): a release build starts the daemon it launches with the .NET diagnostics channel off, the only configuration .NET reads
-/// that switch from; a development build adds nothing to the daemon's environment.
+/// that switch from. GitHub release requests also require startup file tracing to be off.
 /// </summary>
 public sealed class DaemonStartTests
 {
     [Fact]
-    public void AReleaseBuildStartsItsDaemonWithTheDiagnosticsChannelOff()
+    public void TheDetachedDaemonStartsWithoutDiagnosticsOrStartupTracing()
     {
         string root = Path.Combine(Path.GetTempPath(), "estate");
         string[] launcher = ["/opt/vericairn/vericairn"];
 
-        ProcessStartInfo release = DaemonLifecycle.DaemonStart(launcher, root, PresenceSessionBuild.Parse("ABCDE12345", null, "26"));
-        ProcessStartInfo development = DaemonLifecycle.DaemonStart(launcher, root, PresenceSessionBuild.Parse(null, null, null));
+        ProcessStartInfo daemon = DaemonLifecycle.DaemonStart(launcher, root);
 
-        Assert.Equal("0", release.Environment[PresenceSessionBuild.DiagnosticsVariable]);
-        Assert.Equal(Environment.GetEnvironmentVariable(PresenceSessionBuild.DiagnosticsVariable), development.Environment.TryGetValue(PresenceSessionBuild.DiagnosticsVariable, out string? value) ? value : null);
-        Assert.Equal(["--estate", Path.GetFullPath(root), "runtime", "serve", "--detached"], release.ArgumentList);
-        Assert.True(release.RedirectStandardInput && release.RedirectStandardOutput && release.RedirectStandardError);
+        Assert.Equal("0", daemon.Environment[PresenceSessionBuild.DiagnosticsVariable]);
+        Assert.Equal("0", daemon.Environment["DOTNET_EnableEventPipe"]);
+        Assert.Equal(["--estate", Path.GetFullPath(root), "runtime", "serve", "--detached"], daemon.ArgumentList);
+        Assert.True(daemon.RedirectStandardInput && daemon.RedirectStandardOutput && daemon.RedirectStandardError);
     }
 }

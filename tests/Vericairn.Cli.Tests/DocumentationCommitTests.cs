@@ -758,7 +758,7 @@ public sealed class DocumentationCommitTests
         }
 
         ReleaseGateSource.Prepare(api, "Example/widget", provider.HeadSha, files: path => path == "docs/releases/1.0.0/manifest.json" ? "{}"u8.ToArray() : null,
-            trees: directory => directory == "docs/releases/1.0.0" ? readable : null, publications: Held);
+            trees: directory => directory == "docs/releases/1.0.0" ? readable : null, publications: Held, installReleaseAdmission: false);
         string[] arguments = ["--estate", estate.Root, "--json", "release", "submit", "--check", "--product", product.Id,
             "--version", "1.0.0", "--commit", provider.HeadSha, "--expected", product.ComputedHash, "--by", estate.OperatorId];
 

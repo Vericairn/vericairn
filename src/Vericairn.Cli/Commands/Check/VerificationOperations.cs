@@ -203,7 +203,7 @@ internal sealed class VerificationOperations(CommandContext context)
 
             if (run is null)
             {
-                return context.Fail($"No run {runId} is observable in {destination}.");
+                return context.Fail($"No run {runId} is observable in {ObservationAddress(destination, resourceId)}.");
             }
 
             DateTimeOffset observedAt = DateTimeOffset.UtcNow;
@@ -249,6 +249,31 @@ internal sealed class VerificationOperations(CommandContext context)
             return Clean;
         });
     }
+
+    private static string ObservationAddress(string destination, string resourceId)
+    {
+        int loginEnd = destination.IndexOf('@');
+        if (loginEnd < 0) return destination;
+
+        // Interpret the address only for display. An ambiguous login keeps the whole address out of the message.
+        if (loginEnd == destination.LastIndexOf('@'))
+        {
+            int schemeEnd = destination.IndexOf("://", StringComparison.Ordinal);
+            if (schemeEnd >= 0 && HasReadableLogin(destination))
+                return destination[..(schemeEnd + 3)] + destination[(loginEnd + 1)..];
+
+            int pathStart = destination.IndexOf(':', loginEnd + 1);
+            if (schemeEnd < 0 && pathStart > loginEnd + 1
+                && HasReadableLogin($"ssh://{destination[..pathStart]}/{destination[(pathStart + 1)..]}"))
+                return destination[(loginEnd + 1)..];
+        }
+
+        return $"resource {resourceId}";
+    }
+
+    private static bool HasReadableLogin(string address) =>
+        Uri.TryCreate(address, UriKind.Absolute, out Uri? parsed)
+        && parsed.IsWellFormedOriginalString() && parsed.Host.Length > 0 && parsed.UserInfo.Length > 0;
 
     private void Remember(HealthResponse health, RecordWritten written, RecordResponse resource, DateTimeOffset observedAt, JsonElement body)
     {

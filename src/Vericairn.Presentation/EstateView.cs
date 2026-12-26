@@ -401,7 +401,7 @@ public sealed class EstateView
 
         foreach (ReleaseRowView release in view.Releases.Where(r => r.Status == "candidate"))
         {
-            items.Add(new AttentionItem("decision needed", $"release {release.Version}", "A release candidate awaits the operator's acceptance of its exact hash.", release.StatusLabel, view.AsOf, "Accept the candidate from the recorded evidence, then publish by hand.", "release", release.Id));
+            items.Add(new AttentionItem("decision needed", $"release {release.Version}", "A release candidate awaits the operator's acceptance of its exact hash.", release.StatusLabel, view.AsOf, "Accept the candidate from the recorded evidence, then observe the release again before publishing by hand.", "release", release.Id));
         }
 
         foreach (FindingRow finding in view.Findings.Where(f => f.Severity == "error"))

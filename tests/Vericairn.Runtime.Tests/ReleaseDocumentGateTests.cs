@@ -132,6 +132,7 @@ public sealed partial class ReleaseDocumentGateTests
         using var service = EstateService.Open(f.Estate.Root);
         var provider = new FakeReleaseProvider();
         var registry = new ProviderRegistry();
+        SoftwareEffectReviews.RegisterCheckedCompatibility(registry);
         registry.Register(provider);
         service.Providers = registry;
 
@@ -203,6 +204,7 @@ public sealed partial class ReleaseDocumentGateTests
         using var fixture = new Fixture();
         fixture.Review(fixture.Commit("Reviewed documentation."));
         var registry = new ProviderRegistry();
+        SoftwareEffectReviews.RegisterCheckedCompatibility(registry);
         registry.Register(new MovingProvider(fixture.Provider, null));
         registry.Register(new GitCommandAdapter());
         registry.RegisterReleaseAdmissionIfAbsent(fixture.Provider.Provider, new SoftwareReleaseAdmission());
@@ -223,6 +225,7 @@ public sealed partial class ReleaseDocumentGateTests
         string built = fixture.Commit("Unreviewed documentation.");
         fixture.Provider.HeadSha = built;
         var registry = new ProviderRegistry();
+        SoftwareEffectReviews.RegisterCheckedCompatibility(registry);
         registry.Register(new MovingProvider(fixture.Provider, reviewed));
         registry.Register(new GitCommandAdapter());
         Git(fixture.Repository, "update-ref", "refs/remotes/origin/main", reviewed);
@@ -432,6 +435,7 @@ public sealed partial class ReleaseDocumentGateTests
         using var fixture = new Fixture(otherRepository: true);
         fixture.Review(fixture.Commit("Reviewed documentation."));
         var registry = new ProviderRegistry();
+        SoftwareEffectReviews.RegisterCheckedCompatibility(registry);
         registry.Register(new MovingProvider(fixture.Provider, null));
         registry.Register(new GitCommandAdapter());
         registry.RegisterReleaseAdmissionIfAbsent(fixture.Provider.Provider, new SoftwareReleaseAdmission());
@@ -542,6 +546,7 @@ public sealed partial class ReleaseDocumentGateTests
             Declaration = Estate.Add("living-document", Estate.OperatorId, $$"""{"path":"README.md","repository":"{{Resource.Id}}","title":"Readme","kind":"authored","source":"vericairn.software/git-file","triggers":[{"on":"release","level":"refuse","product":"{{product.Id}}"},{"on":"decision","level":"warn"}{{covered}}],"checks":["links-resolve"],"summary":"Documents the widget."}""");
             Service = EstateService.Open(Estate.Root, null, null, oneShot, null);
             var registry = new ProviderRegistry();
+            SoftwareEffectReviews.RegisterCheckedCompatibility(registry);
             registry.Register(Provider);
             registry.Register(new GitCommandAdapter());
             registry.RegisterReleaseAdmissionIfAbsent(Provider.Provider, new SoftwareReleaseAdmission());
@@ -574,8 +579,12 @@ public sealed partial class ReleaseDocumentGateTests
             Assert.True(review.Ok, System.Text.Json.JsonSerializer.Serialize(review.Problem));
         }
 
-        public (List<string> Changed, List<string> Compared) DocumentChecks() => ReleaseCoordinationService.ReleaseDocumentChecks(
-            Service.Session.Load(), Request.Product, Request.Version, Request.By, Estate.Clock, Request.Commit, Provider.Descriptor, Request.Repository!);
+        public (List<string> Changed, List<string> Compared) DocumentChecks()
+        {
+            EstateModel model = Service.Session.Load();
+            var repositories = ReleaseCoordinationService.ReleaseRepositories(model, Provider.Descriptor, Request.Repository!);
+            return ReleaseCoordinationService.ReleaseDocumentChecks(model, Request.Product, Request.Version, Request.By, Estate.Clock, Request.Commit, repositories);
+        }
 
         public DocumentRow AssertSurfaces(bool due, string path = "README.md")
         {

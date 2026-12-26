@@ -328,6 +328,9 @@ public sealed partial class EstateService
     // Tests can change the clock or sources at an actual boundary; no production caller supplies an evaluation verdict.
     internal Action<string>? ReleaseBoundary { get; set; }
 
+    // Tests stop a release command between its journal entry and its records; no production caller sets it.
+    internal Action<string>? ReleaseJournalBoundary { get; set; }
+
     // The longest basis admission accepts, retention writes and the reader reads (FIX-163). Tests narrow it to show each holds it.
     internal long ReleaseBasisBound { get; set; } = ReleaseBasisRetention.MaximumBasisBytes;
 
