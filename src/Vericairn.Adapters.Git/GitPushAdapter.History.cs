@@ -182,22 +182,18 @@ public sealed partial class GitPushAdapter
     private GitHistoryScanLocations IncludeHistoryText(string control, SortedDictionary<string, string> advertised,
         List<PushedCommit> commits, List<HistoryScanText> policyText)
     {
-        const string MetadataRef = "refs/vericairn/history-text";
         string[] candidates = HistoryRead(Invoke(control, ["rev-list", "--all"], textRun)).Split('\n', StringSplitOptions.RemoveEmptyEntries);
         var commitIds = new HashSet<string>(StringComparer.Ordinal);
         var treeIds = new HashSet<string>(StringComparer.Ordinal);
         var names = new HashSet<byte[]>(HistoryNameComparer.Instance).GetAlternateLookup<ReadOnlySpan<byte>>();
         var otherIds = new HashSet<string>(StringComparer.Ordinal);
         var standalone = new Dictionary<string, string>(StringComparer.Ordinal);
-        var fields = new List<GitHistorySource>();
-        var marks = new List<string>();
-        if (advertised.Count == 0) return new(null, fields, commitIds, standalone);
+        if (advertised.Count == 0) return new(null, [], commitIds, standalone);
 
         using GitHardening hardening = Harden();
         using GitBlobBatch source = GitBlobBatch.Start(Local(control, hardening, ["cat-file", "--batch"]))
             ?? throw new ProviderRefusedException("Git could not start reading the advertised objects. Check the Git installation and run the history scan again.");
-        using var input = new FileStream(Path.Combine(control, "history-text"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
-            4096, FileOptions.DeleteOnClose);
+        using var texts = new GitScanTextImport(control);
 
         foreach (string candidate in candidates)
         {
@@ -207,15 +203,15 @@ public sealed partial class GitPushAdapter
                 throw new ProviderRefusedException($"Git could not read the complete metadata for commit {commit}. Check that commit on the remote, then run the history scan again.");
 
             IncludeMergedTagPolicyText(commit, text.Header.Span, policyText);
-            Blob(new(commit, "message"), text.Message.Span);
-            Blob(new(commit, "header", text.Author, text.Committer), text.Header.Span);
+            texts.Include(new(commit, "message"), text.Message.Span);
+            texts.Include(new(commit, "header", text.Author, text.Committer), text.Header.Span);
             commits.Add(new(commit, text.MessageEncoding.GetString(text.Message.Span)));
             IncludeTreeNames(text.Tree, commit);
         }
 
         foreach ((string name, string id) in advertised)
         {
-            Blob(new(id, "ref name"), Encoding.UTF8.GetBytes(name));
+            texts.Include(new(id, "ref name"), Encoding.UTF8.GetBytes(name));
             if (name.StartsWith("refs/heads/", StringComparison.Ordinal) || name.StartsWith("refs/tags/", StringComparison.Ordinal))
                 policyText.Add(new(id, "ref name", name));
         }
@@ -224,14 +220,7 @@ public sealed partial class GitPushAdapter
         foreach ((string type, string id) in ReadRefRows(HistoryRead(Invoke(control, ["for-each-ref", "--format=%(objectname)%09%(objecttype)"]))))
             IncludeObject(type, id);
 
-        // A disposable root presents each field as an added file to the same diff scanner as repository files.
-        // Numeric paths identify the fields without including their text. Sharding keeps the import's directories small.
-        Write($"commit {MetadataRef}\ncommitter Vericairn <history@example.invalid> 0 +0000\ndata 0\n\n");
-        for (int index = 0; index < marks.Count; index++)
-            Write("M 100644 " + marks[index] + " " + GitHistoryScanLocations.MetadataPath(index) + "\n");
-        Write("\ndone\n");
-        input.Position = 0;
-        int code = GitFileSource.Run(Local(control, hardening, ["fast-import", "--quiet", "--done"]), out _, input, out bool timedOut);
+        int code = texts.Run(Local(control, hardening, ["fast-import", "--quiet", "--done"]), out bool timedOut);
         if (timedOut)
             throw new ProviderRefusedException("Git timed out while importing the advertised metadata for scanning. Check whether temporary storage on the runtime's machine is slow or busy. If the import keeps timing out, report the timeout.");
         if (code != 0)
@@ -240,22 +229,9 @@ public sealed partial class GitPushAdapter
             throw new ProviderRefusedException($"Git {cause} while importing the advertised metadata for scanning. Check the Git installation and the runtime's temporary storage before retrying.");
         }
 
-        string metadataCommit = HistoryRead(Invoke(control, ["rev-parse", "--verify", MetadataRef])).Trim();
+        string metadataCommit = HistoryRead(Invoke(control, ["rev-parse", "--verify", GitScanTextImport.Ref])).Trim();
         if (!Patterns.Commit.IsMatch(metadataCommit)) throw new ProviderRefusedException(HistoryError);
-        return new(metadataCommit, fields, commitIds, standalone);
-
-        void Blob(GitHistorySource field, ReadOnlySpan<byte> bytes)
-        {
-            fields.Add(field with { People = GitPersonLines.Read(bytes, out byte[] parts) });
-            string mark = ":" + fields.Count.ToString(CultureInfo.InvariantCulture);
-            marks.Add(mark);
-            Write("blob\nmark " + mark + "\ndata " + (bytes.Length + parts.Length).ToString(CultureInfo.InvariantCulture) + "\n");
-            input.Write(bytes);
-            input.Write(parts);
-            input.WriteByte((byte)'\n');
-        }
-
-        void Write(string command) => input.Write(Encoding.ASCII.GetBytes(command));
+        return new(metadataCommit, texts.Fields, commitIds, standalone);
 
         void IncludeTreeNames(string root, string objectId)
         {
@@ -279,7 +255,7 @@ public sealed partial class GitPushAdapter
                     // Later trees still need their child objects visited, but contribute only names we have not scanned.
                     ReadOnlySpan<byte> name = entries[nameStart..nameEnd];
                     if (names.Add(name))
-                        Blob(new(objectId, folder ? "folder name" : "file name"), name);
+                        texts.Include(new(objectId, folder ? "folder name" : "file name"), name);
                     if (folder)
                     {
                         string child = Convert.ToHexStringLower(entries.Slice(nameEnd + 1, idBytes));
@@ -308,8 +284,8 @@ public sealed partial class GitPushAdapter
 
                         ReadOnlySpan<byte> header = bytes.AsSpan(0, split + 1);
                         ReadOnlySpan<byte> message = bytes.AsSpan(split + 2);
-                        Blob(new(id, "header", TaggerLocation(header)), header);
-                        Blob(new(id, "message"), message);
+                        texts.Include(new(id, "header", TaggerLocation(header)), header);
+                        texts.Include(new(id, "message"), message);
                         IncludeTagPolicyText(id, header, message, policyText);
                         id = targetId;
                         ProcessResult target = Invoke(control, ["cat-file", "-t", id]);
@@ -317,8 +293,7 @@ public sealed partial class GitPushAdapter
                         type = target.StandardOutput.Trim();
                         break;
                     case "blob":
-                        fields.Add(new(id, "content"));
-                        marks.Add(id);
+                        texts.IncludeBlob(new(id, "content"), id);
                         return;
                     case "tree":
                         IncludeTreeNames(id, id);

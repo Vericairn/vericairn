@@ -3,7 +3,6 @@
 
 using System.Diagnostics;
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -560,20 +559,6 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         return Git(Clone, "rev-parse", "HEAD");
     }
 
-    // Rules that accept a credential only before a quote, a space, a semicolon or the line's end, and one that needs no end. Git closes an
-    // address with a bracket. Each value is made here, so that no file holds one.
-    private static readonly (string Rule, string Prefix, string Characters, int Length, string End)[] Credentials =
-    [
-        ("npm-access-token", "np" + "m_", "abcdefghijklmnopqrstuvwxyz0123456789", 36, ""),
-        ("stripe-access-token", "sk" + "_live_", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 32, ""),
-        ("gcp-api-key", "AI" + "za", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 35, ""),
-        ("anthropic-api-key", "sk-" + "ant-ap" + "i03-", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 93, "AA"),
-        ("openai-api-key", "s" + "k-", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 20, "T3Blbk" + "FJ"),
-        ("digitalocean-pat", "do" + "p_v1_", "0123456789abcdef", 64, ""),
-        ("rubygems-api-token", "ruby" + "gems_", "0123456789abcdef", 48, ""),
-        ("github-pat", "gh" + "p_", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 36, ""),
-    ];
-
     [Theory]
     [InlineData("author", "author", false)]
     [InlineData("author", "author", true)]
@@ -595,10 +580,8 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         GitleaksScanner scanner = InstalledScanner();
         string basis = Start();
         var expected = new List<HistoryScanFinding>();
-        foreach ((string rule, string prefix, string characters, int length, string end) in Credentials)
+        foreach ((string rule, string value) in MadeUpCredentials.OfEveryKind())
         {
-            string value = prefix + RandomNumberGenerator.GetString(characters, length) + end
-                + (rule == "openai-api-key" ? RandomNumberGenerator.GetString(characters, length) : "");
             string address = beforeAtSign ? value + "@example.invalid" : value;
             string trailer = $"Change the fixture\n\n{(person.Contains('-', StringComparison.Ordinal) && !person.Contains(' ', StringComparison.Ordinal) ? person : "Signed-off-by")}: Test Person <{address}>";
             string id;

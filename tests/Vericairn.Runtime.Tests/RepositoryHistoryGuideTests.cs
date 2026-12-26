@@ -29,6 +29,32 @@ public sealed class RepositoryHistoryGuideTests
         Assert.Contains(command, row, StringComparison.Ordinal);
     }
 
+    // FIX-250: each place of the guide that describes what the scan of a push reads leads to the one section that says it whole.
+    [Theory]
+    [InlineData("## Push and open")]
+    [InlineData("### Coverage (0.9.4)")]
+    [InlineData("### Commit messages (0.9.4)")]
+    [InlineData("## The pre-push guard (0.9.7)")]
+    public void TheGuideSaysWhatTheScanOfAPushReadsWhereItDescribesTheScan(string heading)
+    {
+        string[] lines = File.ReadAllLines(Guide());
+        Assert.Contains("(#commit-messages-and-authors-in-the-scan-097)", Section(heading), StringComparison.Ordinal);
+
+        string scan = Section("### Commit messages and authors in the scan (0.9.7)");
+        Assert.Contains("the message, the author and the committer", scan, StringComparison.Ordinal);
+        Assert.Contains("git log --format=raw", scan, StringComparison.Ordinal);
+        // What a person does about a commit that has left, what the scan does not find, and what can stay of it.
+        Assert.Contains("Revoke it first. Then push the corrected commits on a new branch.", scan, StringComparison.Ordinal);
+        Assert.Contains("A message in an encoding that is not based on ASCII, such as IBM037, can hide a credential", scan, StringComparison.Ordinal);
+        Assert.Contains("It does not read the names of files, folders, branches and tags.", scan, StringComparison.Ordinal);
+        Assert.Contains("when the process is killed outright", scan, StringComparison.Ordinal);
+        Assert.Contains("A process that was started with the termination signal ignored goes on after that signal, but its scan ends incomplete and the push is refused.",
+            scan, StringComparison.Ordinal);
+
+        string Section(string title) => string.Join(' ', lines.Select(line => line.TrimStart()).SkipWhile(line => !line.StartsWith(title, StringComparison.Ordinal)).Skip(1)
+            .TakeWhile(line => !line.StartsWith("## ", StringComparison.Ordinal) && !line.StartsWith("### ", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void TheGuideSaysWhatOneCompletedScanProtectsAndWhatItDoesNot()
     {
@@ -47,16 +73,20 @@ public sealed class RepositoryHistoryGuideTests
 
     // Review 1351: each sentence says what the rule does, also where it does less than a reader could hope for.
     [Theory]
-    [InlineData("The scan of a push reads the files of every commit that the target does not hold.")]
-    [InlineData("From 0.9.7 (FIX-250) it also reads their messages and the names and addresses of the people in them. A finding there refuses the push.")]
+    [InlineData("What a push adds to files, and the [message, author and committer](#commit-messages-and-authors-in-the-scan-097) of each of its commits, is scanned each time. The names of files, folders, branches and tags are not. A finding refuses the push.")]
     [InlineData("Only a scan of the whole history reads the names of files, folders, branches and tags.")]
     [InlineData("If a branch has a finding in what this scan reads, and the target does not have it, the branch takes no push, not even one that takes the content out. Start a new branch from the target.")]
-    [InlineData("If only one branch or tag holds a finding, delete that branch or tag at the host, then scan again.")]
+    [InlineData("If only one branch other than the target, or only a tag, holds a finding, delete it at the host, then scan again.")]
+    [InlineData("If the target holds one, do not delete the target: keep the repository private at its host, or make it private there again.")]
     [InlineData("If the host does not show the repository to the public yet, keep it private there until a scan passes.")]
     public void TheGuideSaysWhatAPushAndAFindingDo(string sentence)
     {
         Assert.Contains(sentence, Section("### First push to an already-public repository"), StringComparison.Ordinal);
-        Assert.DoesNotContain("Everything that a push itself brings", string.Join(' ', File.ReadAllLines(Guide())), StringComparison.Ordinal);
+        string guide = string.Join(' ', File.ReadAllLines(Guide()));
+        Assert.DoesNotContain("Everything that a push itself brings", guide, StringComparison.Ordinal);
+        // Both changes come in 0.9.7. The change note is the text of the release's other documents.
+        Assert.DoesNotContain("with FIX-250", guide + File.ReadAllText(Path.Combine(Path.GetDirectoryName(Guide())!, "changes", "0.9.7", "CODE-100.md")),
+            StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

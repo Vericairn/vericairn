@@ -45,9 +45,11 @@
 > serves needs no declaration, and both refusals name what to remove.
 >
 > The guard and checked dispatch refuse when the host reports public but the
-> resource does not. If only one branch or tag then holds a finding, delete that
-> branch or tag at the host and scan again, because the guard refuses its deletion
-> too. A checked push also refuses if visibility is unavailable.
+> resource does not. If only one branch other than the target, or only a tag, then
+> holds a finding, delete it at the host and scan again, because the guard refuses
+> its deletion too. If the target holds one, do not delete the target: keep the
+> repository private at its host, or make it private there again. A checked push
+> also refuses if visibility is unavailable.
 > The public disclosure hold applies when the resource records public visibility
 > or the host reports it. When the guard cannot read visibility, it reports
 > that it applied the public hold. The estate's outside-record check still
@@ -65,8 +67,8 @@
 > nothing. Branches, tags and pull requests that appear on the host later ask for
 > no new scan, so a new one is worth running now and then. The scan of a push
 > covers every commit that the target does not hold, and a finding there refuses it.
-> It reads the files of those commits and, with FIX-250, their messages and the
-> names and addresses of the people in them. Only a scan of the whole history reads
+> It reads the files of those commits, their messages, and the names and addresses
+> of the people in them. Only a scan of the whole history reads
 > the names of files, folders, branches and tags. If the
 > estate has blocked terms, old commit messages that hold one are findings of the
 > scan too.

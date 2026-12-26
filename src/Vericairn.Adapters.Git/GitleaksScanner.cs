@@ -92,6 +92,10 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
     // in the submodule, which would read the submodule's configuration and attributes without these options.
     private static readonly string[] LogOptions = ["--full-history", "--no-renames", "-m", "--no-ext-diff", "--no-textconv", "--text", "--submodule=short"];
 
+    // The two files in the scan's folder that gitleaks takes its rules and its empty ignore list from.
+    private const string Rules = "rules.toml";
+    private const string Ignored = "ignore.txt";
+
     // The patch read's output goes nowhere: it is read to establish that git can read every patch, never retained.
     private static readonly string NullDevice = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
 
@@ -107,47 +111,61 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
 
     /// <summary>Each scanner invocation is bounded to five minutes, and its output to an object of the estate's object limit.</summary>
     public GitleaksScanner() : this(info => BoundedProcess.Run(info, TimeSpan.FromMinutes(5), OutputLimit,
-        cancellationToken: PushGuardCancellation.Token)) { }
+        cancellationToken: PushGuardCancellation.Token)) => ScanFolders.Watch();
 
     internal GitleaksScanner(Func<ProcessStartInfo, ProcessResult> run) => this.run = run;
 
     /// <inheritdoc />
+    /// <remarks>From 0.9.7 (FIX-250) the scan reads each commit's message, author and committer as well as its patch.</remarks>
     public SecretScan Scan(string directory, PushPlan plan)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        if (!Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.Head))
-            throw new ProviderRefusedException("The scan requires two exact commit ids.");
-        return Scan(directory, plan.Range, plan.Range);
+        if (!Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.Head) || !Patterns.Commit.IsMatch(plan.TargetHead))
+            throw new ProviderRefusedException("The scan requires the exact commit ids of its range and of the target's head.");
+        return Scan(directory, plan.Range, plan.Range, plan, null, out _);
     }
 
     /// <inheritdoc />
     public SecretScan ScanHistory(string directory, string refsDigest)
     {
         if (!ContentHash.IsValid(refsDigest)) throw new ProviderRefusedException("The history scan requires an exact advertisement digest.");
-        return Scan(directory, "--all", refsDigest);
+        return Scan(directory, "--all", refsDigest, null, null, out _);
     }
 
     internal SecretScan ScanHistory(string directory, string refsDigest, GitHistoryScanLocations locations,
         out IReadOnlyList<HistoryScanFinding> findings)
     {
         if (!ContentHash.IsValid(refsDigest)) throw new ProviderRefusedException("The history scan requires an exact advertisement digest.");
-        return Scan(directory, "--all", refsDigest, locations, out findings);
+        return Scan(directory, "--all", refsDigest, null, locations, out findings);
     }
 
-    private SecretScan Scan(string directory, string revision, string evidence) => Scan(directory, revision, evidence, null, out _);
-
-    private SecretScan Scan(string directory, string revision, string evidence, GitHistoryScanLocations? locations,
+    // The history adapter has already put the texts of a whole history into the repository that is scanned. An outgoing range is read in
+    // the clone, so the scan reads the texts of its commits itself.
+    private SecretScan Scan(string directory, string revision, string evidence, PushPlan? outgoing, GitHistoryScanLocations? locations,
         out IReadOnlyList<HistoryScanFinding> findings)
     {
-        findings = [];
         // The scan's own folder holds the rules, the ignore file and the report it writes, beside the empty folder in which every process
         // of the scan runs (FIX-160, ScanFolder).
         string temporary = Path.Combine(Path.GetTempPath(), "vericairn-scan-" + Guid.NewGuid().ToString("N"));
+        using ScanFolders.Scan running = ScanFolders.Begin(temporary, PushGuardCancellation.Token);
+        // Every process and read of the scan also stops when this process ends.
+        (SecretScan scan, findings) = PushGuardCancellation.Run(
+            () => (ScanIn(temporary, directory, revision, evidence, outgoing, locations, out IReadOnlyList<HistoryScanFinding> found), found), running.Stopped);
+        return scan;
+    }
+
+    private SecretScan ScanIn(string temporary, string directory, string revision, string evidence, PushPlan? outgoing, GitHistoryScanLocations? locations,
+        out IReadOnlyList<HistoryScanFinding> findings)
+    {
+        findings = [];
         string number = "unknown";
         using GitHardening hardening = Harden();
         try
         {
             var folder = new ScanFolder(Path.Combine(temporary, "source"), null, hardening);
+            // From 0.9.7 the folder can hold commit messages (FIX-250), so no other account may open it.
+            if (!OperatingSystem.IsWindows())
+                Directory.CreateDirectory(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             Directory.CreateDirectory(folder.Source);
             ProcessResult version = run(Start("gitleaks", folder, ["version"]));
             number = version.StandardOutput.Trim();
@@ -171,48 +189,98 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
             // every commit, tree and blob the push carries is read and checked against its id, and the range's patches are read exactly as
             // gitleaks reads them, parents' sides included; a read that fails or stops early leaves the scan incomplete (FIX-150).
             // The quiet verification still walks every object; the patch read then covers the same revisions as gitleaks.
-            if (!Reads(folder, "rev-list", "--objects", "--verify-objects", "--quiet", revision)
-                || !Reads(folder, ["log", "-p", "-U0", revision, .. LogOptions, "--output=" + NullDevice]))
+            if (!Reads(folder, "rev-list", "--objects", "--verify-objects", "--quiet", revision) || !ReadsPatches(folder, revision))
                 return new("gitleaks", number, evidence, "incomplete", null);
-            string template = Path.Combine(temporary, "scan.tmpl");
-            string report = Path.Combine(temporary, "scan.txt");
-            File.WriteAllText(template, locations is null ? "{{ len . }}" : HistoryTemplate(locations.MetadataCommit));
-            string configuration = Path.Combine(temporary, "rules.toml");
-            string ignored = Path.Combine(temporary, "ignore.txt");
-            File.WriteAllBytes(configuration, rules);
-            File.WriteAllText(ignored, string.Empty);
-            // Gitleaks' source is still the empty folder the scan created, so nothing gitleaks reads from it is the clone's.
-            if (Directory.EnumerateFileSystemEntries(folder.Source).Any()) return new("gitleaks", number, evidence, "incomplete", null);
-            // The history report uses the scanner's safe coordinates and rule. Only the disposable metadata commit contributes paths.
-            // For an outgoing range, the report carries only the aggregate count.
-            ProcessResult result = run(Start("gitleaks", folder, ["git", "--redact=100", "--no-banner", "--log-level=error", "--ignore-gitleaks-allow",
-                "--config=" + configuration, "--gitleaks-ignore-path=" + ignored,
-                "--log-opts=" + revision + " " + string.Join(' ', LogOptions),
-                "--report-format=template", "--report-template=" + template, "--report-path=" + report, folder.Source]));
-            if (result.Outcome != ProcessOutcome.Exited || result.ExitCode is not (0 or 1) || !File.Exists(report)
-                || !TryReadReport(report, locations, out int count, out IReadOnlyList<HistoryScanFinding> reported))
+            CommitTexts? texts = null;
+            if (outgoing is not null && !TryReadCommitTexts(folder, outgoing, temporary, out texts))
                 return new("gitleaks", number, evidence, "incomplete", null);
+            File.WriteAllBytes(Path.Combine(temporary, Rules), rules);
+            File.WriteAllText(Path.Combine(temporary, Ignored), string.Empty);
+            (string verdict, int? count) = Detect(folder, revision, temporary, "scan", locations, out IReadOnlyList<HistoryScanFinding> reported);
             if (Count(folder, revision) != commits) return new("gitleaks", number, evidence, "incomplete", null);
-            if (locations is not null && !string.IsNullOrWhiteSpace(result.StandardError))
-                return new("gitleaks", number, evidence, "incomplete", null);
-            if (count > 0)
-            {
-                findings = reported;
-                return new("gitleaks", number, evidence, "findings", count);
-            }
-            // Gitleaks logs at error level, the only level asked for, when its own read of the history fails or stops early: it relays git's
-            // standard error and stops reading, and still exits 0. Such a scan saw only part of the range. Its words never enter the record.
-            if (result.ExitCode != 0 || !string.IsNullOrWhiteSpace(result.StandardError)) return new("gitleaks", number, evidence, "incomplete", count);
-            return new("gitleaks", number, evidence, "passed", 0);
+            findings = reported;
+            if (texts is null || verdict == "incomplete" || count is not { } inPatches) return new("gitleaks", number, evidence, verdict, count);
+            // The same rules, over the texts that no patch shows. Their paths are the scan's own, so no allowance for a file reaches them.
+            // Their places serve only to count a credential once that a person's line and one of its parts both show.
+            (verdict, count) = Detect(texts.Folder, GitScanTextImport.Ref, temporary, "texts", texts.Places, out _);
+            if (verdict == "incomplete" || count is not { } inTexts) return new("gitleaks", number, evidence, "incomplete", null);
+            int total = inPatches + inTexts;
+            return new("gitleaks", number, evidence, total > 0 ? "findings" : "passed", total);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         { return new("gitleaks", number, evidence, "incomplete", null); }
         finally
         {
-            try { Directory.Delete(temporary, recursive: true); }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            { /* The temporary report has no finding text. */ }
+            // What cannot be deleted yet is deleted when the process exits. The reports in it have no finding text.
+            ScanFolders.TryDelete(temporary);
         }
+    }
+
+    // Gitleaks reads one repository's commits by the rules and the ignore file in the scan's folder. The count is null where gitleaks gave
+    // none that counts every finding.
+    private (string Verdict, int? Count) Detect(ScanFolder folder, string revision, string temporary, string name,
+        GitHistoryScanLocations? locations, out IReadOnlyList<HistoryScanFinding> findings)
+    {
+        findings = [];
+        string template = Path.Combine(temporary, name + ".tmpl");
+        string report = Path.Combine(temporary, name + ".txt");
+        File.WriteAllText(template, locations is null ? "{{ len . }}" : HistoryTemplate(locations.MetadataCommit));
+        // Gitleaks' source is still the empty folder the scan created, so nothing gitleaks reads from it is the clone's.
+        if (Directory.EnumerateFileSystemEntries(folder.Source).Any()) return ("incomplete", null);
+        // The history report uses the scanner's safe coordinates and rule. Only the disposable metadata commit contributes paths.
+        // For an outgoing range, the report carries only the aggregate count.
+        ProcessResult result = run(Start("gitleaks", folder, ["git", "--redact=100", "--no-banner", "--log-level=error", "--ignore-gitleaks-allow",
+            "--config=" + Path.Combine(temporary, Rules), "--gitleaks-ignore-path=" + Path.Combine(temporary, Ignored),
+            "--log-opts=" + revision + " " + string.Join(' ', LogOptions),
+            "--report-format=template", "--report-template=" + template, "--report-path=" + report, folder.Source]));
+        if (result.Outcome != ProcessOutcome.Exited || result.ExitCode is not (0 or 1) || !File.Exists(report)
+            || !TryReadReport(report, locations, out int count, out IReadOnlyList<HistoryScanFinding> reported))
+            return ("incomplete", null);
+        if (locations is not null && !string.IsNullOrWhiteSpace(result.StandardError)) return ("incomplete", null);
+        if (count > 0)
+        {
+            findings = reported;
+            return ("findings", count);
+        }
+        // Gitleaks logs at error level, the only level asked for, when its own read of the history fails or stops early: it relays git's
+        // standard error and stops reading, and still exits 0. Such a scan saw only part of the range. Its words never enter the record.
+        return result.ExitCode != 0 || !string.IsNullOrWhiteSpace(result.StandardError) ? ("incomplete", count) : ("passed", 0);
+    }
+
+    // The repository in the scan's own folder that holds the texts of the outgoing commits, and the place of each text in it.
+    private sealed record CommitTexts(ScanFolder Folder, GitHistoryScanLocations Places);
+
+    /// <summary>
+    /// Puts the message, author and committer of every commit the push carries that its target does not hold (FIX-250) into a repository
+    /// in the scan's own folder, through the import that the whole history's scan uses. The clone is only read. False when a commit cannot
+    /// be read whole; <paramref name="texts"/> is null when the push carries no commit.
+    /// </summary>
+    private bool TryReadCommitTexts(ScanFolder folder, PushPlan plan, string temporary, out CommitTexts? texts)
+    {
+        texts = null;
+        ProcessResult listed = run(Start("git", folder, ["--no-replace-objects", "rev-list", plan.Head, "^" + plan.Base, "^" + plan.TargetHead]));
+        if (listed.Outcome != ProcessOutcome.Exited || listed.ExitCode != 0) return false;
+        string[] commits = listed.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (commits.Length == 0) return true;
+
+        ScanFolder own = folder with { GitDirectory = Path.Combine(temporary, "texts") };
+        GitPushAdapter.PreparePrivateRepository(own.GitDirectory);
+        using GitBlobBatch? source = GitBlobBatch.Start(Start("git", folder, ["--no-replace-objects", "cat-file", "--batch"]));
+        if (source is null) return false;
+        using var import = new GitScanTextImport(own.GitDirectory);
+        foreach (string commit in commits)
+        {
+            if (PushGuardCancellation.Token.IsCancellationRequested || !Patterns.Commit.IsMatch(commit)
+                || GitCommitText.Read(source, commit) is not { } text) return false;
+            import.Include(new(commit, "message"), text.Message.Span);
+            import.Include(new(commit, "header"), text.HeaderWithoutIds.Span);
+        }
+
+        if (import.Run(Start("git", own, ["fast-import", "--quiet", "--done"]), out _, PushGuardCancellation.Token) != 0) return false;
+        ProcessResult imported = run(Start("git", own, ["--no-replace-objects", "rev-parse", "--verify", GitScanTextImport.Ref]));
+        if (imported.Outcome != ProcessOutcome.Exited || imported.ExitCode != 0 || imported.StandardOutput.Trim() is not { } id || !Patterns.Commit.IsMatch(id)) return false;
+        texts = new(own, new(id, import.Fields, new HashSet<string>(), new Dictionary<string, string>()));
+        return ReadsPatches(own, GitScanTextImport.Ref);
     }
 
     private static string HistoryTemplate(string? metadataCommit) => "{{ len . }}\n{{range .}}{{.Commit}}\t{{.RuleID}}\t"
@@ -255,7 +323,8 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
     // it nothing but what the scan writes (FIX-160). Every process of the scan, gitleaks and git alike, runs in an empty folder the scan
     // creates for itself, which is gitleaks' source; once git has named the clone's git directory from the clone, each reads it through
     // GIT_DIR alone, with that empty folder as its work tree, so no file of the clone's working tree is read and no file in the git
-    // directory is taken for gitleaks' own; and none inherits a GITLEAKS_ or git variable (Isolate).
+    // directory is taken for gitleaks' own; and none inherits a GITLEAKS_ or git variable (Isolate). From 0.9.7 the reads of the outgoing
+    // commits' texts name the repository that the scan made for them in its folder instead (FIX-250).
     // Each also runs with the hardening of every git process on a repository Vericairn did not create (FIX-147): a git process takes it on
     // its command line and, as gitleaks' own git does, through git's configuration environment (Isolate). The scan's one hardening outlives
     // its last process.
@@ -582,6 +651,10 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
             throw new InvalidOperationException("The scan configuration's last allowance is not the inventory allowance.");
         return System.Text.Encoding.UTF8.GetBytes(text[..at]);
     }
+
+    // Whether git can write every patch of the revision, read exactly as gitleaks reads it.
+    private bool ReadsPatches(ScanFolder folder, string revision) =>
+        Reads(folder, ["log", "-p", "-U0", revision, .. LogOptions, "--output=" + NullDevice]);
 
     // Whether a git read of the range completed: it exited 0, having read everything it was asked to. Its output is not retained.
     private bool Reads(ScanFolder folder, params string[] arguments)

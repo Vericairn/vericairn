@@ -331,7 +331,7 @@ public sealed partial class SecretScanConfigurationTests : IDisposable
 
     // Inventory lines as HistoryInventory writes them; the second names a record id spelling KEY just before its end, which gitleaks'
     // generic key rule reads as a key name with the hash as its value. Assembled at run time, so that this file holds no such line.
-    private static string[] InventoryLines()
+    internal static string[] InventoryLines()
     {
         static string Hash(string seed) => "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(seed)));
         return

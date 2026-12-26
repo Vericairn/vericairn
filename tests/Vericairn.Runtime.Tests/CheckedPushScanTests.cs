@@ -111,9 +111,13 @@ public sealed class CheckedPushScanTests : IDisposable
         f.Service.Providers.Register(f.Provider);
         scans.Clear();
         ChangeResponse response = f.Service.ExerciseCheckedPush(new(f.Product, "work/change", head, f.Estate.OperatorId));
-        (bool emptySource, string[] variables) = Assert.Single(scans);
-        Assert.True(emptySource, "gitleaks' source was not an empty folder outside the clone.");
-        Assert.Empty(variables);
+        // One read of the patches and, from 0.9.7 (FIX-250), one of the commits' messages, authors and committers.
+        Assert.Equal(2, scans.Count);
+        Assert.All(scans, scan =>
+        {
+            Assert.True(scan.EmptySource, "gitleaks' source was not an empty folder outside the clone.");
+            Assert.Empty(scan.Variables);
+        });
         return (response, f.Current("change-push").Body.GetProperty("scan").Clone());
     }
 
