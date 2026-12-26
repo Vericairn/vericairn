@@ -331,6 +331,144 @@ committing again. Operation receipts are written after that commit; from 0.9.3
 the next operator action in the same clone carries them into its own commit.
 See [Operator actions](operator-actions.md) for prerequisites and recovery.
 
+## Make a repository public (0.9.7)
+
+Every repository resource needs a passing whole-history scan before a revision
+records it as public or moves it to a different destination while keeping it
+public. Changing only the spelling needs no new scan when both locations resolve
+to the same provider and that provider recognizes the same destination. A runtime
+without a pack that judges repository publication refuses the revision with
+`change.public-unscanned`.
+
+For a new public registration, the runtime asks the host for its current
+visibility. The host must report public, and every current repository resource
+that can name the same repository must already record public visibility. The
+write compares each location field of one record with each location field of the
+other. A private resource therefore refuses the registration when only its other
+field names that repository, as after a rename, and also when its declared
+provider is not installed or cannot resolve it. The refusal names the private
+resource and what to do:
+
+| What the two records have in common | What to do |
+| --- | --- |
+| The repository that both locations identify | Correct any other field of the private resource that names another repository. Then scan the resource and revise it to public. |
+| One field, and their locations identify different repositories | Check which record is wrong and correct its location. Only if both are the same repository, write the registration's location into the private resource, then scan it and revise it to public. |
+| A root commit, and the private resource holds nothing else | Write that resource's own HTTPS address or GitHub name into its location, then register the repository again. |
+
+A fork has the root commit of its source, so two resources that each have a name
+or an address are never matched by their root commit alone. A service, storage
+or account recorded at the address does not refuse a registration. A shared
+field never allows a move: a public record still needs the destination check
+above. If the runtime cannot read the host, register the repository as private.
+For a host without a visibility provider, scan the registered repository and
+revise it to public after reviewing the result. An accepted public registration
+is still subject to the
+[first-push scan](#first-push-to-an-already-public-repository-097).
+
+Record an operator request of kind `publication` with the current repository
+resource as its exact `resource:<id>:<hash>` subject. Set `destination` to the
+host destination from that resource, such as `owner/name` for GitHub. The
+[operator request guide](operator-requests.md#record-and-revise-a-request)
+describes the other required request fields. A repository publication request
+requires an installed provider that can read the host's visibility. If none can,
+scan and revise the resource directly.
+
+1. On the runtime's machine, scan the selected repository and review the result.
+   The scan uses the registered clone and reads every advertised ref, including
+   branches, tags, pull-request refs for branches that were deleted, and other
+   refs the host advertises. The checked push scanner's rules apply to reachable
+   Git content, the file and folder names throughout history, each commit's
+   message and entire header, tag messages and every advertised ref name. The
+   scan checks each distinct file or folder name once and attributes a finding
+   to the first object that holds it in scan order.
+   Commit headers include the author and committer lines, extra headers and
+   embedded merged tag messages. The scan also reads the name, the address and the
+   address around each at sign on lines of their own, so that a credential that
+   someone pasted as an address is found. It does this for authors, committers and
+   taggers, and in message trailers such as `Co-authored-by` and `Signed-off-by`.
+   The scanner reads message bytes even when the text is not UTF-8. The estate's
+   blocked terms and active disclosure hold keys are checked in commit messages,
+   branch and tag names, and tag messages. That
+   includes names stored in tag objects and tag messages embedded in merge commits.
+   The signed `change-scan` operation records the tool, version, verdict, finding
+   count when available, and a digest of the advertised refs. A passing scan of a
+   nonpublic repository also pins the exact resource revision. If the refs move
+   during the scan, run it again.
+
+   ```sh
+   vericairn changes scan --history --product <product-id> --repository code --by <principal-id>
+   ```
+
+   Omit `--repository` when the product declares one repository. To scan using
+   the repository resource record ID, omit `--product`. This also works for
+   a repository with no product declaration.
+
+   ```sh
+   vericairn changes scan --history --repository <resource-id> --by <principal-id>
+   ```
+
+   The scan uses the provider and destination from a matching declaration.
+   Several declarations of the same destination through the same provider count
+   as one. Otherwise the scan uses the one installed provider that identifies
+   the destination from the resource location. If the record has only a root
+   commit, add the repository's HTTPS address or GitHub name and register its
+   clone before scanning. If a product declares a GitHub repository recorded by
+   its address, add the GitHub `owner/name` to the private resource and point
+   the declaration at that revision before scanning. The refusals of the scan and
+   of the guard name the field that the declared provider reads. The scan fetches
+   the advertised history directly when the registered clone is shallow or partial.
+   If the host's repository is shallow, make its history complete before trying again.
+
+   Each finding shows its object ID, kind of place and rule. Use Git privately in
+   a clone with the affected advertised history to inspect it.
+
+   | Kind of place | Git command for inspection |
+   | --- | --- |
+   | Message, author, header or tag name | `git cat-file -p <object-id>` displays the commit or tag object. A merged tag's name and message are in the merge commit's header. |
+   | File or folder name | `git ls-tree -rt <object-id>` lists the names in the commit or tree |
+   | Ref name | `git for-each-ref --points-at=<object-id> --format='%(refname)'` lists local refs pointing to the object. Compare with the remote's advertised refs. |
+   | Content | For a commit, use `git show --no-ext-diff --no-textconv --diff-merges=separate <object-id>`. Use `git cat-file -t <object-id>` to identify other object types, `git ls-tree -r <object-id>` for a tree, and `git cat-file -p <object-id>` for a blob or tag. |
+
+   Review the displayed material locally. The signed record keeps only the
+   finding count alongside the aggregate evidence. A finding blocks publication
+   in 0.9.7, including when local review determines it contains harmless text. It
+   does not hold the pushes of a repository that is recorded as public,
+   [with one exception](#first-push-to-an-already-public-repository-097).
+
+   Review objects beyond the advertised refs, pull-request, issue and discussion
+   text, release assets, Actions logs and artifacts, and the wiki on the host.
+   Also review the repositories that submodules point to, the contents of
+   compressed archives, and files kept in large-file storage. The scan result
+   lists these gaps. The scan does not fetch submodule repositories or large-file
+   payloads, and it does not unpack archives.
+
+2. Once the scan passes and the host review is complete, write a resource
+   revision with `visibility` set to `public`. The runtime returns
+   `change.public-unscanned` unless a passing signed scan matches a fresh read
+   of the advertised refs. If a ref changed since the scan, scan again before
+   retrying the resource write. To point a public resource at a different
+   destination, scan that destination first using a resource and registered
+   clone for it. When the provider supports reading visibility, the runtime asks
+   the host about the resolved destination before saving the revision. After
+   the revision, the next push needs one completed scan of that resource.
+
+3. Once the resource records public visibility, change the host's visibility
+   to public. If you scan again before that and the scan finds something, keep
+   the host private until a scan passes. If you recorded an operator request, close it with
+   `operator done <request-id> --by <operator-id> --expected <request-hash>`.
+   The addressed operator closes the request without a link. Completion pins
+   the public resource revision and requires a live provider observation that
+   confirms public visibility at the requested destination. `operator act`
+   lists the request separately with the `operator done` command.
+
+| Refusal code | What to check |
+| --- | --- |
+| `change.public-unscanned` | At a resource write, a passing scan of the refs that the remote advertises now. At a push, [one completed scan](#first-push-to-an-already-public-repository-097), whatever it found. |
+| `change.visibility-mismatch` | The host and the record differ. A record that says private becomes public only after a passing scan. |
+| `change.history-scan` | The runtime needs a complete scan and an admitted signer on its machine. Use `changes scan --history` and follow the refusal's reason if the observation could not be recorded. |
+| `operation.history-scan` | The record must be a settled observation bound to the selected repository and advertised refs, with aggregate scanner evidence. Record it through the scan command. |
+| `operator-request.repository-publication` | Pin the current nonpublic repository revision at a destination whose provider can read visibility. For a host without a reader, scan and revise the resource directly. The addressed operator closes a supported request with `operator done`. |
+
 ## Push and open
 
 ```sh
@@ -404,6 +542,83 @@ Shallow clones are refused because they cannot establish the complete commit ran
 From 0.9.4 (FIX-154) a push to the declared target branch itself is refused before
 anything is recorded, with the code `change.target-push`, and nothing relaxes it:
 a target takes commits only through a checked merge.
+
+From 0.9.7 (CODE-100), a checked push reads current repository visibility from
+its provider before dispatch. GitHub supplies the repository identity and
+visibility through `gh repo view`. If the host reports public while the resource
+records a different visibility, the push refuses with
+`change.visibility-mismatch`. A failed or incomplete host read refuses with
+`change.visibility-unavailable`. A resource recorded as public remains subject
+to the public disclosure hold while the host transition is pending.
+
+### First push to an already-public repository (0.9.7)
+
+A repository that was public before the estate registered it, or before the
+estate was upgraded, needs one completed scan of its whole history on record
+before its first guarded or checked push. Until then a push is refused with
+`change.public-unscanned`, which names the one command to run. This also applies
+to a repository that no product declares.
+
+One completed scan is enough, whatever it finds. It has read everything that the
+remote advertised then. A scan that is incomplete, was stopped, or belongs to
+another repository admits nothing. The scan belongs to the resource at its
+recorded location, so a changed location needs a scan of its own.
+
+The answer names each finding, and the record keeps their number. Read them with
+the [commands for each kind of place](#make-a-repository-public-097). If a finding
+is a real credential, revoke it first. Once it has been public, taking it out of the
+history does not make it secret again. If the host does not show the repository to the
+public yet, keep it private there until a scan passes. If the estate has blocked terms,
+each old commit message that holds one is a finding too, also one from before the policy.
+
+Findings of that scan do not hold a push, with one exception. The scan of a push
+covers every commit that the target does not hold, also those that the host already
+shows. If a branch has a finding in what this scan reads, and the target does not have
+it, the branch takes no push, not even one that takes the content out. Start a new
+branch from the target.
+
+What this protects, and what it does not:
+
+- The scan of a push reads the files of every commit that the target does not hold.
+  From 0.9.7 (FIX-250) it also reads their messages and the names and addresses of
+  the people in them. A finding there refuses the push. The commit-message rules, the
+  blocked terms and the disclosure holds are checked too.
+- Only a scan of the whole history reads the names of files, folders, branches and
+  tags. A credential in such a name goes out with a push, holds no later one, and is
+  found when you scan the history again. A later release is to read these names at a
+  push too (FIX-276).
+- Branches, tags and pull requests that appear on the host later ask for no new
+  scan, and nobody has looked at them until you run one. A new scan is worth
+  running now and then, above all where other people open pull requests.
+- The scan does not remove anything and does not make an old credential safe.
+
+To find the ref that holds a finding, use a private clone. The first command also
+fetches the pull requests of a GitHub repository:
+
+```sh
+git fetch <address> '+refs/pull/*/head:refs/pull/*/head'
+git for-each-ref --contains <commit-id>
+```
+
+GitHub keeps a pull request's ref after its branch is deleted, and you cannot
+delete that ref yourself. Ask GitHub's support if it has to go.
+
+The guard treats a repository as public when any current repository resource
+that can name it says so, also when it cannot read the host. It uses the same
+comparison as a [public registration](#make-a-repository-public-097), and asks
+for that resource's own scan. When the scan would read another repository,
+because one of the two records names two repositories, the push is refused with
+`guard.remote` until that record's location is corrected. A public resource with
+only the same root commit needs its own name or address first. Moving a public
+resource to a new location needs a passing scan through a resource registered
+there, such as the private resource of the clone.
+
+A repository that is public on its host while its record says private is refused
+with `change.visibility-mismatch`, and only a passing scan makes that record
+public. If only one branch or tag holds a finding, delete that branch or tag at the
+host, then scan again. The guard refuses its deletion too until the record says
+public. Register a public repository as public from the start:
+`sources adopt` records private unless you add `--visibility public`.
 
 ### Coverage (0.9.4)
 
@@ -686,6 +901,10 @@ The hold ends when the release that carries the work order (its placement) is re
 discloses stays the operator's choice. A push to a private repository is not held. If a hold is in force and the push adapter
 cannot read the push's text, the push is refused.
 
+From 0.9.7 (CODE-100), the hold treats the repository as public when the resource records public visibility or the host
+reports it. The guard also applies the public hold if it cannot read host visibility. Both the guard and checked dispatch
+refuse with `change.visibility-mismatch` when the host reports public and the resource records a different visibility.
+
 From 0.9.4 (FIX-137), one push may carry the held text before then: the carrying release's documentation set, with the held
 fixes it carries, once the operator has approved that release's Security section for the held work order, as the release
 procedure merges the set just before the candidate's submission. Every other push that would add the held text stays refused
@@ -869,8 +1088,9 @@ and the original resource revision before updating the hook or inventory.
 
 The hook reads the estate and the push's remote and ref updates. It protects the
 declared target or, for an undeclared repository, the remote's default branch.
-By default it refuses tags and non-fast-forward branch updates. Deleting a
-branch other than the target is allowed. The guard uses the checked push's
+By default it refuses tags and non-fast-forward branch updates. A push that names
+the target is refused for that before anything else is judged. Deleting another
+branch is allowed. The guard uses the checked push's
 coverage, commit-message checks, secret scanner and disclosure hold. An approved
 branch exemption can permit a confirmed non-fast-forward update. An approved tag
 setting allows lightweight tags pointing directly to commits and tag deletions.
@@ -880,11 +1100,33 @@ covers commit ranges, so publishing an annotated tag or a tag that
 points to another object is refused. Ref updates outside branches and tags are
 always refused.
 
+A public repository needs
+[one completed scan of its history](#first-push-to-an-already-public-repository-097)
+on record before its first push, also before one that only deletes a branch. What
+that scan found does not hold a later push, unless the pushed branch has a finding
+that the target does not have.
+
+A repository on a host that no installed provider serves needs no declaration,
+and no declared provider can resolve one. Remove its entry from the product's
+`changes.repositories`, or `changes` itself if it is the only entry. The guard then
+uses the estate's defaults and protects the remote's default branch.
+
 When the guard is declared off, its fast-forward and message policy judgments
 are off. The required remote, target, range, complete message read, secret scan
 and disclosure checks still apply. The guard prints the setting, reason and
 decision for relaxations it applies. Missing inputs, failed reads and timeouts
 stop the push. The guard writes no operation record.
+
+The guard checks visibility for the bound destination, including repositories
+with no product declaration. If the provider's visibility read is unavailable,
+the guard reports that it applied the public disclosure hold. Sign in to the
+provider and retry where a visibility reader is available. Otherwise, verify
+visibility on the host and scan and revise the resource if the repository is
+public. The outside-record check for the estate repository applies when the
+record or host says public. The guard treats the repository as recorded public
+if any current resource for the bound destination records public visibility. This
+includes resources the hook and product declarations do not name. It asks for
+[one completed scan](#first-push-to-an-already-public-repository-097) of that resource.
 
 From 0.9.7 (CODE-177), `changes push` records a held push and
 sends no commits, so it no longer makes an exact, recorded checked push. In 0.9.7
@@ -1090,11 +1332,13 @@ An incomplete receipt advances no coverage.
 The signed `change-observe` operation of kind `target-history` records the
 range, counts, and findings. It names every unmatched commit in the observed
 history, including a direct push or outside queue landing. It also records
-landed changes to the queue job, recorded-versus-host visibility differences,
-and relevant host-rule drift. Findings result in one ask pinned to the exact
-audit. If the ask's question reaches its length limit, it states how many
-commit names it leaves out. The operator's ask view shows the full list from
-the pinned observation. If the audit receipt was stored and the ask write was
+landed changes to the queue job, the resource revision used to compare
+recorded and host visibility, and relevant host-rule drift. Visibility raises
+a finding when the host reports public and the resource records another
+visibility. Other visibility differences stay in the observation as evidence.
+Findings result in one ask pinned to the exact audit. If the ask's question
+reaches its length limit, it states how many commit names it leaves out. The
+operator's ask view shows the full list from the pinned observation. If the audit receipt was stored and the ask write was
 interrupted, run `changes observe --operation <audit-id> --by <principal-id>`
 to finish that audit's ask from the retained observation.
 
@@ -1237,10 +1481,10 @@ The host registers implementations explicitly. An unavailable declared provider
 is refused; the runtime never chooses a replacement destination.
 
 The API routes are `POST /v1/changes/push`, `/open`, `/merge`, `/observe`, and
-`/audit`. Their SDK methods are `ChangesPush`, `ChangesOpen`, `ChangesMerge`,
-`ChangesObserve`, and `ChangesAudit`, with matching request types and a shared
+`/audit`, and `/scan`. Their SDK methods are `ChangesPush`, `ChangesOpen`, `ChangesMerge`,
+`ChangesObserve`, `ChangesAudit`, and `ChangesScan`, with matching request types and a shared
 `ChangeResponse`. Each has a cancellable `Async` counterpart. The push, open,
-merge, and audit requests accept the optional `repository` key. Push also
+merge, audit, and scan requests accept the optional `repository` key. Push also
 accepts `worktree`, an absolute path to the checkout on the runtime machine.
 Audit accepts `from`, an exact starting commit chosen by the operator. Use
 `Repository`, `Worktree`, and `From` on the SDK request objects. The on-demand

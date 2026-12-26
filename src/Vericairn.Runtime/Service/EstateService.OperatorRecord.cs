@@ -211,7 +211,8 @@ public sealed partial class EstateService
                     // it would make records fail (design/signed-history.md § 8).
                     if (OperatorRecordRemovalRefusal(draft, model, authored) is { } removal)
                         return new(identity, "refused", removal.Message, false, removal.NextStep, Problem: removal.Problem);
-                    if (JudgeProposedLocked([authored]) is Problem rejected)
+                    // The store runs external write judgments against the estate and host when the record is written.
+                    if (JudgeProposedLocked([authored], runWriteJudgments: false) is Problem rejected)
                         return new(identity, "refused", "The proposed signed record did not pass validation.", false, "Correct the JSON body and " + resume, Problem: rejected);
                     if (CheckNewMessage(authored, carried.Count) is Problem messageRefusal)
                         return Answer("refused", messageRefusal.Message, false, "Resolve the commit message requirements and " + resume) with { Problem = messageRefusal };
@@ -1012,7 +1013,9 @@ public sealed partial class EstateService
         var candidates = (from record in model.Current("product")
                           where product is null || record.Id == product
                           from declaration in ProductChanges.Read(record.Body) ?? []
-                          let clone = RepositoryClones.Find(session.Manifest.Estate, declaration.Repository)
+                          let pinned = model.ById.GetValueOrDefault(declaration.Repository)
+                          let resource = pinned is null ? null : CurrentChangeResource(model, pinned)
+                          let clone = resource is null ? null : RegisteredChangeClone(ChangeCloneResources(model, resource))
                           where clone is not null && SameOperatorRoot(clone)
                           select (Product: record.Id, declaration.Key)).ToArray();
         if (candidates.Length != 1)

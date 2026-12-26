@@ -461,6 +461,14 @@ public sealed partial class ChangeFragmentTests
         Assert.DoesNotContain(problems, p => p.StartsWith("docs/changes/0.9.4/POLICY-08.md", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void AFragmentMayNameTheDesignItExtendsAfterItsHeldGuidePlacements()
+    {
+        const string reference = "\n## Design\n\nChecked changes § 9, “Push safety.”\n";
+        string fragment = Fragment("CODE-100", "0.9.7");
+        Assert.Empty(Layout(fragment + reference, "CODE-100", "0.9.7"));
+    }
+
     // Each form a fragment may quote: a home-relative path that names no user, as the held guides name a user's own directories, a
     // path below a variable, a root named alone, a relative path and a web address. The roots are split so that no literal is one.
     [Theory]
@@ -577,6 +585,14 @@ public sealed partial class ChangeFragmentTests
         var problems = new List<string>();
         string[] lines = text.Split('\n');
         if (!lines[0].StartsWith($"# {key}: ", StringComparison.Ordinal) || lines[0].Length <= key.Length + 4) problems.Add($"the first line is the title, \"# {key}: \" and a short description.");
+        int design = Array.IndexOf(lines, "## Design");
+        if (design >= 0)
+        {
+            string[] reference = [.. lines.Skip(design + 1).Where(line => !string.IsNullOrWhiteSpace(line))];
+            if (reference.Length != 1 || reference[0].TrimStart().StartsWith('#'))
+                problems.Add("the optional Design section ends the fragment and names the design in one line.");
+            lines = lines[..design];
+        }
         string[] held = [.. HeldGuides, $"docs/api-compatibility-{version}.md"];
         var named = new List<int>();
         string? section = null;

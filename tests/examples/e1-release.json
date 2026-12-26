@@ -253,6 +253,7 @@
         "resource": "/id"
       },
       "setup": true,
+      "surface": "tally-release",
       "files": {
         "create-repository-resource.json": {
           "kind": "repository",

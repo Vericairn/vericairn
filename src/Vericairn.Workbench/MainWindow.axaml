@@ -671,7 +671,7 @@
                     <TextBox Text="{Binding Reconciliation}" MinHeight="28" AutomationProperties.Name="Reconciliation" />
                     <Button Content="Check submission (nothing recorded)" MinHeight="32" Click="OnCheckRelease" />
                     <Button Content="Submit the release (intent, then dispatch)" MinHeight="32" IsEnabled="{Binding CanSubmit}" Click="OnSubmitRelease" />
-                    <TextBlock Text="Destinations (Enter opens its release evidence)" FontWeight="SemiBold" />
+                    <TextBlock Text="Destinations (Enter opens its release evidence or the held release)" FontWeight="SemiBold" />
                     <ListBox ItemsSource="{Binding Destinations}" SelectedItem="{Binding Selected}" Focusable="True" MaxHeight="240" AutomationProperties.Name="Release destinations">
                       <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="local:DestinationRow">
@@ -682,6 +682,14 @@
                         </DataTemplate>
                       </ListBox.ItemTemplate>
                     </ListBox>
+                    <StackPanel IsVisible="{Binding HasRecovery}" Spacing="6">
+                      <SelectableTextBlock MinHeight="24" Text="{Binding RecoveryDetails}" TextWrapping="Wrap" AutomationProperties.Name="Release recovery status" />
+                      <TextBlock IsVisible="{Binding NeedsRecoveryHandoff}" Text="Open release recovery as the operator on the runtime machine." TextWrapping="Wrap" />
+                      <Button Content="Open exact release recovery" MinHeight="32" IsEnabled="{Binding CanPreviewRecovery}" Click="OnPreviewReleaseRecovery" />
+                      <SelectableTextBlock MinHeight="24" Text="{Binding RecoveryPreview}" TextWrapping="Wrap" AutomationProperties.Name="Exact release recovery" />
+                      <Button Content="Resume the approved release" MinHeight="32" IsEnabled="{Binding CanResumeRelease}" Click="OnResumeRelease" />
+                      <Button Content="Reconcile the original release" MinHeight="32" IsVisible="{Binding CanReconcileRelease}" Click="OnReconcileRelease" />
+                    </StackPanel>
                     <TextBlock Text="Observe the selected destination" FontWeight="SemiBold" />
                     <TextBlock Text="Qualified platforms, one per line (recorded on the candidate)" />
                     <TextBox Text="{Binding Qualified}" AcceptsReturn="True" MinHeight="48" AutomationProperties.Name="Qualified platforms" />
@@ -695,7 +703,7 @@
                       <Button Content="Observe the run, the draft and the publication" MinHeight="32" Click="OnObserveRelease" />
                       <Button Content="Accept the candidate…" MinHeight="32" IsEnabled="{Binding CanAcceptDestination}" Click="OnAcceptCandidate" />
                     </StackPanel>
-                    <TextBlock Text="Publish by hand (Workbench never runs this):" FontWeight="SemiBold" />
+                    <TextBlock Text="Publish by hand (Workbench never runs this). Observe again immediately before publishing:" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <SelectableTextBlock MinHeight="24" Text="{Binding Publish}" FontFamily="{DynamicResource BrandMonoFont}" FontSize="12" TextWrapping="Wrap" />
                     <TextBlock Text="Release records (Enter opens one for acceptance)" FontWeight="SemiBold" />
                     <ListBox ItemsSource="{Binding Releases}" Focusable="True" MaxHeight="200" AutomationProperties.Name="Release records">
@@ -940,6 +948,8 @@
                         </DataTemplate>
                       </ItemsControl.ItemTemplate>
                     </ItemsControl>
+                    <SelectableTextBlock AutomationProperties.Name="Repository publication guidance" AutomationProperties.LiveSetting="Polite" Focusable="True" TextWrapping="Wrap"
+                                         Text="{Binding RepositoryPublicationGuidance}" IsVisible="{Binding RepositoryPublicationGuidance, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                     <ItemsControl ItemsSource="{Binding Rows}" AutomationProperties.Name="Ready operator items and your choices">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="local:OperatorActRow">

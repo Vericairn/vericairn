@@ -652,6 +652,7 @@ internal static partial class OperatorRecordSettingsRoute
         public void SetCheckedPushStatus(string destination, string head) => statuses.Add(head);
         public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => new(true, Rules, Queue);
         public string? ObserveVisibility(string destination) => "private";
+        public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default) => RepositoryVisibility.Private;
 
         public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through, CancellationToken cancellationToken)
         {

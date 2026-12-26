@@ -88,7 +88,7 @@ public static class OperatorActions
                     {
                         List<string> arguments = ["operator", action, request.Id, "--by", to, "--expected", request.ComputedHash];
                         if (action == "dismiss") arguments.AddRange(["--reason", "<your-reason>"]);
-                        else if (EstateModel.BodyString(request, "kind") == "publication") arguments.AddRange(["--link", "<observed-destination>"]);
+                        else if (OperatorRequests.RequiresObservedLink(request)) arguments.AddRange(["--link", "<observed-destination>"]);
                         commands.Add(new JsonObject { ["by"] = to, ["command"] = "vericairn " + string.Join(' ', arguments), ["arguments"] = Strings(arguments), ["purpose"] = "Close it whenever you choose, on your word; it holds nothing while it stays open." });
                     }
                 }
@@ -254,7 +254,7 @@ public static class OperatorActions
             {
                 List<string> arguments = ["operator", action, request.Id, "--by", to, "--expected", request.ComputedHash];
                 if (action == "dismiss") arguments.AddRange(["--reason", "<your-reason>"]);
-                else if (EstateModel.BodyString(request, "kind") == "publication") arguments.AddRange(["--link", "<observed-destination>"]);
+                else if (OperatorRequests.RequiresObservedLink(request)) arguments.AddRange(["--link", "<observed-destination>"]);
                 item["commands"]!.AsArray().Add(new JsonObject
                 {
                     ["by"] = to, ["command"] = "vericairn " + string.Join(' ', arguments), ["arguments"] = Strings(arguments),
@@ -479,7 +479,7 @@ public static class OperatorActions
         });
     }
 
-    private static bool Accepted(EstateModel model, RecordEnvelope subject) => StandingOperatorAcceptances(model, subject).Any();
+    internal static bool Accepted(EstateModel model, RecordEnvelope subject) => StandingOperatorAcceptances(model, subject).Any();
 
     private static IEnumerable<RecordEnvelope> StandingOperatorAcceptances(EstateModel model, RecordEnvelope subject) =>
         model.About(subject.Id, "acceptance").Where(a => a.Subject == subject.Reference && model.IsCurrent(a) && model.HasRoleAt(a.By, Roles.Operator, a));

@@ -26,6 +26,8 @@ this file is the only file directly under `docs/changes/`.
 - Each section is a level-two heading that names a held guide by its repository path, `## docs/operator-guide.md`,
   `## docs/limitations-and-platforms.md`, `## docs/api-v1.md` or `## docs/api-compatibility-<version>.md` for the fragment's own
   version, each at most once, in that order.
+- An optional `## Design` section can follow the held guide sections. In one line, name the design and section the change extends.
+  This reference stays with the fragment when its guide placements are applied.
 - Under a guide, each placement is a level-three heading that says where the text goes, such as
   `### In "18. Routing, asks and the worker", after the paragraph beginning "goal step takes"`, followed by the text to insert as a
   block quote, every line of it beginning with `>`, in the guide's own style ("From 0.9.4, ..." for a changed behavior).

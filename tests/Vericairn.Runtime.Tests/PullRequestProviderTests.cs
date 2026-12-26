@@ -63,6 +63,48 @@ public sealed class PullRequestProviderTests
     }
 
     [Theory]
+    [InlineData("PUBLIC", RepositoryVisibility.Public)]
+    [InlineData("PRIVATE", RepositoryVisibility.Private)]
+    [InlineData("INTERNAL", RepositoryVisibility.Internal)]
+    public void TheProviderReadsVisibilityForTheExactRepository(string reported, RepositoryVisibility expected)
+    {
+        int calls = 0;
+        var provider = new GitHubPullRequestProvider(info =>
+        {
+            calls++;
+            Assert.Equal(["repo", "view", "github.com/Example/widget", "--json", "nameWithOwner,visibility"], info.ArgumentList);
+            return Success(JsonSerializer.Serialize(new { nameWithOwner = "example/WIDGET", visibility = reported }));
+        });
+        Assert.Equal(expected, provider.ObserveRepositoryVisibility("Example/widget", TestContext.Current.CancellationToken));
+        Assert.Equal(1, calls);
+    }
+
+    [Theory]
+    [InlineData("[]", 0)]
+    [InlineData("{}", 0)]
+    [InlineData("""{"nameWithOwner":"Example/widget","visibility":true}""", 0)]
+    [InlineData("""{"nameWithOwner":"Example/widget","visibility":"UNKNOWN"}""", 0)]
+    [InlineData("""{"nameWithOwner":"Example/widget","visibility":"PUBLIC","visibility":"PRIVATE"}""", 0)]
+    [InlineData("""{"nameWithOwner":"Example/widget","visibility":"PUBLIC"}""", 1)]
+    public void TheProviderRefusesAnIncompleteVisibilityObservation(string response, int exit)
+    {
+        var provider = new GitHubPullRequestProvider(_ => new(ProcessOutcome.Exited, true, exit, response, "untrusted diagnostics"));
+        ProviderRefusedException refusal = Assert.Throws<ProviderRefusedException>(() => provider.ObserveRepositoryVisibility("Example/widget", TestContext.Current.CancellationToken));
+        Assert.DoesNotContain("untrusted", refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("""{"nameWithOwner":"Example/other","visibility":"PUBLIC"}""")]
+    [InlineData("""{"visibility":"PUBLIC"}""")]
+    [InlineData("""{"nameWithOwner":"Example/other","nameWithOwner":"Example/widget","visibility":"PUBLIC"}""")]
+    public void TheTypedVisibilityReadRejectsAnUnboundRepository(string response)
+    {
+        var provider = new GitHubPullRequestProvider(_ => Success(response));
+
+        Assert.Throws<ProviderRefusedException>(() => provider.ObserveRepositoryVisibility("Example/widget", TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
     [InlineData("NotStarted", false)]
     [InlineData("TimedOut", true)]
     [InlineData("OutputLimitExceeded", true)]

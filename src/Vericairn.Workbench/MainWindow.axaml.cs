@@ -324,11 +324,16 @@ public partial class MainWindow : Window
             return OpenAttemptResult(attempt);
         }
 
-        if (list?.DataContext is ReleaseWorkspace && list.SelectedItem is DestinationRow destination)
+        if (list?.DataContext is ReleaseWorkspace workspace && list.SelectedItem is DestinationRow destination)
         {
+            workspace.Selected = destination;
             if (destination.IsHistorical)
             {
                 _ = shell.OpenRecordAsync(destination.ReleaseId ?? destination.OperationId);
+            }
+            else if (destination.ExposureStop?.Recovery is not null)
+            {
+                _ = shell.PreviewReleaseRecoveryAsync(workspace);
             }
             else if (destination.ReleaseId is not null)
             {
@@ -342,9 +347,9 @@ public partial class MainWindow : Window
             return true;
         }
 
-        if (list?.DataContext is ReleaseWorkspace workspace && list.SelectedItem is ReleaseRowView release)
+        if (list?.DataContext is ReleaseWorkspace releases && list.SelectedItem is ReleaseRowView release)
         {
-            _ = workspace.Destinations.Any(row => row.IsHistorical && row.ReleaseId == release.Id)
+            _ = releases.Destinations.Any(row => row.IsHistorical && row.ReleaseId == release.Id)
                 ? shell.OpenRecordAsync(release.Id)
                 : shell.OpenReviewAsync(release.Id);
             return true;
@@ -942,6 +947,15 @@ public partial class MainWindow : Window
 
     private async void OnObserveRelease(object? sender, RoutedEventArgs e) =>
         await shell.ObserveReleaseAsync(DocumentOf<ReleaseWorkspace>(sender)).ConfigureAwait(true);
+
+    private async void OnPreviewReleaseRecovery(object? sender, RoutedEventArgs e) =>
+        await shell.PreviewReleaseRecoveryAsync(DocumentOf<ReleaseWorkspace>(sender)).ConfigureAwait(true);
+
+    private async void OnResumeRelease(object? sender, RoutedEventArgs e) =>
+        await shell.ResumeReleaseAsync(DocumentOf<ReleaseWorkspace>(sender)).ConfigureAwait(true);
+
+    private async void OnReconcileRelease(object? sender, RoutedEventArgs e) =>
+        await shell.ReconcileReleaseAsync(DocumentOf<ReleaseWorkspace>(sender)).ConfigureAwait(true);
 
     private void OnAcceptCandidate(object? sender, RoutedEventArgs e)
     {

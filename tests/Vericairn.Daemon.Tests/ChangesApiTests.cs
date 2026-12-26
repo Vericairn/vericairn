@@ -86,6 +86,72 @@ public sealed class ChangesApiTests
         }
     }
 
+    [Fact]
+    public async Task HistoryScanRoutesTheSelectedRepositoryAndReportsItsGaps()
+    {
+        using var estate = new TestEstate(3);
+        string repository = estate.Add("resource", estate.OperatorId,
+            """{"kind":"repository","name":"Widget","role":"Source","location":{"github":"Example/widget"},"visibility":"private"}""").Id;
+        string product = estate.Add("product", estate.OperatorId, $$"""
+            {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
+             "changes":{"repositories":[{"key":"code","role":"code","provider":"memory-pull-requests","repository":"{{repository}}","target":"main","requiredChecks":[]}]} }
+            """).Id;
+        using EstateService service = EstateService.Open(estate.Root);
+        service.Providers = new();
+        SoftwareEffectReviews.Register(service.Providers);
+        var scope = new RequestScope(service, new LocalNetworkLedger(estate.Root));
+        using var client = new VericairnClient(new HttpClient(new PolicyAdoptionApiTests.RouteHandler(service, scope)) { BaseAddress = new Uri("http://fixture.invalid") });
+        var request = new ChangesScanRequest(product, estate.OperatorId, "tools");
+
+        ChangeResponse response = await client.ChangesScanAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.True(RequestScope.Covers("POST /v1/changes/scan"));
+        Assert.True(RequestScope.Covers(request.GetType()));
+        Assert.False(response.Ok);
+        Assert.Equal("change.history-scan", response.Problem?.Code);
+        Assert.Contains("The selected repository declaration key is unavailable.", response.Message, StringComparison.Ordinal);
+        AssertHistoryScanGaps(response.Message);
+        Assert.Empty(service.Records("operation"));
+    }
+
+    [Fact]
+    public async Task HistoryScanAcceptsAnUndeclaredRepositoryRecordId()
+    {
+        using var estate = new TestEstate(3);
+        const string remote = "https://example.invalid/widget.git";
+        RecordEnvelope repository = estate.Add("resource", estate.OperatorId, $$"""
+            {"kind":"repository","name":"Widget","role":"Source","location":{"url":"{{remote}}"},"visibility":"private"}
+            """);
+        estate.AdmitFileSigner();
+        RepositoryClones.Register(estate.Estate.Id, repository.Id, estate.Root);
+        using EstateService service = EstateService.Open(estate.Root);
+        var adapter = new LocalStandIn();
+        service.Providers = new() { PushAdapter = adapter, SecretScanner = adapter };
+        SoftwareEffectReviews.Register(service.Providers);
+        SoftwareGuardDestinations.Register(service.Providers);
+        var scope = new RequestScope(service, new LocalNetworkLedger(estate.Root));
+        using var client = new VericairnClient(new HttpClient(new PolicyAdoptionApiTests.RouteHandler(service, scope)) { BaseAddress = new Uri("http://fixture.invalid") });
+
+        ChangeResponse response = await client.ChangesScanAsync(new(null, estate.OperatorId, repository.Id), TestContext.Current.CancellationToken);
+
+        Assert.True(response.Ok, response.Message);
+        Assert.Equal((estate.Root, remote), Assert.Single(adapter.HistoryScans));
+        RecordEnvelope observation = estate.Load().ById[response.Operation!.Id];
+        Assert.Equal(repository.Reference, observation.Subject);
+        AssertHistoryScanGaps(response.Message);
+        Assert.Equal(response.Message, observation.Body.GetProperty("observed").GetProperty("summary").GetString());
+        Assert.Equal(0, service.Validate().Errors);
+    }
+
+    private static void AssertHistoryScanGaps(string message)
+    {
+        Assert.Contains("objects unreachable from advertised refs", message, StringComparison.Ordinal);
+        Assert.Contains("pull-request, issue and discussion text, release assets, Actions logs and artifacts, and the wiki", message, StringComparison.Ordinal);
+        Assert.Contains("repositories that submodules point to", message, StringComparison.Ordinal);
+        Assert.Contains("contents of compressed archives", message, StringComparison.Ordinal);
+        Assert.Contains("files kept in large-file storage", message, StringComparison.Ordinal);
+    }
+
     [Theory(Timeout = TestTiming.HangTimeoutMilliseconds)]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -283,6 +349,8 @@ public sealed class ChangesApiTests
             StatusRequests++;
         }
         public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => new(true, [CheckedPushStatus.Context], false);
+        public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default) =>
+            Memory.ObserveRepositoryVisibility(destination, cancellationToken);
         public string ObserveVisibility(string destination) => "private";
         public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through = null,
             CancellationToken cancellationToken = default)
@@ -300,9 +368,20 @@ public sealed class ChangesApiTests
         }
     }
 
-    private sealed class LocalStandIn : IPushGuardAdapter, ISecretScanner
+    private sealed class LocalStandIn : IPushGuardAdapter, ISecretScanner, IRepositoryHistoryAdapter
     {
         private readonly IPushGuardAdapter guard = new GitPushAdapter { GuardCommandLine = () => [Environment.ProcessPath!] };
+        private static readonly string AdvertisedRefs = Vericairn.Records.Hashing.ContentHash.Sha256("fixture advertised refs"u8);
+        internal List<(string Directory, string Remote)> HistoryScans { get; } = [];
+
+        public RepositoryHistoryScan ScanHistory(string directory, string remote, ISecretScanner scanner)
+        {
+            HistoryScans.Add((directory, remote));
+            return new(AdvertisedRefs, new("stand-in", "1.0.0", AdvertisedRefs, "passed", 0), []);
+        }
+
+        public string ObserveHistory(string remote) => AdvertisedRefs;
+
         private string? remoteHead;
         internal int Preparations { get; private set; }
         internal int Inspections { get; private set; }

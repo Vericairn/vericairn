@@ -79,6 +79,7 @@ public sealed class JsonOutputContractTests : IDisposable
                 string? named = option.GetCompletions(CompletionContext.Empty).Select(c => c.Label).FirstOrDefault();
                 args.AddRange([option.Name, option.ValueType == typeof(bool) ? "true" : named ?? Value(option.Name)]);
             }
+            if (path == "changes scan") args.AddRange(["--repository", Absent]);
 
             string[] errors = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken).Parse(args).Errors.Select(e => e.Message).ToArray();
             if (errors.Any(e => !e.StartsWith("--json does not apply to ", StringComparison.Ordinal)))

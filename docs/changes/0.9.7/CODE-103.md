@@ -90,4 +90,4 @@
 > links, newly reachable commits, and repository visibility. Existing providers remain compatible
 > and report incomplete audit coverage when they lack that capability.
 > Operator ask responses can include the optional `subjectEvidence` list.
-> The SDK interface `IEstateApi` exposes 182 synchronous operations, each with a cancellable counterpart.
+> The SDK interface `IEstateApi` exposes 183 synchronous operations, each with a cancellable counterpart.

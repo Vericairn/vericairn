@@ -95,6 +95,7 @@ public sealed partial class EstateService
             if (request.Link is not null) body["link"] = request.Link;
             if (request.Evidence is JsonElement evidence) body["evidence"] = JsonNode.Parse(evidence.GetRawText());
             if (request.OperatorWords is not null) body["operatorWords"] = JsonSerializer.SerializeToNode(request.OperatorWords, ProtocolJson.Options);
+            if (outcome == "done" && AddRepositoryPublicationProof(model, target, body) is { } visibility) return WriteOutcome.Fail(visibility);
             return WriteLocked(new("operator-request-close", request.By, Element(body), target.Reference), model);
         }
     }

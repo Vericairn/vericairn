@@ -92,6 +92,7 @@ internal sealed class RequestAuthenticator
         "POST /v1/runtime/certificate",
         "POST /v1/releases/submit",
         "POST /v1/releases/observe",
+        "POST /v1/releases/recover",
         "POST /v1/objects",
         "POST /v1/runs",
         "POST /v1/runs/prepare",

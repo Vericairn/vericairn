@@ -10,16 +10,29 @@ namespace Vericairn.Runtime.Providers;
 /// <param name="ExpectedCommit">Exact commit used for admission. A provider must refuse before starting a build if its ref no longer resolves to this commit.</param>
 public sealed record DispatchRequest(string Destination, IReadOnlyDictionary<string, string> Settings, IReadOnlyDictionary<string, string> Inputs, string? ExpectedCommit = null)
 {
+    // Only observation of an authenticated pre-upgrade receipt may take its commit from the hosted run.
+    internal bool UseLegacyReceiptCommit { get; init; }
+
     /// <summary>A setting's value, or the fallback when the request does not carry it.</summary>
     public string Setting(string name, string fallback) => Settings.TryGetValue(name, out string? value) && !string.IsNullOrWhiteSpace(value) ? value : fallback;
 }
+
+/// <summary>A followed provider redirect, with sanitized source and destination authorities.</summary>
+/// <param name="From">The source authority.</param>
+/// <param name="To">The destination authority.</param>
+/// <param name="Status">The redirect status.</param>
+public sealed record ProviderRedirect(string From, string To, int Status);
 
 /// <summary>What a dispatch returned: a run id when the run could be identified, otherwise the operation is uncertain.</summary>
 /// <param name="RunId">The run, or null.</param>
 /// <param name="Url">Where to see it.</param>
 /// <param name="Summary">What happened.</param>
 /// <param name="At">When.</param>
-public sealed record DispatchReceipt(string? RunId, string? Url, string Summary, string At);
+public sealed record DispatchReceipt(string? RunId, string? Url, string Summary, string At)
+{
+    /// <summary>The provider redirects followed while preparing this dispatch.</summary>
+    public IReadOnlyList<ProviderRedirect> Redirects { get; init; } = [];
+}
 
 /// <summary>A build run as observed at its host.</summary>
 /// <param name="RunId">Run id.</param>
@@ -30,7 +43,11 @@ public sealed record DispatchReceipt(string? RunId, string? Url, string Summary,
 /// <param name="At">When observed.</param>
 /// <param name="Method">How the host ran it, for a verification's method (for GitHub, github-actions).</param>
 /// <param name="Environment">Facts about where it ran that the host reports, never a path.</param>
-public sealed record RunObservation(string RunId, string Status, string? Conclusion, string HeadSha, string Url, string At, string Method = "workflow-run", IReadOnlyDictionary<string, string>? Environment = null);
+public sealed record RunObservation(string RunId, string Status, string? Conclusion, string HeadSha, string Url, string At, string Method = "workflow-run", IReadOnlyDictionary<string, string>? Environment = null)
+{
+    /// <summary>The provider redirects followed while observing this run.</summary>
+    public IReadOnlyList<ProviderRedirect> Redirects { get; init; } = [];
+}
 
 /// <summary>One asset of a release as observed, with its hash when the release's checksum file names it.</summary>
 /// <param name="Name">File name.</param>
@@ -54,6 +71,58 @@ public sealed record ReleaseObservation(string Tag, bool Draft, string? Url, str
     /// does not attach (<see cref="Vericairn.Runtime.Release.ReleaseProfile.Unattached"/>).
     /// </summary>
     public IReadOnlyList<string>? ChecksumNames { get; init; }
+
+    /// <summary>Whether the provider's proven draft needs the accepted commit set explicitly at publication.</summary>
+    public bool RequiresExplicitPublicationTarget { get; init; }
+
+    /// <summary>The provider redirects followed while observing this release.</summary>
+    public IReadOnlyList<ProviderRedirect> Redirects { get; init; } = [];
+}
+
+/// <summary>The provider-verified run and exact draft from the same reconciliation.</summary>
+public sealed record ReleaseDispatchObservation(RunObservation Run, ReleaseObservation Draft);
+
+/// <summary>Settings that a release provider requires for dispatch beyond its read-only admission checks.</summary>
+internal interface IReleaseDispatchSettings
+{
+    bool IsDispatchOnly(string setting);
+}
+
+/// <summary>Provider-specific proof selection and optional proof from a recorded dispatch receipt.</summary>
+internal interface IReleaseDispatchProof
+{
+    string ProofProfile(DispatchRequest request);
+
+    // Null selects the provider's existing reconciliation, including when the receipt lacks a run.
+    ReleaseDispatchEvidence? ObserveReceiptProof(DispatchRequest request, string? recordedRunId);
+
+    ReleaseDispatchEvidence ObserveReconciliationProof(DispatchRequest request, string? recordedRunId);
+}
+
+// These facts fence provider reads after dispatch. Their names are the same for every provider that declares them, so that a record keeps
+// them where that provider is not installed. The provider owns the revision syntax, the list's values and its old built-in list.
+internal interface IReleaseDispatchRecordFacts
+{
+    /// <summary>The target field with the exact revision submitted.</summary>
+    const string Commit = "releaseCommit";
+
+    /// <summary>The target field with the list of addresses that the release is read from.</summary>
+    const string Authorities = "release-authorities";
+
+    bool ValidCommit(string? declared);
+
+    bool ValidAuthorities(string? declared);
+
+    IReadOnlyDictionary<string, string> WithLegacyAuthorities(IReadOnlyDictionary<string, string> settings);
+}
+
+internal enum ReleaseDraftMismatch { Identity, Assets }
+
+/// <summary>Evidence from a receipt, a completed failure, or the reason proof could not be made.</summary>
+internal sealed record ReleaseDispatchEvidence(ReleaseDispatchObservation? Proof = null, RunObservation? FailedRun = null,
+    string? Pending = null, ReleaseDraftMismatch? Mismatch = null)
+{
+    public string? RunUrl { get; init; }
 }
 
 /// <summary>
@@ -83,8 +152,43 @@ public interface IReleaseProvider
     /// <summary>Dispatches the build; throws <see cref="ProviderRefusedException"/> before any effect, or <see cref="ProviderUncertainException"/> when an effect may have happened.</summary>
     DispatchReceipt Dispatch(DispatchRequest request);
 
+    /// <summary>
+    /// Dispatches under its authority fence until the provider takes ownership of the effect.
+    /// Call the callback on the calling thread once the effect can proceed independently.
+    /// A synchronous provider can retain the fence until it returns.
+    /// </summary>
+    DispatchReceipt Dispatch(DispatchRequest request, Action handedOff)
+    {
+        DispatchReceipt receipt = Dispatch(request);
+        handedOff();
+        return receipt;
+    }
+
+    /// <summary>Reads the pack's current carried provenance for the exact release request, without dispatching or writing.</summary>
+    EffectReviewExposure? ReleaseExposure(DispatchRequest request) => null;
+
+    /// <summary>Canonical destination for comparing aliases at the provider's uniqueness boundary.</summary>
+    string CanonicalDestination(string destination) => destination;
+
+    /// <summary>
+    /// Whether the provider requires its exact reconciliation proof even when the dispatch returned a run ID.
+    /// A provider that leaves this false forgoes repeating its original admission proof before publication.
+    /// Vericairn compares the recorded run and the draft using the evidence the provider reports.
+    /// </summary>
+    bool RequiresDraftProof => false;
+
     /// <summary>Observes a run, or null when no such run exists.</summary>
     RunObservation? ObserveRun(string destination, string runId);
+
+    /// <summary>Observes the run using the originally recorded release settings.</summary>
+    RunObservation? ObserveRun(string destination, string runId, IReadOnlyDictionary<string, string> settings)
+        => ObserveRun(destination, runId);
+
+    /// <summary>
+    /// Finds the run of an exact recorded dispatch using provider evidence for the destination, workflow, ref, commit and inputs.
+    /// Absence or ambiguity returns null and never proves non-dispatch. This call performs no provider write.
+    /// </summary>
+    ReleaseDispatchObservation? ObserveDispatch(DispatchRequest request) => null;
 
     /// <summary>
     /// Observes a release by tag with the checksums its settings name, or null when none exists. From 0.9.4 an implementation also
@@ -92,6 +196,13 @@ public interface IReleaseProvider
     /// not attach is seen.
     /// </summary>
     ReleaseObservation? ObserveRelease(string destination, string tag, IReadOnlyDictionary<string, string> settings);
+
+    /// <summary>
+    /// Observes whether the exact release exists independently of whether its assets are readable.
+    /// Return null only when the provider can establish absence. Refuse when release presence cannot be read.
+    /// </summary>
+    ReleaseObservation? ObserveReleasePresence(string destination, string tag, IReadOnlyDictionary<string, string> settings)
+        => ObserveRelease(destination, tag, settings);
 
     /// <summary>The operator's manual publication command for a tag; the provider never runs it.</summary>
     string ManualPublicationCommand(string destination, string tag);
@@ -104,10 +215,22 @@ public interface IReleaseProvider
         ? ManualPublicationCommand(destination, tag)
         : throw new NotSupportedException($"The release provider does not support publication on channel '{channel}'.");
 
+    /// <summary>Renders the manual command for the proven draft and its accepted commit.</summary>
+    string ManualPublicationCommand(string destination, string tag, string channel, string acceptedCommit, ReleaseObservation draft)
+        => ManualPublicationCommand(destination, tag, channel);
+
     /// <summary>
     /// Reads one asset of a release by its name; null when the release or the asset does not exist, or when the implementation reads
     /// no assets, as one written before this member was added does not. The observer reads the documentation set a draft carries
     /// this way, for the record formats the release states, and holds what it read to the hash the release's checksum file names.
     /// </summary>
     byte[]? ReadAsset(string destination, string tag, string name) => null;
+
+    /// <summary>Reads an asset with the originally recorded release settings and returns its provider redirect evidence.</summary>
+    byte[]? ReadAsset(string destination, string tag, string name, IReadOnlyDictionary<string, string> settings,
+        out IReadOnlyList<ProviderRedirect> redirects)
+    {
+        redirects = [];
+        return ReadAsset(destination, tag, name);
+    }
 }

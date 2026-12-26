@@ -48,6 +48,7 @@ public sealed record OperatorActListResponse(string? By, IReadOnlyList<OperatorA
     /// <summary>
     /// From 0.9.7 (FIX-202): the operator's items that are not offered, apart from the ready ones: each step operator close holds, and
     /// each release candidate, milestone or milestone result whose reviews or outcome hold it, with what holds it and what clears it.
+    /// A repository publication appears here with its separate close command.
     /// An estate problem can prevent ready items while independently verified effects remain held. A held item is never chosen.
     /// </summary>
     public IReadOnlyList<OperatorHeldItem> Held { get; init; } = [];

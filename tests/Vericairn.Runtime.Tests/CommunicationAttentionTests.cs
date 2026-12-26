@@ -44,6 +44,18 @@ public class CommunicationAttentionTests
     }
 
     [Theory]
+    [InlineData("""{"releaseStop":"stop"}""", "Refused before any dispatch: a clone was changed.", false)]
+    [InlineData("""{"releaseStop":"stop","run":"42"}""", "Refused before any dispatch: a clone was changed.", true)]
+    [InlineData("""{"releaseStop":"stop"}""", "Run 42 completed with conclusion failure; no release was produced.", true)]
+    [InlineData("""{"version":"1.0.0"}""", "Refused before any dispatch: a clone was changed.", true)]
+    public void ARefusedResumptionOfAHeldReleaseIsNotAnEffectToReconcile(string target, string observed, bool listed)
+    {
+        var f = new Fixture();
+        f.Add("operation", "source", $$"""{"status":"known-failure","observed":{"summary":"{{observed}}"},"target":{{target}} }""");
+        Assert.Equal(listed ? 1 : 0, f.Attention().Count);
+    }
+
+    [Theory]
     [InlineData("failed", "partial", false, "failed-check")]
     [InlineData("unknown", "partial", false, "unknown-check")]
     [InlineData("not-performed", "partial", false, "unknown-check")]

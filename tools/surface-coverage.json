@@ -76,6 +76,7 @@
     "POST /v1/changes/observe": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/changes/open": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/changes/push": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
+    "POST /v1/changes/scan": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/communication": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "built", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/communication/delegations": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/context/brief": {"cli": "built", "api": "built", "sdk": "built", "mcp": "built", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
@@ -152,6 +153,7 @@
     "POST /v1/records/signed": {"cli": "planned:DESIGN-72", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "built", "web": "planned:DESIGN-73"},
     "POST /v1/releases/check": {"cli": "built", "api": "built", "sdk": "built", "mcp": "built", "workbench": "built", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/releases/observe": {"cli": "built", "api": "built", "sdk": "built", "mcp": "handoff:machine-local-runtime-operation", "workbench": "built", "remote": "handoff:machine-local-runtime-operation", "web": "planned:DESIGN-73"},
+    "POST /v1/releases/recover": {"cli": "built", "api": "built", "sdk": "built", "mcp": "handoff:machine-local-runtime-operation", "workbench": "built", "remote": "handoff:machine-local-runtime-operation", "web": "planned:DESIGN-73"},
     "POST /v1/releases/submit": {"cli": "built", "api": "built", "sdk": "built", "mcp": "handoff:machine-local-runtime-operation", "workbench": "built", "remote": "handoff:machine-local-runtime-operation", "web": "planned:DESIGN-73"},
     "POST /v1/releases/withdraw": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
     "POST /v1/releases/{version}/review-brief": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"},
@@ -265,14 +267,16 @@
         "changes merge",
         "changes observe",
         "changes open",
-        "changes push"
+        "changes push",
+        "changes scan"
       ],
       "operations": [
         "POST /v1/changes/audit",
         "POST /v1/changes/merge",
         "POST /v1/changes/observe",
         "POST /v1/changes/open",
-        "POST /v1/changes/push"
+        "POST /v1/changes/push",
+        "POST /v1/changes/scan"
       ],
       "surfaces": {"cli": "built", "api": "built", "sdk": "built", "mcp": "planned:DESIGN-72", "workbench": "planned:DESIGN-72", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"}
     },
@@ -737,6 +741,7 @@
       "operations": [
         "POST /v1/releases/check",
         "POST /v1/releases/observe",
+        "POST /v1/releases/recover",
         "POST /v1/releases/submit"
       ],
       "surfaces": {"cli": "built", "api": "built", "sdk": "built", "mcp": "handoff:machine-local-runtime-operation", "workbench": "built", "remote": "planned:DESIGN-72", "web": "planned:DESIGN-73"}

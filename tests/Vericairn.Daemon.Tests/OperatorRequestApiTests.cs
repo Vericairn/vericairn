@@ -111,6 +111,10 @@ public sealed class OperatorRequestApiTests
         Assert.True(RequestScope.Covers(typeof(OperatorRequestCarryRequest)));
         Assert.True(RequestScope.Covers(typeof(OperatorRequestCloseRequest)));
         using JsonDocument contract = JsonDocument.Parse(OpenApiDocument.Json);
+        string? done = contract.RootElement.GetProperty("paths").GetProperty("/v1/operator/requests/{id}/done")
+            .GetProperty("post").GetProperty("summary").GetString();
+        Assert.Contains("the addressed operator closes the request without a link", done, StringComparison.Ordinal);
+        Assert.Contains("reads the host's current visibility and pins the public resource revision", done, StringComparison.Ordinal);
         JsonElement schemas = contract.RootElement.GetProperty("components").GetProperty("schemas");
         Assert.Equal(["by"], schemas.GetProperty("OperatorRequestCloseRequest").GetProperty("required").EnumerateArray().Select(v => v.GetString()));
         Assert.Equal("#/components/schemas/OperatorRequestWords", schemas.GetProperty("OperatorRequestCloseRequest").GetProperty("properties").GetProperty("operatorWords").GetProperty("$ref").GetString());

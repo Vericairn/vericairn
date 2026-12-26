@@ -13,6 +13,8 @@ internal sealed record ReleaseDestinationBinding(string Product, string Version,
 {
     internal const string DispatchAction = "dispatch-release-workflow";
     internal const string EvidenceLocation = "release-build-operation:";
+    // The checked release exit first named the same operation this way (CODE-179). It is read as the same pin and never written.
+    internal const string EarlierEvidenceLocation = "operation:";
     internal const string PublicationLocation = "release-publication-operation:";
 
     internal static ReleaseDestinationBinding? FromOperation(RecordEnvelope operation)
@@ -49,7 +51,7 @@ internal sealed record ReleaseDestinationBinding(string Product, string Version,
     {
         if (!MatchesRelease(model, release)) return false;
 
-        JsonElement[] pins = BuildEvidence(release).ToArray();
+        JsonElement[] pins = BuildEvidence(release);
         if (pins.Length > 0)
         {
             return pins.Length == 1 && Resolve(model, pins[0]) is { } operation && FromOperation(operation) is { } bound
@@ -71,9 +73,31 @@ internal sealed record ReleaseDestinationBinding(string Product, string Version,
             .Distinct(StringComparer.Ordinal).Take(2).SequenceEqual([Provider]);
     }
 
-    internal static IEnumerable<JsonElement> BuildEvidence(RecordEnvelope release) => EvidenceAt(release, EvidenceLocation);
+    /// <summary>
+    /// The build operations a release's evidence pins, in either form. An operation named in both forms is one pin, so more than one pin
+    /// means that the evidence disagrees or repeats itself, and every reader refuses it.
+    /// </summary>
+    internal static JsonElement[] BuildEvidence(RecordEnvelope release) => BuildEvidence(release.Body);
 
-    internal static IEnumerable<JsonElement> PublicationEvidence(RecordEnvelope release) => EvidenceAt(release, PublicationLocation);
+    internal static JsonElement[] BuildEvidence(JsonElement body)
+    {
+        JsonElement[] pins = [.. EvidenceAt(body, EvidenceLocation)];
+        return [.. pins, .. EvidenceAt(body, EarlierEvidenceLocation).Where(earlier => !pins.Any(pin =>
+            OperationOf(pin) == OperationOf(earlier) && PolicyRecords.Text(pin, "hash") == PolicyRecords.Text(earlier, "hash")))];
+    }
+
+    /// <summary>
+    /// Whether the record rules judge a release's build pin. The earlier form alone was never judged by them, so an estate that holds it
+    /// stays valid.
+    /// </summary>
+    internal static bool PinsBuild(RecordEnvelope release) => release.Format >= 3 && EvidenceAt(release, EvidenceLocation).Any();
+
+    internal static bool BuildFormsDisagree(RecordEnvelope release) =>
+        EvidenceAt(release, EvidenceLocation).Any() && EvidenceAt(release, EarlierEvidenceLocation).Any()
+        && BuildEvidence(release).Length > 1;
+
+    internal static IEnumerable<JsonElement> PublicationEvidence(RecordEnvelope release) =>
+        release.Format < 3 ? [] : EvidenceAt(release, PublicationLocation);
 
     internal static string PublicationSummary(string url, string at) => $"Observed public at {url} on {at}.";
 
@@ -85,12 +109,18 @@ internal sealed record ReleaseDestinationBinding(string Product, string Version,
             publishedAt,
         }));
 
-    private static IEnumerable<JsonElement> EvidenceAt(RecordEnvelope release, string locationPrefix) => release.Format < 3 ? [] :
-        PolicyRecords.Items(PolicyRecords.Property(release.Body, "evidence"))
-            .Where(evidence => PolicyRecords.Text(evidence, "location")?.StartsWith(locationPrefix, StringComparison.Ordinal) == true);
+    private static IEnumerable<JsonElement> EvidenceAt(RecordEnvelope release, string locationPrefix) =>
+        EvidenceAt(release.Body, locationPrefix);
 
-    /// <summary>The operation a build pin names.</summary>
-    internal static string OperationOf(JsonElement evidence) => PolicyRecords.Text(evidence, "location")![EvidenceLocation.Length..];
+    private static IEnumerable<JsonElement> EvidenceAt(JsonElement body, string locationPrefix) =>
+        PolicyRecords.Items(PolicyRecords.Property(body, "evidence")).Where(evidence => At(evidence, locationPrefix));
+
+    private static bool At(JsonElement evidence, string locationPrefix) =>
+        PolicyRecords.Text(evidence, "location")?.StartsWith(locationPrefix, StringComparison.Ordinal) == true;
+
+    /// <summary>The operation a build pin names, in either form.</summary>
+    internal static string OperationOf(JsonElement evidence) => PolicyRecords.Text(evidence, "location")![
+        (At(evidence, EvidenceLocation) ? EvidenceLocation : EarlierEvidenceLocation).Length..];
 
     internal static RecordEnvelope? Resolve(EstateModel model, JsonElement evidence) =>
         model.ById.GetValueOrDefault(OperationOf(evidence)) is { Type: "operation" } operation

@@ -34,6 +34,15 @@ scan of their exact commits; merges require declared checks at their pinned head
 The [checked repository changes guide](changes.md) describes declarations,
 authority, target-run observations and recovery from uncertain effects.
 
+From 0.9.7, the Software Domain Pack resolves the exact repository destination
+for a revision to public and checks the signed scan of its current advertised
+history. The scan covers reachable Git content, historical file and folder names,
+whole commit headers and messages, tag messages, and every advertised ref name.
+It gives the source object, kind of place and rule for each finding. The signed
+operation keeps aggregate evidence. For a host with no visibility reader, scan
+and revise the resource directly. See [Make a repository public](changes.md#make-a-repository-public-097)
+for the publication sequence, coverage gaps and Git commands for inspecting findings.
+
 ## Personal communication (0.7.0, COMMS-01)
 
 Communication has five independent fields: optional progress frequency, status
@@ -324,6 +333,12 @@ destination is the one named, else the location's value. Continuous integration 
 result is observed and recorded by the CLI, under the user's own login with the host; the logs are not
 inspected by this command and the record says so.
 
+For GitHub, a plain `OWNER/REPO` and a positive run number first use `gh api` on GitHub.com.
+When that does not yield a run, or for other address forms, the command uses `gh run view` with
+the original address as its `-R` selector. GitHub CLI resolves that selector as in 0.9.6.
+If no run is found, the diagnostic omits the address's login or names the resource when the
+login cannot be removed safely.
+
 Both commands take the current repository resource record ID in `--resource` and pin
 that ID and hash in the verification's subject.
 
@@ -340,9 +355,52 @@ operator's own manual step, which `ManualPublicationCommand` names and no implem
 implementation serves a provider id that is recorded on every operation, declares its settings with their
 defaults, the setting that names the destination, and the resource locations it serves. The GitHub provider
 serves `github-releases` and declares `repository` (required, the destination), `workflow` (default
-`release.yml`), `ref` (default `main`) and `checksums` (default `SHA256SUMS`); it uses the GitHub CLI logged
-in by the user on the runtime's machine, and Vericairn never sees or stores the token. The internal
-`FakeReleaseProvider` in `tests/TestSupport/FakeReleaseProvider.cs` declares the same settings and simulates
+`release.yml`), `ref`, `checksums` (default `SHA256SUMS`), and the hosted proof profile and its exact HTTPS
+authorities. From 0.9.7, dispatch requires the full reviewed protected tag as `ref`, with no default. The
+runtime sends release HTTP requests directly. For each authenticated release API request, the provider reads
+and uses the operator's existing GitHub CLI login in process. It keeps its own copy only for the request
+and never logs, stores, or records it. .NET's HTTP and TLS buffers can retain the login's bytes until
+.NET reuses them. The process sending requests must start with .NET diagnostic attachment and startup
+EventPipe file tracing off. `runtime start` and the installed launchd and systemd services set both off.
+Foreground `runtime serve` and an embedded host sending these requests require
+`DOTNET_EnableDiagnostics=0` (or `COMPlus_EnableDiagnostics=0` if `DOTNET_EnableDiagnostics` is absent) and
+`DOTNET_EnableEventPipe=0` or tracing left unset at process launch. The Windows logon task inherits these
+settings from the environment that starts it. The provider refuses before reading the login or making a
+connection if the process settings do not meet this requirement.
+
+The GitHub provider requires `vericairn-release-v1` for the `Vericairn/vericairn` repository.
+It checks the shared package workflow, the successful `package / package` job and its
+`Checksums and notes` step, the versioned run artifact, and the draft's notes and assets.
+Other repositories use `github-release-v1` by default. They can select the full
+`vericairn-release-v1` proof with `proof-profile`. The provider refuses unsupported profile
+names before dispatch, and `release submit --check` shows the selected proof.
+
+For `github-release-v1`, the declared workflow must accept a GitHub workflow dispatch on the
+declared ref and build the submitted commit. The provider reads the run number recorded in the
+dispatch receipt and checks the repository, workflow, ref and commit. Its latest attempt must
+finish successfully. The workflow must leave a draft for the release tag and attach the checksum
+file from the destination settings, `SHA256SUMS` by default. List every other attachment once
+with its SHA-256. The provider compares the list and hashes to GitHub's attachments and reported
+digests. The exact successful run supplies the candidate commit. An exact draft target or an
+existing release tag must agree with it. The workflow can use its own notes, jobs and packaging.
+Missing or ambiguous evidence holds the release. A receipt without a run number cannot prove a general release. Keep the original identity
+held and use the existing release disposition after reconciliation establishes the outcome.
+Cancellation requires verified non-dispatch.
+
+The general proof establishes the run, its commit, its successful finish and the draft's matching
+checksums. It does not establish that the run produced the files. Someone who can write to the
+repository can replace the files and their checksum manifest before the first observation.
+
+A completed unsuccessful run is recorded as a failure. If you rerun that same GitHub run under the
+general proof, observe the release again. A successful latest attempt with a proven draft can
+produce a candidate. The checked path allows only one dispatch of a version, even after a failed
+build. For Vericairn's own repository, the strict proof accepts only the first attempt of the run.
+
+API metadata and pagination stay on `api.github.com`. The runtime checks each HTTPS hop in a job log or
+release asset download against the recorded hosts for that kind of download. Redirect evidence contains
+only the source authority, destination authority, and HTTP status. Redirected release assets must match
+a trusted digest of their exact bytes. The internal
+`FakeReleaseProvider` in `tests/TestSupport/FakeReleaseProvider.cs` declares the shared conformance settings and simulates
 GitHub in memory for the conformance suite and the journeys. The Runtime, CLI and Workbench test projects
 compile that shared test support; the fake is absent from the runtime assembly and packages. The replaying
 `RecordedSourceAdapter` remains beside its runtime contract as the offline conformance implementation. A
@@ -358,14 +416,22 @@ and refuses with fetch guidance if it is absent. The actual
 run commit and the other repositories' commits are checked again before a candidate is recorded, since a branch can
 move after submission.
 
-The Git adapter and GitHub provider share a bounded command runner. Each git command has thirty seconds,
-and each gh command two minutes, covering launch, concurrent stdout and stderr reads, and exit. Each stream
-is limited to 4,194,304 characters; exceeding that limit fails the command instead of using partial output.
-Timeout or cancellation terminates the owned process group on POSIX or Job Object on Windows, including
-descendants retaining output pipes after their parent exits. Cleanup waits at most one additional second;
-if exit cannot yet be confirmed, native ownership is retained for later cleanup. A gh failure before the
-workflow command starts is refused. Once it starts, an interrupted command leaves an uncertain effect;
-a later failure to identify its run also stays uncertain and requires observation and reconciliation.
+The Git adapter and GitHub provider share a bounded command runner. Each git command has thirty seconds
+for launch, output capture, and exit, and a limit of 4,194,304 characters per stream. Through 0.9.6 the
+release workflow commands run through `gh` had a two-minute bound and the same stream limits.
+General workflow verification through `gh` keeps those limits. From 0.9.7 the provider uses `gh`
+for the release login lookup with its own shorter deadline and capture limit. A
+command that exceeds a limit fails without using partial output. Timeout or cancellation terminates the
+owned process group on POSIX or Job Object on Windows, including descendants retaining output pipes
+behind an exited parent. Cleanup waits at most one additional second and keeps native ownership for
+later cleanup if exit cannot be confirmed. For 0.9.7 requests, a failed login lookup before dispatch is
+a refusal. GitHub HTTP 401, 403, 404 or 422 also counts as a refusal when GitHub's list of dispatched
+runs at the exact release commit shows no run of the release's own workflow file. A missing workflow
+file is confirmed in this way too. Fix the cause before submitting the same version again. A run of
+that workflow at that commit can be this release, whatever ref it names, so it keeps the original
+identity held. So does a list that cannot be read in full, and the answer says that it could not. An
+interruption or other response after a possible handoff also keeps it held for observation and
+reconciliation.
 On POSIX, this uses the worker's exclusive child-ownership rule: run the runtime under an init process,
 not as PID 1, and without ignored SIGCHLD or automatic child reaping; an unsupported host is refused
 before launching a command.
@@ -395,8 +461,10 @@ Before submitting, preview the whole admission gate without dispatching a releas
 vericairn release submit --check --product <id> --version X --by <id> --commit <exact-commit> --expected <product-hash>
 ```
 
-Use the same provider, settings and reconciliation options as the intended submission. The check
-reports every objection together with its next action, including document comparisons at their own
+Use the intended provider, destination and reconciliation options. The GitHub check at the exact
+commit uses local evidence and makes no GitHub API or storage request. You can run it before supplying
+the protected dispatch tag or configuring diagnostic-safe startup for the sending process. The check
+reports admission objections together with their next actions, including document comparisons at their own
 repository commits, policy holds, authority and signing-device availability, unresolved identities,
 and the measured size of the basis and source objects a submission would retain. It creates no intent,
 signs nothing, retains nothing, dispatches nothing and asks for no presence. It does not recover or
@@ -426,14 +494,45 @@ The release as intent, then observed effect:
    the revision that says what happened: `dispatched` with the run id, `uncertain` when no run was
    identified, or `known-failure` when the provider refused before any effect. The identity is claimed
    atomically before dispatch, while unrelated runtime operations keep answering. An existing
-   `not-started` intent has an unknown effect: a second submit is refused and `release observe` records
-   its uncertainty before observing the provider. Observe and reconcile it before any retry, including
-   after a restart or a failure to store the dispatch receipt. A dispatched or uncertain operation also
-   refuses another submit, as does observed success (a corrective release is a new version). After a
-   failure or cancellation, a retry needs `--reconciliation` stating how the earlier outcome was settled;
-   that retry is recorded as uncertain before calling the provider. An active dispatch cannot be canceled
-   or reconciled until the call returns. While a living document of the product is due at level
-   `refuse`, or is unavailable while it declares `refuse`, the submission is refused before the intent,
+   `not-started` intent without a receipt has an unknown effect. Observe and reconcile the original
+   identity after a restart or a failure to store the dispatch receipt. A dispatched or uncertain
+   operation keeps that identity fenced, as does observed success.
+   Only verified non-dispatch makes the original identity eligible for another claim.
+   For an ordinary retry, `--reconciliation` describes how the earlier outcome was settled. For a
+   checked exposure stop, use the current rendered approval and explicit `release observe --resume`.
+   An active dispatch must return before cancellation or reconciliation. A retry can leave out or change
+   any setting. Only the signed release commit and address list of an earlier record cannot be taken away.
+   This computer's release journal says what each earlier attempt still permits. If you put an older copy
+   of the records back, nothing is submitted, canceled or resumed from a step that the journal knows was
+   followed by a later one: put the newest copy back first. While a submission may have started a build, its
+   version belongs to the copy of the estate that submitted it. Another clone or a restored folder on that
+   computer submits and cancels nothing of it, and its answer names the folder that holds the version. The
+   proof of one build belongs to one Vericairn home: a second home, on the same computer or on another one,
+   knows nothing of it. So submit a version from one home only. A cancellation says that nothing was started,
+   so it is signed only in the folder and home that held the release. Anywhere else the answer says where to
+   settle it, and an observation there can still record the build.
+
+   When the last check before the provider call refuses an approved resumption, nothing was started and the
+   stop stays. The answer names the cause, such as a changed file in a registered clone, a moved default
+   branch or a due document. Correct it and run the same `release observe --resume` again: the approval still
+   counts. If the product was revised, the release is held again, and you review and approve it with the
+   product's current revision. If Vericairn ends before that new hold is written, run the same command again:
+   its answer says whether the release goes on.
+
+   When the computer stops in the short time between a resumption's record and its claim, that release can be
+   neither resumed nor canceled: observe it, and use the next version number if there is no build. The records
+   then show a resumption whose outcome nobody knows, and it counts as started whatever the release journal
+   says, because a journal that was put back from a backup looks the same.
+
+   When the release journal, or the list of claims that the folders of an estate share, cannot be read, every
+   version stays held and the answer names the file. Do not delete it, and do not put an older one in its
+   place: a release that has a build could then be started again. A backup is as dangerous as deleting the file,
+   unless it was made after the last submission, resumption and cancellation of every release of the estate.
+   Without such a backup, leave the file as it is and submit the next version number from another Vericairn
+   home that has the newest records.
+
+   While a living document of the
+   product is due at level `refuse`, or is unavailable while it declares `refuse`, the submission is refused before the intent,
    naming every such document ([record-format-v2.md](record-format-v2.md#living-documents-due)). This first gate
    derives repository `covers` triggers and compares reviewed document bytes at a commit of each
    document's own repository. Documents in the release repository use the prepared exact commit;
@@ -457,9 +556,11 @@ The release as intent, then observed effect:
 2. `vericairn release observe --version X --by <id> [--product <id>] [--provider <id> --repository <destination>] [--qualified rid]... [--limitation text]... [--signing ...]`
    finds the operation (by provider and destination, by product and version, or by a destination one
    current operation alone matches) and observes the run and the draft through the provider that
-   operation records, never another. While the run is in progress or the draft is incomplete by the
-   product's profile, no candidate is recorded and what is missing is printed. A receiptless intent is
-   first revised to uncertain, even when observation then waits for a run or draft. When the run succeeded and the
+   operation records. While the build runs, the answer gives its state and the run address. When completed
+   build evidence or its draft is incomplete, the answer says what is missing. Both outcomes leave the
+   candidate pending. The candidate evidence and observation preserve the hosted draft address.
+   The runtime judges hosted evidence before recording uncertainty for an ordinary intent without a receipt.
+   A provider route refusal leaves the original intent in place. When the run succeeded and the
    draft is complete, the runtime checks living documents again before recording success or a candidate:
    the release repository at the observed build commit, and other repositories at their own HEAD commits
    or newer reviewed commits under the same ancestry rule.
@@ -471,29 +572,162 @@ The release as intent, then observed effect:
    build), read through the provider and held to the hash the checksum file names. A draft whose set
    states none, as the sets of 0.5.2 and earlier do, gets the formats of the Vericairn that observes it,
    and the candidate's evidence and the command's answer say so, for a superseding revision to correct.
-   When the run failed, the operation becomes `known-failure`. From 0.9.4 (FIX-140), so does a run that
-   succeeded with a draft whose checksum file names a file the draft does not attach: the observation names
-   each missing file, records no candidate, and `release submit --check` names them in its `release.identity`
-   objection until a retry gives a reconciliation. While the run is in progress, or no run is identified, such
-   a draft waits and the missing files are printed. The provider reports every name its checksum file lists
-   (`ReleaseObservation.ChecksumNames`); one written before 0.9.4 reports none, and membership is then not
-   judged. `--cancel <reason>` settles an intent that
-   was never dispatched, an uncertain outcome reconciled as having had no effect, or a known failure.
+   A completed failure with the exact dispatch receipt can be recorded as `known-failure`. The dispatched
+   identity stays fenced. GitHub keeps incomplete run or draft proof pending, including a listed file
+   missing from the draft. When a provider's draft reaches candidate admission with a listed file missing,
+   `known-failure` identifies the missing file and holds candidate recording. The provider reports every
+   name its checksum file lists (`ReleaseObservation.ChecksumNames`); one written before 0.9.4 reports none, and membership is then not
+   judged. For an ordinary intent, `--cancel <reason>` records its disposition when the runtime has verified
+   non-dispatch.
+
+   A release begun before 0.9.7 can use the provider's built-in addresses and the commit of its exact
+   recorded run when its first signed operation has neither an address list nor a release commit and the
+   local dispatch journal has no later dispatch for that identity. New first records carry their
+   provider's required facts, and subsequent revisions preserve those facts. For a record received
+   through a restore, import, or join, the runtime cannot know more than its signed facts. A release that
+   is already public is recorded from the candidate that 0.9.6 signed and the comparison with the published
+   files, whatever its run shows now.
+
+   **Before you upgrade to 0.9.7,** finish in 0.9.6 every version that it left refused, or without a build
+   number because the answer to its submission was lost. `vericairn status` lists the release operations with
+   their IDs, and `vericairn records show <operation-id>` shows the build number as `run` in the operation's
+   `target`. Without `run`, the operation has no build number. 0.9.6 kept no proof that no build was started,
+   so 0.9.7 neither submits nor cancels such a version, and its answers say so. A version that 0.9.6 held for
+   review was never sent. 0.9.6 refuses to submit it again, and 0.9.7 cannot submit it either. After the
+   upgrade, use the next version number for each of these.
+
+   A candidate that 0.9.6 recorded without a build number does not go on while it is a draft. 0.9.7 cannot
+   prove which build made the draft and gives no publish command for it. Accept the candidate, compare the
+   draft's files with it, and publish the draft by hand at the provider. Then observe: the observation compares
+   the published files with the candidate and records the publication.
+
+   A release through a provider that is not installed here is recorded by hand: write the `operation` with
+   `vericairn records new`, and its outcome as revisions of it. If a provider of that name is installed later,
+   it neither submits nor observes that release unless the record states the facts it needs. When you take an
+   older release's record as a template, leave out the evidence line that begins "Release admission basis".
+   Only `release submit` writes it, and a first record by hand that carries it without the signed
+   `releaseCommit` and `release-authorities` is refused.
 3. The operator accepts the exact candidate (`vericairn records new acceptance --by <operator id> --subject release:<id>:<hash> --body <file>`,
-   whose body states `statement`, `basis` and `self`) and publishes by hand with the command the CLI printed
-   (for GitHub, `gh release edit vX -R <owner/name> --draft=false --latest`). Nothing in Vericairn publishes.
+   whose body states `statement`, `basis` and `self`). Run `vericairn release observe` again immediately before publishing.
+   The runtime repeats the original dispatch's draft proof and compares the proven tag, commit, and recorded
+   artifact names, hashes, and byte sizes with the candidate. The command appears when the operator's
+   acceptance of that exact candidate still stands and that comparison succeeds. If you restore the accepted draft at its recorded destination, observe it again. To release
+   a different build, follow the corrective release procedure with a new version.
+
+   The GitHub proof requires the draft's checksum manifest to list exactly the recorded artifacts. The candidate
+   records their hashes. A manifest with the same valid lines in a different order still matches.
+   When a GitHub draft names a branch and its release tag does not exist, the returned command sets
+   `--target` to the accepted commit. An exact draft target or an existing tag at that commit needs no additional option.
+
+   Publish by hand using the command from that observation. Vericairn's comparison covers the draft at observation
+   time. The draft can change between observation and publication.
+
+   While a check is still finishing in Workbench, asking for another check does nothing. The release page keeps
+   its answer. In Workbench, the footer can show the estate summary during refresh, and the first answer returns
+   when refresh finishes. The footer refers to the publish command under
+   Publish by hand. It shows the command itself when the page listed no destination at the time of the check, and in
+   an estate on record format 1 or 2. Observe again after the check has finished, and use the command that the
+   release page shows.
+
+   A release provider that does not put the accepted commit into its publish command can publish a newer commit when
+   the draft names a branch that has moved. Vericairn checks the commit after publication, and the answer says so when
+   the provider reports a branch as the draft's target. Before you run such a command, check at the provider that the
+   branch still points to the candidate's commit. If the provider reports another commit after publication, observation
+   refuses and records nothing. The GitHub provider sets the accepted commit when the draft names a branch and the
+   release tag does not exist.
 4. `vericairn release observe` again records the observed publication as the `published` revision of the
-   candidate. The runtime requires the operator's acceptance (`release.unaccepted`). From 0.9.7 (FIX-210),
-   when an enabled flow step reserves `publish` for this release, the holder records publication even if
-   the step is still waiting on earlier work. The reservation follows the step's resolved inputs and ends
-   if a decision skips the step. A refusal names the holder and the exact observation command. If the
-   release is already published in the estate, the holder can use that command to record fresh evidence
+   candidate. The runtime requires the operator's acceptance (`release.unaccepted`). When publication
+   observation follows redirects in a format-3 estate, it signs a separate release observation pinned to the
+   exact publication with the sanitized hops. A signing key that requires presence prompts separately for the
+   observation.
+
+   **When checked observation cannot finish a release.** Reconcile the original provider identity and hold for
+   the operator's own release-specific decision. This fallback uses the original run and starts no other. After
+   the operator has verified that run and its draft by hand:
+
+   1. Write the successful revision of the operation. Take the body of its current revision
+      (`vericairn records show <operation-id> --json`), keep every signed fact in its `target`, above all
+      `releaseCommit` and `release-authorities`, and change only `status` and `observed`. A revision that leaves
+      out one of these facts is refused, and the refusal names it.
+   2. Record the candidate with the commit the run built and each file of the draft by its name, SHA-256 and
+      size, without the checksum file itself. Its evidence pins the revision from step 1: the `location` is
+      `release-build-operation:<id>` and the `hash` is that revision's hash. The publication is recorded only
+      for a candidate with this pin.
+   3. Check the candidate's own files, not a local build. Compare each file's name, size and SHA-256 with the
+      draft and its checksum file. Install the build on every platform that the candidate names as qualified, and
+      run the product's main tasks with it on a copy of real data. For Vericairn itself these are a submission
+      check, a signed write and a full `vericairn estate check`, on a copy of the estate. Keep the output. A
+      failed check holds the publication.
+   4. Accept the candidate by its exact ID and hash, and publish by hand. Then observe again: the runtime compares
+      the published files with the candidate and records the publication.
+
+   For example, for run 4711 of version 1.4.0, whose operation revision is `<operation-id>`:
+
+   ```sh
+   vericairn records new operation --by <operator-id> --subject product:<product-id> --supersedes <operation-id> --body build.json
+   vericairn records new release --by <operator-id> --subject product:<product-id> --body candidate.json
+   vericairn records new acceptance --by <operator-id> --subject release:<candidate-id>:<candidate-hash> --body accept-release.json
+   gh release edit v1.4.0 -R github.com/example/widget --draft=false --latest
+   vericairn release observe --version 1.4.0 --product <product-id> --by <operator-id>
+   ```
+
+   `build.json` is the current body with these two members in place of its own:
+
+   ```json
+   {
+     "status": "observed-success",
+     "observed": {
+       "summary": "Run 4711 succeeded. Its draft attaches every file that the checksum file names.",
+       "reference": "4711",
+       "url": "https://github.com/example/widget/releases/tag/v1.4.0",
+       "at": "2026-12-24T14:00:00Z"
+     }
+   }
+   ```
+
+   `candidate.json` pins the revision that the first command wrote, by its ID and hash:
+
+   ```json
+   {
+     "version": "1.4.0",
+     "repository": "example/widget",
+     "commit": "<release-commit>",
+     "status": "candidate",
+     "artifacts": [
+       { "name": "widget.zip", "hash": "<widget-hash>", "bytes": 40, "platform": "any" },
+       { "name": "widget-manual.txt", "hash": "<manual-hash>", "bytes": 20, "platform": "any" }
+     ],
+     "recordFormat": { "reads": [1, 2, 3], "writes": 3 },
+     "evidence": [
+       {
+         "summary": "Exact successful release build operation.",
+         "location": "release-build-operation:<build-id>",
+         "hash": "<build-hash>"
+       },
+       { "summary": "Run 4711 and its draft were compared by hand." }
+     ],
+     "qualified": [],
+     "signing": "unsigned developer build",
+     "limitations": []
+   }
+   ```
+
+   A separate decision may authorize an out-of-band first dispatch only after verified non-dispatch and
+   fencing the previous dispatch path.
+
+   From 0.9.7 (FIX-210), when an enabled flow step reserves `publish` for this release, the holder records
+   publication even if the step is still waiting on earlier work. The current operator holds that act, and
+   only the current operator observes a live release. The reservation follows the step's resolved inputs and
+   ends if a decision skips the step. Anyone else's request is refused before the provider is read. Where the
+   flow reserves the publication, the refusal names the operator and the exact observation command. If the
+   release is already published in the estate, the operator can use that command to record fresh evidence
    against the existing release when the step lacks evidence it can count, including when an early
-   observation's author lost the act before the step was due. Recovery uses the same due time as the
-   flow, including when publication is delayed from a release commit confirmed by its verification provider.
-   An unrelated release cannot use up this release's confirmation time. If a required confirmation is
-   unavailable or the publication evidence changes while the holder is signing, observation reports
-   the problem and records nothing.
+   observation's author lost the act before the step was due. That evidence is one signed observation, which
+   also carries any redirects followed for it. Recovery uses the same due time as the flow, including when
+   publication is delayed from a release commit confirmed by its verification provider. An unrelated release
+   cannot use up this release's confirmation time. If a required confirmation is unavailable or the
+   publication evidence changes while the operator is signing, observation reports the problem and records
+   nothing.
 5. `vericairn estate upgrade --to X --by <principal>` pins the estate to the published release (for Vericairn itself; the
    bootstrap fetches `vericairn-<version>-<platform>` by the hash the published record names).
 
@@ -608,7 +842,8 @@ checks the version-tracking guides and records each check's outcome as a verific
 it. Both supersede their earlier verification of the same check and version, so the latest outcome is the current one
 ([CLI](cli.md#vericairn-docs-pass---before-092)). Accepting, publishing and deleting a withdrawn draft remain the operator's:
 each waits as an operator request whose exact command appears only when the step is next, and only records an operator signed
-complete it.
+complete it. A shipped flow's publish request carries a command rendered from its template without checking the current draft.
+Run `vericairn release observe` first and use the command it returns after comparing the draft.
 
 ### Verifying the release commit in 1.0.1
 
@@ -724,8 +959,10 @@ The gate matches the method, `environment.checkSource` and the observed reposito
 in `environment.repository`. That repository is identified by its canonical origin
 or, for a local repository with no remote, by its declared root commit.
 
-- `check observe` records the GitHub Actions workflow, run, attempt, outcome,
-  commit and run URL. For an exact dispatch it also records the manifest hash.
+- `check observe` records the GitHub Actions outcome, commit and run URL. The direct API
+  read also records the reported workflow and attempt, and the manifest hash when it confirms
+  the checkout of an exact dispatch. The fallback records the workflow ID and repository when
+  available.
   Dispatch the reviewed workflow at a ref pointing to the exact merged release
   commit. Pull request runs may check out a synthetic merge and are ineligible.
 - Local evidence is an automated observation with exit code 0 and
@@ -823,7 +1060,8 @@ Supply each output's hash and media type. Use that exact checkout commit and the
 
 When a submission's receipt is uncertain, observe that same identity before trying again. The reviewer uses their MCP
 session to read the candidate with `record_get`, then records an operator review of its exact hash. The decider accepts that candidate
-with the passing review as the basis. The publication command appears once `publish` is next.
+with the passing review as the basis. The flow requests publication once `publish` is next. The operator runs
+`vericairn release observe` immediately before publishing and uses the command from that observation.
 
 To withdraw in the agents variant, delete the draft at the provider and close the request. Copy the withdrawal operation's
 body, set its status to `dispatched` and set `dispatchedAt` to the actual dispatch time. Record that successor and observe

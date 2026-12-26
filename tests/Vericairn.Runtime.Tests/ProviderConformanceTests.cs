@@ -190,7 +190,8 @@ public class ReleaseProviderConformanceTests
         foreach (IReleaseProvider provider in new IReleaseProvider[] { new GitHubReleaseProvider(), new FakeReleaseProvider() })
         {
             string command = provider.ManualPublicationCommand(Repository, "v1.1.0", channel);
-            Assert.Equal($"gh release edit v1.1.0 -R {Repository} --draft=false {flags}", command);
+            string destination = provider is GitHubReleaseProvider ? "github.com/" + Repository : Repository;
+            Assert.Equal($"gh release edit v1.1.0 -R {destination} --draft=false {flags}", command);
             Assert.Equal(channel == "stable", command.Split(' ').Contains("--latest", StringComparer.Ordinal));
             Assert.Equal(channel is "prerelease" or "nightly", command.Split(' ').Contains("--prerelease", StringComparer.Ordinal));
         }
@@ -200,12 +201,12 @@ public class ReleaseProviderConformanceTests
     public void TheLegacyGitHubCommandRemainsStableAndUnknownChannelsAreRefused()
     {
         var provider = new GitHubReleaseProvider();
-        Assert.Equal($"gh release edit v1.1.0 -R {Repository} --draft=false --latest", provider.ManualPublicationCommand(Repository, "v1.1.0"));
+        Assert.Equal($"gh release edit v1.1.0 -R github.com/{Repository} --draft=false --latest", provider.ManualPublicationCommand(Repository, "v1.1.0"));
         Assert.Throws<ArgumentOutOfRangeException>(() => provider.ManualPublicationCommand(Repository, "v1.1.0", "unknown"));
     }
 
     [Fact]
-    public void TheInMemoryProviderDeclaresWhatTheGitHubProviderDeclares()
+    public void TheInMemoryProviderSharesGitHubSettingsAndKeepsItsFixtureRefDefault()
     {
         var fake = new FakeReleaseProvider();
         var github = new GitHubReleaseProvider();
@@ -218,7 +219,19 @@ public class ReleaseProviderConformanceTests
             Assert.Contains(provider.Descriptor.Status, ProviderDescriptor.Statuses);
         }
 
-        Assert.Equal(github.Descriptor.DeclaredSettings.Select(s => (s.Name, s.Required, s.Default)), fake.Descriptor.DeclaredSettings.Select(s => (s.Name, s.Required, s.Default)));
+        var githubSettings = github.Descriptor.DeclaredSettings.Where(setting => setting.Name != GitHubReleaseProvider.AuthoritiesSetting);
+        var fakeSettings = fake.Descriptor.DeclaredSettings;
+        Assert.Equal(githubSettings.Select(setting => setting.Name), fakeSettings.Select(setting => setting.Name));
+        Assert.Equal(githubSettings.Where(setting => setting.Name != "ref").Select(setting => (setting.Required, setting.Default)),
+            fakeSettings.Where(setting => setting.Name != "ref").Select(setting => (setting.Required, setting.Default)));
+
+        // Production requires the protected tag. The in-memory journeys can still use their fixture branch.
+        ProviderSetting githubRef = Assert.Single(githubSettings, setting => setting.Name == "ref");
+        Assert.True(githubRef.Required);
+        Assert.Null(githubRef.Default);
+        ProviderSetting fakeRef = Assert.Single(fakeSettings, setting => setting.Name == "ref");
+        Assert.False(fakeRef.Required);
+        Assert.Equal("main", fakeRef.Default);
         Assert.NotEqual(github.Descriptor.Id, fake.Descriptor.Id);
     }
 
@@ -271,21 +284,25 @@ public class ReleaseProviderConformanceTests
     }
 
     [Fact]
-    public void TheGitHubCliProviderObservesAPublishedReleaseWhenALiveRunIsAskedFor()
+    public void TheGitHubProviderObservesAPublishedReleaseWhenALiveRunIsAskedFor()
     {
         Assert.SkipUnless(Environment.GetEnvironmentVariable("VERICAIRN_LIVE_GITHUB") == "1", "Set VERICAIRN_LIVE_GITHUB=1 with a logged-in GitHub CLI to observe Vericairn/vericairn v0.1.0 for real.");
         TestPrerequisites.RequireExecutable("gh", "--version");
         TestPrerequisites.RequireExecutable("gh", "auth", "status", "--hostname", "github.com");
         var provider = new GitHubReleaseProvider();
         Assert.Equal(IReleaseProvider.Contract, provider.Descriptor.Contract);
-        ReleaseObservation release = provider.ObserveRelease("Vericairn/vericairn", "v0.1.0", Settings)!;
+        var settings = new Dictionary<string, string>(Settings)
+        {
+            [GitHubReleaseProvider.AuthoritiesSetting] = GitHubReleaseProvider.DefaultAuthorities,
+        };
+        ReleaseObservation release = provider.ObserveRelease("Vericairn/vericairn", "v0.1.0", settings)!;
         Assert.False(release.Draft);
         Assert.NotNull(release.PublishedAt);
         Assert.Contains(release.Assets, a => a.Name == "vericairn-0.1.0-osx-arm64.tar.gz" && a.Hash is not null);
-        Assert.Null(provider.ObserveRelease("Vericairn/vericairn", "v0.0.0-nope", Settings));
+        Assert.Null(provider.ObserveRelease("Vericairn/vericairn", "v0.0.0-nope", settings));
         ReleaseAsset notices = release.Assets.Single(a => a.Name == "vericairn-0.1.0-THIRD-PARTY-NOTICES.md");
-        Assert.Equal(notices.Hash, ContentHash.Sha256(provider.ReadAsset("Vericairn/vericairn", "v0.1.0", notices.Name)!));
-        Assert.Null(provider.ReadAsset("Vericairn/vericairn", "v0.1.0", "no-such-asset.txt"));
+        Assert.Equal(notices.Hash, ContentHash.Sha256(provider.ReadAsset("Vericairn/vericairn", "v0.1.0", notices.Name, settings, out _)!));
+        Assert.Null(provider.ReadAsset("Vericairn/vericairn", "v0.1.0", "no-such-asset.txt", settings, out _));
     }
 }
 

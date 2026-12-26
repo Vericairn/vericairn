@@ -651,6 +651,12 @@ public sealed partial class CancellationBoundApi(IEstateApi inner, CancellationT
     public Task<ChangeResponse> ChangesMergeAsync(ChangesMergeRequest request, CancellationToken cancellationToken = default) => ForwardAsync(token => inner.ChangesMergeAsync(request, cancellationToken: token), cancellationToken);
 
     /// <inheritdoc />
+    public ChangeResponse ChangesScan(ChangesScanRequest request) => inner.ChangesScanAsync(request, cancellationToken: cancellationToken).GetAwaiter().GetResult();
+
+    /// <inheritdoc />
+    public Task<ChangeResponse> ChangesScanAsync(ChangesScanRequest request, CancellationToken cancellationToken = default) => ForwardAsync(token => inner.ChangesScanAsync(request, cancellationToken: token), cancellationToken);
+
+    /// <inheritdoc />
     public ChangeResponse ChangesObserve(ChangesObserveRequest request) => inner.ChangesObserveAsync(request, cancellationToken: cancellationToken).GetAwaiter().GetResult();
 
     /// <inheritdoc />

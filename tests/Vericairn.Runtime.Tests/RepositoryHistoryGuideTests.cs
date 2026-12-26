@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jason Furr
+
+using System.Text.Json;
+using Vericairn.Protocol;
+
+namespace Vericairn.Runtime.Tests;
+
+public sealed class RepositoryHistoryGuideTests
+{
+    // Every kind of place that a history finding can carry has a command in the guide that shows it.
+    [Theory]
+    [InlineData("message", "git cat-file -p")]
+    [InlineData("author", "git cat-file -p")]
+    [InlineData("header", "git cat-file -p")]
+    [InlineData("tag name", "git cat-file -p")]
+    [InlineData("ref name", "git for-each-ref")]
+    [InlineData("file name", "git ls-tree -rt")]
+    [InlineData("folder name", "git ls-tree -rt")]
+    [InlineData("content", "git show")]
+    public void TheGuideShowsHowToInspectEachKindOfPlace(string kind, string command)
+    {
+        string[] rows = [.. File.ReadAllLines(Guide())
+            .SkipWhile(line => !line.TrimStart().StartsWith("| Kind of place |", StringComparison.Ordinal))
+            .Skip(2).TakeWhile(line => line.TrimStart().StartsWith('|'))];
+
+        string row = Assert.Single(rows, row => kind.Split(' ').All(word =>
+            row.Split('|')[1].Split([' ', ','], StringSplitOptions.RemoveEmptyEntries).Contains(word, StringComparer.OrdinalIgnoreCase)));
+        Assert.Contains(command, row, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheGuideSaysWhatOneCompletedScanProtectsAndWhatItDoesNot()
+    {
+        string section = Section("### First push to an already-public repository");
+
+        Assert.Contains("needs one completed scan of its whole history on record before its first guarded or checked push", section, StringComparison.Ordinal);
+        Assert.Contains("One completed scan is enough, whatever it finds.", section, StringComparison.Ordinal);
+        Assert.Contains("revoke it first", section, StringComparison.Ordinal);
+        Assert.Contains("each old commit message that holds one is a finding too", section, StringComparison.Ordinal);
+        Assert.Contains("A new scan is worth running now and then", section, StringComparison.Ordinal);
+        Assert.Contains("git fetch <address> '+refs/pull/*/head:refs/pull/*/head' git for-each-ref --contains <commit-id>", section, StringComparison.Ordinal);
+        string guard = Section("## The pre-push guard");
+        Assert.Contains("What that scan found does not hold a later push, unless the pushed branch has a finding that the target does not have.", guard,
+            StringComparison.Ordinal);
+    }
+
+    // Review 1351: each sentence says what the rule does, also where it does less than a reader could hope for.
+    [Theory]
+    [InlineData("The scan of a push reads the files of every commit that the target does not hold.")]
+    [InlineData("From 0.9.7 (FIX-250) it also reads their messages and the names and addresses of the people in them. A finding there refuses the push.")]
+    [InlineData("Only a scan of the whole history reads the names of files, folders, branches and tags.")]
+    [InlineData("If a branch has a finding in what this scan reads, and the target does not have it, the branch takes no push, not even one that takes the content out. Start a new branch from the target.")]
+    [InlineData("If only one branch or tag holds a finding, delete that branch or tag at the host, then scan again.")]
+    [InlineData("If the host does not show the repository to the public yet, keep it private there until a scan passes.")]
+    public void TheGuideSaysWhatAPushAndAFindingDo(string sentence)
+    {
+        Assert.Contains(sentence, Section("### First push to an already-public repository"), StringComparison.Ordinal);
+        Assert.DoesNotContain("Everything that a push itself brings", string.Join(' ', File.ReadAllLines(Guide())), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheSchemaSaysWhatAFindingHolds()
+    {
+        const string rule = "In a repository recorded as public they do not hold a push, unless its branch has one that the target does not have.";
+        using JsonDocument schema = JsonDocument.Parse(OpenApiDocument.Json);
+        Assert.EndsWith(rule, schema.RootElement.GetProperty("components").GetProperty("schemas").GetProperty("ChangeResponse")
+            .GetProperty("properties").GetProperty("historyFindings").GetProperty("description").GetString(), StringComparison.Ordinal);
+    }
+
+    private static string Section(string heading) => string.Join(' ', File.ReadAllLines(Guide())
+        .SkipWhile(line => !line.StartsWith(heading, StringComparison.Ordinal)).Skip(1)
+        .TakeWhile(line => !line.StartsWith("## ", StringComparison.Ordinal) && !line.StartsWith("### ", StringComparison.Ordinal))
+        .Select(line => line.Trim()));
+
+    private static string Guide()
+    {
+        string? root = AppContext.BaseDirectory;
+        while (root is not null && !File.Exists(Path.Combine(root, "Vericairn.slnx"))) root = Path.GetDirectoryName(root);
+        Assert.NotNull(root);
+        return Path.Combine(root, "docs", "changes.md");
+    }
+}

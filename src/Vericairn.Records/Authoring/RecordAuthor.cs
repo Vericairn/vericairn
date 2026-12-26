@@ -26,6 +26,9 @@ public sealed record RecordDraft(string Type, string By, JsonElement Body, Recor
 {
     /// <summary>From 0.9.7 (FIX-201): the bytes the record pins that the estate stores with it, and only when the record is stored.</summary>
     internal ImmutableArray<byte[]> Objects { get; init; } = [];
+
+    /// <summary>From 0.9.7 (CODE-179): whether the runtime's own release submission prepared the record, and no person or client wrote its body.</summary>
+    internal bool Submitted { get; init; }
 }
 
 /// <summary>A record ready to be written.</summary>

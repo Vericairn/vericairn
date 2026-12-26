@@ -2131,6 +2131,8 @@ public sealed class OperatorRecordTests
         internal CheckedPushRulesObservation? CheckedPushRules { get; set; }
         public void SetCheckedPushStatus(string destination, string head) => Memory.SetCommitStatus(destination, head, CheckedPushStatus.Context);
         public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => CheckedPushRules ?? new(false, [], false);
+        public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default) =>
+            Memory.ObserveRepositoryVisibility(destination, cancellationToken);
         public PushPlan Prepare(string directory, string remote, string branch, string target, string head) =>
             throw new InvalidOperationException("The runtime prepares a push with the records' heads.");
         // The records' heads each preparation was given (FIX-154).
