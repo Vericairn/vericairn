@@ -345,8 +345,9 @@ public sealed class GuardJudgmentTests
                 + "One completed scan is enough, whatever it finds."
             : "The host reports a public repository and its resource does not. Scan the history and record the repository as public. "
                 + $"Run {command}, and revise the resource to public after a passing scan. "
-                + "If the scan finds something that only one branch or tag holds, delete that branch or tag at the host, then scan again. "
-                + "Until the record says public, the guard refuses its deletion too."), (refused.Code, refused.Message));
+                + "If only one branch other than the target, or only a tag, holds a finding, delete it at the host, then scan again. "
+                + "If the target holds one, do not delete the target: keep the repository private at its host, or make it private there again. "
+                + "Until the host and the record agree, the guard refuses a deletion too."), (refused.Code, refused.Message));
         RecordPassingHistory(f);
         if (!recordedPublic) RecordPublicRevision(f, f.Entry("code")["repository"]!.GetValue<string>());
         f.Adapter.ObservedHistory = MovedRefs;

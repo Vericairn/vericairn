@@ -45,9 +45,11 @@
 > serves needs no declaration, and both refusals name what to remove.
 >
 > The guard and checked dispatch refuse when the host reports public but the
-> resource does not. If only one branch or tag then holds a finding, delete that
-> branch or tag at the host and scan again, because the guard refuses its deletion
-> too. A checked push also refuses if visibility is unavailable.
+> resource does not. If only one branch other than the target, or only a tag, then
+> holds a finding, delete it at the host and scan again, because the guard refuses
+> its deletion too. If the target holds one, do not delete the target: keep the
+> repository private at its host, or make it private there again. A checked push
+> also refuses if visibility is unavailable.
 > The public disclosure hold applies when the resource records public visibility
 > or the host reports it. When the guard cannot read visibility, it reports
 > that it applied the public hold. The estate's outside-record check still

@@ -530,10 +530,12 @@ there, such as the private resource of the clone.
 
 A repository that is public on its host while its record says private is refused
 with `change.visibility-mismatch`, and only a passing scan makes that record
-public. If only one branch or tag holds a finding, delete that branch or tag at the
-host, then scan again. The guard refuses its deletion too until the record says
-public. Register a public repository as public from the start:
-`sources adopt` records private unless you add `--visibility public`.
+public. If only one branch other than the target, or only a tag, holds a finding,
+delete it at the host, then scan again. If the target holds one, do not delete the
+target: keep the repository private at its host, or make it private there again. Until
+the host and the record agree, the guard refuses a deletion too. Register a public
+repository as public from the start: `sources adopt` records private unless you add
+`--visibility public`.
 
 ### Coverage (0.9.4)
 

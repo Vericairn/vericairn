@@ -74,7 +74,8 @@ public sealed class RepositoryHistoryGuideTests
     [InlineData("What a push adds to files, and the [message, author and committer](#commit-messages-and-authors-in-the-scan-097) of each of its commits, is scanned each time. The names of files, folders, branches and tags are not. A finding refuses the push.")]
     [InlineData("Only a scan of the whole history reads the names of files, folders, branches and tags.")]
     [InlineData("If a branch has a finding in what this scan reads, and the target does not have it, the branch takes no push, not even one that takes the content out. Start a new branch from the target.")]
-    [InlineData("If only one branch or tag holds a finding, delete that branch or tag at the host, then scan again.")]
+    [InlineData("If only one branch other than the target, or only a tag, holds a finding, delete it at the host, then scan again.")]
+    [InlineData("If the target holds one, do not delete the target: keep the repository private at its host, or make it private there again.")]
     [InlineData("If the host does not show the repository to the public yet, keep it private there until a scan passes.")]
     public void TheGuideSaysWhatAPushAndAFindingDo(string sentence)
     {
