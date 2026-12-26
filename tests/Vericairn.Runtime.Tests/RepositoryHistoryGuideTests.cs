@@ -43,6 +43,7 @@ public sealed class RepositoryHistoryGuideTests
 
     // Review 1351: each sentence says what the rule does, also where it does less than a reader could hope for.
     [Theory]
+    [InlineData("If only one branch or tag holds a finding, delete that branch or tag at the host, then scan again.")]
     [InlineData("If the host does not show the repository to the public yet, keep it private there until a scan passes.")]
     public void TheGuideSaysWhatAPushAndAFindingDo(string sentence)
     {

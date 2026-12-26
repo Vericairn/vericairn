@@ -84,7 +84,9 @@ public sealed partial class EstateService
         }
         if (visibility.Mismatch is { } mismatch)
             throw new GuardRefusedException(mismatch.Code, mismatch.Message
-                + $" Run {HistoryScanCommand(model, historySelection)}, and revise the resource to public after a passing scan.");
+                + $" Run {HistoryScanCommand(model, historySelection)}, and revise the resource to public after a passing scan. "
+                + "If the scan finds something that only one branch or tag holds, delete that branch or tag at the host, then scan again. "
+                + "Until the record says public, the guard refuses its deletion too.");
         bool applyPublicHold = recordedPublic || usesHostVisibility && visibility.ApplyPublicHold;
         // The hook or declaration still identifies an estate clone for the outside-record check.
         RecordEnvelope disclosureRepository = effectivePublic ? effectiveRepository : resource;

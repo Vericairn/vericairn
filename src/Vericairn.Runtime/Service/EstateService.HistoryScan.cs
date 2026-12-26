@@ -175,7 +175,8 @@ public sealed partial class EstateService
                     ? "If a finding is a real credential, revoke it first. This repository is recorded as public. "
                         + "If its host does not show it to the public yet, keep it private there until a scan passes. "
                         + "The findings do not hold a push."
-                    : "This repository cannot be recorded as public until a scan passes. If its host already shows it to the public, revoke a real credential first.")
+                    : "This repository cannot be recorded as public until a scan passes. If its host already shows it to the public, revoke a real credential first. "
+                        + "If only one branch or tag holds a finding, delete that branch or tag at the host, then scan again.")
             : "The advertised history scan could not complete.";
         string message = summary + " " + policy.Gaps;
         var scan = new JsonObject

@@ -517,6 +517,8 @@ there, such as the private resource of the clone.
 
 A repository that is public on its host while its record says private is refused
 with `change.visibility-mismatch`, and only a passing scan makes that record
+public. If only one branch or tag holds a finding, delete that branch or tag at the
+host, then scan again. The guard refuses its deletion too until the record says
 public. Register a public repository as public from the start:
 `sources adopt` records private unless you add `--visibility public`.
 
