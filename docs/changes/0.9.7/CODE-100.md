@@ -14,8 +14,9 @@
 > kind of place and rule. Use the Git commands in the checked repository changes
 > guide to inspect the object locally. A finding blocks publication in 0.9.7,
 > including when local review determines it contains harmless text. In a
-> repository recorded as public, a finding does not hold a push.
-> Revoke a real credential first. If the host does not show the repository
+> repository recorded as public, a finding does not hold a push, unless the pushed
+> branch has one that the target does not have. Start a new branch from the target
+> then. Revoke a real credential first. If the host does not show the repository
 > to the public yet, keep it private there until a scan passes.
 >
 > Review the remaining host content, record a resource revision with public
@@ -62,9 +63,9 @@
 > repository is declared or undeclared. One completed scan is enough, whatever it
 > finds. An incomplete or stopped scan, or the scan of another repository, admits
 > nothing. Branches, tags and pull requests that appear on the host later ask for
-> no new scan, so a new one is worth running now and then. A finding in the
-> scan of a push refuses it.
-> That scan reads the files of its commits and, with FIX-250, their messages and the
+> no new scan, so a new one is worth running now and then. The scan of a push
+> covers every commit that the target does not hold, and a finding there refuses it.
+> It reads the files of those commits and, with FIX-250, their messages and the
 > names and addresses of the people in them. Only a scan of the whole history reads
 > the names of files, folders, branches and tags. If the
 > estate has blocked terms, old commit messages that hold one are findings of the
@@ -110,8 +111,8 @@
 > returns the signed `change-scan` operation when the runtime records an
 > observation. When it finds material to review, `historyFindings` names the
 > `objectId`, `kind` and `rule` of each finding. `message` says whether the
-> findings keep the repository from being recorded as public, or whether it is
-> recorded so and they hold no push. The record's aggregate evidence
+> findings keep the repository from being recorded as public or, if it is recorded
+> so, which push they hold. The record's aggregate evidence
 > includes `tool`, `version`, `verdict`, `refsDigest` and `findingCount` when
 > available. A passing scan of a nonpublic
 > repository also pins that exact resource revision in its target.

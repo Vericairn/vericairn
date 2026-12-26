@@ -16,7 +16,8 @@ internal sealed class ChangesGuardCommand : Command
 {
     internal ChangesGuardCommand(CommandContext context)
         : base("guard", "Install or remove the pre-push hook, or judge Git's proposed updates read-only. "
-            + "A public repository needs one completed changes scan --history on record before its first push. What that scan finds does not hold later pushes.")
+            + "A public repository needs one completed changes scan --history on record before its first push. "
+            + "What that scan finds does not hold a later push, unless the pushed branch has a finding that the target does not have.")
     {
         var repository = new Option<string?>("--repository") { Description = "Repository resource id." };
         var install = new Option<string?>("--install") { Description = "Install the guard in a matching clone." };

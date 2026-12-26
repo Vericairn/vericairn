@@ -15,8 +15,8 @@ public sealed partial class EstateService
 {
     private sealed record HistoryReceipt(RecordEnvelope Operation, string Digest, bool Passed);
 
-    // A push to a public repository needs one completed scan of its whole history on record. What that scan found is public already, so
-    // neither its findings nor refs that the host shows later hold a push. What the push itself brings is scanned every time.
+    // A push to a public repository needs one completed scan of its whole history on record. Neither that scan's findings nor refs that the
+    // host shows later hold a push here. The scan of the push itself covers every commit that the target does not hold, each time.
     private static Problem? UnscannedPublicPush(EstateModel model, RecordEnvelope repository, string provider, string destination,
         string selection)
     {

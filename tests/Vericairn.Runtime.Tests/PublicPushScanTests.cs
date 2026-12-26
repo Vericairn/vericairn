@@ -212,7 +212,7 @@ public sealed class PublicPushScanTests
 
         Assert.StartsWith("The advertised history scan found material requiring review. If a finding is a real credential, revoke it first. "
             + "This repository is recorded as public. If its host does not show it to the public yet, keep it private there until a scan passes. "
-            + "The findings do not hold a push. ",
+            + "The findings do not hold a push, unless its branch has one that the target does not have. Then start a new branch from the target. ",
             found.Message, StringComparison.Ordinal);
         JsonElement observed = f.Estate.Load().ById[found.Operation!.Id].Body.GetProperty("observed");
         Assert.Equal(found.Message, observed.GetProperty("summary").GetString());

@@ -343,8 +343,8 @@ scan and revise the resource directly.
    Review the displayed material locally. The signed record keeps only the
    finding count alongside the aggregate evidence. A finding blocks publication
    in 0.9.7, including when local review determines it contains harmless text. It
-   does not hold the pushes of a repository that is
-   [already public](#first-push-to-an-already-public-repository-097).
+   does not hold the pushes of a repository that is recorded as public,
+   [with one exception](#first-push-to-an-already-public-repository-097).
 
    Review objects beyond the advertised refs, pull-request, issue and discussion
    text, release assets, Actions logs and artifacts, and the wiki on the host.
@@ -482,7 +482,11 @@ history does not make it secret again. If the host does not show the repository 
 public yet, keep it private there until a scan passes. If the estate has blocked terms,
 each old commit message that holds one is a finding too, also one from before the policy.
 
-Findings of that scan do not hold a push.
+Findings of that scan do not hold a push, with one exception. The scan of a push
+covers every commit that the target does not hold, also those that the host already
+shows. If a branch has a finding in what this scan reads, and the target does not have
+it, the branch takes no push, not even one that takes the content out. Start a new
+branch from the target.
 
 What this protects, and what it does not:
 
@@ -1010,7 +1014,8 @@ always refused.
 A public repository needs
 [one completed scan of its history](#first-push-to-an-already-public-repository-097)
 on record before its first push, also before one that only deletes a branch. What
-that scan found does not hold later pushes.
+that scan found does not hold a later push, unless the pushed branch has a finding
+that the target does not have.
 
 A repository on a host that no installed provider serves needs no declaration,
 and no declared provider can resolve one. Remove its entry from the product's

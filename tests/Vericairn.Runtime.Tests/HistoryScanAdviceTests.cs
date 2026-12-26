@@ -67,6 +67,32 @@ public sealed class HistoryScanAdviceTests : IDisposable
         Assert.Equal(next, Git(Remote, "rev-parse", "refs/heads/topic"));
     }
 
+    // The scan of a push covers every commit that the target does not hold, also those that the host already shows.
+    [Theory]
+    [InlineData("held work order", "guard.disclosure")]
+    [InlineData("credential", "guard.scan")]
+    public void ABranchWithAFindingThatTheTargetLacksTakesNoPushAndANewOneFromTheTargetDoes(string finding, string code)
+    {
+        ISecretScanner scanner = Scanner(finding);
+        string basis = Start();
+        string leaked = Leak(finding, basis);
+        using ChangesFlowTests.Fixture fixture = Open("public", scanner);
+        ChangeResponse found = Scan(fixture);
+        Assert.Equal(leaked, Assert.Single(found.HistoryFindings!).ObjectId);
+        Assert.Contains("The findings do not hold a push, unless its branch has one that the target does not have. Then start a new branch from the target. ",
+            found.Message, StringComparison.Ordinal);
+
+        string more = Commit(leaked, "Reviewed content.", "Add reviewed content");
+        string removed = Git(Clone, "commit-tree", basis + "^{tree}", "-p", leaked, "-m", "Take the content out");
+        Assert.Equal(code, Refused(fixture, Update("refs/heads/leaked", more, leaked)).Code);
+        Assert.Equal(code, Refused(fixture, Update("refs/heads/leaked", removed, leaked)).Code);
+        Assert.Equal(code, Refused(fixture, Update("refs/heads/from-leaked", more)).Code);
+
+        string fresh = Commit(basis, "Reviewed content.", "Add reviewed content");
+        Assert.Empty(Judge(fixture, Update("refs/heads/topic", fresh)));
+        Assert.Empty(Judge(fixture, $"(delete) {None} refs/heads/leaked {leaked}\n"));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(root)) WorkspaceCleanup.Delete(root);
