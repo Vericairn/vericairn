@@ -116,6 +116,8 @@ public class PresentationTests
         Assert.Equal("M9 A milestone", milestone.Subject);
         Assert.Contains("operator", milestone.Why, StringComparison.Ordinal);
         Assert.Equal("work-order", milestone.SubjectType);
+        AttentionItem release = Assert.Single(view.Attention, item => item.SubjectType == "release");
+        Assert.Contains("observe the release again before publishing", release.NextAction, StringComparison.Ordinal);
         Assert.All(view.Attention, a => Assert.False(string.IsNullOrWhiteSpace(a.NextAction)));
         Assert.Equal("uncertain: reconcile before any retry", view.Operations[0].StatusLabel);
     }

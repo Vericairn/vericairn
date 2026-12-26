@@ -479,7 +479,7 @@ public static class OperatorActions
         });
     }
 
-    private static bool Accepted(EstateModel model, RecordEnvelope subject) => StandingOperatorAcceptances(model, subject).Any();
+    internal static bool Accepted(EstateModel model, RecordEnvelope subject) => StandingOperatorAcceptances(model, subject).Any();
 
     private static IEnumerable<RecordEnvelope> StandingOperatorAcceptances(EstateModel model, RecordEnvelope subject) =>
         model.About(subject.Id, "acceptance").Where(a => a.Subject == subject.Reference && model.IsCurrent(a) && model.HasRoleAt(a.By, Roles.Operator, a));

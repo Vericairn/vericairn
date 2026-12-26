@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json.Nodes;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Types;
@@ -259,6 +260,65 @@ public class ReleaseAndMigrationTests
 
         RecordEnvelope Publication(RecordReference? subject) => new(published.Type, published.Id, published.At, published.By, subject, published.Supersedes,
             published.Body, published.DeclaredHash, published.ComputedHash, published.Signatures, published.Format);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void PublicationNeverCountsWhenItsBuildPinsDisagree(long format)
+    {
+        using var fixture = new ReleaseLineFixture(format);
+        var body = ReleaseLineFixture.Body();
+        string first = Vericairn.Records.Identity.Ulid.NewUlid().Value;
+        string second = Vericairn.Records.Identity.Ulid.NewUlid().Value;
+        string hash = "sha256:" + new string('a', 64);
+        body["evidence"] = new JsonArray(
+            new JsonObject { ["summary"] = "Build.", ["location"] = "release-build-operation:" + first, ["hash"] = hash },
+            new JsonObject { ["summary"] = "Earlier build.", ["location"] = "operation:" + second, ["hash"] = hash });
+        RecordEnvelope candidate = fixture.Candidate(body);
+        body["status"] = "published";
+        body["publishedAt"] = RecordParser.FormatTimestamp(fixture.Estate.Clock.AddSeconds(1));
+        body["url"] = "https://example.invalid/releases/2.1.0";
+        RecordEnvelope published = fixture.Candidate(body, candidate.Id);
+
+        EstateModel model = fixture.Estate.Load();
+        Assert.False(ReleaseType.IsPublicationOf(candidate, published));
+        Assert.False(InEstate(model, candidate, published));
+        Assert.Contains(model.Findings, finding => finding.Location == candidate.ExpectedPath && finding.Code == "release.build-operation");
+        Assert.Contains(model.Findings, finding => finding.Location == published.ExpectedPath && finding.Code == "release.build-operation");
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    [InlineData(2, false)]
+    public void APublicationKeepsItsCandidatesOneBuildWhicheverAcceptanceAdmitsIt(long format, bool acceptedFirst)
+    {
+        // The publication itself pins one build. Only its candidate's two forms disagree, whether its acceptance stood then or came later.
+        using var fixture = new ReleaseLineFixture(format);
+        var body = ReleaseLineFixture.Body();
+        string hash = "sha256:" + new string('a', 64);
+        var pin = new JsonObject { ["summary"] = "Build.", ["location"] = "release-build-operation:01M00000000000000000000001", ["hash"] = hash };
+        body["evidence"] = new JsonArray(pin.DeepClone(),
+            new JsonObject { ["summary"] = "Earlier build.", ["location"] = "operation:01M00000000000000000000002", ["hash"] = hash });
+        RecordEnvelope candidate = fixture.Candidate(body);
+        if (acceptedFirst) Accept();
+        body["evidence"] = new JsonArray(pin.DeepClone());
+        body["status"] = "published";
+        body["publishedAt"] = RecordParser.FormatTimestamp(fixture.Estate.Clock.AddSeconds(1));
+        body["url"] = "https://example.invalid/releases/2.1.0";
+        RecordEnvelope published = fixture.Candidate(body, candidate.Id);
+        if (!acceptedFirst) Accept();
+
+        Finding[] findings = [.. fixture.Estate.Load().Findings.Where(finding => finding.Location == published.ExpectedPath)];
+
+        Assert.Equal("release.build-operation", Assert.Single(findings, finding => finding.Severity == Severity.Error).Code);
+        Assert.Equal(!acceptedFirst, findings.Any(finding => finding.Code == "release.acceptance-history"));
+
+        void Accept() => fixture.Estate.Add("acceptance", fixture.Estate.OperatorId,
+            """{"statement":"Accept the exact build.","basis":[],"self":true}""", candidate.Reference);
     }
 
     // Read as a client reads it: the estate-aware check is part of the public type.

@@ -696,12 +696,18 @@ When a release runs on the software pack's release flow
 | `publish` (`publish`) | `gh release edit v<version> -R <owner/name> --draft=false --latest && vericairn release observe <version> --by <operator-id>` | Your signed observation of the publication, the candidate's published revision |
 | `delete-draft` (`publish`), after a withdrawal | `gh release delete v<version> -R <owner/name> --yes` | Your own close of the step's request: `vericairn operator done <request> --by <operator-id> --link <url>` |
 
-No command of a later step appears before its step is next: publication's never shows while the acceptance that names the
-candidate is missing. Closing a request completes nothing by itself, except for a step whose record of your act is that close,
+The flow displays a step's command when its step is next. The publish step waits for your acceptance of the exact candidate.
+Its request carries fixed text from the shipped template and does not compare that text with the current draft. To publish,
+first run `vericairn release observe --version <version> --product <product-id> --by <operator-id>`. Use the command returned
+by that observation immediately after it compares the draft. If the draft is missing, differs, or cannot be proven, the
+observation supplies no publish command.
+
+Closing a request completes nothing by itself, except for a step whose record of your act is that close,
 such as a draft's deletion or an announcement; even then an agent's close citing your words completes nothing, and `goal step`
 asks you again. Your signed act supplies the evidence the reserved step counts. From 0.9.7 (FIX-210), `release observe`
-refuses to record a publication for a principal who does not hold its enabled `publish` reservation. If an earlier publication
-record cannot settle the step, the current holder can observe the same publication again to supply evidence against it.
+refuses to record a publication for a principal who does not hold its enabled `publish` reservation. The current operator
+holds it and is the only one who observes a live release. If an earlier publication
+record cannot settle the step, the current operator can observe the same publication again to supply evidence against it.
 For timed publication, recovery uses the flow's confirmed due time, including a delay that starts when live evidence
 closes an earlier step. If the runtime cannot confirm the evidence it needs, it reports what is unavailable.
 Other writers can use the estate while you decide whether to sign. If the estate, your authorization, the

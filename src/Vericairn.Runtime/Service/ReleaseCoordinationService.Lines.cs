@@ -66,10 +66,10 @@ internal sealed partial class ReleaseCoordinationService
         return findings.Select(f => new FindingDto("error", f.Code, "release", f.Message)).ToArray();
     }
 
-    private static string? PublicationCommand(IReleaseProvider provider, string destination, string tag, JsonElement body)
+    private static string? PublicationCommand(IReleaseProvider provider, string destination, string tag, JsonElement body, string commit, ReleaseObservation draft)
     {
         string channel = ReleaseLines.Channel(body);
-        try { return provider.ManualPublicationCommand(destination, tag, channel); }
+        try { return provider.ManualPublicationCommand(destination, tag, channel, commit, draft); }
         catch (NotSupportedException)
         {
             return null;

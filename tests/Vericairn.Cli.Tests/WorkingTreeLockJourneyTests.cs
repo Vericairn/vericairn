@@ -76,7 +76,7 @@ public sealed class WorkingTreeLockJourneyTests
 
     private static string Body(string directory, string name, string identity) => CliHarness.WriteJson(directory, name, JsonSerializer.Serialize(new
     {
-        provider = "github-releases", action = "dispatch-release-workflow", identity,
+        provider = "fixture", action = "fixture-effect", identity,
         intent = "Recorded only, never dispatched.",
         target = new { repository = "Example/widget", workflow = "release.yml", @ref = "main", version = "0.2.0" },
         status = "not-started", evidence = Array.Empty<object>(),

@@ -10,6 +10,7 @@ using System.Text.Json;
 using Avalonia.Threading;
 using Vericairn.Presentation;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Updates;
 using Vericairn.Sdk;
 
@@ -190,6 +191,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             if (connection is not null && previous != ActingPrincipalId) ShowActingWithoutDetails();
             ClearRemoteHandoffViews();
             RefreshHeldPreviewAccess();
+            ClearReleaseRecoveryPreviews();
         }
     }
 
@@ -213,6 +215,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
                 ShowActingWithoutDetails();
                 ClearRemoteHandoffViews();
                 RefreshHeldPreviewAccess();
+                ClearReleaseRecoveryPreviews();
                 if (IsBusy) actingRefreshPending = true;
                 else _ = RefreshActingAsync();
             }
@@ -222,6 +225,15 @@ public sealed partial class ShellViewModel : Observable, IDisposable
     private void ClearRemoteHandoffViews()
     {
         foreach (HandoffDocument page in Documents.OfType<HandoffDocument>()) page.ClearRemoteHandoffs();
+    }
+
+    private void ClearReleaseRecoveryPreviews()
+    {
+        foreach (ReleaseWorkspace page in Documents.OfType<ReleaseWorkspace>())
+        {
+            page.ClearRecoveryPreview();
+            page.CanDispatchHere = false;
+        }
     }
 
     /// <summary>The principal id writes are authored by, or null.</summary>
@@ -737,6 +749,10 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         }
 
         principalFailure?.Throw();
+        Raise(nameof(ActingPrincipalId));
+        if (id == ActingPrincipalId)
+            foreach (ReleaseWorkspace page in Documents.OfType<ReleaseWorkspace>())
+                page.CanDispatchHere = CanManageRuntime && actingRole == "operator";
         return principal;
 
         // A new choice can replace this one while either read is waiting.
@@ -1148,8 +1164,9 @@ public sealed partial class ShellViewModel : Observable, IDisposable
 
     private async Task FillReleaseAsync(ReleaseWorkspace page, CancellationToken cancellationToken = default)
     {
-        var rows = new List<DestinationRow>();
+        page.CanDispatchHere = CanManageRuntime && actingRole == "operator";
         IEstateApi? api = connection?.Api;
+        var rows = new List<DestinationRow>();
         IReadOnlyList<RecordResponse> operations = api is null ? []
             : (await TryAsync(() => api.RecordsAsync("operation", cancellationToken)).ConfigureAwait(true)) ?? [];
         var releaseOperations = operations
@@ -1159,8 +1176,9 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         long? recordFormat = api is not null && releaseOperations.Any(operation => operation.Record.ReleaseDestination is null)
             ? (await TryAsync(() => api.HealthAsync(cancellationToken)).ConfigureAwait(true))?.RecordFormat : null;
         bool legacy = recordFormat is < 3;
-        IReadOnlyList<RecordResponse>? unprojectedReleases = api is not null && recordFormat is 3
+        IReadOnlyList<RecordResponse>? releaseRecords = api is not null && (legacy || recordFormat is 3)
             ? await TryAsync(() => api.RecordsAsync("release", cancellationToken)).ConfigureAwait(true) : null;
+        IReadOnlyList<RecordResponse>? unprojectedReleases = recordFormat is 3 ? releaseRecords : null;
         EarlierRuntimeEditions? editions = api is not null && unprojectedReleases is not null
             ? await TryAsync(() => EarlierRuntimeEditions.ReadAsync(api, cancellationToken)).ConfigureAwait(true) : null;
         var products = page.Products.Select(product => product.Id).ToHashSet(StringComparer.Ordinal);
@@ -1179,17 +1197,20 @@ public sealed partial class ShellViewModel : Observable, IDisposable
                 ?? (first >= 0 && last > first ? identity[(first + 1)..last] : Str(target, "repository") ?? "?");
             (bool canObserve, RecordResponse? unprojectedRelease) = evidence is null
                 ? UnprojectedReleaseFor(operation, target, product, version, provider, destination, identity) : default;
+            string stopId = Str(target, "releaseStop") ?? operation.Id;
+            ExposureStopView? exposureStop = estate.ExposureStops.FirstOrDefault(stop => stop.ReleaseOperation?.Id == stopId);
             bool evidenceUnavailable = evidence is null && !legacy && !canObserve;
-            ReleaseRowView? legacyRelease = evidence is null && legacy ? Releases.FirstOrDefault(r => r.Version == version) : null;
-            string? releaseStatus = evidence?.ReleaseStatus ?? legacyRelease?.Status
-                ?? (unprojectedRelease is null ? null : Str(Property(unprojectedRelease.Envelope, "body"), "status"));
-            string submission = status switch
+            RecordResponse? legacyRelease = evidence is null && legacy && status == "observed-success"
+                ? LegacyReleaseFor(product, version, Str(target, "releaseDestination") ?? destination, Str(target, "releaseCommit")) : null;
+            string? releaseStatus = evidence?.ReleaseStatus
+                ?? ((unprojectedRelease ?? legacyRelease) is { } recorded ? Str(Property(recorded.Envelope, "body"), "status") : null);
+            string submission = exposureStop?.Recovery?.Evidence ?? (status switch
             {
                 "not-started" => "not dispatched",
                 "canceled" => "canceled",
                 "uncertain" => "uncertain: no run identified",
                 _ => run is null ? "dispatched" : $"run {run} dispatched",
-            };
+            });
             string review = status switch
             {
                 "observed-success" when evidence is { ReleaseId: null } => "run succeeded and the provider release was observed",
@@ -1210,6 +1231,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             rows.Add(new DestinationRow(identity, version, destination, operation.Id, status, run, evidence?.ReleaseId ?? legacyRelease?.Id ?? unprojectedRelease?.Id,
                 releaseStatus, "intent recorded", submission, review, availability, provider, product)
             {
+                ExposureStop = exposureStop,
                 Evidence = evidence,
                 EvidenceUnavailable = evidenceUnavailable,
                 EarlierRuntimeBinding = canObserve,
@@ -1217,7 +1239,7 @@ public sealed partial class ShellViewModel : Observable, IDisposable
         }
 
         DestinationRow? before = page.Selected;
-        DestinationRow? selected = rows.FirstOrDefault(row => row.Identity == before?.Identity
+        DestinationRow? selected = rows.FirstOrDefault(row => row.OperationId == before?.OperationId) ?? rows.FirstOrDefault(row => row.Identity == before?.Identity
             && (!row.UsesDestinationBinding || row.Product == before?.Product));
         if (selected is { IsHistorical: true } historical && before is { IsHistorical: false })
         {
@@ -1258,10 +1280,18 @@ public sealed partial class ShellViewModel : Observable, IDisposable
             {
                 [] => (true, null),
                 [var release] when ProductSubject(release) == product && Str(Property(release.Envelope, "body"), "repository") == destination
+                    && ReleaseDestinationBinding.BuildEvidence(Property(release.Envelope, "body")).Length <= 1
                     => (true, release),
                 _ => default,
             };
         }
+
+        // Before record format 3 a row shows a release only of its own product, destination, version and prepared commit.
+        RecordResponse? LegacyReleaseFor(string? product, string version, string destination, string? commit) =>
+            product is not null && (releaseRecords ?? []).Where(release => ProductSubject(release) == product
+                && Property(release.Envelope, "body") is var body && Str(body, "repository") == destination && Str(body, "version") == version
+                && (commit is null || Str(body, "commit") == commit)).Take(2).ToArray() is [var match]
+            && ReleaseDestinationBinding.BuildEvidence(Property(match.Envelope, "body")).Length <= 1 ? match : null;
 
         bool CouldBeSameProduct(string? other, string product) => EarlierRuntimeEditions.CouldBeSameProduct(products, other, product);
 

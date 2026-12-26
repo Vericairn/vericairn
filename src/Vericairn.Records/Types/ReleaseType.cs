@@ -57,9 +57,12 @@ public sealed class ReleaseType : IRecordType
             return false;
         }
 
-        var build = ReleaseDestinationBinding.BuildEvidence(candidate).Take(2).ToArray();
+        // A candidate that pins its build in the earlier form alone can have been published without an observation of its own.
+        var build = ReleaseDestinationBinding.BuildEvidence(candidate);
+        if (build.Length > 1 || ReleaseDestinationBinding.BuildEvidence(latest).Length > 1)
+            return false;
         var publication = ReleaseDestinationBinding.PublicationEvidence(latest).Take(2).ToArray();
-        bool bound = build.Length > 0 || publication.Length > 0 || ReleaseDestinationBinding.BuildEvidence(latest).Any();
+        bool bound = latest.Format >= 3 && (publication.Length > 0 || ReleaseDestinationBinding.PinsBuild(candidate) || ReleaseDestinationBinding.PinsBuild(latest));
         if (bound && (candidate.Subject != latest.Subject || build.Length != 1 || publication.Length != 1
             || !PublicationEvidenceMatches(model, candidate, latest, build[0], publication[0])))
         {
@@ -231,11 +234,12 @@ public sealed class ReleaseType : IRecordType
         body.Text("url", status == "published", 500);
         ReleaseLines.ValidateRelease(context, publishedAt);
         // The operation and release can be stamped by different clocks. The counted operation and its exact hash establish the evidence.
-        var buildPins = ReleaseDestinationBinding.BuildEvidence(context.Record).ToArray();
-        if (buildPins.Length > 1 || (buildPins.Length == 1
+        var buildPins = ReleaseDestinationBinding.BuildEvidence(context.Record);
+        bool bindsBuild = ReleaseDestinationBinding.PinsBuild(context.Record);
+        if (ReleaseDestinationBinding.BuildFormsDisagree(context.Record) || bindsBuild && (buildPins.Length > 1 || (buildPins.Length == 1
             && (ReleaseDestinationBinding.Resolve(context.Model, buildPins[0]) is not { } operation
                 || ReleaseDestinationBinding.FromOperation(operation) is not { } binding
-                || !binding.MatchesRelease(context.Model, context.Record))))
+                || !binding.MatchesRelease(context.Model, context.Record)))))
         {
             context.BodyError("release.build-operation", "Pin the exact successful build operation of this product, version and destination.");
         }
@@ -292,7 +296,7 @@ public sealed class ReleaseType : IRecordType
             }
 
             if (accepted
-                && (ReleaseDestinationBinding.BuildEvidence(candidate).Any() || buildPins.Length > 0 || publicationPin)
+                && (ReleaseDestinationBinding.PinsBuild(candidate) || bindsBuild || publicationPin || ReleaseDestinationBinding.BuildFormsDisagree(candidate))
                 && !IsPublicationOf(context.Model, candidate, context.Record))
             {
                 context.BodyError("release.build-operation", "Publication keeps the accepted candidate, its exact build operation and the retained publication observation.");

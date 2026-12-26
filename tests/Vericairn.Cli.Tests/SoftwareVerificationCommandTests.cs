@@ -4,6 +4,7 @@
 using System.Text.Json;
 using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
+using Vericairn.Providers.GitHub;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
@@ -129,6 +130,45 @@ public sealed class SoftwareVerificationCommandTests
         NextResponse next = Assert.IsType<NextResponse>(api.GoalNext(goal));
         return Assert.Single(next.Json.GetProperty("flow").GetProperty("steps").EnumerateArray(),
             instance => instance.GetProperty("key").GetString() == "release-commit");
+    }
+
+    [Theory]
+    [InlineData("url", false)]
+    [InlineData("url", true)]
+    [InlineData("ssh", false)]
+    [InlineData("ssh", true)]
+    [InlineData("ambiguous", false)]
+    [InlineData("ambiguous", true)]
+    public void ARunNotFoundNeverDisplaysTheRepositoryLogin(string form, bool json)
+    {
+        using var estate = new TestEstate(recordFormat: 3);
+        var resource = estate.Add("resource", estate.OperatorId, """
+            {"kind":"repository","name":"Widget","role":"Product source","location":{"github":"Example/Widget"},"visibility":"public"}
+            """);
+        using var api = EstateService.Open(estate.Root);
+        api.Providers = new ProviderRegistry();
+        string marker = Guid.NewGuid().ToString("N");
+        (string address, string display) = form switch
+        {
+            "url" => ($"https://git:{marker}@github.com/Example/Widget.git", "https://github.com/Example/Widget.git"),
+            "ssh" => ($"{marker}@github.com:Example/Widget.git", "github.com:Example/Widget.git"),
+            _ => ($"https://git:{marker}@@github.com/Example/Widget.git", $"resource {resource.Id}"),
+        };
+        var calls = new List<string[]>();
+        api.Providers.Register(new GitHubReleaseProvider(info =>
+        {
+            calls.Add([.. info.ArgumentList]);
+            return new ProcessResult(ProcessOutcome.Exited, true, 1, "", "No such run.");
+        }));
+
+        string[] options = json ? ["--json"] : [];
+        CliHarness.Outcome outcome = CliHarness.RunWithApi(api, null, ["--estate", estate.Root, .. options, "check", "observe",
+            "--by", estate.OperatorId, "--resource", resource.Id, "--repository", address, "--run", "42"]);
+        Assert.True(outcome.Code == 2 && outcome.Out.Length == 0
+            && !outcome.Err.Contains(marker, StringComparison.Ordinal), "The observation error exposed the repository login.");
+        Assert.Equal($"error: No run 42 is observable in {display}.\n", outcome.Err);
+        Assert.True(Assert.Single(calls)[4] == address, "The observation did not use the original address.");
+        Assert.Empty(api.Records("verification"));
     }
 
     [Fact]
