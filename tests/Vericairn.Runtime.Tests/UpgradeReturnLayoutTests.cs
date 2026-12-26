@@ -7,7 +7,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
-using static Vericairn.Runtime.Tests.UpgradeReturnInstructionsTests;
+using static Vericairn.Runtime.Tests.UpgradeReturnFixture;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -45,8 +45,8 @@ public sealed class UpgradeReturnLayoutTests
         string before = await Git(checkout, "rev-parse", "HEAD");
         byte[] manifest = File.ReadAllBytes(Path.Combine(root, EstateLayout.ManifestPath));
 
-        UpgradeReturn preview = UpgradeReturnInstructionsTests.Upgrade(root, op, check: true);
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, op, check: false);
+        UpgradeReturn preview = UpgradeReturnFixture.Upgrade(root, op, check: true);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, op, check: false);
         Assert.Equal(preview.Steps, applied.Steps);
         Assert.Equal(before, applied.RestorePoint!.Commit);
         Assert.False(applied.RestorePoint.Clean);

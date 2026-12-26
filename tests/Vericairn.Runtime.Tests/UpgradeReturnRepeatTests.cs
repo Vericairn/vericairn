@@ -7,7 +7,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
-using static Vericairn.Runtime.Tests.UpgradeReturnInstructionsTests;
+using static Vericairn.Runtime.Tests.UpgradeReturnFixture;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -56,7 +56,7 @@ public sealed class UpgradeReturnRepeatTests
         ReturnShell commands = await InitRepository(root);
         estate.WriteFile(OrdinaryNotes, "Earlier.");
         await Commit(root, "Before upgrade");
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, op, check: false);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, op, check: false);
         RecordWritten first = WriteOne(root, op, "Written before the return");
         await Commit(root, "Commit the upgrade");
         RecordWritten? later = null;
@@ -160,7 +160,7 @@ public sealed class UpgradeReturnRepeatTests
         Pin(root, op, "docs/guide.md");
         estate.WriteFile(deleted, "Deleted after the interruption.");
         await Commit(root, "Before upgrade");
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, op, check: false);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, op, check: false);
         estate.WriteFile("docs/guide.md", "# Second guide");
         Pin(root, op, "docs/guide.md");
         await Commit(root, "Commit the upgrade");
@@ -210,7 +210,7 @@ public sealed class UpgradeReturnRepeatTests
         string op = estate.OperatorId;
         ReturnShell commands = await InitRepository(root);
         await Commit(root, "Before upgrade");
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, op, check: false);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, op, check: false);
         await Commit(root, "Commit the upgrade");
         string saved = "vericairn-after-upgrade-" + applied.RestorePoint!.Id;
         await Interrupt(commands, applied, "saved");
@@ -257,7 +257,7 @@ public sealed class UpgradeReturnRepeatTests
         ReturnShell commands = await InitRepository(root);
         await Commit(root, "Before upgrade");
         string fork = await Git(root, "rev-parse", "HEAD");
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, op, check: false);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, op, check: false);
         await Commit(root, "Commit the upgrade");
         await Git(root, "switch", "-q", "-c", "sibling", fork);
         RecordWritten early = WriteOne(root, op, "On the sibling before the interruption");

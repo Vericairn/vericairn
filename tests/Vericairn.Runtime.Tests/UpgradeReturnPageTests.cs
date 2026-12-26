@@ -7,7 +7,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
-using static Vericairn.Runtime.Tests.UpgradeReturnInstructionsTests;
+using static Vericairn.Runtime.Tests.UpgradeReturnFixture;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -36,7 +36,7 @@ public sealed class UpgradeReturnPageTests
         }
         await Commit(root, "Before upgrade");
         string fork = await Git(root, "rev-parse", "HEAD");
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, op, check: false);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, op, check: false);
         await Commit(root, "Commit the upgrade");
         await Git(root, "switch", "-q", "-c", "sibling", fork);
         // The product pins no name with an apostrophe. The printed command still has to quote one.

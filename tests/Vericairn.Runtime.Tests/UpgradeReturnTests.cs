@@ -35,7 +35,7 @@ public sealed class UpgradeReturnTests
         f.Follow(version: "0.9.3");
         f.Publish("0.9.4");
         Git(f.Estate.Root, "init", "-q", "-b", "main");
-        var shell = new UpgradeReturnInstructionsTests.ReturnShell(Path.Combine(f.Estate.Root, ".git"), f.Estate.Root);
+        var shell = new UpgradeReturnFixture.ReturnShell(Path.Combine(f.Estate.Root, ".git"), f.Estate.Root);
         // Git for Windows converts line endings on checkout by default; the clone here does so on every platform.
         Git(f.Estate.Root, "config", "core.autocrlf", "true");
         Git(f.Estate.Root, "add", "-A");

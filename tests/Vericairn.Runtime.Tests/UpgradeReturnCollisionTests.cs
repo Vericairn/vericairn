@@ -7,7 +7,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
-using static Vericairn.Runtime.Tests.UpgradeReturnInstructionsTests;
+using static Vericairn.Runtime.Tests.UpgradeReturnFixture;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -45,7 +45,7 @@ public sealed class UpgradeReturnCollisionTests
         await Commit(root, "Before upgrade");
         Assert.StartsWith(earlier == "submodule" ? "160000 commit" : "100644 blob",
             await Git(root, "ls-tree", "HEAD", "--", place), StringComparison.Ordinal);
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, estate.OperatorId, check: false);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, estate.OperatorId, check: false);
         await Commit(root, "Commit the upgrade");
 
         if (earlier == "submodule")
@@ -90,7 +90,7 @@ public sealed class UpgradeReturnCollisionTests
         const string ordinary = page + "/draft.txt";
         estate.WriteFile(ordinary, "An ordinary draft.");
         await Commit(root, "Before upgrade");
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, estate.OperatorId, check: false);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, estate.OperatorId, check: false);
         await Commit(root, "Commit the upgrade");
         Directory.Delete(Path.Combine(root, page), recursive: true);
         estate.WriteFile(page, "# A page of the estate");
@@ -122,7 +122,7 @@ public sealed class UpgradeReturnCollisionTests
         estate.WriteFile(earlier, "# Earlier page");
         Pin(root, estate.OperatorId, earlier);
         await Commit(root, "Before upgrade");
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, estate.OperatorId, check: false);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, estate.OperatorId, check: false);
         await Git(root, "mv", earlier, later);
         estate.WriteFile(later, "# Later page");
         RecordWritten revision = Pin(root, estate.OperatorId, later);
@@ -149,7 +149,7 @@ public sealed class UpgradeReturnCollisionTests
         string root = estate.Root;
         ReturnShell commands = await InitRepository(root);
         await Commit(root, "Before upgrade");
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, estate.OperatorId, check: false);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, estate.OperatorId, check: false);
         const string page = "docs/notes/a.md";
         estate.WriteFile(page, "# Written after the upgrade");
         Pin(root, estate.OperatorId, page);
@@ -188,7 +188,7 @@ public sealed class UpgradeReturnCollisionTests
         estate.WriteFile(earlier, "Earlier page.");
         Pin(root, estate.OperatorId, earlier);
         await Commit(root, "Before upgrade");
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, estate.OperatorId, check: false);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, estate.OperatorId, check: false);
         await Commit(root, "Commit the upgrade");
         File.Delete(Path.Combine(root, earlier));
         if (collision == "file over a folder") Directory.Delete(Path.Combine(root, place));

@@ -2,11 +2,9 @@
 // Copyright (c) 2026 Jason Furr
 
 using Vericairn.Protocol;
-using Vericairn.Records.Authoring;
-using Vericairn.Records.Estate;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
-using static Vericairn.Runtime.Tests.UpgradeReturnInstructionsTests;
+using static Vericairn.Runtime.Tests.UpgradeReturnFixture;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -154,7 +152,7 @@ public sealed class UpgradeReturnMarkTests
         Pin(root, estate.OperatorId, Page);
         if (severalPages) Pin(root, estate.OperatorId, OtherPage);
         await Commit(root, "Before upgrade");
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, estate.OperatorId, check: false);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, estate.OperatorId, check: false);
         RecordWritten later = WriteOne(root, estate.OperatorId, "Written after the upgrade");
         if (revisePage)
         {

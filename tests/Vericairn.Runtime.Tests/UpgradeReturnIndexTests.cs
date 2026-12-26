@@ -9,7 +9,7 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Runtime.Service;
-using static Vericairn.Runtime.Tests.UpgradeReturnInstructionsTests;
+using static Vericairn.Runtime.Tests.UpgradeReturnFixture;
 
 namespace Vericairn.Runtime.Tests;
 
@@ -37,7 +37,7 @@ public sealed class UpgradeReturnIndexTests
         string op = estate.OperatorId;
         ReturnShell commands = await InitRepository(root);
         await Commit(root, "Before upgrade");
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, op, check: false);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, op, check: false);
         await Commit(root, "Commit the upgrade");
         string named = kind switch
         {
@@ -91,7 +91,7 @@ public sealed class UpgradeReturnIndexTests
         string op = estate.OperatorId;
         ReturnShell commands = await InitRepository(root);
         await Commit(root, "Before upgrade");
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, op, check: false);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, op, check: false);
         await Commit(root, "Commit the upgrade");
         RecordWritten record = StopAnActionBeforeItsCommit(root, op);
         estate.WriteFile(Page, "# A later page");
@@ -132,7 +132,7 @@ public sealed class UpgradeReturnIndexTests
         string op = estate.OperatorId;
         ReturnShell commands = await InitRepository(root);
         await Commit(root, "Before upgrade");
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, op, check: false);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, op, check: false);
         await Commit(root, "Commit the upgrade");
         await commands.RunReturn(applied, throughStep: step => step.StartsWith("Save the current repository", StringComparison.Ordinal));
         RecordWritten record = StopAnActionBeforeItsCommit(root, op);

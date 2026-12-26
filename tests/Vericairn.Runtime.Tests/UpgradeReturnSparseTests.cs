@@ -2,9 +2,8 @@
 // Copyright (c) 2026 Jason Furr
 
 using Vericairn.Protocol;
-using Vericairn.Records.Authoring;
 using Vericairn.Records.Tests;
-using static Vericairn.Runtime.Tests.UpgradeReturnInstructionsTests;
+using static Vericairn.Runtime.Tests.UpgradeReturnFixture;
 using static Vericairn.Runtime.Tests.UpgradeReturnMarkTests;
 
 namespace Vericairn.Runtime.Tests;
@@ -93,7 +92,7 @@ public sealed class UpgradeReturnSparseTests
         string linked = await UpgradeReturnLayoutTests.LinkedCheckout(estate.Root, place.Root, "linked worktree");
         (string root, string other) = sparse == "linked" ? (estate.Root, linked) : (linked, estate.Root);
         if (sparse == "main") commands = new ReturnShell(Path.Combine(place.Root, "tools"), root);
-        UpgradeReturn applied = UpgradeReturnInstructionsTests.Upgrade(root, estate.OperatorId, check: false);
+        UpgradeReturn applied = UpgradeReturnFixture.Upgrade(root, estate.OperatorId, check: false);
         await Commit(root, "Commit the upgrade");
         await Git(other, "sparse-checkout", "set", "--cone", "records");
         Assert.Equal("true", await Git(other, "config", "--get", "core.sparseCheckout"));
