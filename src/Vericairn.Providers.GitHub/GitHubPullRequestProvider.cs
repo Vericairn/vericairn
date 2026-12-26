@@ -15,14 +15,20 @@ public sealed partial class GitHubPullRequestProvider : ICheckedPushProvider, IT
 {
     private const string GitHubHost = "github.com";
     private readonly Func<ProcessStartInfo, CancellationToken, ProcessResult> run;
+    private readonly TimeSpan targetHistoryRetryDelay;
 
     /// <summary>Each invocation has a two-minute deadline and bounded output.</summary>
     public GitHubPullRequestProvider() : this((info, cancellationToken) =>
-        BoundedProcess.Run(info, TimeSpan.FromMinutes(2), cancellationToken: cancellationToken)) { }
+        BoundedProcess.Run(info, TimeSpan.FromMinutes(2), cancellationToken: cancellationToken), TimeSpan.FromSeconds(1)) { }
 
-    internal GitHubPullRequestProvider(Func<ProcessStartInfo, ProcessResult> run) : this((info, _) => run(info)) { }
+    internal GitHubPullRequestProvider(Func<ProcessStartInfo, ProcessResult> run, TimeSpan targetHistoryRetryDelay = default)
+        : this((info, _) => run(info), targetHistoryRetryDelay) { }
 
-    private GitHubPullRequestProvider(Func<ProcessStartInfo, CancellationToken, ProcessResult> run) => this.run = run;
+    private GitHubPullRequestProvider(Func<ProcessStartInfo, CancellationToken, ProcessResult> run, TimeSpan targetHistoryRetryDelay)
+    {
+        this.run = run;
+        this.targetHistoryRetryDelay = targetHistoryRetryDelay;
+    }
 
     /// <inheritdoc />
     public string Provider => "github-pull-requests";

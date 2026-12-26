@@ -9,6 +9,7 @@ using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using static Vericairn.Runtime.Tests.ChangesFlowTests;
 
@@ -91,6 +92,7 @@ public sealed class TargetAuditRetentionTests
             Assert.True(fixture.Service.ChangesMerge(fixture.Merge).Ok);
             provider.TargetHistory = (_, _) => new TargetHistoryObservation(Merged, [new(Merged, false, Basis)])
             {
+                CommitHistoryRead = true,
                 AdditionalCommits =
                 [
                     new(Head, Merged, [checkedParent]),
@@ -117,6 +119,7 @@ public sealed class TargetAuditRetentionTests
         ((TargetAuditTests.AuditProvider)fixture.Provider).TargetHistory = (_, _) =>
             new TargetHistoryObservation(uncheckedLanding, [new(Merged, false, Basis), new(uncheckedLanding, false, Merged)])
             {
+                CommitHistoryRead = true,
                 AdditionalCommits = [new(Head, Merged, longParents), new(checkedSide, Merged, [Basis]), new(unknownSide, Merged, [Basis])],
             };
 
@@ -142,6 +145,94 @@ public sealed class TargetAuditRetentionTests
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheQuestionNamesARewriteAndTheHostBeforeWhatTheReceiptLeavesOut(bool earlierWording)
+    {
+        string checkedSide = Commit(1);
+        string unknownSide = Commit(2);
+        string[] landings = [.. Enumerable.Range(100, 300).Select(Commit)];
+        using var fixture = new Fixture(provider: new TargetAuditTests.AuditProvider());
+        fixture.SeedPull();
+        Assert.True(fixture.Service.ChangesMerge(fixture.Merge).Ok);
+        var provider = (TargetAuditTests.AuditProvider)fixture.Provider;
+        provider.TargetAuditVisibility = "public";
+        provider.TargetHistory = (_, _) => new TargetHistoryObservation(landings[^1],
+            [new(Merged, false, Basis), .. landings.Select((commit, index) => new TargetHistoryCommit(commit, false, index == 0 ? Merged : landings[index - 1]))],
+            Complete: false, BaselineMissing: true)
+        {
+            CommitHistoryRead = true,
+            AdditionalCommits =
+            [
+                new(Head, Merged, [checkedSide, .. Enumerable.Range(1000, 27000).Select(Commit), unknownSide]),
+                new(checkedSide, Merged, [Basis]), new(unknownSide, Merged, [Basis]),
+            ],
+        };
+        if (earlierWording)
+            fixture.Service.BeforeValidatingRecords = records =>
+            {
+                if (records.Any(record => record.Envelope.Type == "ask")) throw new IOException("Interrupted ask write.");
+            };
+
+        ChangeResponse result = Audit(fixture);
+        fixture.Service.BeforeValidatingRecords = null;
+
+        RecordEnvelope receipt = Receipt(fixture, result);
+        if (earlierWording)
+        {
+            Assert.Null(result.Ask);
+            TargetAuditOrderTests.AssertEarlierAskIsRecognized(fixture, receipt);
+        }
+        else
+        {
+            string question = Text(fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(result.Ask).Id].Body, "question")!;
+            Assert.InRange(question.Length, 1, 4000);
+            string[] order = ["The target may have been rewritten.", "The host reports public visibility.", Fact(receipt, "retentionGap")!,
+                "Checked merge credit was not established for ", "Target commit `", " The question leaves out "];
+            int[] places = [.. order.Select(part => question.IndexOf(part, StringComparison.Ordinal))];
+            Assert.DoesNotContain(-1, places);
+            Assert.Equal(places.Order(), places);
+            int named = question.Split("has no recorded checked merge.").Length - 1;
+            Assert.EndsWith($" The question leaves out {int.Parse(Fact(receipt, "unmatched")!, CultureInfo.InvariantCulture) - named} unmatched commits. "
+                + "The pinned observation names the retained commits.", question, StringComparison.Ordinal);
+        }
+        Assert.Equal(0, fixture.Service.Validate().Errors);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MissingFirstParentLinksCannotRestoreCheckedSideCredit(bool incompleteRead)
+    {
+        string landing = Commit(1);
+        string directPush = Commit(2);
+        string originalFirstParent = Commit(3);
+        SoftwareTargetHistory.Addition[] additions =
+        [
+            new(directPush, landing, [Basis]),
+            new(Head, landing, [directPush]),
+            new(Merged, landing, [originalFirstParent, Head]),
+            new(originalFirstParent, landing, [directPush]),
+        ];
+        ILookup<string, string?> covered = new[] { Merged }.ToLookup(commit => commit, _ => (string?)Head, StringComparer.Ordinal);
+        using var fixture = new Fixture();
+        ChangeAuditRead read = SoftwareTargetHistory.Receipt(new(Basis), landing, [(landing, Basis, false, false)],
+            incompleteRead ? additions[..3] : additions, covered, "private", fixture.Service.Session.Load().Current("resource").Single(), [], false,
+            incompleteRead ? "The target commit history could not be read completely." : null,
+            historyComplete: !incompleteRead, availableBytes: 1, historyAttention: incompleteRead,
+            measureReceipt: candidate => candidate.Facts.GetValueOrDefault("addition-3")?.EndsWith(directPush, StringComparison.Ordinal) == true ? 2 : 1);
+
+        Assert.Equal("false", read.Facts["complete"]);
+        Assert.Equal("1", read.Facts["matched"]);
+        Assert.Equal(incompleteRead ? "2" : "1", read.Facts["notEstablished"]);
+        Assert.Equal($"{directPush} {landing} {(incompleteRead ? "unknown" : "unmatched")} {Basis}", read.Facts["addition-0"]);
+        Assert.Equal($"{Head} {landing} unknown {directPush}", read.Facts["addition-1"]);
+        Assert.Equal($"{Merged} {landing} checked {originalFirstParent} {Head}", read.Facts["addition-2"]);
+        if (!incompleteRead)
+            Assert.Equal("Evidence omitted: 1 parent links of retained side commits.", read.Facts["retentionGap"]);
+    }
+
     private static string[] RequiredWithPadding(int padding)
     {
         // Each added ASCII value has quotes, a comma, a newline, and six spaces in the copied array.
@@ -162,7 +253,7 @@ public sealed class TargetAuditRetentionTests
         var provider = new TargetAuditTests.AuditProvider
         {
             TargetHistory = (baseline, _) => new(commits[^1], commits.Select((commit, index) =>
-                new TargetHistoryCommit(commit, false, index == 0 ? baseline : commits[index - 1])).ToArray()),
+                new TargetHistoryCommit(commit, false, index == 0 ? baseline : commits[index - 1])).ToArray()) { CommitHistoryRead = true },
         };
         var fixture = new Fixture(required: required, provider: provider);
         fixture.Estate.AdmitFileSigner();
