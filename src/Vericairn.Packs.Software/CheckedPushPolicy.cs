@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
 using Vericairn.Runtime.Changes;
@@ -48,7 +49,7 @@ public interface ICheckedPushProvider : IPullRequestProvider
     bool? ObserveQueueWorkflowChange(string destination, string number, string head, string target, string? targetHead) => null;
 }
 
-internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy
+internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy, ICheckedChangeAdviser
 {
     internal static CheckedPushPolicy Instance { get; } = new();
 
@@ -91,9 +92,55 @@ internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy
 
     public void RequireDeclaration(ProductChangeDeclaration declaration)
     {
-        if (RequiresStatus(declaration) && !declaration.RequiredChecks.Contains(CheckedPushStatus.Context, StringComparer.Ordinal))
+        if (RequiresStatus(declaration) && !NamesStatus(declaration))
             throw new ProviderRefusedException("The repository requires the checked-push status. Add vericairn/checked-push to the declaration's requiredChecks.");
     }
+
+    private static bool NamesStatus(ProductChangeDeclaration declaration) => declaration.RequiredChecks.Contains(CheckedPushStatus.Context, StringComparer.Ordinal);
+    private static bool DeclaresQueue(JsonElement declaration) => declaration.TryGetProperty("mergeQueue", out JsonElement queue) && queue.ValueEquals("required");
+    private static bool NamesQueueJob(JsonElement declaration) => declaration.TryGetProperty("queueChecks", out JsonElement names)
+        && names.EnumerateArray().Any(name => name.ValueEquals(CheckedPushStatus.QueueCheck));
+
+    // From FIX-273: refuses what no host can satisfy, before anything is signed: a required status that the entry does not name, and a declared
+    // queue without the job that verifies the status there, which a direct route does not satisfy either. Nobody reads the host here, and an
+    // earlier record cannot show that it still has its queue, so the words cover a target with a merge queue and one without. What they say of
+    // the queue stands in rows of its own, since it holds for each way.
+    public CheckedChangeAdvice Advise(ProductChangeDeclaration declaration)
+    {
+        bool relaxed = CheckRelaxation(declaration) is not null;
+        if (!relaxed && !RequiresStatus(declaration)) return new(true);
+        bool status = NamesStatus(declaration), queue = DeclaresQueue(declaration.Entry), job = NamesQueueJob(declaration.Entry);
+        bool passes = relaxed || status && (!queue || job), unmarked = !passes && LacksOnlyTheMarker(declaration.Entry);
+        const string queueNeeds = $"- A merge queue also needs mergeQueue: required, and its job, {CheckedPushStatus.QueueCheck}, ";
+        string? withoutQueue = queue ? "- Without a merge queue take mergeQueue and queueChecks out." : null;
+        if (relaxed || unmarked)
+        {
+            // The job reports itself as skipped on a pull request. A relaxed entry accepts that only where it declares the queue and not the job.
+            string change = Rows(unmarked ? $"- Add {ReaderMarker}: true to settings." : null, queue && !job ? null : queueNeeds + "taken out of queueChecks.", withoutQueue);
+            return new(relaxed, unmarked ? $"{ReaderMarker}: true, without which {HostStatus}: none does not count" : null, change);
+        }
+        string host = $" the status, make the host's rules for {declaration.Target} require it. With a queue: the job, once a workflow you add (see guide) reports it.";
+        if (passes) return new(true, Change: Rows(queueNeeds + "in queueChecks.", withoutQueue), HostStep: "If you added" + host);
+        return new(false, (status ? "the queue's job for the" : "the commit") + $" status {CheckedPushStatus.Context}",
+            Rows($"- {(status ? "Keep that status in" : "Add that status to")} requiredChecks. Other pull requests get blocked.",
+                $"- Or relax it: {HostStatus}: none and {ReaderMarker}: true in settings, a decision in relaxations (guide, step 1). Unchecked changes can land.",
+                queueNeeds + "in queueChecks, or taken out if you relax.", withoutQueue),
+            (status ? "If you keep" : "If you added") + host);
+
+        static string Rows(params string?[] rows) => string.Join('\n', rows.Where(row => row is not null));
+    }
+
+    private const string HostStatus = SoftwareCheckedChangeSettings.HostStatusSetting;
+    private const string ReaderMarker = CommitMessages.ReaderMarker;
+
+    // Whether the entry relaxes the status with its reason and decision, and only the marker that puts a relaxation into effect is missing.
+    private static bool LacksOnlyTheMarker(JsonElement entry) =>
+        entry.TryGetProperty("settings", out JsonElement settings) && Text(settings, HostStatus) == "none" && !settings.TryGetProperty(ReaderMarker, out _)
+        && entry.TryGetProperty("relaxations", out JsonElement relaxations)
+        && relaxations.EnumerateArray().Any(item => Text(item, "setting") == HostStatus && Text(item, "reason") is not null && Text(item, "decision") is not null);
+
+    private static string? Text(JsonElement element, string name) =>
+        element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     public IReadOnlyList<ChangeCheck> FilterHeadChecks(ProductChangeDeclaration declaration, string head, IReadOnlyList<ChangeCheck> checks, bool queued) =>
         CheckRelaxation(declaration) is not null ? WithoutHostStatus(declaration, head, checks, queued)
@@ -114,13 +161,13 @@ internal sealed class CheckedPushPolicy : ICheckedChangeCheckPolicy
     {
         bool status = RequiresStatus(configuration.Declaration);
         JsonElement declaration = configuration.Declaration.Entry;
-        if (!queued && declaration.TryGetProperty("mergeQueue", out JsonElement queue) && queue.ValueEquals("required"))
-            throw new ProviderRefusedException(status
+        if (!queued && DeclaresQueue(declaration))
+            throw new ProviderRefusedException((status
                 ? "The declaration requires a merge queue with the checked-push job, but the target rules do not require a queue."
-                : "The declaration requires a merge queue, but the target rules do not require a queue.");
+                : "The declaration requires a merge queue, but the target rules do not require a queue.")
+                + " Require the queue on the host, which also helps an action that has begun. For a later action you can instead take mergeQueue and queueChecks out of the declaration.");
         if (!status) return null;
-        if (queued && (!declaration.TryGetProperty("queueChecks", out JsonElement names)
-            || !names.EnumerateArray().Any(name => name.ValueEquals(CheckedPushStatus.QueueCheck))))
+        if (queued && !NamesQueueJob(declaration))
             throw new ProviderRefusedException($"The repository requires the checked-push status in its merge queue. Add {CheckedPushStatus.QueueCheck} to the declaration's queueChecks.");
         CheckedPushRulesObservation rules = CheckedProvider(configuration.Provider).ObserveCheckedPushRules(configuration.Destination, configuration.Target);
         string context = queued ? CheckedPushStatus.QueueCheck : CheckedPushStatus.Context;

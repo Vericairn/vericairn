@@ -135,6 +135,92 @@ The secret scan, commit range and message reads, checked push lease, target-push
 refusal, disclosure hold, exact-head merge gate, nonempty required merge checks
 and required authority remain mandatory.
 
+### Revise the product that holds the settings (0.9.7)
+
+`operator record` pushes and merges under the current product revision whose declaration
+names the estate's own repository. From 0.9.7 (FIX-273) it refuses two kinds of record
+before it signs, commits or pushes anything, and leaves the clone as it was:
+
+- Any record, while no merge can pass under that declaration. A list entry requires the
+  status `vericairn/checked-push` by default. The refusal comes when `requiredChecks` does
+  not name it and `hostStatus` is not relaxed. It also comes when the entry has
+  `mergeQueue: required` and `queueChecks` does not name `vericairn-checked-push`.
+- A new revision of that product. The action works under the revision that it would replace.
+
+The way out of both is a product revision that you write and land by hand. If the conversion
+of another product still waits, sign that one first: no other product revision is accepted
+before it.
+
+1. If you revise the settings, run `vericairn records show <product-id>` and take the value of
+   its field `body`, and nothing else of the record. Under `changes.repositories`, change the
+   entry with the repository's key in one of these ways:
+   - Add the commit status `vericairn/checked-push` to `requiredChecks`, beside the checks that
+     are there. Once the host requires the status, it blocks every pull request that does not
+     come from `operator record`.
+   - Relax the status: set `hostStatus: none` and `requiresReader: true` in `settings`, and add
+     an item to `relaxations` with the setting, a reason and the id of a decision that the
+     operator recorded earlier. `vericairn records new decision` can write that decision on the
+     same branch. Without `requiresReader: true` the relaxation has no effect. Changes that came
+     without a checked push can then land.
+
+     ```json
+     "settings": { "hostStatus": "none", "requiresReader": true },
+     "relaxations": [
+       { "setting": "hostStatus", "reason": "Agents push with plain git.", "decision": "<decision-id>" }
+     ]
+     ```
+
+   Either way, the entry has to match the target, or the next `operator record` stops at its
+   merge:
+   - For a target without a merge queue, leave both fields out: `mergeQueue` and `queueChecks`.
+   - For a target with one, set `mergeQueue: required`. If you added the status, also name
+     `vericairn-checked-push` in `queueChecks`. That is the workflow job that checks the status
+     in the queue ([queue job contract](#queue-job-contract)). If you relaxed the status, keep
+     that job out of `queueChecks`. On a pull request the job reports as skipped, and the merge
+     accepts that from a relaxed entry only when the entry does not name the job.
+2. Sign the revision:
+   `vericairn records new product --supersedes <product-id> --by <operator-id> --body product.json`.
+3. Carry it to the target branch. Which route works depends on the host's rules:
+   - **The host does not require the status.** Commit every new record and every generated file on
+     a new branch, also a conversion or a decision that you signed for it. Push the branch
+     from the registered clone with `git push`. Merge its pull request on the host, through
+     the host's merge queue if it has one. Then check out the target branch and update it.
+     From the branch that you pushed, the next `operator record` is held where the host
+     squashes, because the target does not have that commit. If the guard holds the push of a
+     public repository [for a scan](#first-push-to-an-already-public-repository-097), run the
+     command that it names, commit the scan's record on the same branch, and push again.
+   - **The host requires the status, or the queue job that checks it.** The host blocks that pull
+     request, since only `operator record` sets the status. Commit every new record and every
+     generated file on a new branch and stay on it. Render the range from the target's head
+     to that commit and write a passing review of it, as step 2 of
+     [merge-range review](operator-guide.md#exposure-stops-and-merge-range-review) describes.
+     Sign the review with `vericairn --embedded operator record review` in place of
+     `records new review`. The action pushes and merges your commit together with the review.
+     Then check out the target branch and update it. The review needs a device with verified
+     presence, and the revision has to name the status. Without such a device, or to relax
+     `hostStatus`, first take the status or its queue job out of the host's rules and use the
+     first route.
+4. If the revision added the status, require it in the host's rules for the target before the
+   next `operator record`. Where the target has a merge queue, require the queue job instead, once
+   a workflow reports it. You write that workflow for the repository. The
+   [queue job contract](#queue-job-contract) has an example. It can land with the revision. A
+   required job that nothing reports keeps every change out of the queue. Without the rule, or
+   without the job's report, the action stops at its merge. Once both are there, the same command
+   with `--reconciliation` continues it. An answer that says that the request may have taken effect
+   needs one step before that, as when GitHub did not take the pull request into its queue. So
+   does the later answer that the queued merge remains unconfirmed. Check on the host that the
+   pull request is open and not in the queue. Then run
+   `vericairn changes observe --operation <merge-id> --by <operator-id> --cancel <why>` with the
+   operation that the answer names, and after it the same command.
+
+An action that began before such a revision, or before this refusal existed, goes on under the
+settings that it began with. If it stops because its declaration names a merge queue that the
+host does not have, require the queue on the host: a later revision does not help it.
+`vericairn operator unfinished` shows it, and it can be
+[ended](operator-actions.md#ending-a-stopped-action-097). A refused record finishes no earlier
+action either. If one is merged and only waits for its target checks, finish it with
+`vericairn operator unfinished --finish --by <operator-id>`.
+
 ### Upgrading an existing declaration
 
 Run `estate upgrade --to <version> --check` with the destination release's command
@@ -162,6 +248,12 @@ remains readable as one entry named `default` while the conversion is pending.
 Estate validation requires the operator's signed conversion to follow the request for
 that exact product revision, including when revisions arrive through the estate
 repository.
+
+The conversion keeps the check names, so the converted entry can lack the status
+`vericairn/checked-push`, which a list entry requires by default. Until a further revision
+adds the status or relaxes it, no checked merge can pass under the entry, and
+`operator record` is refused. Sign that revision in the same pull request, after every
+conversion: [Revise the product that holds the settings](#revise-the-product-that-holds-the-settings-097).
 
 If an older command line moved the pin without recording the product inventory,
 earlier product revisions still validate. The estate stays frozen for product writes,
@@ -1276,6 +1368,53 @@ job required, as in CI-11. Operator recovery needs a fresh exact host
 observation when the saved queue receipt predates source qualification. A
 complete signed receipt with the passing qualification can settle recovery
 from its recorded checks.
+
+This is an example of such a workflow for GitHub, for a queue that makes merge
+commits:
+
+```yaml
+name: Vericairn checked push
+on:
+  pull_request:
+  merge_group:
+permissions:
+  contents: read
+  statuses: read
+jobs:
+  members:
+    name: vericairn-checked-push
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the status on every pull request in the group
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET: ${{ github.event.merge_group.base_ref }}
+          GROUP: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          fail() { echo "$1"; exit 1; }
+          commit="$GROUP"
+          target="$(gh api "repos/$REPO/commits/${TARGET#refs/}" --jq .sha)"
+          [ "$commit" != "$target" ] || fail "The group holds no pull request."
+          while [ "$commit" != "$target" ]; do
+            parents="$(gh api "repos/$REPO/commits/$commit" --jq '[.parents[].sha] | join(" ")')"
+            read -r before head more <<< "$parents"
+            [ -n "$head" ] && [ -z "$more" ] || fail "$commit does not merge one pull request."
+            state="$(gh api "repos/$REPO/commits/$head/status?per_page=100" \
+              --jq '.statuses[] | select(.context == "vericairn/checked-push") | .state')"
+            [ "$state" = success ] || fail "$head has no successful vericairn/checked-push status."
+            commit="$before"
+          done
+```
+
+The job walks from the group's commit back to the target. The second parent of
+each merge commit on the way is a pull request's exact head, and that head has
+to carry the status. On a pull request itself the job reports as skipped, so
+that the change can enter the queue. Try the workflow on your own host before
+you require its job.
 
 The host accepts status writes from principals and workflows with status-write
 access. The group uses the workflow as it exists at the group commit.

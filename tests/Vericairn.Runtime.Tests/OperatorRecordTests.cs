@@ -1889,6 +1889,26 @@ public sealed class OperatorRecordTests
             using var fixture = new Fixture(device: false);
             await action(fixture.Estate, fixture.Service, fixture.Request);
         }
+
+        /// <summary>
+        /// The same under settings that no merge can meet (FIX-273), with the product revision that holds them and a body that meets them.
+        /// </summary>
+        public static async Task RunUnmergeableAsync(Func<EstateService, OperatorRecordRequest, string, JsonElement, Task> action)
+        {
+            using var fixture = new Fixture(multipleRepositories: true);
+            JsonElement met = fixture.Service.Session.Load().ById[fixture.Product].Body.Clone();
+            await action(fixture.Service, fixture.Request, Revise(fixture, entry => entry["requiredChecks"]!.AsArray().RemoveAt(Required.Length)), met);
+        }
+    }
+
+    /// <summary>Signs a revision of the fixture's product whose estate entry is changed, and returns its id.</summary>
+    internal static string Revise(Fixture f, Action<JsonObject> change)
+    {
+        f.Estate.SetClock(DateTimeOffset.UtcNow);
+        JsonObject product = JsonNode.Parse(f.Estate.Load().ById[f.Product].Body.GetRawText())!.AsObject();
+        change(product["changes"]!["repositories"]![1]!.AsObject());
+        return f.Estate.Add("product", f.Estate.OperatorId, product.ToJsonString(), supersedes: f.Product,
+            signer: new StoreSigner(new FileKeyStore(VericairnHome.Path()), f.Device!)).Id;
     }
 
     private static ChangeCheck[] Checks(string head) => Required.Select(n => new ChangeCheck(n, head, "completed", "success")).ToArray();
@@ -2096,6 +2116,8 @@ public sealed class OperatorRecordTests
         internal RemoteAdapter(Fixture fixture)
         { this.fixture = fixture; Memory.SetTarget("Example/widget", new("main", Merged, Checks(Merged))); }
         public string Provider => Memory.Provider;
+        internal Changes.ICheckedChangeCheckPolicy? Policy { get; set; } = CheckedPushPolicy.Instance;
+        Changes.ICheckedChangeCheckPolicy? IPullRequestProvider.CheckedChangePolicy => Policy;
         public ProviderDescriptor Descriptor => ReadTargetHistory is null ? Memory.Descriptor : Memory.Descriptor with
         {
             Operations = [.. Memory.Descriptor.Operations, "observe-target-history"],

@@ -11,6 +11,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
 using Vericairn.BookFixture;
+using Vericairn.Packs.Software;
 using Vericairn.Protocol;
 using Vericairn.Records.Canonical;
 using Vericairn.Records.Estate;
@@ -20,6 +21,7 @@ using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
 using Vericairn.Records.Updates;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Sdk;
 
@@ -418,6 +420,81 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
 
         SelectableTextBlock Status() => Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<SelectableTextBlock>(),
             t => AutomationProperties.GetName(t) == "Unfinished operator action status");
+    }
+
+    // FIX-273: a record that could not merge is refused before it becomes an action, so the page has no unfinished one to show. Before, the
+    // same record was signed first and stayed unfinished.
+    [Fact]
+    public async Task ARecordRefusedBeforeItsSignatureLeavesNoUnfinishedActionOnThePage()
+    {
+        string root = Seed.Temp("wb-refused-action");
+        string person = Seed.Init(root);
+        var shell = new ShellViewModel(r => new ServiceConnection(r), new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-refused-action-prefs"))) { ActingOverride = person };
+        MainWindow window = await fixture.Ui(() => { var w = new MainWindow(shell); w.Show(); return w; });
+        try
+        {
+            await fixture.UiAsync(() => shell.OpenEstateAsync(root, cancellationToken: TestContext.Current.CancellationToken));
+            EstateService runtime = Assert.IsType<EstateService>(shell.Api);
+            string device = Written(runtime.DeviceCreate(new(person, "Operator device", "file")));
+            Written(runtime.DeviceAdmit(new(device, person, "Admit the operator's own device.")));
+            string repository = Written(runtime.NewRecord(new("resource", person, Json("""
+                {"kind":"repository","name":"Widget","role":"Estate","location":{"github":"Example/widget"},"visibility":"private"}
+                """))));
+            string product = Written(runtime.NewRecord(new("product", person, Json($$"""
+                {"name":"Widget","slug":"widget","summary":"A widget.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
+                 "changes":{"repositories":[{"key":"estate","role":"estate","provider":"stopped-host","repository":"{{repository}}","target":"main","requiredChecks":["check"]}]} }
+                """))));
+            RepositoryClones.Register(runtime.Session.Manifest.Estate, repository, root);
+            var host = new StoppedHost();
+            runtime.Providers = new() { RecordCommitAdapter = host, PushAdapter = host, SecretScanner = host };
+            runtime.Providers.Register(host);
+            SoftwareEffectReviews.Register(runtime.Providers);
+
+            OperatorRecordResponse refused = runtime.OperatorRecord(new("ask", person, Json($$"""
+                {"to":"{{person}}","question":"Proceed?","recommendation":"Review.","consequence":"Work waits.","state":"open"}
+                """), WaitSeconds: 0), TestContext.Current.CancellationToken);
+
+            Assert.Equal("refused", refused.Status);
+            Assert.Equal("Nothing was signed. The settings of this repository allow no merge yet. They lack the commit status vericairn/checked-push.", refused.Message);
+            Assert.StartsWith($"1. Run vericairn records show {product} and keep only its body value. ", refused.NextStep, StringComparison.Ordinal);
+            Assert.Contains($"\n2. Pipe that JSON into vericairn records new product --supersedes {product} --by {person} --body -\n3. ", refused.NextStep, StringComparison.Ordinal);
+            await fixture.UiAsync(() => shell.OpenOperatorActAsync(TestContext.Current.CancellationToken));
+            await fixture.Ui(() => Assert.False(Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<SelectableTextBlock>(),
+                t => AutomationProperties.GetName(t) == "Unfinished operator action status").IsEffectivelyVisible));
+        }
+        finally
+        {
+            await fixture.Ui(window.Close);
+        }
+
+        static JsonElement Json(string text) => JsonDocument.Parse(text).RootElement.Clone();
+        static string Written(WriteOutcome outcome)
+        {
+            Assert.True(outcome.Ok, outcome.Problem?.Message);
+            return outcome.Written!.Id;
+        }
+    }
+
+    /// <summary>A host and clone stand-in whose branch step stops. Nothing here reaches a repository or a network.</summary>
+    private sealed class StoppedHost : IRecordCommitAdapter, IPushAdapter, ISecretScanner, IPullRequestProvider
+    {
+        private static ProviderRefusedException Stop() => new("The stand-in stops here.");
+        public string Provider => "stopped-host";
+        public ProviderDescriptor Descriptor { get; } = new("stopped-host", IPullRequestProvider.Contract, "implemented", ["open"], ["A stand-in."], Locations: ["github"]);
+        public RecordCommitBasis Prepare(string directory) => new("main", new string('a', 40));
+        public void Branch(string directory, RecordCommitBasis basis, string branch, IReadOnlyDictionary<string, string> files) => throw Stop();
+        public string Commit(string directory, string branch, string basis, IReadOnlyDictionary<string, string> files, IReadOnlySet<string> receipts) => throw Stop();
+        public void Check(string directory, string branch, string head, IReadOnlySet<string> receipts) { }
+        public void Verify(string directory, string head, string basis, IReadOnlyDictionary<string, string> files) => throw Stop();
+        public PushPlan Prepare(string directory, string remote, string branch, string target, string head) => throw Stop();
+        public void Push(string directory, string remote, PushPlan plan, SecretScan scan) => throw Stop();
+        public string? Observe(string directory, string remote, string branch) => throw Stop();
+        public SecretScan Scan(string directory, PushPlan plan) => throw Stop();
+        public string PushRemote(string destination) => "https://host.invalid/" + destination;
+        public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body) => throw Stop();
+        public PullRequestObservation? Observe(string destination, string numberOrBranch) => throw Stop();
+        public ChangeReceipt Merge(string destination, string number, string head) => throw Stop();
+        public TargetObservation ObserveTarget(string destination, string branch, string commit) => throw Stop();
     }
 
     [Fact]

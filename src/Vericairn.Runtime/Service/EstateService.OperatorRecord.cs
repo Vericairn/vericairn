@@ -87,6 +87,7 @@ public sealed partial class EstateService
         RecordWritten? written = null;
         ChangeResponse? change = null;
         string? active = null;
+        (string Message, string NextStep)? uncarried = null;
         string stage = "prepare";
         lock (gate)
         {
@@ -148,6 +149,11 @@ public sealed partial class EstateService
                 if (checkpoint?.Disposition is { } ended)
                     return new(identity, "refused", $"This operator action was {ended.Status}. Recorded reason: {ended.Reason}", false,
                         "Start a different operator action, or inspect the retained records and branch under the original identity.", Branch: checkpoint.Branch, Head: checkpoint.Head);
+                // From 0.9.7 (FIX-273): a new action that could not be merged is refused here, before its first prompt and before an earlier
+                // action is finished. An action with a checkpoint goes on as it began, and an earlier one that stopped is still named first.
+                uncarried = checkpoint is null ? OperatorSettingsRefusal(model, request, configuration) : null;
+                if (uncarried is { } refused && !EarlierActionStoppedLocked(active, identity))
+                    return new(identity, "refused", refused.Message, false, refused.NextStep);
             }
 
             // Every record the action signs with presence is announced before the first prompt, from where the action stands; an
@@ -170,6 +176,7 @@ public sealed partial class EstateService
                 if (!finished.Ok)
                     return new(identity, "refused", "An earlier operator action is unfinished: " + finished.Message, false, finished.NextStep, Change: finished.Change);
             }
+            if (uncarried is { } unmergeable) return new(identity, "refused", unmergeable.Message, false, unmergeable.NextStep);
 
             bool merged;
             lock (gate)
@@ -905,7 +912,7 @@ public sealed partial class EstateService
     }
 
     // What finishing an action needs, as commands built only from validated identities.
-    private static string OperatorNextStep(OperatorProgress progress)
+    private string OperatorNextStep(OperatorProgress progress)
     {
         string by = progress.By is string principal && Ulid.IsValid(principal) ? principal : "<operator-id>";
         string finish = $"vericairn operator unfinished --finish --by {by}";
@@ -913,12 +920,19 @@ public sealed partial class EstateService
         {
             if (progress.NeedsQueueObservation && progress.CheckStatus != "failed")
                 return $"Its signed queue receipt lacks source qualification. Run {finish} for a fresh exact host observation.";
+            // From FIX-273: a new action that is refused for its settings finishes nothing.
+            string otherwise = NextOperatorActionStarts() switch
+            {
+                true => ", or start the next operator action, which finishes this one first.",
+                false => ". The next operator action cannot finish it: it would be refused.",
+                null => ".",
+            };
             return progress.CheckStatus switch
             {
                 "failed" => $"Rerun or correct the failed target run at {progress.MergeCommit} on the host"
-                    + (progress.Ask is null ? string.Empty : $" (ask {progress.Ask.Id} records it)") + $"; once it passes, run {finish}, or start the next operator action, which finishes this one first.",
-                "passed" => $"Run {finish}, or start the next operator action, which finishes this one first.",
-                _ => $"Once its target checks pass, run {finish}, or start the next operator action, which finishes this one first.",
+                    + (progress.Ask is null ? string.Empty : $" (ask {progress.Ask.Id} records it)") + $"; once it passes, run {finish}{otherwise}",
+                "passed" => $"Run {finish}{otherwise}",
+                _ => $"Once its target checks pass, run {finish}{otherwise}",
             };
         }
         if (progress.Stage == "merged") return $"Restore its signed record {progress.Checkpoint.Id} in this clone (update the clone from the target branch), then run {finish}.";
