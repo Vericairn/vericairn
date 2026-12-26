@@ -133,7 +133,10 @@ public sealed class ScanProcessSignalTests : IDisposable
                 context.Cancel = true;
                 Console.WriteLine("answered");
             }))];
-        Console.WriteLine(scanner.Scan(clone, new PushPlan("work/change", "main", head, basis, null, basis)).Verdict);
+        SecretScan scan = scanner.Scan(clone, new PushPlan("work/change", "main", head, basis, null, basis));
+        // A signal that stops the scan ends the process a moment later. Until then it goes on here, and must not end by itself first.
+        if (mode == "ends") Thread.Sleep(Timeout.Infinite);
+        Console.WriteLine(scan.Verdict);
         foreach (PosixSignalRegistration registration in own) registration.Dispose();
         Environment.Exit(0);
     }
