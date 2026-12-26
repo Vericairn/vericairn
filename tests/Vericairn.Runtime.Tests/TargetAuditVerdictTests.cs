@@ -187,6 +187,8 @@ public sealed class TargetAuditVerdictTests
             {
                 JsonObject body = JsonNode.Parse(revision.Body.GetRawText())!.AsObject();
                 body["identity"] = body["identity"]!.GetValue<string>() + ":another-clone";
+                // No dispatch comes before its own intent, and this intent is written now.
+                if (body["dispatchedAt"] is not null) body["dispatchedAt"] = RecordParser.FormatTimestamp(DateTimeOffset.UtcNow);
                 if (revision == settled)
                 {
                     Start(body["target"]!.AsObject(), start, end);
