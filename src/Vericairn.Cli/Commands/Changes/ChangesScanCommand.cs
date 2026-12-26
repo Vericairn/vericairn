@@ -9,7 +9,8 @@ namespace Vericairn.Cli;
 internal sealed class ChangesScanCommand : Command
 {
     public ChangesScanCommand(CommandContext context)
-        : base("scan", "Scan everything reachable from every advertised remote ref and record the result.")
+        : base("scan", "Scan everything reachable from every advertised remote ref and record the result. "
+            + "A repository becomes public in the records only after a passing scan. One that is already public needs one completed scan before its first push, whatever it finds.")
     {
         var history = new Option<bool>("--history") { Description = "Scan all advertised history, including each distinct file or folder name, commit headers and messages, tag text, and ref names.", Required = true };
         history.Validators.Add(result =>

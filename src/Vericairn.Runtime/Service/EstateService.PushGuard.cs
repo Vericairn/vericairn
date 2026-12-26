@@ -48,8 +48,8 @@ public sealed partial class EstateService
         GuardRules rules = Providers.CheckedChangeGuardRules?.Invoke(repositorySettings) ?? GuardRules.Default;
         adapter.RequireSupportedUpdates(updates, rules);
         if (updates.Count == 0) return [];
-        bool onlyDeletes = updates.All(update => update.Head is null);
         string target = declaration?.Entry.Target ?? adapter.ObserveDefaultTarget(directory, remote);
+        adapter.RequireTargetUntouched(updates, target);
         string destination = declaration?.Destination.DeclarationKey ?? expected.Address;
         string coverageRepository = declaration?.Repository.Id ?? resource.Id;
         RecordEnvelope effectiveRepository = declaration?.EffectiveRepository ?? resource;
@@ -83,11 +83,8 @@ public sealed partial class EstateService
             historyDestination = scanDestination.Name;
         }
         if (visibility.Mismatch is { } mismatch)
-        {
-            Problem? required = FirstPublicPushProblem(model, historyRepository, provider.Provider, historyDestination, historySelection,
-                remote, out _, guarded: true, hostPublic: true, onlyDeletes);
-            throw new GuardRefusedException(mismatch.Code, required is null ? mismatch.Message : mismatch.Message + " " + required.Message);
-        }
+            throw new GuardRefusedException(mismatch.Code, mismatch.Message
+                + $" Run {HistoryScanCommand(model, historySelection)}, and revise the resource to public after a passing scan.");
         bool applyPublicHold = recordedPublic || usesHostVisibility && visibility.ApplyPublicHold;
         // The hook or declaration still identifies an estate clone for the outside-record check.
         RecordEnvelope disclosureRepository = effectivePublic ? effectiveRepository : resource;
@@ -169,8 +166,7 @@ public sealed partial class EstateService
             }
         }
         cancellationToken.ThrowIfCancellationRequested();
-        if (FirstPublicPushProblem(model, historyRepository, provider.Provider, historyDestination, historySelection, remote,
-                out _, guarded: true, hostPublic: visibility.Host == RepositoryVisibility.Public, onlyDeletes) is { } historyProblem)
+        if (UnscannedPublicPush(model, historyRepository, provider.Provider, historyDestination, historySelection) is { } historyProblem)
             throw new GuardRefusedException(historyProblem.Code, historyProblem.Message);
         cancellationToken.ThrowIfCancellationRequested();
         if (warnings.Count != 0)
@@ -227,8 +223,7 @@ public sealed partial class EstateService
                     throw new GuardRefusedException("guard.unavailable", "The declared repository is unavailable or changed its kind or location. Update the declaration and retry.");
                 if (provider.Resolve(declaredLocation) is not { DeclarationKey: not null } destination)
                     throw new GuardRefusedException("guard.remote", Providers.PullRequests(entry.Provider) is { } reader
-                        ? UnidentifiedDeclaration(reader.Descriptor.ServedLocations)
-                        : DeclaredProviderUnavailable + " Correct the provider that the product declares, then push again.");
+                        ? UnidentifiedDeclaration(product, entry, reader.Descriptor.ServedLocations) : UnavailableDeclaration(product, entry));
                 selected = new(product, declared, effective, entry, provider, destination);
             }
         }
@@ -290,7 +285,7 @@ public sealed partial class EstateService
             (not null, null) => publicTwo + correct,
             (null, not null) => namedTwo + correct + $" If the repository was renamed, write its present name or address into public resource {published.Id} too.",
             _ => $"Public resource {published.Id} names the repository pushed to, and its history cannot be scanned there. "
-                + (unavailable is null ? "" : unavailable + " ") + "Correct the provider that its product declares, then push again.",
+                + (unavailable ?? "Correct the provider that its product declares, then push again."),
         };
     }
 

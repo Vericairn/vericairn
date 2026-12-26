@@ -24,13 +24,14 @@ internal sealed class GitScanTextImport(string folder) : IDisposable
     /// <summary>The object and the kind of place of each text, in the order of the disposable commit's files.</summary>
     internal IReadOnlyList<GitHistorySource> Fields => fields;
 
-    /// <summary>Adds one text by its bytes, whatever its encoding.</summary>
+    /// <summary>Adds one text by its bytes, whatever its encoding, and after it the parts of its lines that name a person.</summary>
     internal void Include(GitHistorySource field, ReadOnlySpan<byte> bytes)
     {
         string mark = ":" + (fields.Count + 1).ToString(CultureInfo.InvariantCulture);
-        IncludeBlob(field, mark);
-        Write("blob\nmark " + mark + "\ndata " + bytes.Length.ToString(CultureInfo.InvariantCulture) + "\n");
+        IncludeBlob(field with { People = GitPersonLines.Read(bytes, out byte[] parts) }, mark);
+        Write("blob\nmark " + mark + "\ndata " + (bytes.Length + parts.Length).ToString(CultureInfo.InvariantCulture) + "\n");
         input.Write(bytes);
+        input.Write(parts);
         input.WriteByte((byte)'\n');
     }
 

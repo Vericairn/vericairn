@@ -293,9 +293,13 @@ scan and revise the resource directly.
    scan checks each distinct file or folder name once and attributes a finding
    to the first object that holds it in scan order.
    Commit headers include the author and committer lines, extra headers and
-   embedded merged tag messages. The scanner reads message bytes even when the
-   text is not UTF-8. The estate's blocked terms and active disclosure hold keys
-   are checked in commit messages, branch and tag names, and tag messages. That
+   embedded merged tag messages. The scan also reads the name, the address and the
+   address around each at sign on lines of their own, so that a credential that
+   someone pasted as an address is found. It does this for authors, committers and
+   taggers, and in message trailers such as `Co-authored-by` and `Signed-off-by`.
+   The scanner reads message bytes even when the text is not UTF-8. The estate's
+   blocked terms and active disclosure hold keys are checked in commit messages,
+   branch and tag names, and tag messages. That
    includes names stored in tag objects and tag messages embedded in merge commits.
    The signed `change-scan` operation records the tool, version, verdict, finding
    count when available, and a digest of the advertised refs. A passing scan of a
@@ -338,7 +342,9 @@ scan and revise the resource directly.
 
    Review the displayed material locally. The signed record keeps only the
    finding count alongside the aggregate evidence. A finding blocks publication
-   in 0.9.7, including when local review determines it contains harmless text.
+   in 0.9.7, including when local review determines it contains harmless text. It
+   does not hold the pushes of a repository that is
+   [already public](#first-push-to-an-already-public-repository-097).
 
    Review objects beyond the advertised refs, pull-request, issue and discussion
    text, release assets, Actions logs and artifacts, and the wiki on the host.
@@ -355,7 +361,7 @@ scan and revise the resource directly.
    destination, scan that destination first using a resource and registered
    clone for it. When the provider supports reading visibility, the runtime asks
    the host about the resolved destination before saving the revision. After
-   the revision, the guard may require a current scan receipt for that resource.
+   the revision, the next push needs one completed scan of that resource.
 
 3. Once the resource records public visibility, change the host's visibility
    to public. If you recorded an operator request, close it with
@@ -367,6 +373,8 @@ scan and revise the resource directly.
 
 | Refusal code | What to check |
 | --- | --- |
+| `change.public-unscanned` | At a resource write, a passing scan of the refs that the remote advertises now. At a push, [one completed scan](#first-push-to-an-already-public-repository-097), whatever it found. |
+| `change.visibility-mismatch` | The host and the record differ. A record that says private becomes public only after a passing scan. |
 | `change.history-scan` | The runtime needs a complete scan and an admitted signer on its machine. Use `changes scan --history` and follow the refusal's reason if the observation could not be recorded. |
 | `operation.history-scan` | The record must be a settled observation bound to the selected repository and advertised refs, with aggregate scanner evidence. Record it through the scan command. |
 | `operator-request.repository-publication` | Pin the current nonpublic repository revision at a destination whose provider can read visibility. For a host without a reader, scan and revise the resource directly. The addressed operator closes a supported request with `operator done`. |
@@ -458,13 +466,44 @@ to the public disclosure hold while the host transition is pending.
 
 ### First push to an already-public repository (0.9.7)
 
-The first guarded or checked push to a repository already public at registration
-or upgrade needs a passing signed `change-scan` receipt that matches every ref
-the host currently advertises. The check also applies to an undeclared repository
-and uses the record and host visibility. A missing or stale receipt returns
-`change.public-unscanned` with the scan command for that repository. A guarded
-push that only deletes a branch needs the receipt too, and its refusal says to
-[delete the branch at the host first](#the-pre-push-guard-097).
+A repository that was public before the estate registered it, or before the
+estate was upgraded, needs one completed scan of its whole history on record
+before its first guarded or checked push. Until then a push is refused with
+`change.public-unscanned`, which names the one command to run. This also applies
+to a repository that no product declares.
+
+One completed scan is enough, whatever it finds. It has read everything that the
+remote advertised then. A scan that is incomplete, was stopped, or belongs to
+another repository admits nothing. The scan belongs to the resource at its
+recorded location, so a changed location needs a scan of its own.
+
+Findings of that scan do not hold pushes, because everyone can read them already.
+The answer names each one, and the record keeps their number. Read them with the
+[commands for each kind of place](#make-a-repository-public-097). If a finding is
+a real credential, revoke it first. It has been public, and taking it out of the
+history does not make it secret again. If the estate has blocked terms, each old
+commit message that holds one is a finding too, also one from before the policy.
+
+What this protects, and what it does not:
+
+- Everything that a push itself brings is scanned each time. Its messages, the
+  blocked terms and the disclosure holds are checked too, and a finding there
+  refuses the push.
+- Branches, tags and pull requests that appear on the host later ask for no new
+  scan, and nobody has looked at them until you run one. A new scan is worth
+  running now and then, above all where other people open pull requests.
+- The scan does not remove anything and does not make an old credential safe.
+
+To find the ref that holds a finding, use a private clone. The first command also
+fetches the pull requests of a GitHub repository:
+
+```sh
+git fetch <address> '+refs/pull/*/head:refs/pull/*/head'
+git for-each-ref --contains <commit-id>
+```
+
+GitHub keeps a pull request's ref after its branch is deleted, and you cannot
+delete that ref yourself. Ask GitHub's support if it has to go.
 
 The guard treats a repository as public when any current repository resource
 that can name it says so, also when it cannot read the host. It uses the same
@@ -476,20 +515,10 @@ only the same root commit needs its own name or address first. Moving a public
 resource to a new location needs a passing scan through a resource registered
 there, such as the private resource of the clone.
 
-A plain guarded push can proceed with a current receipt. When checked dispatch
-records a successful push after registration or upgrade, it observes the remote
-head and settles as `observed-success`. Subsequent pushes still scan their
-outgoing range. In 0.9.7, only `operator record` makes a checked push, for the
-record it commits in the estate's own repository. For any other repository
-subject to the first-push check, run a new scan before each guarded push until
-that repository can record a checked push. The
-[target audit](#audit-a-declared-target-097) reports outside changes to the
-declared target.
-
-A repository that first becomes public through the [publication write check](#make-a-repository-public-097)
-can proceed with the outgoing-range scan even if refs move after publication.
-On a bound SSH remote, the guard compares the first-push receipt against the
-advertisement from that same remote.
+A repository that is public on its host while its record says private is refused
+with `change.visibility-mismatch`, and only a passing scan makes that record
+public. Register a public repository as public from the start:
+`sources adopt` records private unless you add `--visibility public`.
 
 ### Coverage (0.9.4)
 
@@ -691,8 +720,10 @@ clone's working tree and applied a `.gitleaksignore` found there, so a file nami
 finding's fingerprint, committed or not, let a checked push that carried the secret
 pass with no finding. A clone used with `changes push` or `operator record` before
 0.9.4 can be checked for a `.gitleaksignore` at its root, now or in the history it
-pushed, and each range pushed from it scanned again. The report contains only a
-finding count. The recorded scan contains the tool, version, range, verdict and
+pushed, and each range pushed from it scanned again. The report on the files
+contains only a finding count. The one on the commits' messages and authors also
+holds the line, the columns and the rule of each finding, and is deleted with the
+scan's folder. The recorded scan contains the tool, version, range, verdict and
 count, never matched text, findings or process output. Findings, an unavailable
 scanner, a timeout, an unreadable range or an incomplete report refuse the push.
 
@@ -994,12 +1025,12 @@ and the original resource revision before updating the hook or inventory.
 
 The hook reads the estate and the push's remote and ref updates. It protects the
 declared target or, for an undeclared repository, the remote's default branch.
-By default it refuses tags and non-fast-forward branch updates. Deleting a
-branch other than the target is allowed, subject to the history scan described
-below. The guard uses the checked push's coverage, commit-message checks, secret
-scanner and disclosure hold. From 0.9.7 the scanner reads each commit's
-[message, author and committer](#commit-messages-and-authors-in-the-scan-097) too, and
-the refusal of a finding says what to do about one there. An approved
+By default it refuses tags and non-fast-forward branch updates. A push that names
+the target is refused for that before anything else is judged. Deleting another
+branch is allowed. The guard uses the checked push's coverage, commit-message
+checks, secret scanner and disclosure hold. From 0.9.7 the scanner reads each
+commit's [message, author and committer](#commit-messages-and-authors-in-the-scan-097)
+too, and the refusal of a finding says what to do about one there. An approved
 branch exemption can permit a confirmed non-fast-forward update. An approved tag
 setting allows lightweight tags pointing directly to commits and tag deletions.
 The disclosure hold checks the full published tag ref as well as its exact
@@ -1008,12 +1039,15 @@ covers commit ranges, so publishing an annotated tag or a tag that
 points to another object is refused. Ref updates outside branches and tags are
 always refused.
 
-While a public repository still needs its
-[first-push receipt](#first-push-to-an-already-public-repository-097), a push
-that only deletes a branch is refused with `change.public-unscanned`. The scan
-reads the refs that exist, including the one to be deleted. Delete that branch
-at the host, then scan again. This clears a finding that only that branch holds.
-If the finding stays, another ref still holds it, such as a pull request's.
+A public repository needs
+[one completed scan of its history](#first-push-to-an-already-public-repository-097)
+on record before its first push, also before one that only deletes a branch. What
+that scan found does not hold later pushes.
+
+A repository on a host that no installed provider serves needs no declaration,
+and no declared provider can resolve one. Remove its entry from the product's
+`changes.repositories`, or `changes` itself if it is the only entry. The guard then
+uses the estate's defaults and protects the remote's default branch.
 
 When the guard is declared off, its fast-forward and message policy judgments
 are off. The required remote, target, range, complete message read, secret scan
@@ -1027,11 +1061,10 @@ the guard reports that it applied the public disclosure hold. Sign in to the
 provider and retry where a visibility reader is available. Otherwise, verify
 visibility on the host and scan and revise the resource if the repository is
 public. The outside-record check for the estate repository applies when the
-record or host says public. For the first-push check, the guard treats the
-repository as recorded public if any current resource for the bound destination
-records public visibility. This includes resources the hook and product
-declarations do not name. The guard checks the public resource's
-[first-push receipt](#first-push-to-an-already-public-repository-097).
+record or host says public. The guard treats the repository as recorded public
+if any current resource for the bound destination records public visibility. This
+includes resources the hook and product declarations do not name. It asks for
+[one completed scan](#first-push-to-an-already-public-repository-097) of that resource.
 
 From 0.9.7 (CODE-177), `changes push` records a held push and
 sends no commits, so it no longer makes an exact, recorded checked push. In 0.9.7

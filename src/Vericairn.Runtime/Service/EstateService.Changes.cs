@@ -205,7 +205,6 @@ public sealed partial class EstateService
                 return head;
             }, out RecordWritten receipt);
             if (observed != request.Head) throw new ProviderUncertainException("The pushed head was not confirmed at the remote branch.");
-            RecordFirstPublicPushObservation(claim, receipt);
             RecordPushObservationRequest(claim);
             FinishChange(claim, "observed-success", "The scanned commit was observed at the remote branch.");
             string? statusWarning = SendObservedPushEffect(claim);
@@ -225,15 +224,9 @@ public sealed partial class EstateService
                         throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the checked push.");
                     if (worktree is not null)
                         checkoutGuard!.RequireWorktreeGuard(worktree, directory, guardedIdentity, session.Root, guardedRepository!);
-                    if (FirstPublicPushProblem(session.Load(), claim.Configuration.EffectiveRepository, claim.Configuration.Provider.Provider,
-                        claim.Configuration.Destination, $"--repository {claim.Configuration.Declaration.Key} --product {claim.Configuration.Product.Id}", remote,
-                        out RecordEnvelope? historyReceipt, hostPublic: visibility.Host == RepositoryVisibility.Public) is { } problem)
+                    if (UnscannedPublicPush(session.Load(), claim.Configuration.EffectiveRepository, claim.Configuration.Provider.Provider,
+                        claim.Configuration.Destination, $"--repository {claim.Configuration.Declaration.Key} --product {claim.Configuration.Product.Id}") is { } problem)
                         throw new ChangeSafetyException(problem);
-                    if (historyReceipt is not null)
-                    {
-                        BeforeDispatch(claim, "checking the advertised refs for the first public push");
-                        AddPublicPushEvidence(claim, FirstPushReceiptSummary, historyReceipt.Id, historyReceipt.ComputedHash);
-                    }
                 }, recordHandoff: PushHandoffRequired(claim.Configuration));
                 claim.EffectMayHaveStarted = true;
                 ClientOperationActivity.Report("pushing the scanned head, within git's own bound");
@@ -1222,11 +1215,7 @@ public sealed partial class EstateService
             }
             if (confirmed && claim.Status != "observed-success")
             {
-                if (action == "change-push")
-                {
-                    RecordFirstPublicPushObservation(claim, observation);
-                    RecordPushObservationRequest(claim);
-                }
+                if (action == "change-push") RecordPushObservationRequest(claim);
                 string key = OperationKey(EstateServiceValues.Element(claim.Body));
                 ExpectPresence(request.By, claim.Status is "not-started" or "known-failure" or "canceled"
                     ? [OperationSignature(action, "uncertain", key), OperationSignature(action, "observed-success", key)] : [OperationSignature(action, "observed-success", key)],
@@ -1510,23 +1499,32 @@ public sealed partial class EstateService
         if (currentDeclaration && current is null)
             throw new ProviderRefusedException("The declared repository changed its kind or location. Update the declaration before requesting an effect.");
         RecordEnvelope effective = current ?? resource;
-        IPullRequestProvider provider = Providers.PullRequests(declaration.Provider) ?? throw new ProviderRefusedException(DeclaredProviderUnavailable);
+        IPullRequestProvider provider = Providers.PullRequests(declaration.Provider) ?? throw new ProviderRefusedException(UnavailableDeclaration(record, declaration));
         if (admitted is not null && !ReferenceEquals(provider, admitted.Provider))
             throw new ProviderRefusedException("The declared provider changed before the effect.");
         IReadOnlyList<string> locations = admitted?.ProviderLocations ?? provider.Descriptor.ServedLocations.ToArray();
         JsonElement location = resource.Body.GetProperty("location");
         string[] destinations = locations.Select(k => ChangeText(location, k)).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
-        if (destinations.Length != 1) throw new ProviderRefusedException(UnidentifiedDeclaration(locations));
+        if (destinations.Length != 1) throw new ProviderRefusedException(UnidentifiedDeclaration(record, declaration, locations));
         return new(record, resource, effective, provider, destinations[0], declaration, locations, ChangeCloneResources(model, effective));
     }
 
-    private const string DeclaredProviderUnavailable = "The declared pull-request provider is unavailable.";
-
-    // The scan, a checked change and the guard give this one answer for a declared repository recorded where its provider does not read.
-    private static string UnidentifiedDeclaration(IReadOnlyList<string> fields) =>
+    // The scan, a checked change and the guard give these two answers alike: for a declared repository recorded where its provider does not
+    // read, and for a declared provider that is not installed. Neither leads out where no installed provider serves the repository's host.
+    private static string UnidentifiedDeclaration(RecordEnvelope product, ProductChangeDeclaration entry, IReadOnlyList<string> fields) =>
         "The declared provider cannot identify exactly one destination from this repository resource. "
         + $"Record the repository in exactly one field that this provider reads: {string.Join(" or ", fields.Select(field => "location." + field))}. "
-        + "Then point the product declaration to the revised resource, register its clone and try again.";
+        + "Then point the product declaration to the revised resource, register its clone and try again." + WithoutDeclaration(product, entry);
+
+    private static string UnavailableDeclaration(RecordEnvelope product, ProductChangeDeclaration entry) =>
+        "The declared pull-request provider is unavailable. Correct the provider that the product declares, then try again."
+        + WithoutDeclaration(product, entry);
+
+    // A list of declarations is never empty, so the last one goes with the whole field.
+    private static string WithoutDeclaration(RecordEnvelope product, ProductChangeDeclaration entry) =>
+        " If no installed provider serves the repository's host, it needs no declaration: remove "
+        + (ProductChanges.Read(product.Body) is { Count: > 1 } ? $"the entry {entry.Key} of changes.repositories" : "changes")
+        + $" from product {product.Id}.";
 
     // A visibility revision keeps the declaration's original pin and identity. A moved repository needs its own declaration.
     private static RecordEnvelope? CurrentChangeResource(EstateModel model, RecordEnvelope resource)
@@ -1997,10 +1995,7 @@ public sealed partial class EstateService
         }
         else subject = claim.Action == "change-observe"
             ? $"operation:{target["operation"]!.GetValue<string>()}" : $"product:{claim.Configuration.Product.Id}";
-        JsonElement body = EstateServiceValues.Element(next);
-        WriteOutcome saved = claim.Action == "change-push" && HasFirstPushReceiptEvidence(body)
-            ? WriteRuntimeRecord(new("operation", claim.By, body, new("product", claim.Configuration.Product.Id, null), claim.Written.Id))
-            : NewRecord(new("operation", claim.By, body, subject, claim.Written.Id));
+        WriteOutcome saved = NewRecord(new("operation", claim.By, EstateServiceValues.Element(next), subject, claim.Written.Id));
         if (!saved.Ok) throw new ChangeWriteException(saved.Problem!);
         claim.Body = next;
         claim.Written = saved.Written!;

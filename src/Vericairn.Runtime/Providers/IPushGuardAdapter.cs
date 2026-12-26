@@ -12,6 +12,9 @@ internal interface IPushGuardAdapter : IPushAdapter
     /// <summary>Refuses update types that the adapter cannot judge under the selected settings.</summary>
     void RequireSupportedUpdates(IReadOnlyList<GuardUpdate> updates, GuardRules rules) { }
 
+    /// <summary>Refuses a push that names the protected destination, before anything about the repository is judged.</summary>
+    void RequireTargetUntouched(IReadOnlyList<GuardUpdate> updates, string target) { }
+
     /// <summary>Verifies the exact range, consulting recorded coverage only when it applies. A null range means a permitted deletion.</summary>
     GuardPreparation PrepareGuard(string directory, string remote, GuardUpdate update, string target,
         Func<IReadOnlyList<string>> recorded, GuardRules rules);

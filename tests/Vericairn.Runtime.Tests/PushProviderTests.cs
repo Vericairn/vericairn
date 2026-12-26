@@ -40,7 +40,10 @@ public sealed class PushProviderTests(PushProviderTests.OutgoingRepository outgo
             Assert.Contains("--log-opts=" + (ReadsTexts(info) ? TextRevision : Plan.Range) + " --full-history --no-renames -m --no-ext-diff --no-textconv --text --submodule=short", info.ArgumentList);
             Assert.Contains("--report-format=template", info.ArgumentList);
             string template = info.ArgumentList.Single(a => a.StartsWith("--report-template=", StringComparison.Ordinal)).Split('=', 2)[1];
-            Assert.Equal("{{ len . }}", File.ReadAllText(template));
+            // The report on the commits' texts also names where each finding stands, so that one is counted once. It never holds a text.
+            string asked = File.ReadAllText(template);
+            if (ReadsTexts(info)) Assert.DoesNotMatch(@"\.(Secret|Match|Line|Message|Author|Email|Description)\b", asked);
+            else Assert.Equal("{{ len . }}", asked);
             string configuration = info.ArgumentList.Single(a => a.StartsWith("--config=", StringComparison.Ordinal)).Split('=', 2)[1];
             Assert.Equal(GitleaksScanner.Configuration, File.ReadAllBytes(configuration));
             string ignored = info.ArgumentList.Single(a => a.StartsWith("--gitleaks-ignore-path=", StringComparison.Ordinal)).Split('=', 2)[1];
@@ -247,6 +250,7 @@ public sealed class PushProviderTests(PushProviderTests.OutgoingRepository outgo
             // FIX-250: the same rule holds for the texts of the commits that the push carries.
             if (ListsCommits(info) && read == "list of commits fails") return new(ProcessOutcome.Exited, true, 128, string.Empty, "untrusted: bad revision");
             if (ListsCommits(info) && read == "a commit cannot be read") return Success(string.Join('\n', outgoing.Commits.Append(Moved)) + "\n");
+            if (NamesTexts(info)) return Git(info);
             if (ReadsTexts(info) && info.FileName == "git")
             {
                 Assert.Equal(["--no-replace-objects", "log", "-p", "-U0", TextRevision, "--full-history", "--no-renames", "-m", "--no-ext-diff", "--no-textconv", "--text",
@@ -664,11 +668,15 @@ public sealed class PushProviderTests(PushProviderTests.OutgoingRepository outgo
     // Whether a process of the scan reads the outgoing commits' texts, which the scan put into a repository of its own (FIX-250).
     private static bool ReadsTexts(ProcessStartInfo info) => info.ArgumentList.Any(argument => argument.Contains(TextRevision, StringComparison.Ordinal));
 
+    // Whether git is asked for the commit that holds those texts.
+    private static bool NamesTexts(ProcessStartInfo info) => info.FileName == "git" && info.ArgumentList.Contains("rev-parse") && ReadsTexts(info);
+
     private static bool ListsCommits(ProcessStartInfo info) => info.FileName == "git" && info.ArgumentList.Contains("^" + Basis);
 
-    // The answer of a git process of the scan that a test does not look at: the commits of the range, or their number.
+    // The answer of a git process of the scan that a test does not look at: the commits of the range, the commit of their texts, or a number.
     private ProcessResult Git(ProcessStartInfo info)
     {
+        if (NamesTexts(info)) return Success(Moved + "\n");
         if (!ListsCommits(info)) return Success("2");
         Assert.Equal(["--no-replace-objects", "rev-list", Head, "^" + Basis, "^" + Basis], Requested(info));
         return Success(string.Join('\n', outgoing.Commits) + "\n");

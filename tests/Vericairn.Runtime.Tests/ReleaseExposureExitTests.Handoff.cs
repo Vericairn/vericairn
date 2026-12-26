@@ -84,7 +84,7 @@ public sealed partial class ReleaseExposureExitTests
         RecordEnvelope stop = fixture.Stop();
         using var signer = new WritePresenceSigner(fixture.Run.Estate, fixture.Service, "desktop", charterPresence: null);
         RecordEnvelope approval = fixture.Approve(stop, signer);
-        const string refusal = "Verify the protected release tag under PROC-25.";
+        const string refusal = "The protected release tag is missing.";
         fixture.Service.Providers.Register(new HandoffProbeProvider(fixture.Provider,
             () => throw new ProviderRefusedException(refusal), static () => { }));
 

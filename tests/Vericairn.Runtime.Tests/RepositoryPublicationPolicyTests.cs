@@ -501,6 +501,7 @@ public sealed class RepositoryPublicationPolicyTests
     [InlineData("missing", false)]
     [InlineData("old destination", false)]
     [InlineData("stale", false)]
+    [InlineData("findings", false)]
     [InlineData("new destination", true)]
     public void ARepointedPublicResourceRequiresAScanOfTheNewDestinationsCurrentRefs(string evidence, bool accepted)
     {
@@ -517,10 +518,13 @@ public sealed class RepositoryPublicationPolicyTests
         {
             string scannedResource = (evidence == "old destination" ? original.Written : newDestination.Written)!.Id;
             RepositoryClones.Register(fixture.Estate.Estate.Id, scannedResource, fixture.Estate.Root);
-            fixture.Adapter.HistorySnapshot = PassingScan([]);
+            // A completed scan with findings admits the pushes of a repository that is public already. It makes none public.
+            fixture.Adapter.HistorySnapshot = evidence != "findings" ? PassingScan([])
+                : new(Refs, new("fixture-scanner", "1.2.3", Refs, "findings", 1), []) { Findings = [new(ChangesFlowTests.Head, "content", "scanner-rule")] };
             fixture.Adapter.ObservedHistory = evidence == "stale" ? ContentHash.Sha256("new advertised refs"u8) : Refs;
             ChangeResponse scan = fixture.Service.ChangesScan(new(null, fixture.Estate.OperatorId, scannedResource));
-            Assert.True(scan.Ok, scan.Message);
+            Assert.True(scan.Ok == (evidence != "findings"), scan.Message);
+            Assert.NotNull(scan.Operation);
         }
 
         WriteOutcome repoint = Repoint(fixture, original.Written!.Id, "github", "Example/new-source");

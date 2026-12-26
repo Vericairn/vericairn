@@ -70,13 +70,12 @@ public sealed class ProviderRegistry
 
     internal RepositoryHistoryPolicy? RepositoryHistory { get; private set; }
 
-    internal void RegisterRepositoryHistory(RepositoryHistoryPolicy policy, RecordWriteRequirement scan,
-        RecordWriteRequirement dispatch, RecordWriteJudgment judgment)
+    internal void RegisterRepositoryHistory(RepositoryHistoryPolicy policy, RecordWriteRequirement scan, RecordWriteJudgment judgment)
     {
         lock (gate)
         {
             if (RepositoryHistory is not null) return;
-            runtimeWrites = [.. runtimeWrites, scan, dispatch];
+            runtimeWrites = [.. runtimeWrites, scan];
             writeJudgments = [.. writeJudgments, judgment];
             RepositoryHistory = policy;
         }

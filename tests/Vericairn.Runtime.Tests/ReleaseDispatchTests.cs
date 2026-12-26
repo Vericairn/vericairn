@@ -25,7 +25,7 @@ public sealed class ReleaseDispatchTests
     public void ProviderRefusalTellsTheOperatorWhatToRepairInHumanAndJsonOutput()
     {
         using var fixture = new ReleaseFixture(null);
-        const string reason = "The reviewed release tag is missing. Set up the protected tag under PROC-25.";
+        const string reason = "The reviewed release tag is missing. Create it at the reviewed commit and protect it.";
         fixture.Provider.BeforeHandoff = () => throw new ProviderRefusedException(reason);
 
         ReleaseResponse response = fixture.Service.ReleaseSubmit(fixture.Request);

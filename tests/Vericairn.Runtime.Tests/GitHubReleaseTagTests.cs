@@ -16,12 +16,13 @@ public sealed class GitHubReleaseTagTests
 
     [Theory]
     [InlineData("mutable at handoff", "protected")]
-    [InlineData("missing", "missing")]
-    [InlineData("different commit", "commit")]
-    [InlineData("unreadable protection", "protection")]
-    [InlineData("bypass actor", "protected")]
-    [InlineData("no deletion rule", "protected")]
-    [InlineData("branch", "tag")]
+    [InlineData("missing", "Create it at commit 0123456789abcdef0123456789abcdef01234567 and protect it against updates and deletion")]
+    [InlineData("malformed protection", "unreadable release evidence")]
+    [InlineData("different commit", "Dispatch needs a protected tag at exactly this commit.")]
+    [InlineData("unreadable protection", "The login must be able to read it with its bypass list.")]
+    [InlineData("bypass actor", "The repository needs an active tag ruleset that includes exactly refs/tags/")]
+    [InlineData("no deletion rule", "forbids updates and deletion, and has no exclusions and no bypass actors")]
+    [InlineData("branch", "give its full name, refs/tags/<name>, as the release's ref")]
     public void ARefWithoutVerifiedTagProtectionAtTheReviewedCommitHasNoEffects(string condition, string reason)
     {
         var host = new Host(condition);
@@ -31,6 +32,8 @@ public sealed class GitHubReleaseTagTests
         Assert.Multiple(
             () => Assert.IsType<ProviderRefusedException>(refusal),
             () => Assert.Contains(reason, refusal?.Message ?? "", StringComparison.OrdinalIgnoreCase),
+            // It says what is needed, and names no work order of the estate that develops Vericairn.
+            () => Assert.DoesNotMatch(@"\b[A-Z]+-\d+\b", refusal?.Message ?? ""),
             () => Assert.Empty(host.DispatchedCommits),
             () => Assert.Equal(0, host.Writes));
     }
@@ -243,6 +246,7 @@ public sealed class GitHubReleaseTagTests
                 ReadProtection = true;
                 ReadImmediatelyBeforeDispatch = "protection";
                 if (condition == "unreadable protection") return GitHubReleaseStandIn.Missing();
+                if (condition == "malformed protection") return GitHubReleaseStandIn.Ok("{");
 
                 string bypass = condition == "bypass actor" ? """[{"actor_id":5,"actor_type":"Team","bypass_mode":"always"}]""" : "[]";
                 string deletion = condition == "no deletion rule" ? "" : """,{"type":"deletion"}""";

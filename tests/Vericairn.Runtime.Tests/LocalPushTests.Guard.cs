@@ -264,7 +264,7 @@ public sealed partial class LocalPushTests
     [Theory]
     [InlineData("git@github.com:Example/widget.git")]
     [InlineData("ssh://git@github.com/Example/widget.git")]
-    public void GuardComparesFirstPublicPushReceiptWithTheBoundSshAdvertisement(string address)
+    public void GuardAdmitsAPublicPushOverSshAfterOneScanWithoutListingTheRefsAgain(string address)
     {
         (string basis, string first, string head) = GuardHistory();
         using var fixture = new ChangesFlowTests.Fixture(visibility: "public", clone: repository);
@@ -282,13 +282,11 @@ public sealed partial class LocalPushTests
         fixture.Service.Providers.Register(provider);
         SoftwareGuardDestinations.Register(fixture.Service.Providers);
         string digest = Adapter().ObserveHistory(remote);
-        fixture.Adapter.HistorySnapshot = new(digest, new("scanner", "1.2.3", digest, "passed", 0), []);
+        fixture.Adapter.HistorySnapshot = new(digest, new("scanner", "1.2.3", digest, "findings", 1), [])
+            { Findings = [new(basis, "content", "scanner-rule")] };
         ChangeResponse scan = fixture.Service.ChangesScan(new(product, fixture.Estate.OperatorId));
-        Assert.True(scan.Ok, scan.Problem is { } problem
-            ? string.Join(", ", problem.Findings.Select(finding => finding.Code))
-            : scan.Message);
+        Assert.NotNull(scan.Operation);
 
-        var historyReads = new List<string>();
         fixture.Service.Providers.PushAdapter = new GitPushAdapter(info =>
         {
             Assert.DoesNotContain("push", info.ArgumentList);
@@ -300,7 +298,7 @@ public sealed partial class LocalPushTests
             Assert.Contains("protocol.allow=never", info.ArgumentList);
             Assert.Contains("protocol.ssh.allow=always", info.ArgumentList);
             Assert.Equal("ssh -o BatchMode=yes", info.Environment["GIT_SSH_COMMAND"]);
-            if (endpoint.Length == 1) historyReads.Add(info.WorkingDirectory);
+            Assert.True(endpoint.Length > 1, "The guard listed every ref of the remote.");
             string advertisement = Git(repository, ["ls-remote", "--", remote, .. endpoint.Skip(1)]);
             return new(ProcessOutcome.Exited, true, 0, advertisement.Length == 0 ? "" : advertisement + "\n", "");
         });
@@ -312,14 +310,8 @@ public sealed partial class LocalPushTests
         int records = fixture.Estate.Load().Records.Count;
 
         Assert.Empty(readOnly.ChangesGuard(resource, repository, address, [update], TestContext.Current.CancellationToken));
-        Assert.Single(historyReads);
-
         Git(remote, "update-ref", "refs/tags/outside", basis);
-        GuardRefusedException refusal = Assert.Throws<GuardRefusedException>(() =>
-            readOnly.ChangesGuard(resource, repository, address, [update], TestContext.Current.CancellationToken));
-        Assert.Equal("change.public-unscanned", refusal.Code);
-        Assert.Equal(2, historyReads.Count);
-        Assert.All(historyReads, directory => Assert.False(Directory.Exists(directory)));
+        Assert.Empty(readOnly.ChangesGuard(resource, repository, address, [update], TestContext.Current.CancellationToken));
         Assert.Equal(2, rangeScans);
         Assert.Equal(records, fixture.Estate.Load().Records.Count);
     }

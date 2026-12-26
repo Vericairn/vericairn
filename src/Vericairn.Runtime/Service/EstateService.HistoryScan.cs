@@ -156,9 +156,8 @@ public sealed partial class EstateService
         IReadOnlyList<HistoryScanFinding> findings = [];
         if (verdict is "passed" or "findings")
         {
-            if (count != result.Findings.Count
-                || verdict == "passed" && (count != 0 || evidence.Version == "unknown" || string.IsNullOrWhiteSpace(evidence.Version))
-                || verdict == "findings" && count is not > 0)
+            if (count != result.Findings.Count || evidence.Version == "unknown" || string.IsNullOrWhiteSpace(evidence.Version)
+                || verdict == "passed" && count != 0 || verdict == "findings" && count is not > 0)
                 return HistoryScanFailure("The scanner did not return complete evidence for the advertised refs.", policy);
             findings = [.. result.Findings, .. policy.TextFindings(model, result)];
             count = findings.Count;
@@ -170,7 +169,10 @@ public sealed partial class EstateService
         string identity = $"change-scan:{configuration?.Repository.Id ?? effective.Id}:{Ulid.NewUlid().Value}";
         string status = passed ? "observed-success" : "known-failure";
         string summary = passed ? "The advertised history scan passed."
-            : verdict == "findings" ? "The advertised history scan found material requiring review."
+            : verdict == "findings" ? "The advertised history scan found material requiring review. "
+                + (EstateModel.BodyString(effective, "visibility") == "public"
+                    ? "This repository is already public: if a finding is a real credential, revoke it first. The findings do not hold its pushes."
+                    : "This repository cannot be recorded as public until a scan passes. If its host already shows it to the public, revoke a real credential first.")
             : "The advertised history scan could not complete.";
         string message = summary + " " + policy.Gaps;
         var scan = new JsonObject

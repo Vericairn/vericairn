@@ -17,14 +17,15 @@ public sealed partial class GitHubReleaseProvider
         {
             RequireTagCommit(requests, repository, reference, expected);
             if (!HasTagProtection(requests, repository, reference))
-                throw new ProviderRefusedException($"GitHub does not show {reference} protected against updates and deletion with no bypass. Verify its tag protection and ruleset readback access under PROC-25.");
+                throw new ProviderRefusedException($"GitHub does not show {reference} protected against updates and deletion with no bypass. "
+                    + $"The repository needs an active tag ruleset that includes exactly {reference}, forbids updates and deletion, and has no exclusions and no bypass actors. The login must be able to read it with its bypass list.");
             // Re-read the exact tag after checking the rules. If it changed before protection applied,
             // dispatch must still use the commit the operator reviewed.
             RequireTagCommit(requests, repository, reference, expected);
         }
         catch (JsonException)
         {
-            throw new ProviderRefusedException($"GitHub returned unreadable tag or protection evidence for {reference}. Verify the tag and its ruleset under PROC-25.");
+            throw new ProviderRefusedException($"GitHub returned unreadable tag or protection evidence for {reference}. Check on GitHub that the tag and its ruleset exist and that the login can read both, then try again.");
         }
     }
 
@@ -32,9 +33,9 @@ public sealed partial class GitHubReleaseProvider
     {
         string? commit = ResolveTagCommit(requests, repository, reference);
         if (commit is null)
-            throw new ProviderRefusedException($"The reviewed release tag {reference} is missing or unreadable on GitHub. Verify the protected tag under PROC-25.");
+            throw new ProviderRefusedException($"The reviewed release tag {reference} is missing or unreadable on GitHub. Create it at commit {expected} and protect it against updates and deletion, or use a login that can read it.");
         if (commit != expected)
-            throw new ProviderRefusedException($"The GitHub tag {reference} does not resolve to the reviewed commit {expected}. Reconcile the exact tag and release flow under PROC-25.");
+            throw new ProviderRefusedException($"The GitHub tag {reference} does not resolve to the reviewed commit {expected}. Dispatch needs a protected tag at exactly this commit.");
     }
 
     private static string? ResolveTagCommit(Requests requests, string repository, string reference) =>

@@ -182,7 +182,7 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
             // The quiet verification still walks every object; the patch read then covers the same revisions as gitleaks.
             if (!Reads(folder, "rev-list", "--objects", "--verify-objects", "--quiet", revision) || !ReadsPatches(folder, revision))
                 return new("gitleaks", number, evidence, "incomplete", null);
-            ScanFolder? texts = null;
+            CommitTexts? texts = null;
             if (outgoing is not null && !TryReadCommitTexts(folder, outgoing, temporary, out texts))
                 return new("gitleaks", number, evidence, "incomplete", null);
             File.WriteAllBytes(Path.Combine(temporary, Rules), rules);
@@ -192,7 +192,8 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
             findings = reported;
             if (texts is null || verdict == "incomplete" || count is not { } inPatches) return new("gitleaks", number, evidence, verdict, count);
             // The same rules, over the texts that no patch shows. Their paths are the scan's own, so no allowance for a file reaches them.
-            (verdict, count) = Detect(texts, GitScanTextImport.Ref, temporary, "texts", null, out _);
+            // Their places serve only to count a credential once that a person's line and one of its parts both show.
+            (verdict, count) = Detect(texts.Folder, GitScanTextImport.Ref, temporary, "texts", texts.Places, out _);
             if (verdict == "incomplete" || count is not { } inTexts) return new("gitleaks", number, evidence, "incomplete", null);
             int total = inPatches + inTexts;
             return new("gitleaks", number, evidence, total > 0 ? "findings" : "passed", total);
@@ -237,12 +238,15 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
         return result.ExitCode != 0 || !string.IsNullOrWhiteSpace(result.StandardError) ? ("incomplete", count) : ("passed", 0);
     }
 
+    // The repository in the scan's own folder that holds the texts of the outgoing commits, and the place of each text in it.
+    private sealed record CommitTexts(ScanFolder Folder, GitHistoryScanLocations Places);
+
     /// <summary>
     /// Puts the message, author and committer of every commit the push carries that its target does not hold (FIX-250) into a repository
     /// in the scan's own folder, through the import that the whole history's scan uses. The clone is only read. False when a commit cannot
     /// be read whole; <paramref name="texts"/> is null when the push carries no commit.
     /// </summary>
-    private bool TryReadCommitTexts(ScanFolder folder, PushPlan plan, string temporary, out ScanFolder? texts)
+    private bool TryReadCommitTexts(ScanFolder folder, PushPlan plan, string temporary, out CommitTexts? texts)
     {
         texts = null;
         ProcessResult listed = run(Start("git", folder, ["--no-replace-objects", "rev-list", plan.Head, "^" + plan.Base, "^" + plan.TargetHead]));
@@ -254,20 +258,19 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
         GitPushAdapter.PreparePrivateRepository(own.GitDirectory);
         using GitBlobBatch? source = GitBlobBatch.Start(Start("git", folder, ["--no-replace-objects", "cat-file", "--batch"]));
         if (source is null) return false;
-        using (var import = new GitScanTextImport(own.GitDirectory))
+        using var import = new GitScanTextImport(own.GitDirectory);
+        foreach (string commit in commits)
         {
-            foreach (string commit in commits)
-            {
-                if (PushGuardCancellation.Token.IsCancellationRequested || !Patterns.Commit.IsMatch(commit)
-                    || GitCommitText.Read(source, commit) is not { } text) return false;
-                import.Include(new(commit, "message"), text.Message.Span);
-                import.Include(new(commit, "header"), text.HeaderWithoutIds.Span);
-            }
-
-            if (import.Run(Start("git", own, ["fast-import", "--quiet", "--done"]), out _) != 0) return false;
+            if (PushGuardCancellation.Token.IsCancellationRequested || !Patterns.Commit.IsMatch(commit)
+                || GitCommitText.Read(source, commit) is not { } text) return false;
+            import.Include(new(commit, "message"), text.Message.Span);
+            import.Include(new(commit, "header"), text.HeaderWithoutIds.Span);
         }
 
-        texts = own;
+        if (import.Run(Start("git", own, ["fast-import", "--quiet", "--done"]), out _) != 0) return false;
+        ProcessResult imported = run(Start("git", own, ["--no-replace-objects", "rev-parse", "--verify", GitScanTextImport.Ref]));
+        if (imported.Outcome != ProcessOutcome.Exited || imported.ExitCode != 0 || imported.StandardOutput.Trim() is not { } id || !Patterns.Commit.IsMatch(id)) return false;
+        texts = new(own, new(id, import.Fields, new HashSet<string>(), new Dictionary<string, string>()));
         return ReadsPatches(own, GitScanTextImport.Ref);
     }
 
@@ -287,21 +290,22 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
         using var reader = new StreamReader(report);
         if (!int.TryParse(reader.ReadLine()?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out count)) return false;
 
-        var reported = new List<HistoryScanFinding>();
+        var reported = new List<GitScanRow>();
         while (reader.ReadLine() is { } row)
         {
             string[] fields = row.Split('\t');
             if (reported.Count == count || fields.Length != 6 || !RuleIds.Contains(fields[1])
                 || !int.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out int line)
                 || !int.TryParse(fields[3], NumberStyles.None, CultureInfo.InvariantCulture, out int firstColumn)
-                || !int.TryParse(fields[4], NumberStyles.None, CultureInfo.InvariantCulture, out int lastColumn)
-                || locations.Resolve(fields[0], fields[5], fields[1], line, firstColumn, lastColumn) is not { } finding)
+                || !int.TryParse(fields[4], NumberStyles.None, CultureInfo.InvariantCulture, out int lastColumn))
                 return false;
-            reported.Add(finding);
+            reported.Add(new(fields[0], fields[5], fields[1], line, firstColumn, lastColumn));
         }
 
-        if (reported.Count != count) return false;
-        findings = reported;
+        if (reported.Count != count || locations.Resolve(reported) is not { } resolved) return false;
+        // The report counts a credential of a person's line in the line and in its parts. The scan counts it once.
+        findings = resolved;
+        count = resolved.Count;
         return true;
     }
 
