@@ -744,21 +744,36 @@ file, a vendored or generated tree, an image or a document is found, and no samp
 credential is admitted, such as an AWS key id ending in `EXAMPLE`. Its only
 allowances are its own, each for a value that is not the credential its rule finds:
 
-- for every rule, a placeholder, template reference, boolean, run of one repeated
-  character, format specifier or file path;
+- for every rule, a placeholder, template reference, run of one repeated character,
+  format specifier or file path, and one of the words `true`, `false` and `null`, each
+  only when it is the whole value;
 - for generic keys, a value without a digit, gitleaks' list of key, token and secret
   phrases that name no credential (such as `public_key` or `key_id`) with its list of
   common words, and build secret mounts and module imports;
-- for basic authorization in curl, placeholders and variable references;
+- for basic authorization in curl, placeholders and variable references. A variable
+  passes only as the whole password, and a reference in double braces only as the whole
+  user and the whole password;
 - for Kubernetes secrets, template or empty values, and kind and data in separate
   documents;
 - for NuGet configuration passwords, environment variable references;
-- for Vault service tokens, a value without a digit;
+- for Vault service tokens, a token of the older form without a digit, and none of the
+  newer form, which begins with `hvs.`;
 - from 0.9.4, for every rule, a line of a history checkpoint's inventory in the
   estate's objects, as the next paragraph describes;
 - from 0.9.5, for the access-token rule described below, a git revision that a release basis
   the push carries records, in the objects that hold that basis, as the paragraph
   after next describes.
+
+Before 0.9.7 the allowance for `true`, `false` and `null` passed more than these words
+(FIX-277). A credential that had one of them in it by chance passed the scan too, and a
+private key is long enough for that to happen. The allowance for Vault service tokens
+passed about one in 50 of the newer tokens in the same way, and two of those for basic
+authorization in curl passed a password that held what they name. The rules of 0.8.2 to
+0.9.6 have these faults, and so do gitleaks' own, which the scan used before. From 0.9.7
+the scan finds these credentials, in a push and in a repository's history. A push does
+not read again what an earlier push or the target already holds. If you used the scan
+before 0.9.7, run [`changes scan --history`](#make-a-repository-public-097) once for
+each repository. If it finds a real credential, revoke it first.
 
 From 0.9.4 (FIX-150, decision 01M7N48B8CGR54YTJZMAMJTYGH), the scan passes a
 history checkpoint's inventory whatever its record ids contain. An inventory
@@ -828,6 +843,8 @@ there is scanned like any other text.
 
 The recorded scan's version names gitleaks' version and the configuration's SHA-256,
 for example `8.30.1; rules sha256:…`, so each scan identifies the rules it applied.
+A release with other rules has another SHA-256. Pushes and scans on record keep their
+result, and only a new scan reads old commits with the new rules.
 Each merge commit of the range is read as its patch against its first parent,
 which holds every line the merge adds: its own, written by hand or in resolving a
 conflict, and those it brings in from its other parents, even from one outside

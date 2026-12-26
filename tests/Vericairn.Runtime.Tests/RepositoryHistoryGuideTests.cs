@@ -75,6 +75,21 @@ public sealed class RepositoryHistoryGuideTests
             StringComparison.Ordinal);
     }
 
+    // FIX-277: what four of the scan's allowances pass, and who scans a repository again.
+    [Fact]
+    public void TheGuideSaysWhatTheCorrectedAllowancesPassAndWhoScansAgain()
+    {
+        string section = Section("### Coverage (0.9.4)");
+
+        Assert.Contains("one of the words `true`, `false` and `null`, each only when it is the whole value;", section, StringComparison.Ordinal);
+        Assert.Contains("A variable passes only as the whole password, and a reference in double braces only as the whole user and the whole password;",
+            section, StringComparison.Ordinal);
+        Assert.Contains("a token of the older form without a digit, and none of the newer form, which begins with `hvs.`;", section, StringComparison.Ordinal);
+        Assert.Contains("If you used the scan before 0.9.7, run [`changes scan --history`](#make-a-repository-public-097) once for each repository.",
+            section, StringComparison.Ordinal);
+        Assert.Contains("only a new scan reads old commits with the new rules.", section, StringComparison.Ordinal);
+    }
+
     // Review 1351: each sentence says what the rule does, also where it does less than a reader could hope for.
     [Theory]
     [InlineData("What a push adds to files, and the [message, author and committer](#commit-messages-and-authors-in-the-scan-097) of each of its commits, is scanned each time. The names of files, folders, branches and tags are not. A finding refuses the push.")]
