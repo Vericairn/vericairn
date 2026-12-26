@@ -9,6 +9,7 @@ using System.Text.Json;
 using Vericairn.Adapters.Git;
 using Vericairn.Packs.Software;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
@@ -100,6 +101,68 @@ public sealed class OutgoingCommitTextScanTests : IDisposable
         Assert.Equal(fileScan.GetProperty("version").GetString(), scan.GetProperty("version").GetString());
         Assert.Equal(fileScan.EnumerateObject().Select(member => member.Name), scan.EnumerateObject().Select(member => member.Name));
         Assert.DoesNotContain(material, kept, StringComparison.Ordinal);
+        Assert.Empty(Git(Remote, "for-each-ref", "refs/heads/work"));
+    }
+
+    // Git writes an address between brackets, and most rules do not accept a bracket as a credential's end. Each kind of credential stands
+    // in a commit of its own and is pushed on its own, since one that is found would hold the others too.
+    [Theory]
+    [InlineData("author", false, false)]
+    [InlineData("author", false, true)]
+    [InlineData("author", true, false)]
+    [InlineData("author", true, true)]
+    [InlineData("committer", false, false)]
+    [InlineData("committer", false, true)]
+    [InlineData("committer", true, false)]
+    [InlineData("committer", true, true)]
+    [InlineData("Co-authored-by", false, false)]
+    [InlineData("Co-authored-by", false, true)]
+    [InlineData("Co-authored-by", true, false)]
+    [InlineData("Co-authored-by", true, true)]
+    public void ACredentialInAPersonsAddressRefusesThePushWhateverEndItsRuleNeeds(string person, bool beforeAtSign, bool guarded)
+    {
+        string basis = Start();
+        using var f = Open();
+        var log = new List<string>();
+        f.Service.ChangeLog = log.Add;
+        var outcomes = new List<string>();
+        var expected = new List<string>();
+        foreach ((string rule, string value) in MadeUpCredentials.OfEveryKind())
+        {
+            string named = $"Test <{(beforeAtSign ? value + "@example.invalid" : value)}>";
+            string head = person switch
+            {
+                "author" => Commit([basis], "Change", author: named + " 1790000000 +0000"),
+                "committer" => Commit([basis], "Change", committer: named + " 1790000000 +0000"),
+                _ => Commit([basis], $"Change\n\n{person}: {named}\n"),
+            };
+            if (guarded)
+            {
+                expected.Add(rule + " guard.scan");
+                try
+                {
+                    Judge(f, head);
+                    outcomes.Add(rule + " admitted");
+                }
+                catch (GuardRefusedException refused)
+                {
+                    outcomes.Add(rule + " " + refused.Code);
+                    Assert.DoesNotContain(value, refused.ToString(), StringComparison.Ordinal);
+                }
+                continue;
+            }
+
+            // A branch of its own, so that a kind that is pushed leaves the next one's push as it is.
+            CheckOut(head, "work/" + rule);
+            ChangeResponse response = f.Service.ExerciseCheckedPush(new(f.Product, "work/" + rule, head, f.Estate.OperatorId));
+            EstateModel model = f.Service.Session.Load();
+            RecordEnvelope record = model.Latest(model.ById[response.Operation!.Id]);
+            JsonElement scan = record.Body.GetProperty("scan");
+            expected.Add(rule + " refused, findings 1");
+            outcomes.Add($"{rule} {(response.Ok ? "pushed" : "refused")}, {scan.GetProperty("verdict").GetString()} {scan.GetProperty("findingCount").GetInt32()}");
+            Assert.DoesNotContain(value, JsonSerializer.Serialize(response) + record.Body.GetRawText() + string.Join('\n', log), StringComparison.Ordinal);
+        }
+        Assert.Equal(expected, outcomes);
         Assert.Empty(Git(Remote, "for-each-ref", "refs/heads/work"));
     }
 
@@ -429,6 +492,11 @@ public sealed class OutgoingCommitTextScanTests : IDisposable
     private IReadOnlyList<string> Judge(string head, string? remoteHead = null)
     {
         using var f = Open();
+        return Judge(f, head, remoteHead);
+    }
+
+    private IReadOnlyList<string> Judge(ChangesFlowTests.Fixture f, string head, string? remoteHead = null)
+    {
         SoftwareGuardDestinations.Register(f.Service.Providers);
         f.Service.Providers.RegisterIfAbsent(new GuardJudgmentTests.MemoryGuardDestination(f.Provider));
         using EstateService readOnly = EstateService.OpenReadOnly(f.Estate.Root);
@@ -501,10 +569,10 @@ public sealed class OutgoingCommitTextScanTests : IDisposable
     }
 
     // A checked push needs its branch checked out at the head it names.
-    private void CheckOut(string head)
+    private void CheckOut(string head, string branch = Branch)
     {
-        Git(Work, "update-ref", "refs/heads/" + Branch, head);
-        Git(Work, "symbolic-ref", "HEAD", "refs/heads/" + Branch);
+        Git(Work, "update-ref", "refs/heads/" + branch, head);
+        Git(Work, "symbolic-ref", "HEAD", "refs/heads/" + branch);
     }
 
     private static SortedDictionary<string, string> Files(string directory) => new(Directory.EnumerateFileSystemEntries(directory, "*", SearchOption.AllDirectories)
