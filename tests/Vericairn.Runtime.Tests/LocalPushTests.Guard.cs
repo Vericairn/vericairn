@@ -606,6 +606,69 @@ public sealed partial class LocalPushTests
             """;
     }
 
+    // The same order from a linked worktree: the workflow at the exact commit first, then the scan of the repository's present location.
+    [Fact]
+    public void ACheckedPushFromALinkedWorktreeRequiresWorkflowPolicyBeforeTheHistoryScan()
+    {
+        (string worktree, _, _) = StartWorktree();
+        string bad = CommitWorkflow("pull_request_target");
+        using var fixture = new ChangesFlowTests.Fixture(visibility: "public", clone: repository);
+        fixture.Provider.Remote = remote;
+        fixture.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        fixture.Service.Providers.PushAdapter = Adapter();
+        fixture.Service.Providers.SecretScanner = new WorktreeScanner((_, _) => { });
+        var signer = fixture.Estate.AdmitFileSigner();
+        InstallRegisteredGuard(fixture);
+        ChangeResponse scanned = fixture.Service.ChangesScan(new(fixture.Product, fixture.Estate.OperatorId));
+        Assert.True(scanned.Ok, scanned.Message);
+
+        // The recorded location changed after that scan, so the repository needs one of its own.
+        var scannedRepository = Assert.Single(fixture.Estate.Load().Current("resource"));
+        JsonObject body = JsonNode.Parse(scannedRepository.Body.GetRawText())!.AsObject();
+        body["location"]!["url"] = "https://github.com/Example/widget";
+        fixture.Estate.SetClock(DateTimeOffset.UtcNow);
+        string resource = fixture.Estate.Add("resource", fixture.Estate.OperatorId, body.ToJsonString(), supersedes: scannedRepository.Id, signer: signer).Id;
+        using (RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(fixture.Estate.Estate.Id))
+            inventory.Register(resource, repository, scannedRepository.Id, GitPushGuardHooks.Locate(repository).Identity);
+        JsonObject entry = fixture.Entry("code");
+        entry["repository"] = resource;
+        ChangesPushRequest push = fixture.Push with { Product = fixture.Declare(fixture.Product, entry), Worktree = worktree };
+
+        ChangeResponse policyRefusal = fixture.Service.ExerciseCheckedPush(push with { Head = bad });
+
+        Assert.Equal("change.workflow-policy", policyRefusal.Problem?.Code);
+        Assert.Contains("forbidden trigger", policyRefusal.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
+
+        string good = CommitWorkflow("push");
+        ChangeResponse historyRefusal = fixture.Service.ExerciseCheckedPush(push with { Head = good });
+
+        Assert.Equal("change.public-unscanned", historyRefusal.Problem?.Code);
+        Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
+
+        scanned = fixture.Service.ChangesScan(new(push.Product, fixture.Estate.OperatorId));
+        Assert.True(scanned.Ok, scanned.Message);
+        ChangeResponse pushed = fixture.Service.ExerciseCheckedPush(push with
+        {
+            Head = good, Reconciliation = "The push was refused before it started. One completed scan is on record now.",
+        });
+
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Equal(good, Git(remote, "rev-parse", "refs/heads/work/change"));
+        Assert.Equal("refs/heads/main", Git(repository, "symbolic-ref", "HEAD"));
+
+        string CommitWorkflow(string trigger)
+        {
+            string workflows = Path.Combine(worktree, ".github", "workflows");
+            Directory.CreateDirectory(workflows);
+            File.WriteAllText(Path.Combine(workflows, "actions.allow"), string.Empty);
+            File.WriteAllText(Path.Combine(workflows, "build.yml"), $"on: {trigger}\npermissions: {{}}\njobs: {{}}\n");
+            Git(worktree, "add", ".");
+            Git(worktree, "commit", "-m", "Build on " + trigger);
+            return Git(worktree, "rev-parse", "HEAD");
+        }
+    }
+
     private (string Basis, string First, string Second) GuardHistory()
     {
         Git(repository, "init", "--initial-branch=main");
