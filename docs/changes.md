@@ -624,9 +624,9 @@ What this protects, and what it does not:
   tags are not. A finding refuses the push. The commit-message rules, the blocked terms
   and the disclosure holds are checked too.
 - Only a scan of the whole history reads the names of files, folders, branches and
-  tags. A credential in such a name goes out with a push, holds no later one, and is
-  found when you scan the history again. A later release is to read these names at a
-  push too (FIX-276).
+  tags. A credential in such a name goes out with a push and holds no later one, and a
+  scan of the history looks for it. It does not always find one in a file name with an
+  ending, such as `.txt`. No release is set for reading these names at a push.
 - Branches, tags and pull requests that appear on the host later ask for no new
   scan, and nobody has looked at them until you run one. A new scan is worth
   running now and then, above all where other people open pull requests.

@@ -74,7 +74,7 @@ public sealed class RepositoryHistoryGuideTests
     // Review 1351: each sentence says what the rule does, also where it does less than a reader could hope for.
     [Theory]
     [InlineData("What a push adds to files, and the [message, author and committer](#commit-messages-and-authors-in-the-scan-097) of each of its commits, is scanned each time. The names of files, folders, branches and tags are not. A finding refuses the push.")]
-    [InlineData("Only a scan of the whole history reads the names of files, folders, branches and tags.")]
+    [InlineData("Only a scan of the whole history reads the names of files, folders, branches and tags. A credential in such a name goes out with a push and holds no later one, and a scan of the history looks for it. It does not always find one in a file name with an ending, such as `.txt`. No release is set for reading these names at a push.")]
     [InlineData("If a branch has a finding in what this scan reads, and the target does not have it, the branch takes no push, not even one that takes the content out. Start a new branch from the target.")]
     [InlineData("If only one branch other than the target, or only a tag, holds a finding, delete it at the host, then scan again.")]
     [InlineData("If the target holds one, do not delete the target: keep the repository private at its host, or make it private there again.")]
