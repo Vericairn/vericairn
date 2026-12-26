@@ -232,7 +232,8 @@ internal sealed partial class SoftwareTargetHistory
             string commit = finding.Commit ?? (finding.About == About.Rewritten ? ask.Of.End : look.End)!;
             bool? had = Had(seen, ask.Record, commit, trace.With, ask.Of, look);
             if (had == true && (trace.With is null || !Leads(trace.With, seen.Head))) trace.With = seen.Head;
-            return had == false && (!finding.IsUnread || seen.ReadCommits);
+            // An audit that could not read it either has the same gap, whatever left the branch.
+            return had == false && (finding.About == About.UnreadWorkflow ? seen.ReadHistory : finding.About != About.Unread || seen.ReadCommits);
         }
 
         // Whether the branch had a commit when an audit saw it that was made after a record. Null when nothing on record shows it either way.
@@ -244,8 +245,8 @@ internal sealed partial class SoftwareTargetHistory
             // The end is older than the commit. For the audit of an old merge the commit can have come later.
             if (Places(commit).Any(place => Leads(place, end))) return SawBranch(seen, after) ? false : null;
             // The audit read every commit after its start. The commit is not one of them, and it is known that the start does not have it:
-            // both lines meet in a known commit, or the commit was new for the same start.
-            return seen.ReadCommits && (Places(commit).Any(place => Oldest(place).Oldest == Oldest(end).Oldest)
+            // each line that is known to have it meets this one in a known commit, or the commit was new for the same start.
+            return seen.ReadCommits && (Places(commit).All(place => Oldest(place).Oldest == Oldest(end).Oldest)
                 || SawBranch(seen, after) && listing.Any(reading => reading.Places.ContainsKey(commit) && Leads(reading.Start, seen.Start))) ? false : null;
         }
 

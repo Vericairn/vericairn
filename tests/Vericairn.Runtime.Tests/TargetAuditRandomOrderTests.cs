@@ -34,7 +34,7 @@ public sealed class TargetAuditRandomOrderTests
     public void EveryFindingHasOneQuestionAndEveryActionGoesOn(int seed)
     {
         using var world = new World(seed);
-        for (int turn = 0; turn < 16; turn++) world.Step();
+        for (int turn = 0; turn < world.Turns; turn++) world.Step();
         world.Settle();
     }
 
@@ -96,11 +96,12 @@ public sealed class TargetAuditRandomOrderTests
         private readonly Stack<Run> running = new();
         private readonly List<string> steps = [];
 
-        // The target's branch, its first commit, the tips that it was moved away from, the merges whose checks have passed, and the starts of
+        // The target's branch, its first commit, the tips that it was moved away from, the one of them that was last, the merges whose checks have passed, and the starts of
         // the audits on demand.
         private readonly TargetBranch branch = new();
         private readonly string root;
         private readonly List<string> earlier = [];
+        private string? moved;
         private readonly HashSet<string> passed = new(StringComparer.Ordinal);
         private readonly List<string> starts = [];
         private Fault? fault;
@@ -169,15 +170,20 @@ public sealed class TargetAuditRandomOrderTests
             return service;
         }
 
+        // Every second world mostly moves its branch and looks at it, and one in ten mostly looks at a branch that cannot be read whole.
+        internal int Turns => seed % 2 == 1 ? 12 : seed % 10 == 4 ? 14 : 16;
+
         internal void Step()
         {
             if (actions.Count == 0) { NextAction(); return; }
+            if (seed % 2 == 1 && random.Next(4) != 0) { Push(); return; }
+            if (seed % 10 == 4 && random.Next(3) != 0) { Hide(); return; }
             // A lost question often meets an action or an observation before the next audit.
             switch (model.Lost.Length > 0 && random.Next(2) == 0 ? random.Next(12, 18) : random.Next(18))
             {
                 case <= 3: Push(); break;
-                case 4 or 5 or 6: BreakOrMend(); break;
-                case 7: ChangeSettings(); break;
+                case 4 or 5: BreakOrMend(); break;
+                case 6 or 7: ChangeSettings(); break;
                 case 8: Pass(); break;
                 case 9 or 10 or 11: Audits(); break;
                 case 12 or 13: Observe(); break;
@@ -214,10 +220,24 @@ public sealed class TargetAuditRandomOrderTests
             if (random.Next(3) == 0) return;
             string? start = Start();
             LookAround(start);
-            for (int moves = random.Next(1, 4); moves > 0; moves--)
+            for (int moves = random.Next(1, 5); moves > 0; moves--)
             {
                 Move();
                 LookAround(start);
+            }
+        }
+
+        // What cannot be read comes and goes while the branch moves, and the looks mostly come from the same start.
+        private void Hide()
+        {
+            Grow();
+            string? start = Start();
+            for (int looks = random.Next(3, 7); looks > 0; looks--)
+            {
+                int change = random.Next(4);
+                if (change == 0) Move();
+                else if (change < 3) BreakOrMend();
+                Audit(random.Next(4) == 0 ? Start() : start);
             }
         }
 
@@ -245,10 +265,14 @@ public sealed class TargetAuditRandomOrderTests
         {
             string before = branch.Tip;
             string[] line = [.. branch.Line(before).Skip(1)];
-            switch (random.Next(8))
+            switch (random.Next(11))
             {
+                case >= 8 when moved is not null && moved != before:
+                    branch.Tip = moved;
+                    steps.Add($"the last move is taken back, to {Short(branch.Tip)}");
+                    break;
                 case <= 2 when earlier.Count > 0:
-                    branch.Tip = random.Next(2) == 0 ? earlier[^1] : earlier[random.Next(earlier.Count)];
+                    branch.Tip = earlier[random.Next(earlier.Count)];
                     steps.Add($"the branch goes back to {Short(branch.Tip)}");
                     break;
                 case <= 5 when line.Length > 0:
@@ -268,6 +292,7 @@ public sealed class TargetAuditRandomOrderTests
                     Grow();
                     break;
             }
+            moved = before;
             earlier.Remove(before);
             if (!branch.Line(branch.Tip).Contains(before)) earlier.Add(before);
         }

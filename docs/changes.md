@@ -980,19 +980,21 @@ an unchanged gap ask again.
 A finding is about the target itself: a commit without a checked merge, a
 changed queue workflow, a part of the history that could not be read, a
 rewritten branch, a checked merge that is missing from the branch, or a host
-setting. What it is about and the reason identify it. An ask that names a finding answers for it at every later look, whoever
-looks, in any process, and whatever else the looks find. This holds for the
-audit at a merge, `changes audit`, `changes observe`, and an operator action
-that waits or finishes, and also after the ask is answered or closed. An ask
-that named a gap and a host setting still answers for the gap when the setting
-clears, and the other way around. An ask about a part of the history answers
-for each smaller part of it too when the audits on record show the first parents
-between the two. Otherwise the smaller part is asked about once more.
+setting. What it is about and the reason identify it. An ask that names a
+finding answers for it at every later look, whoever looks, in any process, and
+whatever else the looks find. This holds for the audit at a merge, `changes
+audit`, `changes observe`, and an operator action that waits or finishes, and
+also after the ask is answered or closed. An ask that named a gap and a host
+setting still answers for the gap when the setting clears, and the other way
+around. An ask about a part of the history answers for each smaller part of it
+too when the audits on record show the first parents between the two. Otherwise
+the smaller part is asked about once more.
 
 An audit asks about exactly the findings that no ask answers for, in one ask.
 When there are none, the answer has an ask that stands, and its message names
 the others. A look at a merge that finds nothing new and closes nothing writes
-nothing. An audit on demand writes nothing when it repeats a gap.
+nothing. An audit on demand writes nothing when it repeats a gap and closes
+nothing.
 
 An ask stops answering for a finding when the finding changes: another commit,
 a part of the history with other commits, or another reason. It also stops when

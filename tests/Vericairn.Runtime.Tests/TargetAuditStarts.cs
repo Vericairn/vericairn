@@ -101,7 +101,7 @@ internal static class TargetAuditStarts
             bool whole = Fact(seen, "through") is null || GoalRules.Before(covered, model.ById[model.Chain(model.ById[Fact(seen, "operation")!])[0]]);
             if (landings.Any(landing => Line(landing).Contains(head))) return whole;
             bool read = Fact(seen, "historyComplete") == "true" || Fact(seen, "historyVersion") is "4" or "5" && Fact(seen, "historyAttention") is null && Fact(seen, "retentionGap") is null;
-            return read && (landings.Any(landing => Line(landing).Intersect(line).Any())
+            return read && (landings.All(landing => Line(landing).Intersect(line).Any())
                 || whole && Rows(covered, "history-").Any(row => row[0] == lost) && Line(Fact(covered, "baseline")!).Contains(Fact(seen, "baseline")));
         }
 

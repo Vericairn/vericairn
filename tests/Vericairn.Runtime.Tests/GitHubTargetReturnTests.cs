@@ -34,6 +34,7 @@ public sealed partial class GitHubTargetHistoryTests
     [InlineData("a push comes back as a side commit and as a landing", "2<1 3<2 4<1 5<4+3", "3=2,3 5=4,5 3=  4=4 5=2,3,5 5=")]
     [InlineData("a workflow change leaves and comes back", "2<1 3<2*", "3=2,3,W3 3= 1= 3=2,3,W3")]
     [InlineData("a workflow change becomes a side commit", "2<1* 3<1 4<3+2", "2=2,W2 4=3,4 2=")]
+    [InlineData("only the parents of side commits show that it was gone", "2<1 3<2 4<1 5<3 7<4+5", "4=4 5@3=5 7=2,3,4,7 7=")]
     // A merge's own audit names what came back below a merge that was audited before.
     [InlineData("a push comes back with one later audited merge", "2<1 3<2 4<3", "M3=2 1= M4=2 4=")]
     [InlineData("a push comes back with two later audited merges", "2<1 3<2 4<3 5<4", "M3=2 M4= 1= M5=2 5=")]
@@ -57,10 +58,16 @@ public sealed partial class GitHubTargetHistoryTests
     // The audit of the merge is not whole, so each observation reads again.
     [InlineData("a merge leaves the branch twice", "2<1 3<2", "M2= M3~workflow= 2= O3=X O3= 1= O3= 3= 2= O3=X O3=")]
     [InlineData("an unread part leaves the branch", "2<1 3<2 4<3", "2=2 4~link=G,4 4~link= 2= 4~link=G,4 4~link=")]
+    [InlineData("a gap stays while its newest commits leave", "2<1 3<2 4<3", "4~workflow@2=G,3,4 3~workflow@2= 4~workflow@2=4 4~workflow@2=")]
+    [InlineData("a rewritten part is read from an older start", "2<1 3<2 4<1+5 5<1", "3=2,3 4~side@3=R,G,4 4=5 4~list@3=G 4~list@3=")]
     [InlineData("a part of which nothing was listed leaves the branch", "2<1 3<2 4<3", "2=2 4~list=G 4~list= 2= 4~list=G 4~list=")]
     [InlineData("a look that finds nothing new saw it gone", "5<1 2<1+5 3<2", "2~side=G,2 3@2=3 2~side= 2~side= 3@2=3 3@2=")]
+    // The look at 4 alone cannot say that 3 is below it. So what the next look shows has to be on record.
+    [InlineData("a commit is gone after a look that could not place it", "6<1 2<1+6 3<2 4<2+3", "2~side=G,2 3@2=3 M4~side=G,6 4@4= 2~side= 4=3 4=")]
     [InlineData("an unread look at a later commit ends nothing below it", "2<1 3<2", "2=2 3~link=G,3 2= 3~link=G,3")]
     [InlineData("a side commit stays while the look cannot read it", "2<1 3<1+2", "2=2 3~side=G,3 2=")]
+    // Nothing on record says that 11 comes from the merge, so 8 can have come in above it.
+    [InlineData("an old merge is seen on another line than a side commit's own", "3<1 8<1 11<3 12<11+8", "M3~workflow= 12@11=8,12 O3= 12@11=")]
     // Nothing on record says whether 2 comes from 3, so 3 can still be below it.
     [InlineData("a look from a later start cannot show what is below it", "2<1 3<2 4<3", "3~link=G,3 4@3=4 3~link=")]
     [InlineData("a look from another start cannot show it either", "2<1 3<2 4<2", "2=2 3~link=G,3 4@2=4 3~link=")]

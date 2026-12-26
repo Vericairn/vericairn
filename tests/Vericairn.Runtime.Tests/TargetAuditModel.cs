@@ -73,6 +73,7 @@ internal sealed class TargetAuditModel(TargetBranch branch, Action<bool, string>
     private readonly List<Question> questions = [];
     private readonly Dictionary<string, (Look Look, Finding[] Needed, Finding[] Doubtful)> unasked = new(StringComparer.Ordinal);
     private readonly HashSet<string> linked = new(StringComparer.Ordinal);
+    private readonly HashSet<(string Commit, string Landing)> landed = [];
     private readonly HashSet<string> sentences = new(StringComparer.Ordinal);
 
     /// <summary>When the newest look came on record.</summary>
@@ -139,6 +140,7 @@ internal sealed class TargetAuditModel(TargetBranch branch, Action<bool, string>
         check(look.Began > Recorded, "a look counts that began before another one was recorded");
         sentences.UnionWith(look.Found.Select(finding => finding.Sentence));
         linked.UnionWith(look.Linked);
+        landed.UnionWith(look.Found.Where(finding => finding.Commit is not null).Select(finding => (finding.Commit!, finding.Landing!)));
         foreach (Question question in questions.Where(question => !question.Over))
         {
             if (question.Asked < look.Began) question.Over = Ends(question, look);
@@ -198,6 +200,10 @@ internal sealed class TargetAuditModel(TargetBranch branch, Action<bool, string>
             case About.UnreadCommits or About.UnreadWorkflow:
                 bool read = (finding.About == About.UnreadCommits ? look.CommitsRead : look.WorkflowRead) && !look.Rewritten;
                 if (read) question.Unread.ExceptWith(look.Landings);
+                // A look from an older start to the same end, or past it, read all that the end has and the start does not.
+                bool past = read && branch.Reach(question.Look.Start).Contains(look.Start) && question.Look.End is { } last && look.Landings.Contains(last);
+                if (past && OnLine(look.Start, question.Look.Start)) question.Unread.Clear();
+                else if (past) Doubt();
                 if (end is not null) question.EndSeenFrom.UnionWith(look.Landings.Append(look.Start));
                 if (question.Look.End is null) return false;
                 // All that the branch then had after the same start was read, whatever it was.
@@ -215,8 +221,10 @@ internal sealed class TargetAuditModel(TargetBranch branch, Action<bool, string>
             if (look.CommitsRead && !look.Landings.Contains(commit) && !look.Sides.Contains(commit)) question.Unlisted.Add(end!);
             return false;
         }
-        if (finding.IsUnreadPart) return Doubt();
-        return OnLine(end, finding.Landing ?? commit) || look.CommitsRead && (Oldest(end!) == Oldest(finding.Landing ?? commit)
+        if (finding.IsUnreadPart) return !found && Doubt();
+        // A look that starts later shows it only when the record says where each line with the commit meets the branch.
+        return OnLine(end, finding.Landing ?? commit) || look.CommitsRead
+            && (landed.Where(place => place.Commit == commit).Select(place => place.Landing).Append(commit).All(landing => Oldest(landing) == Oldest(end!))
             || look.Start == question.Look.Start && finding.Commit is not null) || Doubt();
 
         bool Doubt()

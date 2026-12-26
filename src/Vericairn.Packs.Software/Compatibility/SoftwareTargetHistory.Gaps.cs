@@ -26,7 +26,7 @@ namespace Vericairn.Records.Types;
 ///   shows that the branch was without it: the branch ended at an older commit, or the audit read every commit after its start, this one is
 ///   not among them, and the record says that the start does not have it. Where the record cannot say it, the ask stands.
 /// - A part of the history is over when audits have read all of it, or all that the branch then had after the same start. It is also over
-///   when an audit that read every commit shows that the branch was without its end.
+///   when an audit that read what the part lacks shows that the branch was without its end.
 /// - A rewrite is over when the branch reaches the start again, or was without the rewritten end.
 /// - A missing merge is over when an audit sees it on the branch.
 /// - A setting is over when an audit reads it otherwise.
