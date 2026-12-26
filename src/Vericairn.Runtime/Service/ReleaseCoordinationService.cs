@@ -662,7 +662,7 @@ internal sealed partial class ReleaseCoordinationService(
             if (resume is null && prior is not null && StoppedRelease(beforeCheckpoint, prior, identity) is { } stoppedPrior && !checkOnly)
             {
                 CompleteStop(beforeCheckpoint, prior, stoppedPrior, identity);
-                if (isRecoveryOperator(beforeCheckpoint, request.By, false)
+                if (isRecoveryOperator(beforeCheckpoint, request.By, false) && !RecordedSince(beforeCheckpoint, prior, stoppedPrior).Over
                     && !OperatorRequestType.StopRequestRoots(session.Load(), stoppedPrior).Any())
                     _ = ensureOutwardExposureRequest(stoppedPrior, destination);
                 return HeldRelease(session.Load(), prior, stoppedPrior, identity, request.By);
@@ -751,6 +751,8 @@ internal sealed partial class ReleaseCoordinationService(
                 : releaseDispatches.Contains(identity) ? "A dispatch is still in progress; observe and reconcile it before any retry." : status switch
             {
                 _ when ended is not null => null,
+                _ when resume is null && RecordedHere(model, request.Product, request.Version, providerId, destination) is { } release && status != "observed-success" =>
+                    BuiltAlready(request.Version, release),
                 "observed-success" => "This release was already observed as built; a corrective release is a new version.",
                 "not-started" when resume is null => "The intent has no dispatch receipt; its effect is unknown. Observe and reconcile it before any retry.",
                 "dispatched" or "uncertain" when resume is null => "The operation is unresolved; observe and reconcile it before any retry.",
@@ -2567,20 +2569,21 @@ internal sealed partial class ReleaseCoordinationService(
     {
         RecordEnvelope original = model.ById[model.Chain(current)[0]];
         string stopIdentity = ReleaseStopIdentity(identity, model, current);
-        if (EstateModel.BodyString(current, "status") == "canceled")
+        RecordEnvelope? named = NamedStop(current.Body) is { } pins && model.ById.GetValueOrDefault(pins.Stop) is { } pinned && OutwardExposure.IsStop(pinned)
+            && pinned.ComputedHash == pins.Hash ? pinned : null;
+        // A cancellation can be followed by the next hold. The records after that hold name it, unless a person wrote them.
+        foreach (string id in model.Chain(current).Reverse())
         {
-            string replacementIdentity = stopIdentity + ":" + current.Id;
+            if (EstateModel.BodyString(model.ById[id], "status") != "canceled") continue;
+            string replacementIdentity = stopIdentity + ":" + id;
             bool Replaces(RecordEnvelope record) => OutwardExposure.IsStop(record) && EstateModel.BodyString(record, "identity") is { } name
                 && (name == replacementIdentity || name.StartsWith(replacementIdentity + ":", StringComparison.Ordinal));
             RecordEnvelope? replacement = model.Current("operation").FirstOrDefault(record => Replaces(record) && EstateModel.BodyString(record, "status") == "not-started")
                 // The newest one can have been retired, with the stop after it still to be written.
                 ?? model.OfType("operation").Where(record => Replaces(record) && Retired(model, record) is not null).OrderBy(record => record.Id, StringComparer.Ordinal).LastOrDefault();
-            if (replacement is not null) return replacement;
+            if (replacement is not null && (id == current.Id || named is null || string.CompareOrdinal(replacement.Id, named.Id) > 0)) return replacement;
         }
-        if (ReleasePin(current.Body.GetProperty("target"), "releaseStop") is { } stopId
-            && model.ById.GetValueOrDefault(stopId) is { } claimed && OutwardExposure.IsStop(claimed)
-            && ReleasePin(current.Body.GetProperty("target"), "releaseStopHash") == claimed.ComputedHash)
-            return claimed;
+        if (named is not null) return named;
         if (OutwardExposure.IsStop(original)) return original;
         return model.OfType("operation").FirstOrDefault(record => OutwardExposure.IsStop(record) && EstateModel.BodyString(record, "identity") == stopIdentity);
     }

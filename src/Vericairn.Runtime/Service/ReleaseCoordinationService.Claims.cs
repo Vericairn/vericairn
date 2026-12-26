@@ -143,9 +143,17 @@ internal sealed partial class ReleaseCoordinationService
     /// </summary>
     private Problem? CancellationRefusal(EstateModel model, string version, string identity, RecordEnvelope current, string status, RecordEnvelope? stop, string by)
     {
+        // A person's own start outweighs every journal.
+        SinceHeld? since = stop is null ? null : RecordedSince(model, model.Chain(current)[0] == stop.Id ? ReleaseRecord(model, stop) : current, stop);
+        if (since?.Start is { } start)
+            return new("release.reconcile", since!.Ended ? EndOutcome(model, version, since.End!, stop!) : StartOutcome(version, start, stop!), []);
+        if (stop is null && status is "not-started" or "uncertain" or "known-failure" && ReleaseDestinationBinding.FromOperation(current) is { } binding
+            && RecordedHere(model, binding.Product, version, binding.Provider, binding.Destination) is { } release)
+            return new("release.identity", BuiltAlready(version, release), []);
         string journalIdentity = JournalIdentity(identity);
         ReleaseClaimState state = dispatchJournal.State(journalIdentity, current);
         if (state == ReleaseClaimState.NothingStarted) return null;
+        if (since?.End is { } end && status != "canceled" && model.Latest(stop!).Id != stop!.Id) return new("release.reconcile", EndOutcome(model, version, end, stop), []);
         if (HeldElsewhere(model, version, identity, by) is { } elsewhere) return elsewhere;
         if (state == ReleaseClaimState.LaterStep)
             return new("release.claim", OlderRecords(version) + " " + RestoreNewest, []);
@@ -175,8 +183,38 @@ internal sealed partial class ReleaseCoordinationService
     // The records show that the approved stop was to be resumed, and not what followed. This home's journal can be older than that.
     private string UnknownOutcome(string version, RecordEnvelope attempt, RecordEnvelope stop) =>
         $"Operation {attempt.Id} was to resume release {version} from the approved stop {stop.Id}, and its outcome is not known. {CountsAsStarted}, so the release is neither resumed nor canceled. "
-            + "Next: " + (NeedsItsRun(stop) ? LookForTheRun(version, ReleasePin(stop.Body.GetProperty("target"), "releaseCommit"))
-                : $"observe the release, which records its build when there is one. {NoBuildFound(version)}");
+            + "Next: " + FindTheBuild(version, stop);
+
+    private string FindTheBuild(string version, RecordEnvelope stop) => NeedsItsRun(stop) ? LookForTheRun(version, ReleasePin(stop.Body.GetProperty("target"), "releaseCommit"))
+        : $"observe the release, which records its build when there is one. {NoBuildFound(version)}";
+
+    // A record says that a build was started: the attempt's own, or a person's beside the stop.
+    private string StartOutcome(string version, RecordEnvelope start, RecordEnvelope stop)
+    {
+        if (start.Type == "release") return BuiltAlready(version, start);
+        string? run = RunOf(start);
+        bool attempt = ResumedStop(start, stop);
+        if (attempt && run is null) return UnknownOutcome(version, start, stop);
+        return (attempt ? $"Operation {start.Id} resumed release {version} from the approved stop {stop.Id} and names run {run}. A build was started"
+                : $"Operation {start.Id} records a start of release {version} after its stop {stop.Id} was held, and names {(run is null ? "no run" : "run " + run)}. It counts as started")
+            + ", so the release is neither resumed nor canceled. Next: "
+            + (run is null ? FindTheBuild(version, stop) : $"observe the release, which records the build of that run when the provider proves it. If the run failed, {NextNumber(version)}");
+    }
+
+    // A person can record a version that they built and published themselves without its operation. It has its one build all the same.
+    private static string BuiltAlready(string version, RecordEnvelope release) =>
+        $"Release {release.Id} records this version as {EstateModel.BodyString(release, "status")} at this destination, so it was built already. A version has one build: {NextNumber(version)}";
+
+    // A person ended the release, or closed its stop, by a record of their own.
+    private static string EndOutcome(EstateModel model, string version, RecordEnvelope end, RecordEnvelope stop) =>
+        (EstateModel.BodyString(end, "status") != "canceled" ? $"Operation {end.Id} closed stop {stop.Id} of release {version} as failed"
+            : model.Chain(end)[0] == stop.Id ? $"Operation {end.Id} canceled stop {stop.Id} of release {version}"
+            : $"Operation {end.Id} canceled release {version} after its stop {stop.Id} was held")
+        + $", so the stop is not resumed. Next: {NextNumber(version)}";
+
+    /// <summary>The release's own current record, for a stop that can have a line of its own.</summary>
+    private static RecordEnvelope ReleaseRecord(EstateModel model, RecordEnvelope stop) => model.Latest(
+        ReleasePin(stop.Body.GetProperty("target"), "priorReleaseIntent") is { } prior && model.ById.TryGetValue(prior, out RecordEnvelope? original) ? original : stop);
 
     /// <summary>
     /// Whether the release's provider proves a build by the run that its answer named, and by nothing else. When that answer was lost, no

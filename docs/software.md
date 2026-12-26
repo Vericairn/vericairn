@@ -531,6 +531,15 @@ The release as intent, then observed effect:
    evidence has changed, and the computer stops before the release journal knows of that cancellation, nothing
    was started, but the release does not go on. Use the next version number.
 
+   What you record by hand while a release is held counts. If you cancel the release on its own `operation`,
+   the held stop is no longer resumed: use the next version number. If you record a start there, as
+   `dispatched`, `uncertain` or `observed-success`, it is the version's one build, with or without its `run`.
+   The release is then neither resumed nor canceled, and the answer leads to that run. Give the number as `run`
+   in the `target` if you have it, and observe the release. A failure without a start changes nothing: the
+   approval of the stop still counts. On the stop's own record, a failure closes the stop as a cancellation
+   does. A version that a release record calls published or withdrawn at its destination is not submitted
+   again. A `candidate` alone does not hold it, since you can record one before its build.
+
    When the release journal, or the list of claims that the folders of an estate share, cannot be read, every
    version stays held and the answer names the file. Do not delete it, and do not put an older one in its
    place: a release that has a build could then be started again. A backup is as dangerous as deleting the file,
