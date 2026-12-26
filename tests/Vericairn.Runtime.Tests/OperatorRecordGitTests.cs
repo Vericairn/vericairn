@@ -15,6 +15,7 @@ using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Tests;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Store;
@@ -439,6 +440,92 @@ public sealed class OperatorRecordGitTests : IDisposable
         Assert.True(result.Ok, result.Message + " " + result.NextStep);
         Assert.NotNull(result.Record);
         Assert.Equal(1, reads);
+    }
+
+    // An operator record makes the only checked push of 0.9.7. Its branch starts at the local main, which can hold more than the target.
+    [Fact]
+    public void AnOperatorRecordRequiresWorkflowPolicyBeforeTheHistoryScan()
+    {
+        using var estate = new TestEstate(3);
+        estate.AdmitFileSigner();
+        string target = string.Empty;
+        var remote = new RecordedRemote(() => target) { ScanPasses = true };
+        remote.Memory.HostVisibility = RepositoryVisibility.Public;
+        RecordEnvelope scanned = Repository("""{"github":"Example/estate"}""", supersedes: null);
+        RecordEnvelope declared = Product(scanned, supersedes: null);
+        using (EstateService earlier = EstateService.Open(estate.Root))
+        {
+            RepositoryClones.Register(estate.Estate.Id, scanned.Id, root);
+            Serve(earlier);
+            ChangeResponse first = earlier.ChangesScan(new(declared.Id, estate.OperatorId));
+            Assert.True(first.Ok, first.Message);
+        }
+        // The recorded location changed after that scan, so the repository needs one of its own.
+        estate.SetClock(DateTimeOffset.UtcNow);
+        RecordEnvelope repository = Repository("""{"github":"Example/estate","url":"https://github.com/Example/estate"}""", scanned.Id);
+        RecordEnvelope product = Product(repository, declared.Id);
+        foreach (string file in Directory.EnumerateFiles(estate.Root, "*", SearchOption.AllDirectories))
+            Write(Path.GetRelativePath(estate.Root, file), File.ReadAllText(file));
+        RepositoryClones.Register(estate.Estate.Id, repository.Id, root);
+        Git("add", ".");
+        Git("commit", "-m", "Prepare the test estate");
+        target = Git("rev-parse", "HEAD");
+        Write(".github/workflows/actions.allow", string.Empty);
+        Write(".github/workflows/build.yml", "on: pull_request_target\npermissions: {}\njobs: {}\n");
+        Git("add", ".");
+        Git("commit", "-m", "Add a workflow that the policy refuses");
+        using EstateService service = EstateService.Open(root);
+        Serve(service);
+        var request = new OperatorRecordRequest("decision", estate.OperatorId, JsonSerializer.Deserialize<JsonElement>($$"""
+            {"title":"A recorded decision","stake":"low","decidedBy":"{{estate.OperatorId}}","decidedAt":"2026-10-20T12:00:00Z",
+             "statement":"Keep the recorded terms.","summary":"A test decision.","synthesis":"An exact revision.","effects":["Record the terms."],"affects":[],"notAuthorized":[]}
+            """), WaitSeconds: 0);
+
+        OperatorRecordResponse policyRefusal = service.OperatorRecord(request, TestContext.Current.CancellationToken);
+
+        Assert.False(policyRefusal.Ok);
+        Assert.Equal("change.workflow-policy", policyRefusal.Change?.Problem?.Code);
+        Assert.Contains("forbidden trigger", policyRefusal.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, remote.Pushes);
+        Assert.Equal(0, remote.Memory.Effects);
+
+        // The target holds the workflow now, so this push brings none.
+        target = Git("rev-parse", "main");
+        OperatorRecordResponse historyRefusal = service.OperatorRecord(request with { Reconciliation = "The policy refused before the push. The target holds that commit now." },
+            TestContext.Current.CancellationToken);
+
+        Assert.False(historyRefusal.Ok);
+        Assert.Equal("change.public-unscanned", historyRefusal.Change?.Problem?.Code);
+        Assert.Equal(policyRefusal.Head, historyRefusal.Head);
+        Assert.Equal(0, remote.Pushes);
+        Assert.Equal(0, remote.Memory.Effects);
+
+        ChangeResponse scan = service.ChangesScan(new(product.Id, estate.OperatorId));
+        Assert.True(scan.Ok, scan.Message);
+        // The scan's own record is no part of this action, and the retained checkout holds nothing else.
+        File.AppendAllText(Path.Combine(root, ".git", "info", "exclude"), "/" + scan.Operation!.Path + "\n");
+        OperatorRecordResponse recorded = service.OperatorRecord(request with { Reconciliation = "The push was refused before it started. One completed scan is on record now." },
+            TestContext.Current.CancellationToken);
+
+        Assert.True(recorded.Ok, recorded.Message + " " + recorded.NextStep);
+        Assert.Equal(policyRefusal.Head, recorded.Head);
+        Assert.Equal(1, remote.Pushes);
+        Assert.Equal(2, remote.Memory.Effects);
+
+        void Serve(EstateService served)
+        {
+            served.Providers = new() { RecordCommitAdapter = adapter, PushAdapter = remote, SecretScanner = remote };
+            served.Providers.Register(remote.Memory);
+            SoftwareRepositoryPublication.Register(served.Providers);
+        }
+
+        RecordEnvelope Repository(string location, string? supersedes) => estate.Add("resource", estate.OperatorId,
+            $$"""{"kind":"repository","name":"Estate","role":"Estate","location":{{location}},"visibility":"public"}""", supersedes: supersedes);
+
+        RecordEnvelope Product(RecordEnvelope declaredRepository, string? supersedes) => estate.Add("product", estate.OperatorId, $$"""
+            {"name":"Estate","slug":"estate","summary":"Test estate.","editions":[{"name":"Community","slug":"community","summary":"Free."}],"surfaces":[{"name":"CLI","slug":"cli","summary":"Commands."}],
+             "changes":{"provider":"memory-pull-requests","repository":"{{declaredRepository.Id}}","target":"main","requiredChecks":["tests"]} }
+            """, supersedes: supersedes);
     }
 
     // Judge the generated commit at preparation and again when resuming a retained commit.
@@ -1262,7 +1349,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         return result.StandardOutput;
     }
 
-    private sealed class RecordedRemote(Func<string> targetTip) : IPushAdapter, IRepositoryHistoryAdapter, ISecretScanner, ICheckedPushProvider
+    private sealed class RecordedRemote(Func<string> targetTip) : IPushAdapter, IRepositoryHistoryAdapter, ISecretScanner, ICheckedPushProvider, IPushPolicySource
     {
         private static readonly string AdvertisedRefs = ContentHash.Sha256("fixture advertised refs"u8);
         internal MemoryPullRequestProvider Memory { get; } = new();
@@ -1294,6 +1381,8 @@ public sealed class OperatorRecordGitTests : IDisposable
             throw new InvalidOperationException("The runtime pushes with the records' heads.");
         public void Push(string directory, string remote, PushPlan plan, SecretScan scan, IReadOnlyList<string> recorded) { Assert.True(scan.Passed(plan)); pushed = plan.Head; Pushes++; }
         public string? Observe(string directory, string remote, string branch) => PushObservationUnavailable ? null : pushed;
+        public PushPolicyCheck? PolicyForPush(string destination, ProductChangeDeclaration? declaration, out string? appliedRelaxation) =>
+            ((IPushPolicySource)git).PolicyForPush(destination, declaration, out appliedRelaxation);
         // The commits' messages as git reads them from the clone, so the check reads what the record commit adapter wrote.
         public IReadOnlyList<PushedCommit>? CommitMessages(string directory, PushPlan plan) => git.CommitMessages(directory, plan);
         public IReadOnlyDictionary<string, IReadOnlyList<string>>? ChangedPaths(string directory, PushPlan plan) => git.ChangedPaths(directory, plan);

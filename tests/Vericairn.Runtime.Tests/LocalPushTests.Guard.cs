@@ -542,6 +542,133 @@ public sealed partial class LocalPushTests
         Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
     }
 
+    [Theory]
+    [InlineData("pull_request_target", "forbidden trigger")]
+    [InlineData("push", "full commit SHA")]
+    public void TheGuardCheckedPushAndCiJudgeTheSameCommittedWorkflow(string trigger, string diagnostic)
+    {
+        Git(repository, "init", "--initial-branch=main");
+        const string relativeAllowList = ".github/workflows/actions.allow";
+        const string relativeWorkflow = ".github/workflows/build.yml";
+        string workflow = Path.Combine(repository, relativeWorkflow);
+        Directory.CreateDirectory(Path.GetDirectoryName(workflow)!);
+        string pin = new('a', 40);
+        File.WriteAllText(Path.Combine(repository, relativeAllowList), $"example/action@{pin}\n");
+        Git(repository, "add", "--", relativeAllowList);
+        Git(repository, "commit", "-m", "Approve one action");
+        Git(directory, "clone", "--bare", "--no-hardlinks", "--", repository, remote);
+        Git(repository, "checkout", "-b", "work/change");
+        string badPin = trigger == "push" ? "v1" : pin;
+        File.WriteAllText(workflow, Workflow(trigger, badPin));
+        Git(repository, "add", "--", relativeWorkflow);
+        Git(repository, "commit", "-m", "Add a workflow that does not pass policy");
+        string bad = Git(repository, "rev-parse", "HEAD");
+        File.WriteAllText(workflow, Workflow("push", pin));
+
+        using var fixture = new ChangesFlowTests.Fixture(clone: repository);
+        fixture.Provider.Remote = remote;
+        var adapter = Adapter();
+        fixture.Service.Providers.PushAdapter = adapter;
+        fixture.Service.Providers.RegisterIfAbsent(new GuardJudgmentTests.MemoryGuardDestination(fixture.Provider));
+        string resource = fixture.Entry("code")["repository"]!.GetValue<string>();
+        using EstateService guard = EstateService.OpenReadOnly(fixture.Estate.Root);
+        guard.Providers = fixture.Service.Providers;
+
+        ChangeResponse refused = fixture.Service.ExerciseCheckedPush(fixture.Push with { Head = bad });
+        Assert.Equal("change.workflow-policy", refused.Problem?.Code);
+        Assert.Contains(diagnostic, refused.Message, StringComparison.OrdinalIgnoreCase);
+        GuardRefusedException refusal = Assert.Throws<GuardRefusedException>(() =>
+            guard.ChangesGuard(resource, repository, remote, [RefUpdate("refs/heads/work/change", bad, null)],
+                TestContext.Current.CancellationToken));
+        Assert.Equal("guard.workflow", refusal.Code);
+        Assert.Contains(diagnostic, refusal.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(diagnostic, adapter.CheckWorkflowTree(repository, bad, relativeAllowList), StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
+
+        Git(repository, "add", "--", relativeWorkflow);
+        Git(repository, "commit", "-m", "Use a permitted trigger and exact allowed pin");
+        string good = Git(repository, "rev-parse", "HEAD");
+        Assert.Null(adapter.CheckWorkflowTree(repository, good, relativeAllowList));
+        Assert.Empty(guard.ChangesGuard(resource, repository, remote, [RefUpdate("refs/heads/work/change", good, null)],
+            TestContext.Current.CancellationToken));
+        ChangeResponse accepted = fixture.Service.ExerciseCheckedPush(fixture.Push with { Head = good });
+        Assert.True(accepted.Ok, accepted.Message);
+        Assert.Equal(good, Git(remote, "rev-parse", "refs/heads/work/change"));
+
+        static string Workflow(string workflowTrigger, string actionPin) => $$"""
+            on: {{workflowTrigger}}
+            permissions: {}
+            jobs:
+              check:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: example/action@{{actionPin}}
+            """;
+    }
+
+    // The same order from a linked worktree: the workflow at the exact commit first, then the scan of the repository's present location.
+    [Fact]
+    public void ACheckedPushFromALinkedWorktreeRequiresWorkflowPolicyBeforeTheHistoryScan()
+    {
+        (string worktree, _, _) = StartWorktree();
+        string bad = CommitWorkflow("pull_request_target");
+        using var fixture = new ChangesFlowTests.Fixture(visibility: "public", clone: repository);
+        fixture.Provider.Remote = remote;
+        fixture.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        fixture.Service.Providers.PushAdapter = Adapter();
+        fixture.Service.Providers.SecretScanner = new WorktreeScanner((_, _) => { });
+        var signer = fixture.Estate.AdmitFileSigner();
+        InstallRegisteredGuard(fixture);
+        ChangeResponse scanned = fixture.Service.ChangesScan(new(fixture.Product, fixture.Estate.OperatorId));
+        Assert.True(scanned.Ok, scanned.Message);
+
+        // The recorded location changed after that scan, so the repository needs one of its own.
+        var scannedRepository = Assert.Single(fixture.Estate.Load().Current("resource"));
+        JsonObject body = JsonNode.Parse(scannedRepository.Body.GetRawText())!.AsObject();
+        body["location"]!["url"] = "https://github.com/Example/widget";
+        fixture.Estate.SetClock(DateTimeOffset.UtcNow);
+        string resource = fixture.Estate.Add("resource", fixture.Estate.OperatorId, body.ToJsonString(), supersedes: scannedRepository.Id, signer: signer).Id;
+        using (RepositoryClones.Inventory inventory = RepositoryClones.OpenInventory(fixture.Estate.Estate.Id))
+            inventory.Register(resource, repository, scannedRepository.Id, GitPushGuardHooks.Locate(repository).Identity);
+        JsonObject entry = fixture.Entry("code");
+        entry["repository"] = resource;
+        ChangesPushRequest push = fixture.Push with { Product = fixture.Declare(fixture.Product, entry), Worktree = worktree };
+
+        ChangeResponse policyRefusal = fixture.Service.ExerciseCheckedPush(push with { Head = bad });
+
+        Assert.Equal("change.workflow-policy", policyRefusal.Problem?.Code);
+        Assert.Contains("forbidden trigger", policyRefusal.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
+
+        string good = CommitWorkflow("push");
+        ChangeResponse historyRefusal = fixture.Service.ExerciseCheckedPush(push with { Head = good });
+
+        Assert.Equal("change.public-unscanned", historyRefusal.Problem?.Code);
+        Assert.Empty(Git(remote, "for-each-ref", "refs/heads/work"));
+
+        scanned = fixture.Service.ChangesScan(new(push.Product, fixture.Estate.OperatorId));
+        Assert.True(scanned.Ok, scanned.Message);
+        ChangeResponse pushed = fixture.Service.ExerciseCheckedPush(push with
+        {
+            Head = good, Reconciliation = "The push was refused before it started. One completed scan is on record now.",
+        });
+
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Equal(good, Git(remote, "rev-parse", "refs/heads/work/change"));
+        Assert.Equal("refs/heads/main", Git(repository, "symbolic-ref", "HEAD"));
+
+        string CommitWorkflow(string trigger)
+        {
+            string workflows = Path.Combine(worktree, ".github", "workflows");
+            Directory.CreateDirectory(workflows);
+            File.WriteAllText(Path.Combine(workflows, "actions.allow"), string.Empty);
+            File.WriteAllText(Path.Combine(workflows, "build.yml"), $"on: {trigger}\npermissions: {{}}\njobs: {{}}\n");
+            Git(worktree, "add", ".");
+            Git(worktree, "commit", "-m", "Build on " + trigger);
+            return Git(worktree, "rev-parse", "HEAD");
+        }
+    }
+
     private (string Basis, string First, string Second) GuardHistory()
     {
         Git(repository, "init", "--initial-branch=main");

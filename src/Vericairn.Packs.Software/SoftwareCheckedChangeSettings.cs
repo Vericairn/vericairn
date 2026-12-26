@@ -14,7 +14,6 @@ internal sealed record SoftwareCheckedChangeSettings
     internal const string GuardStateSetting = "guard.state";
     internal const string GuardExemptBranchesSetting = "guard.exemptBranches";
     internal const string GuardTagsSetting = "guard.tags";
-    internal const string WorkflowsSetting = "workflows";
     internal const string HostStatusSetting = SoftwareCheckedChangeDeclaration.HostStatusSetting;
 
     internal bool GuardEnabled { get; init; } = true;
@@ -37,15 +36,15 @@ internal sealed record SoftwareCheckedChangeSettings
         JsonElement domain = settings.Domain.Value;
         JsonElement guard = Member(domain, "guard");
         JsonElement branches = Member(guard, "exemptBranches");
-        JsonElement workflows = Member(domain, "workflows");
+        var (allowList, optedOut) = CheckedChangeSettingProfile.WorkflowSettings(settings);
         return new()
         {
             GuardEnabled = Text(Member(guard, "state")) != "off" || !Approved(GuardStateSetting),
             GuardTagsAllowed = Text(Member(guard, "tags")) == "allowed" && Approved(GuardTagsSetting),
             GuardExemptBranches = branches.ValueKind == JsonValueKind.Array && Approved(GuardExemptBranchesSetting)
                 ? [.. branches.EnumerateArray().Select(branch => branch.GetString()!)] : [],
-            WorkflowChecksEnabled = Text(workflows) != "none" || !Approved(WorkflowsSetting),
-            WorkflowAllowList = Text(Member(workflows, "allowList")),
+            WorkflowChecksEnabled = !optedOut,
+            WorkflowAllowList = allowList,
             HostStatusRequired = Text(Member(domain, "hostStatus")) != "none" || !Approved(HostStatusSetting),
         };
 

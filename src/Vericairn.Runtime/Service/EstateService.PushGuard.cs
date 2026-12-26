@@ -163,6 +163,20 @@ public sealed partial class EstateService
             {
                 throw new GuardRefusedException("guard.disclosure", $"Commit `{plan.Head}`. {error.Message}");
             }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (adapter is IPushPolicySource source)
+            {
+                PushPolicyCheck? policy = source.PolicyForPush(expected.Address, declaration?.Entry, out string? appliedRelaxation);
+                if (appliedRelaxation is not null)
+                {
+                    if (!approvals.ContainsKey(appliedRelaxation))
+                        throw new GuardRefusedException("guard.unavailable", "The push policy reported an unapproved relaxation. Review the repository settings.");
+                    applied.Add(appliedRelaxation);
+                }
+                if (policy is not null && PushPolicy.Check(policy, directory, plan) is string policyFailure)
+                    throw new GuardRefusedException(policy.GuardRefusalCode, $"Commit `{plan.Head}`. {policyFailure}");
+            }
         }
         cancellationToken.ThrowIfCancellationRequested();
         if (UnscannedPublicPush(model, historyRepository, provider.Provider, historyDestination, historySelection) is { } historyProblem)

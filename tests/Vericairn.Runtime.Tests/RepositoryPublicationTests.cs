@@ -277,6 +277,44 @@ public sealed class RepositoryPublicationTests
         Assert.Equal(0, f.Adapter.Pushes);
     }
 
+    // The scan on record is incomplete first, and admits nothing. One completed scan then does, whatever the host shows since.
+    [Fact]
+    public void TheFirstPublicCheckedPushRequiresWorkflowPolicyBeforeTheHistoryScan()
+    {
+        using var f = new ChangesFlowTests.Fixture(visibility: "public");
+        f.Estate.AdmitFileSigner();
+        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        f.Adapter.HistorySnapshot = new(Refs, new("fixture-scanner", "1.2.3", Refs, "incomplete", null), []);
+        Assert.NotNull(Scan(f).Operation);
+        f.Adapter.WorkflowCheck = () => "The workflow declares write-all permissions.";
+
+        ChangeResponse policyRefusal = f.Service.ExerciseCheckedPush(f.Push);
+
+        Assert.Equal("change.workflow-policy", policyRefusal.Problem?.Code);
+        Assert.Equal(0, f.Adapter.Pushes);
+
+        f.Adapter.WorkflowCheck = null;
+        ChangeResponse historyRefusal = f.Service.ExerciseCheckedPush(f.Push with
+        {
+            Reconciliation = "The workflow judgment refused before transport. Retry after it passes.",
+        });
+
+        Assert.Equal("change.public-unscanned", historyRefusal.Problem?.Code);
+        Assert.Equal(0, f.Adapter.Pushes);
+
+        PassingScan(f);
+        f.Adapter.ObservedHistory = MovedRefs;
+        ChangeResponse pushed = f.Service.ExerciseCheckedPush(f.Push with
+        {
+            Reconciliation = "The history judgment refused before transport. Retry after one completed scan.",
+        });
+
+        Assert.True(pushed.Ok, pushed.Message);
+        Assert.Equal(3, f.Adapter.WorkflowChecks.Count);
+        Assert.Empty(f.Adapter.HistoryObservations);
+        Assert.Equal(1, f.Adapter.Pushes);
+    }
+
     [Fact]
     public void ScanGatedPublicationNeedsOnlyAnOutgoingRangeScanAfterTheAdvertisementMoves()
     {
