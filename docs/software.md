@@ -506,7 +506,19 @@ The release as intent, then observed effect:
    of the records back, nothing is submitted, canceled or resumed from a step that the journal knows was
    followed by a later one: put the newest copy back first. While a submission may have started a build, its
    version belongs to the copy of the estate that submitted it. Another clone or a restored folder on that
-   computer submits and cancels nothing of it. While a living document of the
+   computer submits and cancels nothing of it, and its answer names the folder that holds the version. The
+   proof of one build belongs to one Vericairn home: a second home, on the same computer or on another one,
+   knows nothing of it. So submit a version from one home only. A cancellation says that nothing was started,
+   so it is signed only in the folder and home that held the release. Anywhere else the answer says where to
+   settle it, and an observation there can still record the build.
+
+   When the last check before the provider call refuses an approved resumption, nothing was started and the
+   stop stays. The answer names the cause, such as a changed file in a registered clone, a moved default
+   branch or a due document. Correct it and run the same `release observe --resume` again: the approval still
+   counts. If the product was revised, the release is held again, and you review and approve it with the
+   product's current revision. If Vericairn ends before that new hold is written, run the same command again.
+
+   While a living document of the
    product is due at level `refuse`, or is unavailable while it declares `refuse`, the submission is refused before the intent,
    naming every such document ([record-format-v2.md](record-format-v2.md#living-documents-due)). This first gate
    derives repository `covers` triggers and compares reviewed document bytes at a commit of each
@@ -564,13 +576,24 @@ The release as intent, then observed effect:
    files, whatever its run shows now.
 
    **Before you upgrade to 0.9.7,** finish in 0.9.6 every version that it left refused, or without a build
-   number because the answer to its submission was lost. 0.9.6 kept no proof that no build was started, so
-   0.9.7 neither submits nor cancels such a version, and its answers say so. After the upgrade, use the next
-   version number.
+   number because the answer to its submission was lost. `vericairn status` lists the release operations with
+   their IDs, and `vericairn records show <operation-id>` shows the build number as `run` in the operation's
+   `target`. Without `run`, the operation has no build number. 0.9.6 kept no proof that no build was started,
+   so 0.9.7 neither submits nor cancels such a version, and its answers say so. A version that 0.9.6 held for
+   review was never sent. 0.9.6 refuses to submit it again, and 0.9.7 cannot submit it either. After the
+   upgrade, use the next version number for each of these.
+
+   A candidate that 0.9.6 recorded without a build number does not go on while it is a draft. 0.9.7 cannot
+   prove which build made the draft and gives no publish command for it. Accept the candidate, compare the
+   draft's files with it, and publish the draft by hand at the provider. Then observe: the observation compares
+   the published files with the candidate and records the publication.
 
    A release through a provider that is not installed here is recorded by hand: write the `operation` with
    `vericairn records new`, and its outcome as revisions of it. If a provider of that name is installed later,
-   it neither submits nor observes that release unless the record states the facts it needs.
+   it neither submits nor observes that release unless the record states the facts it needs. When you take an
+   older release's record as a template, leave out the evidence line that begins "Release admission basis".
+   Only `release submit` writes it, and a first record by hand that carries it without the signed
+   `releaseCommit` and `release-authorities` is refused.
 3. The operator accepts the exact candidate (`vericairn records new acceptance --by <operator id> --subject release:<id>:<hash> --body <file>`,
    whose body states `statement`, `basis` and `self`). Run `vericairn release observe` again immediately before publishing.
    The runtime repeats the original dispatch's draft proof and compares the proven tag, commit, and recorded

@@ -27,7 +27,9 @@ namespace Vericairn.Runtime.Store;
 /// <para>
 /// What each one permits. A version without any claim can be submitted. A standing proof permits one next step from its own record: the
 /// record of the refusal, a cancellation, a stop for approval, or one more claim. An unsettled claim permits nothing, and no record is
-/// signed that says nothing was started. A fence permits no claim. An entry that cannot be read counts as an unsettled claim.
+/// signed that says nothing was started. A fence permits no claim. An entry that cannot be read counts as an unsettled claim. An attempt
+/// that resumes a stop has no proof of its own: until its claim is entered the stop's still stands. A cancellation can use it, and so can
+/// the next resumption of the same stop, when the last check before the handoff refused the attempt or the process ended before its claim.
 /// </para>
 /// <para>
 /// What uses a proof up. The step that goes on from it takes it over, in the same transaction that gives the next record its own. The
@@ -37,6 +39,11 @@ namespace Vericairn.Runtime.Store;
 /// <para>
 /// Another copy of the estate on this computer, in a folder of its own, has a journal of its own. A copy that claims a version keeps it
 /// from the others until the claim is settled. They find that beside their journals, and until then the version permits nothing there.
+/// </para>
+/// <para>
+/// What the journal does not hold. Without any entry a version can be submitted, since each Vericairn home proves its own one build. For
+/// a release whose records are here, no entry proves nothing: another folder, another home or another computer may have gone on with it.
+/// So nothing is claimed from such a record, and no cancellation of it is signed.
 /// </para>
 /// <para>
 /// So a claim is entered only when the one before it is settled, and only the latest claim can be a build. <see cref="Stands"/> is this
@@ -66,8 +73,9 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
     private const string TakenOver = "taken-over";
     private const string NoClaim = "none";
 
-    // The entry of a version that all copies of the estate on this computer share: the copy whose claim is not settled.
+    // The entries of a version that all copies of the estate in this home share: the copy whose claim is not settled, and its folder.
     private const string ClaimingCopy = "claiming-copy";
+    private const string ClaimingFolder = "claiming-folder";
     private const string NoCopy = "none";
 
     // Earlier builds of 0.9.7 entered claims under these names. They do not say which claim a proof settled, so nothing settles them.
@@ -103,6 +111,24 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
     /// <summary>Whether this runtime ever claimed the version. This journal was introduced in 0.9.7, so a claim fences the exception for older releases.</summary>
     internal bool HasDispatchClaim(string identity) => Judge(DatabasePath, read => Claimed(read, Key(identity)), true);
 
+    /// <summary>
+    /// What keeps the version from this folder beside its own journal: another folder of the estate that claimed it, or a file that cannot
+    /// be read. The path is for the operator's own screen. It belongs in no record and in no answer to anyone else.
+    /// </summary>
+    internal ReleaseClaimHolder Holder(string identity)
+    {
+        string version = Key(identity);
+        if (!Judge(DatabasePath, read => { _ = read(LatestClaim, version); return true; }, false)) return new(ReleaseClaimHolderKind.UnreadableJournal, DatabasePath);
+        return Judge(SharedPath, read =>
+        {
+            string? copy = read(ClaimingCopy, version), folder = read(ClaimingFolder, version);
+            if (!IsAnotherCopy(copy)) return new ReleaseClaimHolder(ReleaseClaimHolderKind.None, null);
+            // An entry of an earlier build of 0.9.7 names no folder.
+            if (folder is null || Key(folder) != copy) return new(ReleaseClaimHolderKind.AnotherFolder, null);
+            return new(File.Exists(Path.Combine(folder, EstateLayout.ManifestPath)) ? ReleaseClaimHolderKind.AnotherFolder : ReleaseClaimHolderKind.MissingFolder, folder);
+        }, new(ReleaseClaimHolderKind.UnreadableList, SharedPath));
+    }
+
     internal bool IsFenced(string identity) => Judge(DatabasePath, read => Fenced(read, Key(identity)), true);
 
     /// <summary>Whether the version may be claimed by a submission that goes on from this record, or that is its first.</summary>
@@ -111,6 +137,16 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
     /// <summary>Whether the version may be claimed by the approved resumption of this stop.</summary>
     internal bool CanResume(RecordEnvelope stop, string identity) =>
         Judge(DatabasePath, read => read(Held, stop.Id) == stop.ComputedHash && Stands(read, Key(identity), stop), false);
+
+    /// <summary>
+    /// Whether this journal ever held the stop, whatever followed. Without its entry the stop is another folder's, another Vericairn
+    /// home's or another computer's, and nothing here says what became of it.
+    /// </summary>
+    internal bool Knows(RecordEnvelope stop) => Judge(DatabasePath, read => read(Held, stop.Id) == stop.ComputedHash, false);
+
+    /// <summary>Whether a cancellation of the release used up this stop's proof, or that of the attempt it canceled.</summary>
+    internal bool EndedBy(RecordEnvelope stop, RecordEnvelope cancellation) => Judge(DatabasePath, read =>
+        new[] { stop.Id, cancellation.Supersedes }.OfType<string>().Any(record => read(TakenOver, record) == cancellation.ComputedHash), false);
 
     /// <summary>Whether nothing was started for the version, as far as this stop's own proof and every later claim show.</summary>
     internal bool ProvesNeverDispatched(RecordEnvelope stop, string identity) => Judge(DatabasePath, read =>
@@ -151,9 +187,13 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
             && write(Settles, to.Id, read(LatestClaim, version) ?? NoClaim, false);
     });
 
-    /// <summary>Uses a proof up without a next step, as the cancellation of a stop does: no copy of it can be resumed.</summary>
-    internal bool Spend(string identity, RecordEnvelope from, RecordEnvelope by) => Commit(DatabasePath, (read, write) =>
-        Stands(read, Key(identity), from) && write(TakenOver, from.Id, by.ComputedHash, false));
+    /// <summary>
+    /// Uses a proof up without a next step, as the cancellation of a stop does: no copy of it can be resumed. The proof stands on the
+    /// record that was canceled, or still on the stop that this record was about to claim.
+    /// </summary>
+    internal bool Spend(string identity, RecordEnvelope from, RecordEnvelope by, RecordEnvelope? stop = null) => Commit(DatabasePath, (read, write) =>
+        new[] { from, stop }.OfType<RecordEnvelope>().FirstOrDefault(record => Stands(read, Key(identity), record)) is { } proven
+        && write(TakenOver, proven.Id, by.ComputedHash, false));
 
     internal bool FenceForReconciliation(string identity, RecordEnvelope stop) => Commit(DatabasePath, (read, write) =>
         read(Held, stop.Id) == stop.ComputedHash && Stands(read, Key(identity), stop)
@@ -177,7 +217,7 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
 
     // The entry is made before the claim itself and freed after its proof, so that two copies never both have an unsettled claim.
     private bool KeepForThisCopy(string version) => Commit(SharedPath, (read, write) =>
-        !IsAnotherCopy(read(ClaimingCopy, version)) && write(ClaimingCopy, version, Key(Root), true));
+        !IsAnotherCopy(read(ClaimingCopy, version)) && write(ClaimingCopy, version, Key(Root), true) && write(ClaimingFolder, version, Root, true));
 
     // The proof stands also when this entry cannot be freed. The other copies are then held for longer than they need to be.
     private bool ReleaseForOtherCopies(string version)
@@ -330,6 +370,26 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
         command.Parameters.AddWithValue("$key", key);
         return command;
     }
+}
+
+/// <summary>What holds a version beside the folder's own journal, with the folder or the file in question.</summary>
+internal sealed record ReleaseClaimHolder(ReleaseClaimHolderKind Kind, string? Path);
+
+internal enum ReleaseClaimHolderKind
+{
+    None,
+
+    /// <summary>Another folder of the estate in this Vericairn home has a claim that is not settled.</summary>
+    AnotherFolder,
+
+    /// <summary>Such a folder, and no estate is there now.</summary>
+    MissingFolder,
+
+    /// <summary>The claims that all folders share cannot be read, so each version counts as claimed.</summary>
+    UnreadableList,
+
+    /// <summary>This folder's own journal cannot be read, so each version counts as claimed.</summary>
+    UnreadableJournal,
 }
 
 /// <summary>What the journal says of a version from one record's view (<see cref="ReleaseDispatchJournal"/>, the rule on claims).</summary>

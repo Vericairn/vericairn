@@ -61,11 +61,18 @@ public sealed partial class EstateService
         string[] missing = [.. new[] { IReleaseDispatchRecordFacts.Commit, IReleaseDispatchRecordFacts.Authorities }
             .Where(name => (first ? facts is not null : earlier.Any(previous => PolicyRecords.Property(previous, name).ValueKind != JsonValueKind.Undefined))
                 && !States(name))];
-        if (missing.Length == 0) return null;
+        // Only release submit signs this line, and without the two facts it marks a release that an earlier version submitted. A record by
+        // hand that copies it from an older record would be read as one.
+        string? copied = first && !draft.Submitted && ReleaseCoordinationService.CarriesAdmissionBasis(draft.Body)
+            && !(States(IReleaseDispatchRecordFacts.Commit) && States(IReleaseDispatchRecordFacts.Authorities))
+            ? "This first record of a release carries the evidence line \"Release admission basis ...\", which only release submit writes. Without the signed "
+                + $"{IReleaseDispatchRecordFacts.Commit} and {IReleaseDispatchRecordFacts.Authorities} it would be read as a release that an earlier version of Vericairn submitted. "
+                + "Leave that line out of the record's evidence." : null;
+        if (missing.Length == 0) return copied;
 
         string names = string.Join(" and ", missing);
         return first
-            ? $"A release dispatch through '{provider}' needs its signed {names}. Use release submit to prepare and record it."
+            ? $"A release dispatch through '{provider}' needs its signed {names}. Use release submit to prepare and record it." + (copied is null ? "" : " " + copied)
             : $"This revision does not state {names}, which an earlier record of this release signed. Keep every signed fact in the revision's target.";
 
         // Without the provider that declared a fact, only its presence can be judged.

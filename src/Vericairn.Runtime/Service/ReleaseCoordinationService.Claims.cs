@@ -21,8 +21,53 @@ internal sealed partial class ReleaseCoordinationService
 
     private const string RestoreNewest = "Put the newest copy of the records back, then observe the release.";
 
+    /// <summary>
+    /// What holds a version here beside this folder's own claims: another folder of the estate, or a file that cannot be read. The version
+    /// stays held in each case, and the answer says how to go on. Only the operator's own screen shows the path.
+    /// </summary>
+    private Problem? HeldElsewhere(EstateModel model, string version, string identity, string by)
+    {
+        ReleaseClaimHolder holder = dispatchJournal.Holder(JournalIdentity(identity));
+        string at = holder.Path is { } path && isRecoveryOperator(model, by, false) ? ": " + path : "";
+        string? message = holder.Kind switch
+        {
+            ReleaseClaimHolderKind.AnotherFolder => $"Release {version} belongs to another folder of this estate on this computer{at}. Its submission there may have started a build, "
+                + "so this folder submits, resumes and cancels nothing of it. Next: go on with the release in that folder, or observe it here to record its build.",
+            ReleaseClaimHolderKind.MissingFolder => $"Release {version} belongs to another folder of this estate on this computer{at}. The estate is no longer there. Its submission may have "
+                + "started a build, so the version stays held. Next: if the folder was moved or its disk is not connected, put it back and go on there. If it is gone, bring the newest records of the "
+                + "estate into this folder and observe the release, which records its build when there is one. If there is none, this version cannot be submitted again, because nothing can "
+                + $"prove any more that no build was started: use the next version number{NextVersion(version)}.",
+            ReleaseClaimHolderKind.UnreadableList => Unreadable("The list of release claims that the folders of this estate share in this Vericairn home", "which folder submitted a version"),
+            ReleaseClaimHolderKind.UnreadableJournal => Unreadable("The release journal of this folder in its Vericairn home", "what was submitted from here"),
+            _ => null,
+        };
+        return message is null ? null : new("release.claim", message, []);
+
+        string Unreadable(string file, string says) => $"{file} cannot be read{at}. It says {says}, so every version stays held until it can be read. Next: end other Vericairn commands and try "
+            + "again. If that does not help, let the file belong to your account alone, readable and writable by nobody else, or restore it from a backup of the Vericairn home. Do not delete it: "
+            + "an older copy of the records could then start a second build." + (at.Length == 0 ? " The operator's own command names the file." : "");
+    }
+
+    // The number after this one, as an example: the operator chooses it.
+    internal static string NextVersion(string version)
+    {
+        int last = version.LastIndexOfAny(['.', '-']) + 1;
+        return last > 0 && !version.Contains('+', StringComparison.Ordinal) && long.TryParse(version.AsSpan(last), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long number) && number < long.MaxValue
+            ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $", for example {version[..last]}{number + 1}") : "";
+    }
+
+    // Another home or folder refused or canceled the attempt that these records show. Only its journal can let the release go on.
+    private const string UnknownAttempt = "The release journal of this folder has no entry of the last attempt, so nothing here proves that no build was started. "
+        + "Next: submit the release again in the folder and Vericairn home that made the attempt. If that was here, use the next version number.";
+
+    // How every version since 0.8.0 begins the reason of an intent that its last check canceled before the provider was called.
+    private const string NoProviderCalled = "Admission changed before dispatch; no provider was called. ";
+
     // Every release submit signs the basis of its admission in the version's first record, and has since 0.8.0.
     private const string AdmissionBasis = "Release admission basis ";
+
+    internal static bool CarriesAdmissionBasis(JsonElement body) => RunExposure.Items(RunExposure.Child(body, "evidence")).Any(item =>
+        ContentHash.IsValid(ReleasePin(item, "hash")) && ReleasePin(item, "summary")?.StartsWith(AdmissionBasis, StringComparison.Ordinal) == true);
 
     private enum DispatchOrigin
     {
@@ -41,8 +86,7 @@ internal sealed partial class ReleaseCoordinationService
     {
         RecordEnvelope first = model.ById[model.Chain(current)[0]];
         if (dispatchJournal.State(JournalIdentity(identity), current) != ReleaseClaimState.Unclaimed) return DispatchOrigin.Current;
-        if (!RunExposure.Items(RunExposure.Child(first.Body, "evidence")).Any(item => ContentHash.IsValid(ReleasePin(item, "hash"))
-            && ReleasePin(item, "summary")?.StartsWith(AdmissionBasis, StringComparison.Ordinal) == true)) return DispatchOrigin.ByHand;
+        if (!CarriesAdmissionBasis(first.Body)) return DispatchOrigin.ByHand;
 
         JsonElement target = PolicyRecords.Property(first.Body, "target");
         return new[] { IReleaseDispatchRecordFacts.Commit, IReleaseDispatchRecordFacts.Authorities, "releaseProductHash", "releaseDestination" }
@@ -64,30 +108,64 @@ internal sealed partial class ReleaseCoordinationService
                 && facts.ValidAuthorities(ReleasePin(target, IReleaseDispatchRecordFacts.Authorities))) => new("release.dispatch-facts",
                 $"Release {version} was recorded by hand, without the signed {IReleaseDispatchRecordFacts.Commit} and {IReleaseDispatchRecordFacts.Authorities} that '{provider}' needs, "
                 + "so this provider neither submits nor observes it. Next: record the outcome by hand in the same operation, or use the next version number.", []),
-            // Without the provider's facts, record format 3 still shows an earlier version. Before it, another computer's runtime looks the same.
             DispatchOrigin.EarlierVersion when status != "observed-success" && ReleasePin(target, "run") is null =>
-                new("release.earlier-version", (facts is not null || current.Format >= 3 ? "Vericairn 0.9.6" : "Vericairn 0.9.6, or a runtime on another computer,")
-                    + $" left release {version} {(status == "known-failure" ? "refused" : "without a build number")}. "
-                    + "Vericairn 0.9.7 and later cannot submit this version again, because nothing here proves that no build was started. "
-                    + "Next: use the next version number. Such a release can only be finished in 0.9.6, before the upgrade.", []),
+                new("release.earlier-version", EarlierVersionLeft(model, current, version, identity, named: facts is not null || current.Format >= 3), []),
             _ => null,
         };
     }
 
-    /// <summary>Why no cancellation may be signed: it says that nothing was started, so it needs the journal's proof of that.</summary>
-    private Problem? CancellationRefusal(EstateModel model, string version, string identity, RecordEnvelope current, string status, RecordEnvelope? stop)
+    /// <summary>
+    /// What 0.9.6 left of a version, and what follows here. A release that it held for review and never sent is told apart from one that
+    /// it may have sent. It submits neither a held release again nor one of these after the upgrade.
+    /// </summary>
+    private static string EarlierVersionLeft(EstateModel model, RecordEnvelope current, string version, string identity, bool named)
+    {
+        const string next = "Next: use the next version number.";
+        bool held = StoppedRelease(model, current, identity) is not null;
+        RecordEnvelope[] revisions = [.. model.Chain(current).Select(id => model.ById[id])];
+        // The release itself is the stop, or its one intent was canceled when the last check before the provider call held it.
+        if (held && (OutwardExposure.IsStop(revisions[0]) || revisions is [_, { } settled] && EstateModel.BodyString(settled, "status") == "canceled"
+            && EstateModel.BodyString(settled, "reconciliation")?.StartsWith(NoProviderCalled, StringComparison.Ordinal) == true))
+            return $"Vericairn 0.9.6 held release {version} for review and sent nothing. Vericairn 0.9.7 and later cannot submit this version. {next}";
+
+        // Without the provider's facts, record format 3 still shows an earlier version. Before it, another computer's runtime looks the same.
+        return (named ? "Vericairn 0.9.6" : "Vericairn 0.9.6, or a runtime on another computer,")
+            + $" left release {version} {(EstateModel.BodyString(current, "status") == "known-failure" ? "refused" : "without a build number")}{(held ? " and held its next submission for review" : "")}. "
+            + $"Vericairn 0.9.7 and later cannot submit this version again, because nothing here proves that no build was started. {next}"
+            + (held ? "" : " Such a release can only be finished in 0.9.6, before the upgrade.");
+    }
+
+    /// <summary>
+    /// Why no cancellation may be signed. It says that nothing was started, so it needs this journal's own proof of that: the record's,
+    /// or that of the stop which the record was about to claim. A journal that knows nothing of the release proves nothing.
+    /// </summary>
+    private Problem? CancellationRefusal(EstateModel model, string version, string identity, RecordEnvelope current, string status, RecordEnvelope? stop, string by)
     {
         string journalIdentity = JournalIdentity(identity);
         ReleaseClaimState state = dispatchJournal.State(journalIdentity, current);
+        if (state == ReleaseClaimState.NothingStarted) return null;
+        if (HeldElsewhere(model, version, identity, by) is { } elsewhere) return elsewhere;
         if (state == ReleaseClaimState.LaterStep)
             return new("release.claim", OlderRecords(version) + " " + RestoreNewest, []);
         if (stop is null)
-            return state == ReleaseClaimState.NothingStarted ? null
-                : EndedVersion(model, current, version, identity, EstateModel.BodyString(current, "provider") ?? "") ?? new("release.reconcile", "The runtime has no verified non-dispatch for the original operation. Observe its provider outcome and keep this version held if a run may have started.", []);
+            return EndedVersion(model, current, version, identity, EstateModel.BodyString(current, "provider") ?? "") ?? new("release.reconcile", "The runtime has no verified non-dispatch for the original operation. Observe its provider outcome and keep this version held if a run may have started.", []);
 
-        // The write itself asks for the exact stop's proof (CountsEffectCancellation). An attempt that resumed a stop is no stop, so its claim
-        // is judged here, and a claim that nothing settled gets its own answer.
-        return status is "not-started" or "uncertain" or "known-failure" && dispatchJournal.HasOpenClaim(journalIdentity)
-            ? new("release.reconcile", "A claim is unresolved. Observe and verify the original provider outcome before cancellation.", []) : null;
+        // The caller names a status that no cancellation follows.
+        bool resumed = ResumedStop(current, stop);
+        if (status is not ("not-started" or "uncertain" or "known-failure") || resumed && dispatchJournal.CanResume(stop, journalIdentity)) return null;
+        if (dispatchJournal.HasOpenClaim(journalIdentity) || dispatchJournal.IsFenced(journalIdentity))
+            return new("release.reconcile", "A claim is unresolved. Observe and verify the original provider outcome before cancellation.", []);
+        return new("release.claim", dispatchJournal.Knows(stop) ? OlderRecords(version) + " " + RestoreNewest : resumed
+            ? $"Operation {current.Id} claimed release {version} for the approved stop {stop.Id}. The release journal of this folder has no entry of that claim, so nothing here proves that no build was started, and nothing was canceled. "
+                + "Next: settle the release in the folder and Vericairn home that resumed it, or observe it here to record its build."
+            : $"Stop {stop.Id} holds release {version}. The release journal of this folder has no entry of that stop, so nothing here proves that no build was started, and nothing was canceled. "
+                + "Next: cancel or resume the release in the folder and Vericairn home that held it.", []);
+    }
+
+    /// <summary>Whether a revision of the release was written to claim this exact stop.</summary>
+    private static bool ResumedStop(RecordEnvelope current, RecordEnvelope stop)
+    {
+        JsonElement target = PolicyRecords.Property(current.Body, "target");
+        return ReleasePin(target, "releaseStop") == stop.Id && ReleasePin(target, "releaseStopHash") == stop.ComputedHash;
     }
 }

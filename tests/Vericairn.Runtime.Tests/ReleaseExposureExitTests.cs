@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
+using Vericairn.Adapters.Git;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
@@ -432,12 +433,13 @@ public sealed partial class ReleaseExposureExitTests
     {
         private const string Question = "Should the widget keep the old input?";
         private readonly byte[] notes = Encoding.UTF8.GetBytes(Question + "\n");
+        private readonly RecordReference outsideText;
 
         public RunEstate Run { get; } = new(recordFormat: 3, keepOperatorKey: true);
         public ProviderStub Provider { get; } = new();
         public EstateService Service => Run.Service;
         public string Operator => Run.Estate.OperatorId;
-        public string Commit { get; }
+        public string Commit { get; private set; }
         public string NotesHash { get; }
         public RecordEnvelope Product { get; }
         public ReleaseSubmitRequest Submit => new(Product.Id, Version, Repository, Operator, Ref, Workflow, Commit: Commit, Expected: Product.ComputedHash)
@@ -452,7 +454,8 @@ public sealed partial class ReleaseExposureExitTests
                 {"to":"{{Operator}}","question":"{{Question}}","recommendation":"Review the input.","consequence":"The input waits.","state":"open"}
                 """))));
             EstateModel model = Service.Session.Load();
-            ReleaseNoteExposure.Remember(Service.Session.Home, model.Manifest!.Estate, notes, [model.ById[outside.Id].Reference]);
+            outsideText = model.ById[outside.Id].Reference;
+            RememberNotes(Service.Session.Home);
             Service.Providers.Register(Provider);
             PrepareNotes();
             RecordWritten product = RunEstate.Ok(Service.NewRecord(new("product", Operator, RunEstate.Json("""
@@ -463,8 +466,42 @@ public sealed partial class ReleaseExposureExitTests
             Product = Service.Session.Load().ById[product.Id];
         }
 
-        public void PrepareNotes() =>
-            ReleaseGateSource.Prepare(Service, Repository, Commit, path => path == NotesPath ? notes : null);
+        public void PrepareNotes() => PrepareRelease(Service, exposed: true);
+
+        /// <summary>The release's source at its commit, with notes that carry outside text or without them, and the state of its registered clone.</summary>
+        public void PrepareRelease(EstateService service, bool exposed, Func<ReleaseSourceObservation>? observe = null) =>
+            ReleaseGateSource.Prepare(service, Repository, Commit, path => exposed && path == NotesPath ? notes : null, observe: observe);
+
+        /// <summary>Reads the release's source from a real registered clone of its repository, whose notes carry the outside text, and returns its folder.</summary>
+        public string UseClone()
+        {
+            string origin = Path.Combine(Run.Scratch, "release-origin"), clone = Path.Combine(Run.Scratch, "release-clone"), notesFile = Path.Combine(origin, NotesPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(notesFile)!);
+            RunEstate.Git(origin, "init", "-q", "-b", "main");
+            SwitchOffMaintenance(origin);
+            File.WriteAllText(Path.Combine(origin, "README.md"), "The widget.\n");
+            File.WriteAllBytes(notesFile, notes);
+            RunEstate.Git(origin, "add", ".");
+            RunEstate.Git(origin, "commit", "-q", "-m", "The widget's release");
+            RunEstate.Git(Run.Scratch, "clone", "-q", "--no-hardlinks", "-c", "core.autocrlf=false", origin, clone);
+            SwitchOffMaintenance(clone);
+            Commit = Provider.Builds.HeadSha = RunEstate.Git(clone, "rev-parse", "HEAD");
+            RecordEnvelope repository = Service.Session.Load().Current("resource").Single(resource => resource.Body.GetProperty("location").TryGetProperty("github", out _));
+            RepositoryClones.Register(Service.Session.Manifest.Estate, repository.Id, clone);
+            Service.Providers.Register(new GitCommandAdapter());
+            return clone;
+
+            // Git's own upkeep in the background can hold a lock that a test's next command needs.
+            static void SwitchOffMaintenance(string folder)
+            {
+                RunEstate.Git(folder, "config", "core.autocrlf", "false");
+                RunEstate.Git(folder, "config", "gc.auto", "0");
+                RunEstate.Git(folder, "config", "maintenance.auto", "false");
+            }
+        }
+
+        /// <summary>Lets a Vericairn home know that the notes carry outside text.</summary>
+        public void RememberNotes(string home) => ReleaseNoteExposure.Remember(home, Service.Session.Manifest.Estate, notes, [outsideText]);
 
         public RecordEnvelope Stop()
         {

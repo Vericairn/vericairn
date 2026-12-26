@@ -109,7 +109,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
         string reference = request.Setting("ref", "");
         if (!reference.StartsWith(TagPrefix, StringComparison.Ordinal) ||
             !reference[TagPrefix.Length..].Split('/').All(FileName))
-            throw new ProviderRefusedException("Pin the operator-approved protected release tag as refs/tags/<name> in the reviewed release flow under PROC-25.");
+            throw new ProviderRefusedException("GitHub dispatch needs a protected release tag. Create a tag at the reviewed commit, protect it against updates and deletion, and give its full name, refs/tags/<name>, as the release's ref.");
         if (request.ExpectedCommit is not { } expected || !Patterns.Commit.IsMatch(expected))
             throw new ProviderRefusedException("Supply the exact reviewed commit for the protected release tag before dispatch.");
 
