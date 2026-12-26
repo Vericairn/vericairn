@@ -299,7 +299,7 @@ internal static partial class OperatorRecordSettingsRoute
         }
 
         // The example of the guide's queue job contract, word for word. A person adds it to the repository, since nothing in the product supplies it.
-        private void WriteQueueWorkflow()
+        private void WriteQueueWorkflow(bool listed = true)
         {
             string? repository = AppContext.BaseDirectory;
             while (repository is not null && !File.Exists(Path.Combine(repository, "Vericairn.slnx"))) repository = Path.GetDirectoryName(repository);
@@ -310,17 +310,48 @@ internal static partial class OperatorRecordSettingsRoute
             string path = Path.Combine([Root, .. CheckedPushStatus.QueueWorkflow.Split('/')]);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path, example);
-            // The guide's sentence below the example, for a repository that has no list yet.
-            Assert.Contains("empty `.github/workflows/actions.allow` is enough where the repository has none yet.", contract, StringComparison.Ordinal);
-            File.WriteAllText(Path.Combine(Path.GetDirectoryName(path)!, "actions.allow"), string.Empty);
+            // What the guide says below the example of the list that the workflow policy asks for.
+            Assert.Contains("""
+                This workflow uses no action, so a list that is
+                there needs no change. If there is none, add it in the same push. It can stay
+                empty if the repository has no other workflow. Otherwise the policy's rules hold
+                for the others too: list the full pin of each action that they use.
+                """.ReplaceLineEndings("\n"), contract, StringComparison.Ordinal);
+            string list = AllowList();
+            if (File.Exists(list)) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(list)!);
+            File.WriteAllLines(list, listed ? Directory.EnumerateFiles(Path.GetDirectoryName(path)!, "*.yml")
+                .SelectMany(workflow => ActionPin().Matches(File.ReadAllText(workflow)).Select(pin => pin.Groups["pin"].Value)).Distinct() : []);
+        }
+
+        // The path of the default list, or of the one that the repository's entry selects.
+        internal string AllowList()
+        {
+            JsonNode entry = Copy()["changes"]!["repositories"]![0]!;
+            string selected = entry["settings"]?["workflows"]?["allowList"]?.GetValue<string>() ?? ".github/workflows/actions.allow";
+            return Path.Combine([Root, .. selected.Split('/')]);
+        }
+
+        // A workflow of the repository's own that uses an action, with or without a list, as it stood there before the policy.
+        internal void AddOwnWorkflow(bool list)
+        {
+            const string pin = "actions/checkout@0123456789abcdef0123456789abcdef01234567";
+            string directory = Path.Combine(Root, ".github", "workflows");
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, "estate.yml"),
+                $"name: Estate\non: pull_request\npermissions: {{}}\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: {pin} # v7\n");
+            if (list) File.WriteAllText(Path.Combine(directory, "actions.allow"), "# Reviewed.\n" + pin + "\n");
+            (bool guarded, Guarded) = (Guarded, false);
+            Assert.True(LandByHand("work/own-workflow"));
+            Guarded = guarded;
         }
 
         // Lands that workflow by hand while the host requires neither the job nor the status, and then requires the job unless told otherwise.
         // An action that has begun goes on from its own branch.
-        internal void AddQueueWorkflow(string branch = "main", bool require = true)
+        internal void AddQueueWorkflow(string branch = "main", bool require = true, bool listed = true)
         {
             Git("checkout", "main");
-            WriteQueueWorkflow();
+            WriteQueueWorkflow(listed);
             Host.Rules = ["check"];
             Assert.True(LandByHand("work/queue-workflow"));
             if (require) RequireStatus();
@@ -486,6 +517,9 @@ internal static partial class OperatorRecordSettingsRoute
 
     [GeneratedRegex(@"Run vericairn changes scan --history --repository (?<key>\S+) --product (?<product>\S+) --by (?<by>\S+), then push again\.")]
     private static partial Regex HistoryScanCommand();
+
+    [GeneratedRegex(@"uses: (?<pin>[^\s#]+@[0-9a-f]{40})")]
+    private static partial Regex ActionPin();
 
     [GeneratedRegex(@"```yaml\n(?<workflow>.+?)```", RegexOptions.Singleline)]
     private static partial Regex WorkflowExample();

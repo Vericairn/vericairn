@@ -203,7 +203,8 @@ before it.
 4. If the revision added the status, require it in the host's rules for the target before the
    next `operator record`. Where the target has a merge queue, require the queue job instead, once
    a workflow reports it. You write that workflow for the repository. The
-   [queue job contract](#queue-job-contract) has an example. It can land with the revision. A
+   [queue job contract](#queue-job-contract) has an example and says what the workflow policy
+   asks for beside it. It can land with the revision. A
    required job that nothing reports keeps every change out of the queue. Without the rule, or
    without the job's report, the action stops at its merge. Once both are there, the same command
    with `--reconciliation` continues it. An answer that says that the request may have taken effect
@@ -1413,9 +1414,16 @@ jobs:
 The job walks from the group's commit back to the target. The second parent of
 each merge commit on the way is a pull request's exact head, and that head has
 to carry the status. On a pull request itself the job reports as skipped, so
-that the change can enter the queue. The [workflow policy](#workflow-policy-097)
-asks for the action allow list in the same commit. This workflow uses no action, so an
-empty `.github/workflows/actions.allow` is enough where the repository has none yet.
+that the change can enter the queue.
+
+When you push this workflow, the [workflow policy](#workflow-policy-097) judges
+it and every other workflow of the repository. It asks for an action allow list
+at the commit that you push: `.github/workflows/actions.allow`, or the path that
+the repository's entry selects. This workflow uses no action, so a list that is
+there needs no change. If there is none, add it in the same push. It can stay
+empty if the repository has no other workflow. Otherwise the policy's rules hold
+for the others too: list the full pin of each action that they use.
+
 Try the workflow on your own host before you require its job.
 
 The host accepts status writes from principals and workflows with status-write

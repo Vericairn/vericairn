@@ -4,6 +4,7 @@
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Providers;
 using static Vericairn.Runtime.Tests.OperatorRecordSettingsRoute;
 
 namespace Vericairn.Runtime.Tests;
@@ -190,6 +191,48 @@ public sealed class OperatorRecordSettingsRouteTests
         Assert.Equal(("stopped", "The declaration requires a merge queue with the checked-push job, but the target rules do not require a queue. "
             + "Require the queue on the host, which also helps an action that has begun. For a later action you can instead take mergeQueue and queueChecks out of the declaration."),
             (stopped.Status, stopped.Message));
+    }
+
+    // The workflow policy (CODE-101) judges every workflow of the repository once a push brings the queue's. The guide leads through it from each
+    // state that a repository can be in: with a list, with a workflow and none, and with a list that its entry puts elsewhere.
+    [Theory]
+    [InlineData("a workflow and a list")]
+    [InlineData("a workflow and no list")]
+    [InlineData("a list elsewhere")]
+    public void TheGuidesWorkflowPassesTheWorkflowPolicyInEachStateOfTheRepository(string state)
+    {
+        using var e = new Env(queue: true, presence: true);
+        e.Upgrade();
+        e.Convert();
+        if (state == "a list elsewhere")
+        {
+            JsonObject body = e.Renamed();
+            body["changes"]!["repositories"]![0]!["settings"] = new JsonObject { ["workflows"] = new JsonObject { ["allowList"] = "ci/actions.allow" } };
+            e.NewProduct(body);
+            Assert.True(e.LandByHand("work/settings"));
+        }
+        else e.AddOwnWorkflow(list: state == "a workflow and a list");
+        string? before = File.Exists(e.AllowList()) ? File.ReadAllText(e.AllowList()) : null;
+
+        e.Follow(RefusedWithoutATrace(e, () => e.Record("First decision")));
+
+        AssertCompleted(e.Record("First decision"));
+        if (before is not null) Assert.Equal(before, File.ReadAllText(e.AllowList()));
+    }
+
+    // An empty list is enough for the queue's workflow alone. Beside one that uses an action the guard still holds the push.
+    [Fact]
+    public void AnEmptyListDoesNotCarryTheQueuesWorkflowBesideOneThatUsesAnAction()
+    {
+        using var e = new Env(queue: true, presence: true);
+        e.Upgrade();
+        e.Convert();
+        e.AddOwnWorkflow(list: false);
+
+        GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() => e.AddQueueWorkflow(listed: false));
+
+        Assert.Equal("guard.workflow", refused.Code);
+        Assert.EndsWith("An external action or container pin is absent from the workflow action allow list.", refused.Message, StringComparison.Ordinal);
     }
 
     // A host that requires the status, or the queue's job, blocks what a person pushes. The words send them to the guide's review route, for the
