@@ -1,0 +1,41 @@
+# A proof for CODE-100, on a branch of its own that is never merged: the tests that run the real scanner, on Windows.
+# ci.yml installs the scanner on Linux alone, and the provider pins ci.yml, so these tests are skipped on Windows there.
+name: scratch-windows-scan
+on:
+  push:
+    branches: ["work/code-100-097-r13-windows-proof*"]
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Restore (locked)
+        run: dotnet restore --locked-mode
+      - name: Build
+        run: dotnet build --no-restore --configuration Release
+      - name: Install the scanner
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/gitleaks"; mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/gitleaks.zip" "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_windows_x64.zip"
+          echo "d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e  $dir/gitleaks.zip" | sha256sum --check --strict
+          /c/Windows/System32/tar.exe -xf "$(cygpath -w "$dir/gitleaks.zip")" -C "$(cygpath -w "$dir")" gitleaks.exe
+          "$dir/gitleaks.exe" version
+          echo "VERICAIRN_TEST_GITLEAKS=$(cygpath -w "$dir/gitleaks.exe")" >> "$GITHUB_ENV"
+      - name: The tests that run the scanner
+        shell: bash
+        run: |
+          rc=0
+          for c in RepositoryHistoryAdapterTests HistoryScanAdviceTests CheckedPushScanTests SecretScanConfigurationTests PushCoverageTests; do
+            echo "== $c"
+            dotnet artifacts/bin/Vericairn.Runtime.Tests/release/Vericairn.Runtime.Tests.dll --filter-class "Vericairn.Runtime.Tests.$c" --output Detailed || rc=1
+          done
+          exit $rc
