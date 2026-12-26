@@ -659,7 +659,7 @@ public sealed class CheckedPushStatusTests
             "requires-raw-status" => CheckedPushStatus.Context,
             // FIX-273: where the host has been read, only the way for that host is named, with or without the declared job.
             "queue-disabled" or "queue-disabled-undeclared-job" => "The declaration requires a merge queue with the checked-push job, but the target rules do not require a queue. "
-                + "Take mergeQueue and queueChecks out of the declaration, or require the queue on the host.",
+                + "Require the queue on the host, which also helps an action that has begun. For a later action you can instead take mergeQueue and queueChecks out of the declaration.",
             _ => null,
         };
         if (required is not null)

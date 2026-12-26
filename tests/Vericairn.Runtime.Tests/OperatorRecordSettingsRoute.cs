@@ -177,11 +177,13 @@ internal static partial class OperatorRecordSettingsRoute
         private void Relax(JsonObject entry)
         {
             entry["settings"] = new JsonObject { ["hostStatus"] = "none", ["requiresReader"] = true };
-            entry["relaxations"] = new JsonArray(new JsonObject
-            {
-                ["setting"] = "hostStatus", ["reason"] = "Agents push to this repository with plain git.", ["decision"] = RelaxationDecision(),
-            });
+            entry["relaxations"] = Relaxation();
         }
+
+        private JsonArray Relaxation() => new(new JsonObject
+        {
+            ["setting"] = "hostStatus", ["reason"] = "Agents push to this repository with plain git.", ["decision"] = RelaxationDecision(),
+        });
 
         private JsonObject Copy() => JsonNode.Parse(Body(Product))!.AsObject();
 
@@ -204,9 +206,10 @@ internal static partial class OperatorRecordSettingsRoute
 
         internal void NewProduct(JsonObject body) => WriteProduct($"vericairn records new product --supersedes {Product} --by {By} --body -", "-", body);
 
-        // Does what the refusal says, and nothing that it leaves out, as a person who knows their own host does. The guide's section counts as
-        // said only where the words send there: when the host blocks the merge. A body of the person's own comes with a replaced product.
-        internal void Follow(OperatorRecordResponse refused, bool relax = false, JsonObject? own = null)
+        // Does what the refusal says and nothing else, as a person who knows whether their own host has a merge queue, and who believes words
+        // that state one as a fact. The guide's section counts as said where the words send there. A replaced product comes with a body of the
+        // person's own. Without the workflow, the person requires the queue's job although nothing reports it.
+        internal void Follow(OperatorRecordResponse refused, bool relax = false, JsonObject? own = null, bool workflow = true)
         {
             string words = refused.Message + "\n" + refused.NextStep;
             bool Says(string text) => words.Contains(text, StringComparison.Ordinal);
@@ -214,27 +217,29 @@ internal static partial class OperatorRecordSettingsRoute
             JsonObject body = own ?? Copy();
             if (body["changes"]?["repositories"]?[0] is JsonObject entry)
             {
-                if (relax && own is null)
+                if (Says("Add requiresReader: true to settings")) entry["settings"]!["requiresReader"] = true;
+                else if (relax && own is null)
                 {
-                    Assert.True(Says("relax its hostStatus") || Says("relaxes the setting"));
-                    Relax(entry);
+                    if (Says("hostStatus: none and requiresReader: true in settings"))
+                        entry["settings"] = new JsonObject { ["hostStatus"] = "none", ["requiresReader"] = true };
+                    if (Says("a decision in relaxations (guide, step 1)")) entry["relaxations"] = Relaxation();
                 }
                 else if (!relax)
                 {
-                    if (Says("Add vericairn/checked-push to the declaration's requiredChecks")) entry["requiredChecks"] = new JsonArray("check", Status);
-                    if (Says("The target has a merge queue") || Host.Queue && Says("If the target has a merge queue"))
-                        (entry["mergeQueue"], entry["queueChecks"]) = ("required", new JsonArray(QueueJob));
-                    if (!Host.Queue && Says("If the target has no merge queue, take mergeQueue and queueChecks out"))
-                        Assert.True(entry.Remove("mergeQueue") | entry.Remove("queueChecks"));
-                    else if (Says("Add vericairn-checked-push to the declaration's queueChecks")) entry["queueChecks"] = new JsonArray(QueueJob);
+                    if (Says("Name that status in requiredChecks")) entry["requiredChecks"] = new JsonArray("check", CommitStatus().Match(words).Groups["status"].Value);
+                    if ((Host.Queue || Says("The target has a merge queue")) && QueueNeeds().Match(words) is { Success: true } needs)
+                        (entry["mergeQueue"], entry["queueChecks"]) = ("required", new JsonArray(needs.Groups["job"].Value));
+                    if (!Host.Queue && Says("Without a queue take both out")) Assert.True(entry.Remove("mergeQueue") | entry.Remove("queueChecks"));
                 }
             }
             WriteProduct(ProductCommand().Match(refused.NextStep).Value, "-", body);
 
-            string main = Git("rev-parse", "main"), branch = $"work/followed-{++branches}", head = CommitNew(branch), number = Offer(branch);
+            if (!relax && Host.Queue && workflow && Says("once a workflow you add (see guide) reports it")) WriteQueueWorkflow();
+            string main = Git("rev-parse", "main"), branch = $"work/followed-{++branches}";
+            string head = CommitNew(branch, Says("Commit every new record and generated file") ? _ => true : IsProductRevision), number = Offer(branch);
             if (!MergeOnTheHost(number))
             {
-                Assert.True(Says("If the host") && Says("docs/changes.md#revise-the-product-that-holds-the-settings-097"));
+                Assert.True(Says("also for a merge the host blocks") && Says("docs/changes.md#revise-the-product-that-holds-the-settings-097"));
                 if (relax || presence is null)
                 {
                     IReadOnlyList<string> rules = Host.Rules;
@@ -248,12 +253,58 @@ internal static partial class OperatorRecordSettingsRoute
                     Assert.True(carried.Ok, carried.Message);
                 }
             }
-            if (!relax && HostRule().Match(words) is { Success: true } rule)
-            {
-                Assert.Contains(Host.Queue ? QueueJob : Status, rule.Groups["rule"].Value, StringComparison.Ordinal);
-                RequireStatus();
-            }
+            if (!relax && Says("make the host's rules for main require it") && (!Host.Queue || Says("With a queue: the job"))) RequireStatus();
             if (Says("Check out main and update it")) UpdateMain();
+        }
+
+        // The answer of a merge whose declaration names a queue that the host does not have. Its first way is the one that a reader takes.
+        internal void FollowFirstWay(OperatorRecordResponse stopped)
+        {
+            int host = stopped.Message.IndexOf("equire the queue on the host", StringComparison.Ordinal);
+            int fields = stopped.Message.IndexOf("ake mergeQueue and queueChecks out", StringComparison.Ordinal);
+            Assert.True(host > 0 && fields > 0, stopped.Message);
+            if (fields < host)
+            {
+                LandWithoutTheQueue(stopped.Branch!);
+                return;
+            }
+            Host.Queue = true;
+            AddQueueWorkflow(stopped.Branch!);
+        }
+
+        // The other way: the fields taken out by hand, landed, and the action's own branch checked out again.
+        internal void LandWithoutTheQueue(string branch)
+        {
+            Git("checkout", "main");
+            JsonObject body = Copy();
+            JsonObject entry = body["changes"]!["repositories"]![0]!.AsObject();
+            Assert.True(entry.Remove("mergeQueue") && entry.Remove("queueChecks"));
+            NewProduct(body);
+            IReadOnlyList<string> rules = Host.Rules;
+            Host.Rules = ["check"];
+            Assert.True(LandByHand("work/without-the-queue"));
+            Host.Rules = rules;
+            Git("checkout", branch);
+        }
+
+        // The workflow of the guide's queue job contract, which a person writes for the repository. Nothing in the product supplies it.
+        private void WriteQueueWorkflow()
+        {
+            string path = Path.Combine([Root, .. CheckedPushStatus.QueueWorkflow.Split('/')]);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "name: Checked push\non: [pull_request, merge_group]\njobs:\n  members:\n    name: vericairn-checked-push\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./verify-members\n");
+        }
+
+        // Lands that workflow by hand while the host requires neither the job nor the status, and then requires the job. An action that has
+        // begun goes on from its own branch.
+        internal void AddQueueWorkflow(string branch = "main")
+        {
+            Git("checkout", "main");
+            WriteQueueWorkflow();
+            Host.Rules = ["check"];
+            Assert.True(LandByHand("work/queue-workflow"));
+            RequireStatus();
+            Git("checkout", branch);
         }
 
         internal void WriteProduct(string command, string source, JsonObject body)
@@ -301,6 +352,7 @@ internal static partial class OperatorRecordSettingsRoute
             return Service.OperatorRecord(request with { Reconciliation = null }, TestContext.Current.CancellationToken);
         }
 
+        // The rule for the status, or with a merge queue for the job that checks it.
         internal void RequireStatus() => Host.Rules = ["check", Host.Queue ? QueueJob : Status];
 
         internal void AskOnlyAtTheMerge(bool earlier) => Service.Providers.CheckedChanges = Service.Providers.CheckedChanges! with
@@ -308,18 +360,21 @@ internal static partial class OperatorRecordSettingsRoute
             CheckPolicy = earlier ? new AskedAtTheMerge(() => Model.OfType("operation").Any(o => EstateModel.BodyString(o, "action") == "change-merge")) : CheckedPushPolicy.Instance,
         };
 
-        // Commits the new records and generated files on the named branch, and leaves an earlier action's untracked trail where it is.
-        internal string CommitNew(string branch)
+        // Commits the new records and every generated file on the named branch. Unless told otherwise, an action's untracked trail stays.
+        internal string CommitNew(string branch, Func<string, bool>? takes = null)
         {
             Git("checkout", "-b", branch);
             foreach (string line in Lines(Git("status", "--porcelain=v1", "--untracked-files=all")))
             {
                 string path = line.TrimStart()[(line.TrimStart().IndexOf(' ') + 1)..].Trim();
-                if (!path.StartsWith("records/operation/", StringComparison.Ordinal)) Git("add", "--", path);
+                if (!path.StartsWith("records/", StringComparison.Ordinal) || (takes?.Invoke(path) ?? !path.StartsWith("records/operation/", StringComparison.Ordinal)))
+                    Git("add", "--", path);
             }
             Git("commit", "-m", "Land " + branch);
             return Git("rev-parse", "HEAD");
         }
+
+        private bool IsProductRevision(string path) => path.Contains(Product, StringComparison.Ordinal);
 
         internal bool LandByHand(string branch)
         {
@@ -379,8 +434,11 @@ internal static partial class OperatorRecordSettingsRoute
     [GeneratedRegex(@"Sign the waiting conversion of product \S+ first, with the command in vericairn records show (?<request>\S+)\.")]
     private static partial Regex WaitingConversion();
 
-    [GeneratedRegex(@"ake the host's rules for main require (?<rule>[^\n]+)\.")]
-    private static partial Regex HostRule();
+    [GeneratedRegex(@"lack (the commit|the queue's job for the) status (?<status>\S+)\.")]
+    private static partial Regex CommitStatus();
+
+    [GeneratedRegex(@"needs mergeQueue: required, and its job, (?<job>\S+), in queueChecks\.")]
+    private static partial Regex QueueNeeds();
 
     /// <summary>The pack's own policy, whose declaration rule is asked only once a merge has recorded its intent.</summary>
     internal sealed class AskedAtTheMerge(Func<bool> merging) : ICheckedChangeCheckPolicy
@@ -430,7 +488,10 @@ internal static partial class OperatorRecordSettingsRoute
 
     private static string[] Lines(string text) => text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
 
-    /// <summary>The host: a bare repository, with pull requests, checks, commit statuses, branch rules and a merge queue in memory.</summary>
+    /// <summary>
+    /// The host: a bare repository, with pull requests, checks, commit statuses, branch rules and a merge queue in memory. The queue's job
+    /// reports only where the repository holds its workflow, and a change whose required job nothing reports does not enter the queue.
+    /// </summary>
     internal sealed class HostStandIn(string bare, string work, bool queue) : ICheckedPushProvider, ITargetHistoryProvider, IGuardDestinationProvider
     {
         internal const string Id = "memory-pull-requests";
@@ -445,7 +506,9 @@ internal static partial class OperatorRecordSettingsRoute
         private readonly HashSet<string> statuses = new(StringComparer.Ordinal);
         private readonly HashSet<string> groups = new(StringComparer.Ordinal);
         internal IReadOnlyList<string> Rules { get; set; } = ["check"];
-        internal bool Queue => queue;
+        internal bool Queue { get; set; } = queue;
+        // Whether a change that the host keeps out of its queue is told why. A provider that only sees its command fail cannot say it.
+        internal bool SaysWhy { get; set; } = true;
         // Whether a person's own merge on the host's page lands as one new commit. A checked merge asks for a merge commit.
         internal bool Squashes { get; set; }
 
@@ -474,10 +537,18 @@ internal static partial class OperatorRecordSettingsRoute
         internal bool MergeByHand(string number, bool squash = false)
         {
             Pull pull = Find(number)!;
-            if (queue) pull.Place = "queued";
+            if (Queue)
+            {
+                if (!JobIsMissing(HeadOf(pull))) pull.Place = "queued";
+            }
             else if (!Rules.Contains(Status) || statuses.Contains(HeadOf(pull))) Land(pull, squash);
             return pull.State == "merged";
         }
+
+        // A pull request's workflows are those of its merge with the target.
+        private bool RunsQueueJob(string head) =>
+            new[] { head, "refs/heads/main" }.Any(at => Bare("ls-tree", "--name-only", at, "--", CheckedPushStatus.QueueWorkflow).Length > 0);
+        private bool JobIsMissing(string head) => Rules.Contains(QueueJob) && !RunsQueueJob(head);
 
         private void Land(Pull pull, bool squash = false)
         {
@@ -492,7 +563,7 @@ internal static partial class OperatorRecordSettingsRoute
             else Work("merge", "--quiet", "--no-ff", "-m", $"Merge pull request #{pull.Number} from Example/{pull.Branch}\n\n{pull.Title}", head);
             Work("push", "--quiet", "origin", "main");
             (pull.Merged, pull.Merge, pull.State) = (head, Work("rev-parse", "HEAD"), "merged");
-            if (queue) groups.Add(pull.Merge);
+            if (Queue) groups.Add(pull.Merge);
         }
 
         // One group for each waiting change. The queue job passes only when the pull request's head carries the status.
@@ -521,14 +592,14 @@ internal static partial class OperatorRecordSettingsRoute
             if (Find(numberOrBranch) is not { } pull) return null;
             string head = HeadOf(pull);
             List<ChangeCheck> checks = [new("check", head, "completed", "success")];
-            if (Rules.Contains(QueueJob)) checks.Add(new(QueueJob, head, "completed", "skipped") { SourceIdentity = CheckedPushStatus.QueueWorkflow });
+            if (RunsQueueJob(head)) checks.Add(new(QueueJob, head, "completed", "skipped") { SourceIdentity = CheckedPushStatus.QueueWorkflow });
             if (statuses.Contains(head)) checks.Add(new(Status, head, "completed", "success") { IsCommitStatus = true });
             return new(pull.Number, pull.Branch, "main", head, pull.State, pull.Merge, checks) { Title = pull.Title, Body = pull.Body, TargetHead = Bare("rev-parse", "refs/heads/main") };
         }
 
         public ChangeReceipt Merge(string destination, string number, string head)
         {
-            if (queue) throw new ProviderRefusedException("The host requires its merge queue.");
+            if (Queue) throw new ProviderRefusedException("The host requires its merge queue.");
             return MergeByHand(number) ? new(number, Find(number)!.Merge) { Target = "main" } : throw new ProviderRefusedException("The host refused the merge.");
         }
 
@@ -537,11 +608,14 @@ internal static partial class OperatorRecordSettingsRoute
         public MergeQueueObservation ObserveQueue(string destination, string number)
         {
             Pull? pull = Find(number);
-            return new(queue, pull?.Place ?? "absent", pull is null ? null : HeadOf(pull), pull?.Reason) { RemovedAt = pull?.Removed };
+            return new(Queue, pull?.Place ?? "absent", pull is null ? null : HeadOf(pull), pull?.Reason) { RemovedAt = pull?.Removed };
         }
 
         public ChangeReceipt Enqueue(string destination, string number, string head)
         {
+            if (JobIsMissing(head))
+                throw SaysWhy ? new ProviderRefusedException($"The host expects the required check '{QueueJob}', and nothing has reported it.")
+                    : new ProviderUncertainException("The host's command failed and said nothing more.");
             Find(number)!.Place = "queued";
             return new(number);
         }
@@ -549,7 +623,8 @@ internal static partial class OperatorRecordSettingsRoute
         public TargetObservation ObserveQueuedTarget(string destination, string branch, string commit)
         {
             List<ChangeCheck> checks = [new("check", commit, "completed", "success")];
-            if (Rules.Contains(QueueJob) && groups.Contains(commit)) checks.Add(new(QueueJob, commit, "completed", "success") { SourceIdentity = CheckedPushStatus.QueueWorkflow });
+            if (groups.Contains(commit) && RunsQueueJob(commit))
+                checks.Add(new(QueueJob, commit, "completed", statuses.Contains(pulls.Single(p => p.Merge == commit).Merged!) ? "success" : "failure") { SourceIdentity = CheckedPushStatus.QueueWorkflow });
             return new(branch, commit, checks);
         }
 
@@ -560,7 +635,7 @@ internal static partial class OperatorRecordSettingsRoute
         }
 
         public void SetCheckedPushStatus(string destination, string head) => statuses.Add(head);
-        public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => new(true, Rules, queue);
+        public CheckedPushRulesObservation ObserveCheckedPushRules(string destination, string branch) => new(true, Rules, Queue);
         public string? ObserveVisibility(string destination) => "private";
 
         public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through, CancellationToken cancellationToken)

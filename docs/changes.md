@@ -150,42 +150,59 @@ The way out of both is a product revision that you write and land by hand. If th
 of another product still waits, sign that one first: no other product revision is accepted
 before it.
 
-1. If you revise the settings, take the body from `vericairn records show <product-id>` and
-   change the repository's entry in one of these ways:
-   - Add `vericairn/checked-push` to `requiredChecks`. For a target with a merge queue, also
-     set `mergeQueue: required` and name `vericairn-checked-push` in `queueChecks`
+1. If you revise the settings, run `vericairn records show <product-id>` and take the value of
+   its field `body`, and nothing else of the record. Under `changes.repositories`, change the
+   entry with the repository's key in one of these ways:
+   - Add the commit status `vericairn/checked-push` to `requiredChecks`. For a target with a
+     merge queue, also set `mergeQueue: required` and name `vericairn-checked-push` in
+     `queueChecks`. That is the workflow job that checks the status in the queue
      ([queue job contract](#queue-job-contract)). For a target without one, leave both fields
-     out. If they do not match the target, the next `operator record` stops at its merge.
-   - Set `hostStatus: none` and `requiresReader: true` in `settings`, and add an item to
-     `relaxations` with the setting, a reason and the id of a decision that the operator
-     recorded earlier. `vericairn records new decision` can write that decision on the same
-     branch.
+     out. If they do not match the target, the next `operator record` stops at its merge. Once
+     the host requires the status, it blocks every pull request that does not come from
+     `operator record`.
+   - Relax the status: set `hostStatus: none` and `requiresReader: true` in `settings`, and add
+     an item to `relaxations` with the setting, a reason and the id of a decision that the
+     operator recorded earlier. `vericairn records new decision` can write that decision on the
+     same branch. Without `requiresReader: true` the relaxation has no effect. Changes that came
+     without a checked push can then land.
+
+     ```json
+     "settings": { "hostStatus": "none", "requiresReader": true },
+     "relaxations": [
+       { "setting": "hostStatus", "reason": "Agents push with plain git.", "decision": "<decision-id>" }
+     ]
+     ```
 2. Sign the revision:
    `vericairn records new product --supersedes <product-id> --by <operator-id> --body product.json`.
 3. Carry it to the target branch. Which route works depends on the host's rules:
-   - **The host does not require the status.** Commit the record with its generated files on a
-     new branch. Push the branch from the registered clone with `git push`. Merge its pull
-     request on the host, through the host's merge queue if it has one. Then check out the
-     target branch and update it. From the branch that you pushed, the next `operator record`
-     is held where the host squashes, because the target does not have that commit.
-   - **The host requires the status, or the queue job that checks it.** The host blocks that
-     pull request, since only `operator record` sets the status. Commit the record with its
-     generated files on a new branch and stay on it. Render the range from the target's head
+   - **The host does not require the status.** Commit every new record and every generated file on
+     a new branch, also a conversion or a decision that you signed for it. Push the branch
+     from the registered clone with `git push`. Merge its pull request on the host, through
+     the host's merge queue if it has one. Then check out the target branch and update it.
+     From the branch that you pushed, the next `operator record` is held where the host
+     squashes, because the target does not have that commit.
+   - **The host requires the status, or the queue job that checks it.** The host blocks that pull
+     request, since only `operator record` sets the status. Commit every new record and every
+     generated file on a new branch and stay on it. Render the range from the target's head
      to that commit and write a passing review of it, as step 2 of
      [merge-range review](operator-guide.md#exposure-stops-and-merge-range-review) describes.
      Sign the review with `vericairn --embedded operator record review` in place of
      `records new review`. The action pushes and merges your commit together with the review.
-     Then check out the target branch and update it.
-     The review needs a device with verified presence, and the revision has to name the status.
-     Without such a device, or to relax `hostStatus`, first take the status out of the host's
-     rules and use the first route.
+     Then check out the target branch and update it. The review needs a device with verified
+     presence, and the revision has to name the status. Without such a device, or to relax
+     `hostStatus`, first take the status out of the host's rules and use the first route.
 4. If the revision added the status, require it in the host's rules for the target before the
-   next `operator record`, or the queue job where the target has a merge queue. Without that rule
-   the action stops at its merge. The same command with `--reconciliation` continues it once the
-   rule is there.
+   next `operator record`. Where the target has a merge queue, require the queue job instead, once
+   a workflow reports it. You write that workflow for the repository, as the
+   [queue job contract](#queue-job-contract) describes. It can land with the revision. A required
+   job that nothing reports keeps every change out of the queue. Without the rule, or without the
+   job's report, the action stops at its merge. The same command with `--reconciliation` continues
+   it once both are there.
 
 An action that began before such a revision, or before this refusal existed, goes on under the
-settings that it began with. `vericairn operator unfinished` shows it, and it can be
+settings that it began with. If it stops because its declaration names a merge queue that the
+host does not have, require the queue on the host: a later revision does not help it.
+`vericairn operator unfinished` shows it, and it can be
 [ended](operator-actions.md#ending-a-stopped-action-097). A refused record finishes no earlier
 action either. If one is merged and only waits for its target checks, finish it with
 `vericairn operator unfinished --finish --by <operator-id>`.

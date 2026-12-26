@@ -426,8 +426,9 @@ public class OperatorActSurfaceTests(HeadlessFixture fixture)
                 """), WaitSeconds: 0), TestContext.Current.CancellationToken);
 
             Assert.Equal("refused", refused.Status);
-            Assert.StartsWith($"No merge can pass under entry estate of product {product}. The repository requires the checked-push status. ", refused.Message, StringComparison.Ordinal);
-            Assert.StartsWith($"1. Write the revision: vericairn records new product --supersedes {product} --by {person} --body - with ", refused.NextStep, StringComparison.Ordinal);
+            Assert.Equal("Nothing was signed. The settings of this repository allow no merge yet. They lack the commit status vericairn/checked-push.", refused.Message);
+            Assert.StartsWith($"1. Run vericairn records show {product} and keep only its body value. ", refused.NextStep, StringComparison.Ordinal);
+            Assert.Contains($"\n2. Pipe that JSON into vericairn records new product --supersedes {product} --by {person} --body -\n3. ", refused.NextStep, StringComparison.Ordinal);
             await fixture.UiAsync(() => shell.OpenOperatorActAsync(TestContext.Current.CancellationToken));
             await fixture.Ui(() => Assert.False(Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<SelectableTextBlock>(),
                 t => AutomationProperties.GetName(t) == "Unfinished operator action status").IsEffectivelyVisible));

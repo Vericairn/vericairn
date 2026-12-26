@@ -920,8 +920,12 @@ public sealed partial class EstateService
             if (progress.NeedsQueueObservation && progress.CheckStatus != "failed")
                 return $"Its signed queue receipt lacks source qualification. Run {finish} for a fresh exact host observation.";
             // From FIX-273: a new action that is refused for its settings finishes nothing.
-            string otherwise = NextOperatorActionStarts() ? ", or start the next operator action, which finishes this one first."
-                : ". The next operator action cannot finish it: it would be refused.";
+            string otherwise = NextOperatorActionStarts() switch
+            {
+                true => ", or start the next operator action, which finishes this one first.",
+                false => ". The next operator action cannot finish it: it would be refused.",
+                null => ".",
+            };
             return progress.CheckStatus switch
             {
                 "failed" => $"Rerun or correct the failed target run at {progress.MergeCommit} on the host"

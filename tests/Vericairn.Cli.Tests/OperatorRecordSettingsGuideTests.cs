@@ -19,6 +19,7 @@ public sealed partial class OperatorRecordSettingsGuideTests
         "vericairn --embedded operator record review", "`mergeQueue: required` and name `vericairn-checked-push` in `queueChecks`",
         "`hostStatus: none` and `requiresReader: true`", "`--reconciliation` continues it",
         "sign that one first", "For a target without one, leave both fields out", "Then check out the target branch and update it",
+        "You write that workflow for the repository, as the [queue job contract](#queue-job-contract) describes", "Commit every new record and every generated file",
     ];
 
     [Fact]

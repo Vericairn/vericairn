@@ -38,7 +38,8 @@ public sealed partial class OperatorRecordCommandTests
                 OperatorRecordRefusals.AssertSettings(refused, product, request.By);
                 CliHarness.Outcome text = Run(record);
                 Assert.Equal(CommandContext.HasErrors, text.Code);
-                // The terminal marks each row of the runtime's words and folds them between words.
+                // The terminal marks each row of the runtime's words and folds them between words, here into 18 rows of 80 columns.
+                Assert.Equal(18, text.Out.TrimEnd('\n').Split('\n').Length);
                 string shown = text.Out.Replace("\nruntime: ", " ", StringComparison.Ordinal);
                 Assert.Contains(refused.Message + " " + refused.NextStep.Replace('\n', ' '), shown, StringComparison.Ordinal);
                 Assert.Equal(records, api.Session.Load().Records.Count);
@@ -60,7 +61,7 @@ public sealed partial class OperatorRecordCommandTests
         });
     }
 
-    [GeneratedRegex(@"vericairn (?<command>records new product --supersedes \S+ --by \S+ --body) - with ")]
+    [GeneratedRegex(@"vericairn (?<command>records new product --supersedes \S+ --by \S+ --body) - ")]
     private static partial Regex PrintedCommand();
 
     [Theory]
