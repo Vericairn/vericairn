@@ -15,6 +15,8 @@ SHIPPED = Path(__file__).parents[2] / "src/Vericairn.Adapters.Git/gitleaks.toml"
 # FIX-277: how gitleaks writes its allowance for three words, and how Vericairn does.
 WIDE = "(?i)^true|false|null$"
 WORDS = "(?i)^(?:true|false|null)$"
+# The expressions that hold for a whole value in Vericairn's form, by their place in their list.
+WHOLE = {"curl-auth-user": (2, 4), "vault-service-token": (0,)}
 
 
 def expressions(values):
@@ -26,6 +28,9 @@ def defaults(shipped, words=WIDE):
     own = {}
     for allowance in shipped["allowlists"]:
         own.setdefault("".join(allowance.get("targetRules", [])), []).append(allowance)
+    for rule, places in WHOLE.items():
+        own[rule] = [{**own[rule][0], "regexes": [value.removeprefix("^").removesuffix("$") if place in places else value
+                                                  for place, value in enumerate(own[rule][0]["regexes"])]}]
     generic, (curl,), kubernetes, (nuget,), (vault,) = (own[rule] for rule in (
         "generic-api-key", "curl-auth-user", "kubernetes-secret-yaml", "nuget-config-password", "vault-service-token"))
     first = [words if value == WORDS else value for value in shipped["allowlists"][0]["regexes"]]

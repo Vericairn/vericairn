@@ -60,14 +60,10 @@ public sealed partial class SecretScanConfigurationTests : IDisposable
             // Basic authorization in curl.
             @"['""]?<[^>]+>['""]?:['""]?<[^>]+>|<[^:]+:[^>]+>['""]?",
             @"[^:]+:\[[^]]+]",
-            @"['""]?[^:]+['""]?:['""]?\$(?:\d|\w+|\{(?:\d|\w+)})['""]?",
             @"\$\([^)]+\):\$\([^)]+\)",
-            @"['""]?\$?{{[^}]+}}['""]?:['""]?\$?{{[^}]+}}['""]?",
             // Kubernetes secrets: one entry, whose shape the rule gives, and two documents in a match.
             @"[\w.-]+:(?:[ \t]*(?:\||>[-+]?)\s+)?[ \t]*(?:\{\{[ \t\w""|$:=,.-]+}}|""""|'')",
             @"(kind:(?s:.)+\n---\n(?s:.)+\bdata:|data:(?s:.)+\n---\n(?s:.)+\bkind:)",
-            // Vault service tokens.
-            @"s\.[A-Za-z]{24}",
         ];
         string text = Encoding.UTF8.GetString(GitleaksScanner.Configuration);
         string all = text[text.IndexOf("[[allowlists]]", StringComparison.Ordinal)..]
@@ -83,6 +79,32 @@ public sealed partial class SecretScanConfigurationTests : IDisposable
             Assert.StartsWith(pair.Second, pair.First, StringComparison.Ordinal);
             Assert.DoesNotContain(Alternatives(pair.First), alternative => FromTheBeginning(alternative) || ToTheEnd(alternative));
         });
+    }
+
+    // FIX-277: each of these allowances passes the value that it is meant for, and no credential that only holds one. Each text is put
+    // together here, so that this file holds none that a rule finds.
+    [Theory]
+    [InlineData("a Vault token that begins with letters", "findings")]
+    [InlineData("an older Vault token without a digit", "passed")]
+    [InlineData("a password that holds a variable", "findings")]
+    [InlineData("a variable for a password", "passed")]
+    [InlineData("a password that holds a template", "findings")]
+    [InlineData("a template for a password", "passed")]
+    public void AnAllowanceForAWholeValuePassesNoneThatOnlyHoldsIt(string value, string verdict)
+    {
+        const string letters = "hwqmvrdkzbtnyjcpxsgfHWQM";
+        const string mixed = "h7wq2mvr9dkz4btn6yjc3pxs8gfh5wqm";
+        string user = "cu" + "rl https://example.invalid/feed -u ";
+        SecretScan scan = ScanAddition("notes.txt", value switch
+        {
+            "a Vault token that begins with letters" => "Use " + "hv" + "s." + letters + mixed + mixed + mixed[..8],
+            "an older Vault token without a digit" => "Use " + "s" + "." + letters,
+            "a password that holds a variable" => user + "'widget:$a!" + mixed + "'",
+            "a variable for a password" => user + "\"widget:$FEED_KEY\"",
+            "a password that holds a template" => user + "'widget{{a}}:{{b}}" + mixed + "'",
+            _ => user + "\"{{user}}:{{key}}\"",
+        } + "\n");
+        Assert.Equal((verdict, verdict == "passed" ? 0 : 1), (scan.Verdict, scan.FindingCount));
     }
 
     [Theory]

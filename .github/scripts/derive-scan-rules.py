@@ -34,6 +34,11 @@ vault = by['vault-service-token']['allowlists'][0]['regexes']
 words = [r'(?i)^true|false|null$', r'(?i)^(?:true|false|null)$']
 assert c['allowlist']['regexes'].count(words[0]) == 1
 default = [words[1] if r == words[0] else r for r in c['allowlist']['regexes']]
+# These three hold for a whole value here: a variable or a template for a password in curl, and a Vault token of the older form.
+assert curl[3] == r'''['"]?[^:]+['"]?:['"]?\$(?:\d|\w+|\{(?:\d|\w+)})['"]?''' and curl[5] == r'''['"]?\$?{{[^}]+}}['"]?:['"]?\$?{{[^}]+}}['"]?'''
+assert vault == [r's\.[A-Za-z]{24}']
+curl = [f'^{r}$' if i in (3, 5) else r for i, r in enumerate(curl)]
+vault = [f'^{r}$' for r in vault]
 allow = []
 def block(desc, rules_, regexes, target=None, stop=None, paths=None):
     s = f'[[allowlists]]\ndescription = "{desc}"\n'
