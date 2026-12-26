@@ -486,9 +486,14 @@ Findings of that scan do not hold a push.
 
 What this protects, and what it does not:
 
-- Everything that a push itself brings is scanned each time. Its messages, the
-  blocked terms and the disclosure holds are checked too, and a finding there
-  refuses the push.
+- The scan of a push reads the files of every commit that the target does not hold.
+  From 0.9.7 (FIX-250) it also reads their messages and the names and addresses of
+  the people in them. A finding there refuses the push. The commit-message rules, the
+  blocked terms and the disclosure holds are checked too.
+- Only a scan of the whole history reads the names of files, folders, branches and
+  tags. A credential in such a name goes out with a push, holds no later one, and is
+  found when you scan the history again. A later release is to read these names at a
+  push too (FIX-276).
 - Branches, tags and pull requests that appear on the host later ask for no new
   scan, and nobody has looked at them until you run one. A new scan is worth
   running now and then, above all where other people open pull requests.

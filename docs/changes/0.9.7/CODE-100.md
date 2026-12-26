@@ -62,8 +62,11 @@
 > repository is declared or undeclared. One completed scan is enough, whatever it
 > finds. An incomplete or stopped scan, or the scan of another repository, admits
 > nothing. Branches, tags and pull requests that appear on the host later ask for
-> no new scan, so a new one is worth running now and then. Everything that a push
-> itself brings is scanned as before, and a finding there refuses it. If the
+> no new scan, so a new one is worth running now and then. A finding in the
+> scan of a push refuses it.
+> That scan reads the files of its commits and, with FIX-250, their messages and the
+> names and addresses of the people in them. Only a scan of the whole history reads
+> the names of files, folders, branches and tags. If the
 > estate has blocked terms, old commit messages that hold one are findings of the
 > scan too.
 >
@@ -87,7 +90,8 @@
 > tagger are read on lines of their own, and so are those in `Co-authored-by`,
 > `Signed-off-by` and similar trailers. In a repository recorded as public,
 > one completed scan admits the pushes that follow. It says nothing about branches,
-> tags and pull requests that appear on the host later. Review objects unreachable
+> tags and pull requests that appear on the host later. The scan of a push reads
+> less: no names of files, folders, branches or tags. Review objects unreachable
 > from those refs, pull-request, issue and discussion text, release assets,
 > Actions logs and artifacts, and the wiki on the host. Review the repositories
 > that submodules point to, the contents of compressed archives, and files kept

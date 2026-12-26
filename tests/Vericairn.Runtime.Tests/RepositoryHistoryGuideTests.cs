@@ -43,11 +43,15 @@ public sealed class RepositoryHistoryGuideTests
 
     // Review 1351: each sentence says what the rule does, also where it does less than a reader could hope for.
     [Theory]
+    [InlineData("The scan of a push reads the files of every commit that the target does not hold.")]
+    [InlineData("From 0.9.7 (FIX-250) it also reads their messages and the names and addresses of the people in them. A finding there refuses the push.")]
+    [InlineData("Only a scan of the whole history reads the names of files, folders, branches and tags.")]
     [InlineData("If only one branch or tag holds a finding, delete that branch or tag at the host, then scan again.")]
     [InlineData("If the host does not show the repository to the public yet, keep it private there until a scan passes.")]
     public void TheGuideSaysWhatAPushAndAFindingDo(string sentence)
     {
         Assert.Contains(sentence, Section("### First push to an already-public repository"), StringComparison.Ordinal);
+        Assert.DoesNotContain("Everything that a push itself brings", string.Join(' ', File.ReadAllLines(Guide())), StringComparison.Ordinal);
     }
 
     private static string Section(string heading) => string.Join(' ', File.ReadAllLines(Guide())
