@@ -11,7 +11,9 @@ using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Release;
 using Vericairn.Runtime.Service;
+using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Workers;
+using Vericairn.TestSupport;
 using Fixture = Vericairn.Runtime.Tests.ReleaseExposureExitTests.Fixture;
 
 namespace Vericairn.Runtime.Tests;
@@ -23,6 +25,7 @@ namespace Vericairn.Runtime.Tests;
 /// </summary>
 internal sealed class ReleaseClaimWorld : IDisposable
 {
+    private const string CancelReason = "It never left.";
     private readonly Fixture fixture = new();
     private readonly List<Home> homes = [];
     private readonly HashSet<string> judged = new(StringComparer.Ordinal);
@@ -35,19 +38,20 @@ internal sealed class ReleaseClaimWorld : IDisposable
     private bool changed, applying;
     private int documents;
 
-    public ReleaseClaimWorld(bool secondHome = false)
+    /// <summary>A world of one home, with a second one, or with a second folder of the estate in the first home.</summary>
+    public ReleaseClaimWorld(bool secondHome = false, bool secondFolder = false)
     {
         fixture.Service.Providers.Register(new Host(this));
         fixture.PrepareRelease(fixture.Service, exposed: false);
         var signer = new WritePresenceSigner(fixture.Run.Estate, fixture.Service, "desktop", charterPresence: null);
         IReadOnlyList<IDeviceKeyStore>? desk = fixture.Service.KeyStores;
-        var secondSigner = secondHome ? new WritePresenceSigner(fixture.Run.Estate, fixture.Service, "desktop", charterPresence: null) : null;
+        var secondSigner = secondHome || secondFolder ? new WritePresenceSigner(fixture.Run.Estate, fixture.Service, "desktop", charterPresence: null) : null;
         IReadOnlyList<IDeviceKeyStore>? secondDesk = fixture.Service.KeyStores;
         home = new(() => fixture.Service, fixture.Run.Reopen, signer, desk, signsWithDesk: false);
         homes.Add(home);
         fixture.Run.Reopen();
         before = Take();
-        if (secondSigner is not null) homes.Add(OpenSecondHome(secondSigner, secondDesk));
+        if (secondSigner is not null) homes.Add(OpenSecond(secondSigner, secondDesk, secondFolder));
     }
 
     internal enum Command { Submit, SubmitReconciled, Observe, Cancel, Resume, Reconcile }
@@ -81,12 +85,15 @@ internal sealed class ReleaseClaimWorld : IDisposable
     {
         Restore(before, before, $"The chain {chain}");
         (host, WasEnded) = (new(), false);
+        Journals.Clear();
+        Journals.Add(before.Journal);
         List<Copy> copies = [before];
         for (int step = 0; step < chain.Length; step++)
         {
             Next = chain[step] switch { 'b' => Outcome.RefusedBefore, 'h' => Outcome.RefusedByHost, 'l' => Outcome.LostAnswer, _ => Outcome.Started };
             Exposed = chain[step] == 'e';
-            LastCheck = chain[step] switch { 'a' => Change.Product, 'm' => Change.Clone, _ => Change.None };
+            LastCheck = chain[step] switch { 'a' or 'p' => Change.Product, 'm' => Change.Clone, 'n' => Change.Evidence, _ => Change.None };
+            Early = chain[step] is 'p' or 'n';
             if (chain[step] == 'f') Finish();
             Command command = chain[step] switch
             {
@@ -123,7 +130,11 @@ internal sealed class ReleaseClaimWorld : IDisposable
         Expose();
         if (Early) Apply();
         Service.BeforeSigningRecord = Reach;
-        Service.ReleaseJournalBoundary = _ => Reach();
+        Service.ReleaseJournalBoundary = moment =>
+        {
+            if (moment == "journal-written") Journals.Add(JournalNow());
+            Reach();
+        };
         Service.ReleaseBoundary = LastCheck == Change.None || Early ? null : stage =>
         {
             if (stage == "before-dispatch") Apply();
@@ -169,6 +180,61 @@ internal sealed class ReleaseClaimWorld : IDisposable
         applying = false;
     }
 
+    /// <summary>Submits another version of the product from this home.</summary>
+    public ReleaseResponse SubmitVersion(string version)
+    {
+        ReleaseGateSource.Prepare(Service, "Example/widget", fixture.Commit);
+        RecordEnvelope product = Service.Session.Load().Latest(fixture.Product);
+        ReleaseResponse answer = Service.ReleaseSubmit(fixture.Submit with { Version = version, Product = product.Id, Expected = product.ComputedHash, Reconciliation = null });
+        home.Reopen();
+        return answer;
+    }
+
+    /// <summary>Overwrites one of this home's two files of claims, so that nothing can read it.</summary>
+    public void DamageJournal(string name)
+    {
+        File.WriteAllText(JournalPaths()[name], "This is no database.");
+        home.Reopen();
+    }
+
+    /// <summary>A person writes the cancellation of each stop that is still open on its own line, as a record by hand.</summary>
+    public void CancelByHand()
+    {
+        bool known = home.Builds > 0 || Releases().Overlaps(started);
+        foreach (RecordEnvelope stop in Stops().Where(stop => Service.Session.Load().Latest(stop).Id == stop.Id))
+        {
+            WriteOutcome written = Service.NewRecord(new("operation", fixture.Operator, JsonSerializer.SerializeToElement(ReleaseFlow.Canceled(stop.Body, CancelReason)),
+                $"{stop.Subject!.Type}:{stop.Subject.Id}" + (stop.Subject.Hash is { } hash ? ":" + hash : ""), stop.Id, Expected: stop.ComputedHash));
+            trace.Add($"A person cancels stop {stop.Id} by hand: {(written.Ok ? "written" : written.Problem?.Message)} ({home.Builds} builds)");
+        }
+
+        home.Reopen();
+        Check([], known);
+    }
+
+    /// <summary>A person records by hand that the unknown attempt failed, without its run.</summary>
+    public WriteOutcome FailByHand()
+    {
+        RecordEnvelope attempt = Unknown!;
+        WriteOutcome written = Service.NewRecord(new("operation", fixture.Operator, JsonSerializer.SerializeToElement(ReleaseFlow.AfterRefusal(attempt.Body, "I found no run.")),
+            $"product:{attempt.Subject!.Id}", attempt.Id, Expected: attempt.ComputedHash));
+        // That statement is the person's own. What the runtime signs after it is judged as ever.
+        if (written.Written is { } record) judged.Add(record.Id);
+        home.Reopen();
+        return written;
+    }
+
+    /// <summary>What this home's journal files held before the chain and after each entry since, oldest first.</summary>
+    public List<IReadOnlyDictionary<string, byte[]>> Journals => home.Journals;
+
+    /// <summary>Puts this home's journal back to an earlier moment. The records stay.</summary>
+    public void PutJournalBack(int moment)
+    {
+        PlaceJournal(Journals[moment]);
+        trace.Add($"The journal is put back to its moment {moment} of {Journals.Count}.");
+        home.Reopen();
+    }
+
     /// <summary>What the last command answered.</summary>
     public IReadOnlyList<ReleaseResponse> Answers { get; private set; } = [];
 
@@ -196,7 +262,10 @@ internal sealed class ReleaseClaimWorld : IDisposable
         Restore(records, end with { Journal = ImmutableDictionary<string, byte[]>.Empty, Builds = 0 });
 
     public Copy Take() => new(Files().ToDictionary(path => path, path => File.ReadAllBytes(Path.Combine(Service.Root, path)), StringComparer.Ordinal),
-        JournalPaths().Where(pair => File.Exists(pair.Value)).ToDictionary(pair => pair.Key, pair => File.ReadAllBytes(pair.Value), StringComparer.Ordinal), home.Builds, started);
+        JournalNow(), home.Builds, started);
+
+    private Dictionary<string, byte[]> JournalNow() =>
+        JournalPaths().Where(pair => File.Exists(pair.Value)).ToDictionary(pair => pair.Key, pair => File.ReadAllBytes(pair.Value), StringComparer.Ordinal);
 
     /// <summary>Puts the records back to a copy. This home's journal stays, or is the one of the chain's end where a new case begins.</summary>
     public void Restore(Copy records, Copy? end = null, string? start = null)
@@ -215,14 +284,25 @@ internal sealed class ReleaseClaimWorld : IDisposable
         if (end is not null)
         {
             (home.Builds, started) = (end.Builds, end.Started);
-            foreach ((string name, string path) in JournalPaths())
-            {
-                if (end.Journal.TryGetValue(name, out byte[]? bytes)) File.WriteAllBytes(path, bytes);
-                else File.Delete(path);
-            }
+            PlaceJournal(end.Journal);
         }
 
         home.Reopen();
+    }
+
+    private void PlaceJournal(IReadOnlyDictionary<string, byte[]> journal)
+    {
+        foreach ((string name, string path) in JournalPaths())
+        {
+            // Written as the runtime writes it. A file that others can read is refused, and a case with one would prove nothing.
+            if (!journal.TryGetValue(name, out byte[]? bytes)) File.Delete(path);
+            else
+            {
+                OwnerOnlyState.CreateDirectory(Path.GetDirectoryName(path)!, Service.Session.Home);
+                File.WriteAllBytes(path, bytes);
+                if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, OwnerOnlyState.FileMode);
+            }
+        }
     }
 
     public string Trace => $"{Name}\nThe steps:\n{string.Join('\n', trace)}";
@@ -234,9 +314,9 @@ internal sealed class ReleaseClaimWorld : IDisposable
         fixture.Dispose();
     }
 
-    private Home OpenSecondHome(WritePresenceSigner signer, IReadOnlyList<IDeviceKeyStore>? desk)
+    private Home OpenSecond(WritePresenceSigner signer, IReadOnlyList<IDeviceKeyStore>? desk, bool inThisHome)
     {
-        string root = Path.Combine(fixture.Run.Scratch, "second", "estate"), state = Path.Combine(fixture.Run.Scratch, "second", "home");
+        string root = Path.Combine(fixture.Run.Scratch, "second", "estate"), state = inThisHome ? fixture.Service.Session.Home : Path.Combine(fixture.Run.Scratch, "second", "home");
         foreach ((string path, byte[] bytes) in before.Files)
         {
             string file = Path.Combine(root, path);
@@ -245,7 +325,7 @@ internal sealed class ReleaseClaimWorld : IDisposable
         }
 
         Directory.CreateDirectory(state);
-        fixture.RememberNotes(state);
+        if (!inThisHome) fixture.RememberNotes(state);
         EstateService service = Open();
         return new(() => service, () => { service.Dispose(); service = Open(); }, signer, desk, signsWithDesk: true);
 
@@ -268,7 +348,7 @@ internal sealed class ReleaseClaimWorld : IDisposable
             case Command.Submit: yield return () => Service.ReleaseSubmit(submit); break;
             case Command.SubmitReconciled: yield return () => Service.ReleaseSubmit(submit with { Reconciliation = "The cause is removed." }); break;
             case Command.Observe: yield return () => Service.ReleaseObserve(fixture.Observe); break;
-            case Command.Cancel: yield return () => Service.ReleaseObserve(fixture.Observe with { Cancel = "It never left." }); break;
+            case Command.Cancel: yield return () => Service.ReleaseObserve(fixture.Observe with { Cancel = CancelReason }); break;
             case Command.Reconcile: yield return () => Service.ReleaseObserve(fixture.Observe with { Reconcile = true }); break;
             case Command.Resume:
                 // Every stop of this copy, approved as far as it can be, not only the current one.
@@ -333,6 +413,32 @@ internal sealed class ReleaseClaimWorld : IDisposable
     public RecordEnvelope Operation(string status) => Service.Session.Load().Current("operation").Last(record => EstateModel.BodyString(record, "action") == ReleaseFlow.DispatchAction
         && EstateModel.BodyString(record, "status") == status);
 
+    /// <summary>
+    /// The newest attempt to resume a stop whose outcome the records do not know, read from the records alone: it was signed, and neither
+    /// its refusal, its run nor its end was. Null when there is none.
+    /// </summary>
+    public RecordEnvelope? Unknown => Service.Session.Load().Current("operation").FirstOrDefault(record => EstateModel.BodyString(record, "status") is "not-started" or "uncertain"
+        && record.Body.GetProperty("target") is var target && RunExposure.Text(target, "releaseStop") is not null && RunExposure.Text(target, "run") is null);
+
+    /// <summary>Every attempt to resume a stop, as it was signed before its handoff, oldest first.</summary>
+    public RecordEnvelope[] Attempts() => [.. Service.Session.Load().OfType("operation").Where(record => EstateModel.BodyString(record, "status") == "uncertain"
+        && RunExposure.Text(record.Body.GetProperty("target"), "releaseStop") is not null).OrderBy(record => record.Id, StringComparer.Ordinal)];
+
+    /// <summary>Whether a person canceled a release that was held, which ends its version.</summary>
+    public bool CanceledStop => Stops().Length > 0 && Service.Session.Load().Current("operation").Any(record => EstateModel.BodyString(record, "status") == "canceled"
+        && EstateModel.BodyString(record, "reconciliation") == CancelReason);
+
+    /// <summary>
+    /// Whether a journal holds the entry that the provider verifiably refused this attempt, or the unknown one of these records, and
+    /// nothing after it.
+    /// </summary>
+    public bool Refused(IReadOnlyDictionary<string, byte[]> journal, Copy records, RecordEnvelope? attempt = null)
+    {
+        Restore(records, records with { Journal = journal });
+        return (attempt ?? Unknown) is { } refused
+            && new ReleaseDispatchJournal(Service.Session).State("github-releases:example/widget:v1.0.0", refused) == ReleaseClaimState.NothingStarted;
+    }
+
     /// <summary>Every signed operation of this folder.</summary>
     public RecordReference[] Operations() => [.. Service.Session.Load().OfType("operation").Select(record => record.Reference)];
 
@@ -379,6 +485,7 @@ internal sealed class ReleaseClaimWorld : IDisposable
         public WritePresenceSigner Signer => signer;
         public IReadOnlyList<IDeviceKeyStore>? Desk => desk;
         public int Builds { get; set; }
+        public List<IReadOnlyDictionary<string, byte[]>> Journals { get; } = [ImmutableDictionary<string, byte[]>.Empty];
 
         public void Reopen()
         {

@@ -68,6 +68,12 @@ public sealed class ReleaseRefusedResumptionTests
             Assert.All([release.Observe(), release.Submit()], held => Assert.Equal((release.Stop.Id, "verified-non-dispatch", "resume"),
                 (held.Recovery?.StopOperation, held.Recovery?.Evidence, held.Recovery?.NextAction)));
             Assert.Equal(operations, release.Operations);
+            // The status names the held release with its next action, and its list of what needs attention asks to reconcile nothing.
+            IReadOnlyList<CommunicationAttention> attention = CommunicationPresentation.Attention(release.Fixture.Service, release.Fixture.Operator);
+            Assert.DoesNotContain(attention, item => item.Record == release.Latest().Id || item.Text.Contains("reconcile the original effect", StringComparison.Ordinal));
+            string stops = release.Fixture.Service.Status().Json.GetProperty("exposureStops").GetRawText();
+            Assert.Contains($"\"stopOperation\":\"{release.Stop.Id}\"", stops, StringComparison.Ordinal);
+            Assert.Contains("\"evidence\":\"verified-non-dispatch\",\"nextAction\":\"resume\"", stops, StringComparison.Ordinal);
         }
 
         release.Correct();
@@ -79,19 +85,43 @@ public sealed class ReleaseRefusedResumptionTests
     public void AnInterruptedRefusalGoesOnToItsOneBuildToo(string change, string code)
     {
         // The refused resumption ends at each journal entry and signature that it reaches, as a process that is stopped there.
+        int unknown = 0;
         for (int end = 1; ; end++)
         {
             using var release = new Release(change, scripted: true);
             bool ended = release.Interrupted(end);
             Assert.Equal(0, release.Builds);
+            string moment = $"{change} ({code}), ended at {end}: ";
 
-            // The records say nothing untrue, and the next commands can still settle the release.
+            // The records say nothing untrue. Where they show the refusal, the next commands can still settle the release.
             ReleaseResponse observed = release.Observe();
-            Assert.True(observed.Recovery?.Evidence == "verified-non-dispatch", $"{change} ({code}), ended at {end}: {observed.Message}");
             release.Correct();
-            release.GoOnToItsBuild();
+            if (release.OutcomeIsUnknown)
+            {
+                // The attempt was signed, and its refusal was not. It counts as started.
+                Assert.EndsWith("Nothing here proves that no build was started. If there is none, use the next version number, for example 1.0.1.", observed.Message, StringComparison.Ordinal);
+                Assert.All([release.Resume(release.Stop), release.Submit(), release.Cancel()], refused =>
+                    Assert.True(!refused.Ok && refused.Message.Contains("and its outcome is not known. Nothing here proves that no build was started", StringComparison.Ordinal), moment + refused.Message));
+                Assert.Equal(0, release.Builds);
+                unknown++;
+            }
+            else if (observed.Recovery?.Evidence == "canceled")
+            {
+                // The revised product had ended the approval in the attempt's own line, and the journal did not know of it yet.
+                Assert.True(release.NeedsFreshApproval, moment + observed.Message);
+                Assert.False(release.Resume(release.Stop).Ok);
+                Assert.Equal(0, release.Builds);
+            }
+            else
+            {
+                Assert.True(observed.Recovery?.Evidence == "verified-non-dispatch", moment + observed.Message);
+                release.GoOnToItsBuild();
+            }
+
             if (!ended) break;
         }
+
+        Assert.True(unknown >= 1);
     }
 
     [Theory]
@@ -105,6 +135,12 @@ public sealed class ReleaseRefusedResumptionTests
             bool ended = release.Interrupted(end);
 
             ReleaseResponse canceled = release.Cancel();
+
+            if (release.OutcomeIsUnknown)
+            {
+                Assert.Contains("and its outcome is not known. Nothing here proves that no build was started", canceled.Message, StringComparison.Ordinal);
+                continue;
+            }
 
             Assert.True(canceled.Ok, $"{change}, ended at {end}: {canceled.Message}");
             Assert.Equal("canceled", canceled.Status);
@@ -158,21 +194,38 @@ public sealed class ReleaseRefusedResumptionTests
     }
 
     [Fact]
-    public void AnotherRuntimeThatGoesOnMeanwhileEndsTheFirstResumptionBeforeItsClaim()
+    public void AnotherRuntimeDoesNotGoOnFromAnAttemptThatIsUnderWay()
     {
         using var release = new Release("an untracked file", scripted: true);
         ReleaseResponse? second = null;
 
-        // The first runtime signed its intent. Before its handoff the same stop is resumed from another process.
+        // The first runtime signed its intent. Before its handoff the same stop is resumed from another process, which cannot know the outcome.
         ReleaseResponse first = release.Resume(release.Stop, whileSigning: () => second = release.ResumeElsewhere());
 
-        Assert.True(second!.Ok, second.Message);
-        Assert.False(first.Ok);
-        Assert.Contains(first.Problem!.Findings, finding => finding.Code == "release.intent-changed");
-        Assert.Contains("Another command claimed or canceled this release meanwhile. Observe the release.", first.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("Nothing was started", first.Message, StringComparison.Ordinal);
+        Assert.False(second!.Ok);
+        Assert.Contains("and its outcome is not known. Nothing here proves that no build was started", second.Message, StringComparison.Ordinal);
+        Assert.True(first.Ok, first.Message);
         Assert.Equal(1, release.Builds);
         Assert.Equal(0, release.Fixture.Service.Validate().Errors);
+    }
+
+    [Fact]
+    public void ARefusalAfterAnotherProcessEnteredItsClaimSaysSo()
+    {
+        using var release = new Release("an untracked file", scripted: true);
+        string home = release.Fixture.Service.Session.Home;
+
+        ReleaseResponse refused = release.Resume(release.Stop, whileSigning: () =>
+        {
+            release.Change();
+            using EstateSession other = EstateSession.Open(release.Fixture.Service.Root, readOnly: false, home: home);
+            Assert.True(new ReleaseDispatchJournal(other).Claim("github-releases:example/widget:v1.0.0", release.Stop));
+        });
+
+        Assert.False(refused.Ok);
+        Assert.Contains("Another command claimed or canceled this release meanwhile. Observe the release.", refused.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("Nothing was started", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(0, release.Builds);
     }
 
     [Fact]
@@ -231,6 +284,7 @@ public sealed class ReleaseRefusedResumptionTests
 
         public Fixture Fixture { get; } = new();
         public RecordEnvelope Stop { get; }
+        public bool OutcomeIsUnknown => EstateModel.BodyString(Latest(), "status") == "uncertain";
         public bool NeedsFreshApproval => change == "a new product revision";
         public int Builds => Fixture.Provider.Builds.Dispatches.Count;
         public int Operations => Fixture.Service.Session.Load().OfType("operation").Count();

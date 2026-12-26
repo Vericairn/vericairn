@@ -17,7 +17,8 @@ public sealed class ReleaseClaimRuleTests
     /// <summary>
     /// The chains, one step a letter. A submission, or the resumption of a held one, is refused before the handoff (b) or by the host with
     /// no run found (h), loses its answer (l), or starts the build (s). A submission is held for approval (e). The last check before the
-    /// handoff can refuse either: because the product was revised (a), or because a registered clone was changed for a while (m). A
+    /// handoff can refuse either: because the product was revised (a), or because a registered clone was changed for a while (m). The
+    /// product can also be revised before a resumption (p), or the evidence that its approval names changed (n). A
     /// cancellation (c) and the observation of the finished build (f) are steps of their own.
     /// </summary>
     public static TheoryData<string> Chains() => new(
@@ -134,11 +135,20 @@ public sealed class ReleaseClaimRuleTests
             var random = new Random(seed);
             using var world = new World { Name = $"Seed {seed}" };
             List<Copy> copies = [world.Take()];
+            // In every third walk the journal is put back to an earlier moment, and the records stay the newest. In the others it is the reverse.
+            // Such a walk holds the release and loses an answer more often, since that is what an older journal knows nothing of.
+            bool olderJournal = seed % 3 == 0;
             for (int step = 0; step < 20; step++)
             {
-                if (random.Next(3) == 0) world.Restore(copies[random.Next(copies.Count)]);
+                if (random.Next(3) == 0)
+                {
+                    if (olderJournal) world.PutJournalBack(random.Next(world.Journals.Count));
+                    else world.Restore(copies[random.Next(copies.Count)]);
+                }
+
                 world.Next = random.Next(20) switch { < 8 => Outcome.RefusedBefore, < 15 => Outcome.RefusedByHost, < 16 => Outcome.LostAnswer, _ => Outcome.Started };
                 world.Exposed = random.Next(3) == 0;
+                if (olderJournal && random.Next(2) == 0) (world.Next, world.Exposed) = (Outcome.LostAnswer, true);
                 world.LastCheck = random.Next(12) switch { 0 => Change.Product, 1 => Change.Clone, 2 => Change.Evidence, _ => Change.None };
                 world.Early = random.Next(2) == 0;
                 Command command = random.Next(20) switch
@@ -154,7 +164,8 @@ public sealed class ReleaseClaimRuleTests
             world.Correct();
             foreach (Copy copy in copies.OrderBy(_ => random.Next()).Take(6))
             {
-                world.Restore(copy);
+                if (olderJournal) world.PutJournalBack(random.Next(world.Journals.Count));
+                else world.Restore(copy);
                 world.TryEveryWayOut();
             }
 

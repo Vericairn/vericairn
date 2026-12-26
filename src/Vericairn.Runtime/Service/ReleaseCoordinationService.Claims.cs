@@ -44,8 +44,10 @@ internal sealed partial class ReleaseCoordinationService
         return message is null ? null : new("release.claim", message, []);
 
         string Unreadable(string file, string says) => $"{file} cannot be read{at}. It says {says}, so every version stays held until it can be read. Next: end other Vericairn commands and try "
-            + "again. If that does not help, let the file belong to your account alone, readable and writable by nobody else, or restore it from a backup of the Vericairn home. Do not delete it: "
-            + "an older copy of the records could then start a second build." + (at.Length == 0 ? " The operator's own command names the file." : "");
+            + "again. If that does not help, let the file belong to your account alone, readable and writable by nobody else. Do not delete the file, and do not put an older one in its place: a "
+            + "release that has a build could then be started again. A backup is as dangerous as deleting the file, unless it was made after the last submission, resumption and cancellation of "
+            + "every release of this estate. Without such a backup, leave the file as it is and submit the next version number from another Vericairn home that has the newest records."
+            + (at.Length == 0 ? " The operator's own command names the file." : "");
     }
 
     // The number after this one, as an example: the operator chooses it.
@@ -152,15 +154,33 @@ internal sealed partial class ReleaseCoordinationService
 
         // The caller names a status that no cancellation follows.
         bool resumed = ResumedStop(current, stop);
-        if (status is not ("not-started" or "uncertain" or "known-failure") || resumed && dispatchJournal.CanResume(stop, journalIdentity)) return null;
-        if (dispatchJournal.HasOpenClaim(journalIdentity) || dispatchJournal.IsFenced(journalIdentity))
+        if (status is not ("not-started" or "uncertain" or "known-failure")) return null;
+        bool unresolved = dispatchJournal.HasOpenClaim(journalIdentity) || dispatchJournal.IsFenced(journalIdentity), held = dispatchJournal.CanResume(stop, journalIdentity);
+        // The stop's proof counts for an attempt only where the attempt's own record says that nothing was started.
+        if (OutcomeUnknown(current, stop) && (unresolved || held)) return new("release.reconcile", UnknownOutcome(version, current, stop), []);
+        if (resumed && held) return null;
+        if (unresolved)
             return new("release.reconcile", "A claim is unresolved. Observe and verify the original provider outcome before cancellation.", []);
-        return new("release.claim", dispatchJournal.Knows(stop) ? OlderRecords(version) + " " + RestoreNewest : resumed
+        return new("release.claim", dispatchJournal.Knows(stop) ? OlderRecords(version) + " " + RestoreNewest : resumed && !RefusedByLastCheck(current)
             ? $"Operation {current.Id} claimed release {version} for the approved stop {stop.Id}. The release journal of this folder has no entry of that claim, so nothing here proves that no build was started, and nothing was canceled. "
-                + "Next: settle the release in the folder and Vericairn home that resumed it, or observe it here to record its build."
-            : $"Stop {stop.Id} holds release {version}. The release journal of this folder has no entry of that stop, so nothing here proves that no build was started, and nothing was canceled. "
-                + "Next: cancel or resume the release in the folder and Vericairn home that held it.", []);
+                + $"Next: settle the release in the folder and Vericairn home that resumed it, or observe it here to record its build. If that was here and there is no build, {NextNumber(version)}"
+            : HeldInAnotherHome(version, stop, " and nothing was canceled"), []);
     }
+
+    private static string HeldInAnotherHome(string version, RecordEnvelope stop, string outcome = " and the release does not go on here") =>
+        $"Stop {stop.Id} holds release {version}. The release journal of this folder has no entry of that stop, so nothing here proves that no build was started,{outcome}. "
+            + $"Next: cancel or resume the release in the folder and Vericairn home that held it. If that was here, {NextNumber(version)}";
+
+    // The records show that the approved stop was to be resumed, and not what followed. This home's journal can be older than that.
+    private static string UnknownOutcome(string version, RecordEnvelope attempt, RecordEnvelope stop) =>
+        $"Operation {attempt.Id} was to resume release {version} from the approved stop {stop.Id}, and its outcome is not known. {CountsAsStarted}, so the release is neither resumed nor canceled. "
+            + $"Next: observe the release, which records its build when there is one. {NoBuildFound(version)}";
+
+    private const string CountsAsStarted = "Nothing here proves that no build was started";
+
+    private static string NoBuildFound(string version) => "If there is none, " + NextNumber(version);
+
+    private static string NextNumber(string version) => $"use the next version number{NextVersion(version)}.";
 
     /// <summary>Whether a revision of the release was written to claim this exact stop.</summary>
     private static bool ResumedStop(RecordEnvelope current, RecordEnvelope stop)
