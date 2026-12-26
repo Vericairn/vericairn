@@ -949,7 +949,10 @@ operator supplies. The starting commit is excluded. Every checked merge
 attempts the audit for its declared target after the landing is confirmed.
 When the provider cannot establish history or another required observation,
 the audit identifies the target and the gap, and the confirmed merge stands.
-An incomplete receipt advances no coverage.
+An incomplete receipt advances no coverage. When an audit shows that the branch
+was without the commit where an earlier one ended, that earlier audit no longer
+counts as coverage. The next checked merge's audit then starts at the last such
+commit that the branch held all the time, and names what came back.
 
 The signed `change-observe` operation of kind `target-history` records the
 range, counts, and findings. It names the unmatched commits it can place,
@@ -976,14 +979,15 @@ an unchanged gap ask again.
 
 A finding is about the target itself: a commit without a checked merge, a
 changed queue workflow, a part of the history that could not be read, a
-rewritten branch, or a host setting. What it is about and the reason identify
-it. An ask that names a finding answers for it at every later look, whoever
+rewritten branch, a checked merge that is missing from the branch, or a host
+setting. What it is about and the reason identify it. An ask that names a finding answers for it at every later look, whoever
 looks, in any process, and whatever else the looks find. This holds for the
 audit at a merge, `changes audit`, `changes observe`, and an operator action
 that waits or finishes, and also after the ask is answered or closed. An ask
 that named a gap and a host setting still answers for the gap when the setting
 clears, and the other way around. An ask about a part of the history answers
-for each smaller part of it too.
+for each smaller part of it too when the audits on record show the first parents
+between the two. Otherwise the smaller part is asked about once more.
 
 An audit asks about exactly the findings that no ask answers for, in one ask.
 When there are none, the answer has an ask that stands, and its message names
@@ -996,10 +1000,23 @@ the finding closes. A finding that comes back after that raises a new ask. Only
 an audit that began to read after the ask was recorded can close it:
 
 - A part of the history closes when such audits read all of it, one of them or
-  several together. What was read before the ask does not count.
-- A commit closes when it has a checked merge, or when an audit passes its
-  place on the branch and the commit is not there.
+  several together, or all that the branch then has after the same starting
+  commit. What was read before the ask does not count.
+- A commit closes when it has a checked merge, or when an audit shows that the
+  branch is without it. Either the branch ends at an older commit, or the audit
+  read every commit after its starting commit, this one is not among them, and
+  the record says that the starting commit does not have it. So commits that
+  leave the branch together and come back are all asked about again.
+- A rewrite closes when the branch reaches the starting commit again, or no
+  longer has the commit that it was rewritten to. The same rewrite is then asked
+  about again.
+- A checked merge that is missing from the branch closes when an audit finds it
+  there.
 - A host setting closes when an audit reads it otherwise.
+
+When the audits on record cannot show that a finding is over, its ask stands. An
+audit of a merge reads the branch up to that merge. It says nothing about a
+commit above the merge when the merge was requested before the ask.
 
 Audits of one target are recorded in the order in which they read it. An audit
 that another process overtook while it read reads the target again, up to three
@@ -1028,10 +1045,13 @@ ask, says which audit is pending, and leaves the action unfinished. Run
 `operator unfinished --finish` again to make it.
 
 An ask that an earlier audit lost can be recovered while an operator action is
-open. It then travels with the action's
-[trail](operator-actions.md#the-push-and-merge-trail-reaches-the-estate-093),
-whichever command recovers it, in any process on the same clone. So does one
-that a later look at the action's merge recovers.
+open. When the action's operator runs the command that recovers it, the ask
+travels with the action's
+[trail](operator-actions.md#the-push-and-merge-trail-reaches-the-estate-093).
+This holds for every command, in any process on the same clone, and for one that
+looks at the action's merge later. An ask that an agent recovers is the agent's
+own record, and the open action does not carry it. Commit it first, then finish
+the action.
 
 The audit detects discrepancies after landing. A rewrite or a push from an
 older copy can leave the starting commit off the target's first-parent line.
@@ -1046,8 +1066,10 @@ histories share no commit, every commit on the branch is new. The audit names
 them all within two limits: the 10,000 commits of the lists, and about 4,200
 commits in one signed record. It says when it did not read or keep everything.
 When the list cannot be read either, it names the branch's tip and says that
-the rest is unread. In 0.9.7 the gap keeps coverage open. Closing that gap is
-planned for 0.9.8.
+the rest is unread. After a rewrite, the next checked merge's audit starts at the
+last audited commit that the branch kept, so it can read the new line whole.
+When the branch kept none, the gap keeps coverage open in 0.9.7. Closing that
+gap is planned for 0.9.8.
 
 ### Required merge queues (0.9.3)
 
