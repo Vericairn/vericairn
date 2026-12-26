@@ -29,6 +29,11 @@ curl = by['curl-auth-user']['allowlists'][0]['regexes']; assert curl[0].startswi
 k8s = by['kubernetes-secret-yaml']['allowlists']
 nuget = by['nuget-config-password']['allowlists'][0]['regexes']; assert nuget[2] == r'^\%\S.*\%$'
 vault = by['vault-service-token']['allowlists'][0]['regexes']
+# FIX-277: Vericairn's form of this allowance passes one of the three words alone. SecretScanConfigurationTests holds every allowance to its
+# anchors.
+words = [r'(?i)^true|false|null$', r'(?i)^(?:true|false|null)$']
+assert c['allowlist']['regexes'].count(words[0]) == 1
+default = [words[1] if r == words[0] else r for r in c['allowlist']['regexes']]
 allow = []
 def block(desc, rules_, regexes, target=None, stop=None, paths=None):
     s = f'[[allowlists]]\ndescription = "{desc}"\n'
@@ -38,7 +43,7 @@ def block(desc, rules_, regexes, target=None, stop=None, paths=None):
     s += 'regexes = ' + arr(regexes) + '\n'
     if stop: s += 'stopwords = [\n' + ''.join(f'    {json.dumps(w)},\n' for w in stop) + ']\n'
     allow.append(s)
-block("Placeholders, template references, booleans, repeated characters, format specifiers and file paths", None, c['allowlist']['regexes'])
+block("Placeholders, template references, booleans, repeated characters, format specifiers and file paths", None, default)
 block("Generic keys: a value without a digit", ['generic-api-key'], g[0]['regexes'])
 block("Generic keys: key, token and secret words that name no credential, and common words", ['generic-api-key'], g[1]['regexes'], 'match', g[1]['stopwords'])
 block("Generic keys: build secret mounts and module imports", ['generic-api-key'], g[2]['regexes'], 'line')

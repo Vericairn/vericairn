@@ -45,6 +45,124 @@ public sealed partial class SecretScanConfigurationTests : IDisposable
         Assert.Equal("sha256:" + Convert.ToHexStringLower(SHA256.HashData(GitleaksScanner.Configuration)), GitleaksScanner.ConfigurationHash);
     }
 
+    // FIX-277: an allowance describes a whole value, so its expression is one alternative from the value's beginning to its end. The others
+    // look for a part of a value, of a match or of a line: this is the whole list of them, and none may have an anchor that holds for some
+    // of its alternatives only.
+    [Fact]
+    public void EveryAllowanceHoldsForAWholeValueOrIsNamedHere()
+    {
+        string[] parts =
+        [
+            // Generic keys: phrases in the name or the value, and two forms of a line.
+            "(?i)(?:access(?:ibility|or)|access[_.-]?id|",
+            "--mount=type=secret,",
+            @"import[ \t]+{[ \t\w,]+}[ \t]+from[ \t]+['""][^'""]+['""]",
+            // Basic authorization in curl.
+            @"['""]?<[^>]+>['""]?:['""]?<[^>]+>|<[^:]+:[^>]+>['""]?",
+            @"[^:]+:\[[^]]+]",
+            @"['""]?[^:]+['""]?:['""]?\$(?:\d|\w+|\{(?:\d|\w+)})['""]?",
+            @"\$\([^)]+\):\$\([^)]+\)",
+            @"['""]?\$?{{[^}]+}}['""]?:['""]?\$?{{[^}]+}}['""]?",
+            // Kubernetes secrets: one entry, whose shape the rule gives, and two documents in a match.
+            @"[\w.-]+:(?:[ \t]*(?:\||>[-+]?)\s+)?[ \t]*(?:\{\{[ \t\w""|$:=,.-]+}}|""""|'')",
+            @"(kind:(?s:.)+\n---\n(?s:.)+\bdata:|data:(?s:.)+\n---\n(?s:.)+\bkind:)",
+            // Vault service tokens.
+            @"s\.[A-Za-z]{24}",
+        ];
+        string text = Encoding.UTF8.GetString(GitleaksScanner.Configuration);
+        string all = text[text.IndexOf("[[allowlists]]", StringComparison.Ordinal)..]
+            + GitleaksScanner.ReleaseBasisAllowance(["objects/" + new string('0', 64), "objects/" + new string('1', 64)], [new string('2', 40), new string('3', 40)]);
+        string[] expressions = [.. Regex.Matches(all, "^    '''(?<expression>.*)''',$", RegexOptions.Multiline).Select(match => match.Groups["expression"].Value)];
+        Assert.Equal(Regex.Count(all, "'''") / 2, expressions.Length);
+        Assert.Equal(30, expressions.Length);
+
+        string[] open = [.. expressions.Where(expression => !HoldsForTheWholeValue(expression))];
+        Assert.Equal(parts.Length, open.Length);
+        Assert.All(open.Zip(parts), pair =>
+        {
+            Assert.StartsWith(pair.Second, pair.First, StringComparison.Ordinal);
+            Assert.DoesNotContain(Alternatives(pair.First), alternative => FromTheBeginning(alternative) || ToTheEnd(alternative));
+        });
+    }
+
+    [Theory]
+    [InlineData("(?i)^true|false|null$", false)]
+    [InlineData("^(?:true|false)|null$", false)]
+    [InlineData("(?:^true|false)$", false)]
+    [InlineData("^true", false)]
+    [InlineData("null$", false)]
+    [InlineData(@"^null\$", false)]
+    [InlineData("true", false)]
+    [InlineData("(?i)^(?:true|false|null)$", true)]
+    [InlineData(@"\A[|(]\|\(\z", true)]
+    [InlineData(@"^[]|]+\\$", true)]
+    public void AnAllowanceThatIsOpenAtAnEndIsSeen(string expression, bool whole) => Assert.Equal(whole, HoldsForTheWholeValue(expression));
+
+    // FIX-277: no rule of this version takes one of the words alone as its value, so the expression itself is read here.
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("False", true)]
+    [InlineData("NULL", true)]
+    [InlineData("true7", false)]
+    [InlineData("7true", false)]
+    [InlineData("7false", false)]
+    [InlineData("false7", false)]
+    [InlineData("7null", false)]
+    [InlineData("null7", false)]
+    [InlineData("truefalse", false)]
+    [InlineData("a\nfalse\nb", false)]
+    public void TheAllowanceForWordsPassesTheWordsAlone(string value, bool passes)
+    {
+        string text = Encoding.UTF8.GetString(GitleaksScanner.Configuration);
+        string expression = Assert.Single(Regex.Matches(text, "^    '''(?<expression>.*null.*)''',$", RegexOptions.Multiline)).Groups["expression"].Value;
+        Assert.Equal(passes, Regex.IsMatch(value, expression, RegexOptions.CultureInvariant));
+    }
+
+    private static bool HoldsForTheWholeValue(string expression) =>
+        Alternatives(expression) is [string only] && FromTheBeginning(only) && ToTheEnd(only);
+
+    private static bool FromTheBeginning(string alternative) => Regex.IsMatch(alternative, @"\A(?:\(\?[a-z]+\))?(?:\^|\\A)");
+
+    private static bool ToTheEnd(string alternative) => Regex.IsMatch(alternative, @"(?<!\\)(?:\\\\)*(?:\$|\\z)\z");
+
+    // The alternatives that stand in no group: an anchor in one of them says nothing about the others.
+    private static List<string> Alternatives(string expression)
+    {
+        var alternatives = new List<string>();
+        int depth = 0, from = 0;
+        bool set = false;
+        for (int at = 0; at < expression.Length; at++)
+        {
+            switch (expression[at])
+            {
+                case '\\':
+                    at++;
+                    break;
+                case '[' when !set:
+                    set = true;
+                    if (expression.AsSpan(at + 1).StartsWith("^")) at++;
+                    // A bracket that comes first in a set is one of its characters.
+                    if (expression.AsSpan(at + 1).StartsWith("]")) at++;
+                    break;
+                case ']':
+                    set = false;
+                    break;
+                case '(' when !set:
+                    depth++;
+                    break;
+                case ')' when !set:
+                    depth--;
+                    break;
+                case '|' when !set && depth == 0:
+                    alternatives.Add(expression[from..at]);
+                    from = at + 1;
+                    break;
+            }
+        }
+        alternatives.Add(expression[from..]);
+        return alternatives;
+    }
+
     // FIX-150: the inventory allowance is the last, for every rule, and only where its path condition and its line's shape both hold.
     [Fact]
     public void TheInventoryAllowanceIsTheLastAndHoldsOnlyWithItsPathAndLineShape()
