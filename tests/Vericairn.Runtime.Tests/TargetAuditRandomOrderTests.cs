@@ -39,12 +39,12 @@ public sealed class TargetAuditRandomOrderTests
     }
 
     /// <summary>
-    /// The suite's own seeds. When any one part of the correction is taken out, at least one of them fails, and mostly several. A larger
-    /// range runs on request: VERICAIRN_AUDIT_ORDER_SEEDS=1-2000.
+    /// The suite's own seeds. When one part of the correction is taken out, at least one of them fails, and mostly several. Three parts are
+    /// needed so rarely that only the rows of their own show them. A larger range runs on request: VERICAIRN_AUDIT_ORDER_SEEDS=1-2000.
     /// </summary>
     public static TheoryData<int> Seeds() => Environment.GetEnvironmentVariable("VERICAIRN_AUDIT_ORDER_SEEDS")?.Split('-') is [var first, var last]
         ? [.. Enumerable.Range(int.Parse(first, CultureInfo.InvariantCulture), int.Parse(last, CultureInfo.InvariantCulture) - int.Parse(first, CultureInfo.InvariantCulture) + 1)]
-        : [3, 4, 12, 13, 21, 32, 36, 45, 51, 52];
+        : [19, 27, 39, 69, 86, 128, 131, 274, 294, 804];
 
     // Each action adds some twenty signed records, and every write judges the whole estate.
     private const int Actions = 3;
