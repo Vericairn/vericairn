@@ -364,7 +364,8 @@ scan and revise the resource directly.
    the revision, the next push needs one completed scan of that resource.
 
 3. Once the resource records public visibility, change the host's visibility
-   to public. If you recorded an operator request, close it with
+   to public. If you scan again before that and the scan finds something, keep
+   the host private until a scan passes. If you recorded an operator request, close it with
    `operator done <request-id> --by <operator-id> --expected <request-hash>`.
    The addressed operator closes the request without a link. Completion pins
    the public resource revision and requires a live provider observation that
@@ -474,12 +475,14 @@ remote advertised then. A scan that is incomplete, was stopped, or belongs to
 another repository admits nothing. The scan belongs to the resource at its
 recorded location, so a changed location needs a scan of its own.
 
-Findings of that scan do not hold pushes, because everyone can read them already.
-The answer names each one, and the record keeps their number. Read them with the
-[commands for each kind of place](#make-a-repository-public-097). If a finding is
-a real credential, revoke it first. It has been public, and taking it out of the
-history does not make it secret again. If the estate has blocked terms, each old
-commit message that holds one is a finding too, also one from before the policy.
+The answer names each finding, and the record keeps their number. Read them with
+the [commands for each kind of place](#make-a-repository-public-097). If a finding
+is a real credential, revoke it first. Once it has been public, taking it out of the
+history does not make it secret again. If the host does not show the repository to the
+public yet, keep it private there until a scan passes. If the estate has blocked terms,
+each old commit message that holds one is a finding too, also one from before the policy.
+
+Findings of that scan do not hold a push.
 
 What this protects, and what it does not:
 

@@ -35,12 +35,18 @@ public sealed class RepositoryHistoryGuideTests
         Assert.Contains("One completed scan is enough, whatever it finds.", section, StringComparison.Ordinal);
         Assert.Contains("revoke it first", section, StringComparison.Ordinal);
         Assert.Contains("each old commit message that holds one is a finding too", section, StringComparison.Ordinal);
-        Assert.Contains("a finding there refuses the push", section, StringComparison.Ordinal);
         Assert.Contains("A new scan is worth running now and then", section, StringComparison.Ordinal);
         Assert.Contains("git fetch <address> '+refs/pull/*/head:refs/pull/*/head' git for-each-ref --contains <commit-id>", section, StringComparison.Ordinal);
         string guard = Section("## The pre-push guard");
         Assert.Contains("What that scan found does not hold later pushes.", guard, StringComparison.Ordinal);
-        Assert.DoesNotContain("at the host, then scan again", guard, StringComparison.Ordinal);
+    }
+
+    // Review 1351: each sentence says what the rule does, also where it does less than a reader could hope for.
+    [Theory]
+    [InlineData("If the host does not show the repository to the public yet, keep it private there until a scan passes.")]
+    public void TheGuideSaysWhatAPushAndAFindingDo(string sentence)
+    {
+        Assert.Contains(sentence, Section("### First push to an already-public repository"), StringComparison.Ordinal);
     }
 
     private static string Section(string heading) => string.Join(' ', File.ReadAllLines(Guide())

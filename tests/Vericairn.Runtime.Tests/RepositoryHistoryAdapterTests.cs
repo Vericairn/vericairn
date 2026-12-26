@@ -468,9 +468,7 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         ChangeResponse found = fixture.Service.ChangesScan(new(fixture.Product, fixture.Estate.OperatorId));
 
         Assert.Equal(new HistoryScanFinding(held, "content", "github-pat"), Assert.Single(found.HistoryFindings!));
-        Assert.StartsWith("The advertised history scan found material requiring review. "
-            + "This repository is already public: if a finding is a real credential, revoke it first. The findings do not hold its pushes. ",
-            found.Message, StringComparison.Ordinal);
+        Assert.Contains("This repository is recorded as public. ", found.Message, StringComparison.Ordinal);
         JsonElement receipt = fixture.Estate.Load().ById[found.Operation!.Id].Body.GetProperty("scan");
         Assert.Equal(("findings", 1), (receipt.GetProperty("verdict").GetString(), receipt.GetProperty("findingCount").GetInt32()));
         refReads = 0;

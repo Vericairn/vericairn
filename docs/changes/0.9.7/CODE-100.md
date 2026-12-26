@@ -14,8 +14,9 @@
 > kind of place and rule. Use the Git commands in the checked repository changes
 > guide to inspect the object locally. A finding blocks publication in 0.9.7,
 > including when local review determines it contains harmless text. In a
-> repository that is already public, a finding holds no push: revoke a real
-> credential first, because it has been public.
+> repository recorded as public, a finding does not hold a push.
+> Revoke a real credential first. If the host does not show the repository
+> to the public yet, keep it private there until a scan passes.
 >
 > Review the remaining host content, record a resource revision with public
 > visibility, and only then change the host's visibility to public. A revision
@@ -82,7 +83,7 @@
 > and tag messages, including names stored in tag objects and tag messages
 > embedded in merge commits. The name and the address of an author, committer or
 > tagger are read on lines of their own, and so are those in `Co-authored-by`,
-> `Signed-off-by` and similar trailers. In a repository that is already public,
+> `Signed-off-by` and similar trailers. In a repository recorded as public,
 > one completed scan admits the pushes that follow. It says nothing about branches,
 > tags and pull requests that appear on the host later. Review objects unreachable
 > from those refs, pull-request, issue and discussion text, release assets,
@@ -103,8 +104,8 @@
 > returns the signed `change-scan` operation when the runtime records an
 > observation. When it finds material to review, `historyFindings` names the
 > `objectId`, `kind` and `rule` of each finding. `message` says whether the
-> findings keep the repository from becoming public, or whether it is public
-> already and they hold no push. The record's aggregate evidence
+> findings keep the repository from being recorded as public, or whether it is
+> recorded so and they hold no push. The record's aggregate evidence
 > includes `tool`, `version`, `verdict`, `refsDigest` and `findingCount` when
 > available. A passing scan of a nonpublic
 > repository also pins that exact resource revision in its target.
