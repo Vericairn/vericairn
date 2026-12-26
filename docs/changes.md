@@ -1413,8 +1413,10 @@ jobs:
 The job walks from the group's commit back to the target. The second parent of
 each merge commit on the way is a pull request's exact head, and that head has
 to carry the status. On a pull request itself the job reports as skipped, so
-that the change can enter the queue. Try the workflow on your own host before
-you require its job.
+that the change can enter the queue. The [workflow policy](#workflow-policy-097)
+asks for the action allow list in the same commit. This workflow uses no action, so an
+empty `.github/workflows/actions.allow` is enough where the repository has none yet.
+Try the workflow on your own host before you require its job.
 
 The host accepts status writes from principals and workflows with status-write
 access. The group uses the workflow as it exists at the group commit.
