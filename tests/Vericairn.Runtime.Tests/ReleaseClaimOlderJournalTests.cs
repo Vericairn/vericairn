@@ -2,8 +2,12 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Protocol;
+using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
+using Vericairn.Runtime.Release;
 using static Vericairn.Runtime.Tests.ReleaseClaimWorld;
 using World = Vericairn.Runtime.Tests.ReleaseClaimWorld;
 
@@ -248,6 +252,161 @@ public sealed class ReleaseClaimRefusedAttemptTests
             world.Do(Command.Resume);
             world.TryEveryWayOut();
             Assert.True(world.Builds == 1 && signed.SequenceEqual(world.Operations()), world.Trace);
+        }
+    }
+
+    [Theory]
+    [InlineData("e", true)]
+    [InlineData("he", true)]
+    [InlineData("he", false)]
+    [InlineData("ae", true)]
+    [InlineData("eh", true)]
+    public void ACancellationByHandThatNamesTheApprovalIsNotWritten(string chain, bool ofTheStop)
+    {
+        // The release is held, and the operator approved it. A person takes the runtime's own ending of an approval as a template to cancel it.
+        using var world = new World();
+        world.Run(chain);
+        RecordEnvelope stop = world.Stops()[^1];
+        RecordWritten approval = world.Approve(stop)!;
+        Copy held = world.Take();
+        RecordReference[] signed = world.Operations();
+
+        WriteOutcome written = world.ByHand(ofTheStop ? stop : world.ReleaseRecord, body => Canceled(body, ("releaseStop", stop.Id), ("releaseStopHash", stop.ComputedHash),
+            ("releaseApproval", approval.Id), ("releaseApprovalHash", approval.Hash)));
+
+        Assert.Equal("This cancellation of a release names an approved stop that the record before it does not name. Only the runtime itself writes that, when it ends an approval, and the release then "
+            + "goes on with a fresh one. To cancel the release, use release observe --cancel <reason>, or cancel the stop's own record by hand and leave releaseStop, releaseStopHash, releaseApproval and "
+            + "releaseApprovalHash out of its target.", written.Problem?.Message);
+        Assert.Equal(signed, world.Operations());
+
+        // Each way that the answer names ends the release, whatever moment the journal is from.
+        foreach (bool byHand in new[] { false, true })
+        {
+            world.Restore(held, held, $"{chain}, canceled {(byHand ? "by hand" : "with --cancel")}");
+            if (byHand) world.CancelByHand();
+            else world.Do(Command.Cancel);
+            Assert.True(world.CanceledStop, world.Trace);
+            NothingGoesOn(world, 0);
+        }
+    }
+
+    [Theory]
+    [InlineData("e")]
+    [InlineData("he")]
+    [InlineData("ae")]
+    [InlineData("eh")]
+    public void TheRuntimesOwnEndingOfAnApprovalGoesOn(string chain)
+    {
+        // The same record from the runtime itself: changed evidence ended the approval, and the process ended before the next hold.
+        using var world = new World();
+        world.Run(chain);
+        (int held, int stops, int endings) = (world.Journals.Count - 1, world.Stops().Length, 0);
+        for (int end = 1; ; end++)
+        {
+            Copy ended = world.Run(chain + "n", chain.Length, end)[^1];
+            if (!world.WasEnded) break;
+            IReadOnlyDictionary<string, byte[]>[] journals = [.. world.Journals];
+            string stop = world.Stops()[^1].Id;
+            if (world.Stops().Length > stops || !world.Service.Session.Load().Current("operation").Any(record => EstateModel.BodyString(record, "status") == "canceled"
+                && record.Body.GetProperty("target").TryGetProperty("releaseStop", out JsonElement named) && named.GetString() == stop)) continue;
+            endings++;
+            for (int moment = held; moment < journals.Length; moment++)
+            {
+                world.Restore(ended, ended with { Journal = journals[moment] }, $"{chain}, the approval ended at {end}, and the journal of moment {moment}");
+                world.Do(Command.Resume);
+                Assert.True(world.Builds == 0 && world.Stops().Length == stops + 1, world.Trace);
+                world.Do(Command.Resume);
+                Assert.True(world.Builds == 1, world.Trace);
+            }
+        }
+
+        Assert.True(endings > 0, "No interruption left the ending without the next hold.");
+    }
+
+    [Theory]
+    [InlineData("hel", "known-failure", "uncertain", false)]
+    [InlineData("hel", "known-failure", "dispatched", false)]
+    [InlineData("hel", "canceled", "uncertain", false)]
+    [InlineData("hel", "known-failure", "uncertain", true)]
+    [InlineData("hem", null, "dispatched", false)]
+    [InlineData("hem", "canceled", "uncertain", false)]
+    [InlineData("el", "canceled", "uncertain", false)]
+    public void ARetryByHandKeepsTheStopThatTheRecordBeforeItNames(string chain, string? before, string status, bool another)
+    {
+        // The stop was resumed. A person records by hand that it came to nothing, and then a start of their own, without the stop or with another.
+        using var world = new World();
+        world.Run(chain);
+        int builds = world.Builds;
+        if (before is not null)
+        {
+            WriteOutcome first = world.ByHand(world.ReleaseRecord, body => before == "canceled" ? Canceled(body)
+                : ReleaseFlow.AfterRefusal(JsonSerializer.SerializeToElement(body), "I found no run."));
+            Assert.True(first.Ok, first.Problem?.Message);
+        }
+
+        Copy newest = world.Take();
+        RecordReference[] signed = world.Operations();
+
+        WriteOutcome written = world.ByHand(world.ReleaseRecord, body => Started(body, keeps: false));
+
+        Assert.Equal("This revision leaves out or changes releaseStop and releaseStopHash, by which the record before it names an approved stop of the release. It would be read as if nobody had resumed "
+            + "that stop, and the release could be resumed although its build may run. Keep both facts in the revision's target.", written.Problem?.Message);
+        Assert.Equal(signed, world.Operations());
+
+        // With both facts it is written as ever, and counts as started.
+        world.Restore(newest, newest, $"{chain}, and a retry by hand that keeps the stop");
+        written = world.ByHand(world.ReleaseRecord, body => Started(body, keeps: true));
+        Assert.True(written.Ok, written.Problem?.Message);
+        NothingGoesOn(world, builds);
+
+        JsonObject Started(JsonObject body, bool keeps)
+        {
+            (body["status"], body["reconciliation"], body["dispatchedAt"]) = (status, "I started it by hand.", "2026-12-26T10:00:00Z");
+            JsonObject target = body["target"]!.AsObject();
+            if (keeps) return body;
+            if (another) target["releaseStop"] = signed[0].Id;
+            else foreach (string fact in new[] { "releaseStop", "releaseStopHash", "releaseApproval", "releaseApprovalHash" }) target.Remove(fact);
+            return body;
+        }
+    }
+
+    [Theory]
+    [InlineData("ehs")]
+    [InlineData("hehs")]
+    public void AnObservationNamesTheStopThatIsHeldNow(string chain)
+    {
+        // The host refused the first approved resumption, and the second one started the build. The records are older than that.
+        using var world = new World();
+        List<Copy> copies = world.Run(chain);
+        world.Restore(copies[^2], copies[^1], $"{chain}, the records before the last resumption");
+        (RecordEnvelope refused, RecordEnvelope stop) = (world.ReleaseRecord, world.Stops()[^1]);
+        Assert.NotEqual(stop.Id, refused.Body.GetProperty("target").GetProperty("releaseStop").GetString());
+        world.Finish();
+
+        world.Do(Command.Observe);
+
+        Assert.True(Assert.Single(world.Answers).Status == "observed-success", world.Trace);
+        Assert.Equal(stop.Id, world.ReleaseRecord.Body.GetProperty("target").GetProperty("releaseStop").GetString());
+    }
+
+    private static JsonObject Canceled(JsonObject body, params (string Name, string Value)[] facts)
+    {
+        JsonObject canceled = ReleaseFlow.Canceled(JsonSerializer.SerializeToElement(body), "I do not want it.");
+        foreach ((string name, string value) in facts) canceled["target"]![name] = value;
+        return canceled;
+    }
+
+    /// <summary>Tries every way out with this home's journal from each of its moments, the newest among them. Nothing is built or signed.</summary>
+    private static void NothingGoesOn(World world, int builds)
+    {
+        (Copy newest, RecordReference[] signed) = (world.Take(), world.Operations());
+        IReadOnlyDictionary<string, byte[]>[] journals = [.. world.Journals];
+        for (int moment = 0; moment < journals.Length; moment++)
+        {
+            world.Restore(newest, newest with { Journal = journals[moment] });
+            world.Do(Command.Resume);
+            world.TryEveryWayOut();
+            Assert.True(world.Builds == builds && signed.SequenceEqual(world.Operations()), $"The journal of moment {moment}\n{world.Trace}");
         }
     }
 

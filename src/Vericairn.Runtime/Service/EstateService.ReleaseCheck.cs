@@ -59,6 +59,19 @@ public sealed partial class EstateService
             || EstateModel.BodyString(predecessor, "provider") != provider
             || EstateModel.BodyString(predecessor, "action") != ReleaseFlow.DispatchAction
             || EstateModel.BodyString(predecessor, "identity") != PolicyRecords.Text(draft.Body, "identity");
+        // The stop that a revision names tells the runtime's own records apart: a cancellation that names one anew ended its approval, and a
+        // revision that names it no longer reads as if nobody had resumed it. The release then goes on. By hand, neither is written.
+        if (!draft.Submitted && !first && ReleaseCoordinationService.NamedStop(draft.Body) is var named && ReleaseCoordinationService.NamedStop(predecessor!.Body) is var kept && named != kept)
+        {
+            if (kept is not null)
+                return "This revision leaves out or changes releaseStop and releaseStopHash, by which the record before it names an approved stop of the release. "
+                    + "It would be read as if nobody had resumed that stop, and the release could be resumed although its build may run. Keep both facts in the revision's target.";
+            if (PolicyRecords.Text(draft.Body, "status") == "canceled")
+                return "This cancellation of a release names an approved stop that the record before it does not name. Only the runtime itself writes that, when it ends an approval, "
+                    + "and the release then goes on with a fresh one. To cancel the release, use release observe --cancel <reason>, or cancel the stop's own record by hand and leave releaseStop, "
+                    + "releaseStopHash, releaseApproval and releaseApprovalHash out of its target.";
+        }
+
         var facts = Providers.Release(provider) as IReleaseDispatchRecordFacts;
         JsonElement target = PolicyRecords.Property(draft.Body, "target");
         JsonElement[] earlier = first ? []

@@ -3,6 +3,7 @@
 
 using System.Collections.Immutable;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -213,13 +214,16 @@ internal sealed class ReleaseClaimWorld : IDisposable
     }
 
     /// <summary>A person records by hand that the unknown attempt failed, without its run, for this reason.</summary>
-    public WriteOutcome FailByHand(string reason)
+    public WriteOutcome FailByHand(string reason) => ByHand(Unknown!, body => ReleaseFlow.AfterRefusal(JsonSerializer.SerializeToElement(body), reason));
+
+    /// <summary>A person takes a record of the release as a template and writes its next revision by hand.</summary>
+    public WriteOutcome ByHand(RecordEnvelope record, Func<JsonObject, JsonObject> change)
     {
-        RecordEnvelope attempt = Unknown!;
-        WriteOutcome written = Service.NewRecord(new("operation", fixture.Operator, JsonSerializer.SerializeToElement(ReleaseFlow.AfterRefusal(attempt.Body, reason)),
-            $"product:{attempt.Subject!.Id}", attempt.Id, Expected: attempt.ComputedHash));
+        JsonObject body = change(JsonNode.Parse(record.Body.GetRawText())!.AsObject());
+        WriteOutcome written = Service.NewRecord(new("operation", fixture.Operator, JsonSerializer.SerializeToElement(body),
+            $"{record.Subject!.Type}:{record.Subject.Id}" + (record.Subject.Hash is { } hash ? ":" + hash : ""), record.Id, Expected: record.ComputedHash));
         // That statement is the person's own. What the runtime signs after it is judged as ever.
-        if (written.Written is { } record) judged.Add(record.Id);
+        if (written.Written is { } own) judged.Add(own.Id);
         home.Reopen();
         return written;
     }
@@ -420,6 +424,10 @@ internal sealed class ReleaseClaimWorld : IDisposable
     public RecordEnvelope? Unknown => Service.Session.Load().Current("operation").FirstOrDefault(record => EstateModel.BodyString(record, "status") is "not-started" or "uncertain"
         && record.Body.GetProperty("target") is var target && RunExposure.Text(target, "releaseStop") is not null && RunExposure.Text(target, "run") is null);
 
+    /// <summary>The newest record of the release itself, and not of a stop that holds it on a line of its own.</summary>
+    public RecordEnvelope ReleaseRecord => Service.Session.Load().Current("operation").Last(record => EstateModel.BodyString(record, "action") == ReleaseFlow.DispatchAction
+        && RunExposure.Text(record.Body.GetProperty("target"), "priorReleaseIntent") is null);
+
     /// <summary>Every attempt to resume a stop, as it was signed before its handoff, oldest first.</summary>
     public RecordEnvelope[] Attempts() => [.. Service.Session.Load().OfType("operation").Where(record => EstateModel.BodyString(record, "status") == "uncertain"
         && RunExposure.Text(record.Body.GetProperty("target"), "releaseStop") is not null).OrderBy(record => record.Id, StringComparer.Ordinal)];
@@ -445,15 +453,17 @@ internal sealed class ReleaseClaimWorld : IDisposable
     public RecordEnvelope[] Stops() => [.. Service.Session.Load().OfType("operation").Where(record => OutwardExposure.IsStop(record)
         && record.Supersedes is null && EstateModel.BodyString(record, "action") == ReleaseFlow.DispatchAction)];
 
-    private void Approve(RecordEnvelope stop)
+    /// <summary>The operator approves this stop, when its request is there and open; the approval, or null.</summary>
+    public RecordWritten? Approve(RecordEnvelope stop)
     {
-        if (Service.Session.Load().Current("operator-request").FirstOrDefault(item => item.Subject == stop.Reference) is not { } request) return;
+        if (Service.Session.Load().Current("operator-request").FirstOrDefault(item => item.Subject == stop.Reference) is not { } request) return null;
         IReadOnlyList<IDeviceKeyStore>? here = Service.KeyStores;
         Service.KeyStores = home.Desk;
         Service.RenderedCutReview = (device, _) => device == home.Signer.Device;
-        _ = Service.OperatorRequestDone(request.Id, new(fixture.Operator, Expected: request.ComputedHash));
+        WriteOutcome approval = Service.OperatorRequestDone(request.Id, new(fixture.Operator, Expected: request.ComputedHash));
         Service.RenderedCutReview = null;
         Service.KeyStores = here;
+        return approval.Written;
     }
 
     // A new product revision between the intent and its handoff is an admission that changed.

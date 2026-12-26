@@ -613,7 +613,10 @@ The release as intent, then observed effect:
    it neither submits nor observes that release unless the record states the facts it needs. When you take an
    older release's record as a template, leave out the evidence line that begins "Release admission basis".
    Only `release submit` writes it, and a first record by hand that carries it without the signed
-   `releaseCommit` and `release-authorities` is refused.
+   `releaseCommit` and `release-authorities` is refused. The facts `releaseStop` and `releaseStopHash` in a
+   release's `target` say which approved stop the runtime resumed or ended. By hand, a revision keeps both as the
+   record before it has them, and a cancellation adds neither. Any other one is refused, because the release could
+   go on after it.
 3. The operator accepts the exact candidate (`vericairn records new acceptance --by <operator id> --subject release:<id>:<hash> --body <file>`,
    whose body states `statement`, `basis` and `self`). Run `vericairn release observe` again immediately before publishing.
    The runtime repeats the original dispatch's draft proof and compares the proven tag, commit, and recorded

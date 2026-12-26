@@ -211,9 +211,12 @@ internal sealed partial class ReleaseCoordinationService
     private static string NextNumber(string version) => $"use the next version number{NextVersion(version)}.";
 
     /// <summary>Whether a revision of the release was written to claim this exact stop.</summary>
-    private static bool ResumedStop(RecordEnvelope current, RecordEnvelope stop)
+    private static bool ResumedStop(RecordEnvelope current, RecordEnvelope stop) => NamedStop(current.Body) == (stop.Id, stop.ComputedHash);
+
+    /// <summary>The stop that a record of the release names, by its id and hash. The records tell by it who attempted the stop, and who ended its approval.</summary>
+    internal static (string Stop, string Hash)? NamedStop(JsonElement body)
     {
-        JsonElement target = PolicyRecords.Property(current.Body, "target");
-        return ReleasePin(target, "releaseStop") == stop.Id && ReleasePin(target, "releaseStopHash") == stop.ComputedHash;
+        JsonElement target = PolicyRecords.Property(body, "target");
+        return ReleasePin(target, "releaseStop") is { } stop && ReleasePin(target, "releaseStopHash") is { } hash ? (stop, hash) : null;
     }
 }

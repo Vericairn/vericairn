@@ -494,10 +494,10 @@ public sealed partial class EstateService : IEstateApi, IDisposable
     }
 
     /// <inheritdoc />
-    public WriteOutcome NewRecord(NewRecordRequest request) => NewRecordWith(request, []);
+    public WriteOutcome NewRecord(NewRecordRequest request) => NewRecordWith(request, [], submitted: false);
 
     // From 0.9.7 (FIX-201) a record that pins evidence the Runtime observed carries that evidence with it, so both are stored or neither is.
-    private WriteOutcome NewRecordWith(NewRecordRequest request, ImmutableArray<byte[]> objects)
+    private WriteOutcome NewRecordWith(NewRecordRequest request, ImmutableArray<byte[]> objects, bool submitted)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (SuppliesPairingEvidence(request.Type, request.Body)) return Refuse(PairingEvidenceOnly);
@@ -538,7 +538,7 @@ public sealed partial class EstateService : IEstateApi, IDisposable
             return Refuse("An explicit id must be a ULID.");
         }
 
-        var draft = new RecordDraft(request.Type, request.By, request.Body, subject, request.Supersedes, at, request.Id) { Objects = objects };
+        var draft = new RecordDraft(request.Type, request.By, request.Body, subject, request.Supersedes, at, request.Id) { Objects = objects, Submitted = submitted };
         if (request.Type == "history-checkpoint" && (request.At is not null || request.Id is not null))
         {
             return Refuse("A history checkpoint is written at the runtime's time with a fresh identity; it states no earlier time.");

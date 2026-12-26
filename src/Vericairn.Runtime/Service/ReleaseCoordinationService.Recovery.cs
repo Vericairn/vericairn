@@ -257,7 +257,7 @@ internal sealed partial class ReleaseCoordinationService
         && ReleasePin(current.Body.GetProperty("target"), "run") is null && ReleasePin(RunExposure.Child(current.Body, "observed"), "reference") is null;
 
     // The runtime's own ending of an approval names it where the record before did not. A person's cancellation names nothing of its own:
-    // it only keeps what the canceled attempt named.
+    // it only keeps what the canceled attempt named. One that names more is refused at its writing.
     private static bool EndedByRuntime(EstateModel model, RecordEnvelope ended, RecordEnvelope stopped) =>
         EstateModel.BodyString(ended, "status") == "canceled" && ResumedStop(ended, stopped)
         && ended.Supersedes is { } before && model.ById.TryGetValue(before, out RecordEnvelope? earlier) && !ResumedStop(earlier, stopped)

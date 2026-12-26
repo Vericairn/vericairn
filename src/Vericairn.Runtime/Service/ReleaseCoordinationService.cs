@@ -29,7 +29,7 @@ internal sealed partial class ReleaseCoordinationService(
     EstateRecordAccess recordAccess,
     Func<ProviderRegistry> providers,
     Func<string, RecordResponse?> readRecord,
-    Func<NewRecordRequest, ImmutableArray<byte[]>, WriteOutcome> writeRecord,
+    Func<NewRecordRequest, ImmutableArray<byte[]>, bool, WriteOutcome> writeRecord,
     Func<RecordDraft, EstateModel, PublicationObservationChecks, WriteOutcome> writePublicationObservation,
     Func<EstateModel, string, string, string?, IReadOnlySet<string>, string?, ReleasePolicyAssessment> assessPolicies,
     Func<ReleasePolicyAssessment, IReadOnlyList<string>, IReadOnlyList<RecordReference>, byte[]> serializeBasis,
@@ -62,7 +62,7 @@ internal sealed partial class ReleaseCoordinationService(
     /// signing: the stored record's own signature proves the device could sign it, so no trial signature precedes it (FIX-130). The
     /// observation a publication pins is judged with the record and stored with it, so a refused publication retains nothing (FIX-201).
     /// </summary>
-    private WriteOutcome WriteRecord(NewRecordRequest request, byte[]? publicationObservation = null)
+    private WriteOutcome WriteRecord(NewRecordRequest request, byte[]? publicationObservation = null, bool submitted = false)
     {
         lock (gate)
         {
@@ -72,7 +72,7 @@ internal sealed partial class ReleaseCoordinationService(
                 return WriteOutcome.Fail(new("release.operator", LiveOperatorRequired, []));
             if (model.Manifest?.RecordFormat >= 3 && recordAccess.HeldSigner(new RecordDraft(request.Type, request.By, request.Body), model) is { Device: null } held)
                 return WriteOutcome.Fail(new("refused", held.Refusal ?? "The acting principal has no admitted held signing device for the release evidence; retain and reconcile the original identity.", []));
-            return writeRecord(request, publicationObservation is null ? [] : [publicationObservation]);
+            return writeRecord(request, publicationObservation is null ? [] : [publicationObservation], submitted);
         }
     }
 
@@ -626,7 +626,7 @@ internal sealed partial class ReleaseCoordinationService(
                 JsonObject canceled = ReleaseFlow.Canceled(abandoned.Body, reason.Message);
                 // The approval that it ends tells this cancellation from a person's, and lets the release go on from it.
                 BindReleaseApproval(canceled, approval);
-                WriteOutcome refusal = recordAccess.WriteLocked(new("operation", request.By, Element(canceled), abandoned.Subject, abandoned.Id, now()), model);
+                WriteOutcome refusal = recordAccess.WriteLocked(new("operation", request.By, Element(canceled), abandoned.Subject, abandoned.Id, now()) { Submitted = true }, model);
                 if (!refusal.Ok)
                     return ReleaseProblem(identity, "held", refusal.Problem! with { Message = reason.Message + " " + refusal.Problem!.Message });
                 model = session.Load();
@@ -1447,7 +1447,7 @@ internal sealed partial class ReleaseCoordinationService(
                         reconciled["target"]!["releaseStopHash"] = releaseStop.ComputedHash;
                     }
                     reconciled["target"]!["run"] = run!.RunId;
-                    WriteOutcome revision = WriteRecord(new NewRecordRequest("operation", request.By, Element(reconciled), $"product:{product}", current.Id));
+                    WriteOutcome revision = WriteRecord(new NewRecordRequest("operation", request.By, Element(reconciled), $"product:{product}", current.Id), submitted: true);
                     if (!revision.Ok) return ReleaseProblem(identity, "held", revision.Problem!);
                     current = CurrentOperation(identity)!;
                     body = current.Body;
