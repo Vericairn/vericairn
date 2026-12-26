@@ -37,23 +37,14 @@ public sealed class UpgradeReturnResumeTests
         await Git(root, "add", "--", selected);
         File.WriteAllText(file, "Working.");
 
-        string hook = Path.Combine(root, ".git", "hooks", "reference-transaction");
-        Directory.CreateDirectory(Path.GetDirectoryName(hook)!);
-        ReturnShell.WriteExecutable(hook, """
-            #!/bin/sh
-            test "$1" = prepared || exit 0
-            while read -r old new ref; do
-              if test "$ref" = refs/heads/main; then
-                printf '%s\n' 'Fixture interrupted the return commit.' >&2
-                exit 1
-              fi
-            done
-            """.ReplaceLineEndings("\n") + "\n");
+        // Git cannot move the branch while its lock is there.
+        string held = Path.Combine(root, ".git", "refs", "heads", "main.lock");
+        File.WriteAllText(held, string.Empty);
         ProcessResult interrupted = await commands.RunReturn(applied, upgradeCommit: oldHead);
-        File.Delete(hook);
+        File.Delete(held);
 
         Assert.NotEqual(0, interrupted.ExitCode);
-        Assert.Contains("Fixture interrupted the return commit", interrupted.Error, StringComparison.Ordinal);
+        AssertRefusalNames("main.lock", interrupted);
         Assert.Equal(oldHead, await Git(root, "rev-parse", "HEAD"));
         string saved = "vericairn-after-upgrade-" + applied.RestorePoint!.Id;
         string savedTip = await Git(root, "rev-parse", saved);

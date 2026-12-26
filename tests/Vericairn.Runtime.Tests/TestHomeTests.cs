@@ -86,6 +86,7 @@ public sealed class TestHomeTests
                 typeof(UpgradeReturnRecoveryTests),
                 typeof(UpgradeReturnRepeatTests),
                 typeof(UpgradeReturnResumeTests),
+                typeof(UpgradeReturnSettingsTests),
                 typeof(UpgradeReturnSparseTests),
             ],
             // These measure the cost of search or status in isolation.

@@ -1583,6 +1583,11 @@ any live files.
   the same steps again. An edit that a `skip-worktree` or `assume-unchanged` mark hides from Git is saved like any other.
   A file loses its mark when the return puts back another committed version of it. When only the hidden edit differed,
   the mark stays.
+  The steps give the same result whatever your Git settings for searches, colors, signatures, submodules, hooks and encodings
+  are, and their commits are not signed. Your name, ignore rules, filters and line endings apply as always. Newer versions of
+  Git can also run hooks that the configuration names. If such a hook fails after a checkout, the steps stop: set its
+  `hook.<name>.enabled` to `false`, then run the same steps again. A folder of records or of the estate that cannot be opened
+  stops the steps by name before they change anything.
 - The repository return puts the records, the estate folder, the generated registers and the pages named by document
   revision records back to the pre-upgrade commit in one marked commit. Other files and their staging stay in place.
   A file and a directory that conflict at a path the return puts back stop it before staging. The output names the paths

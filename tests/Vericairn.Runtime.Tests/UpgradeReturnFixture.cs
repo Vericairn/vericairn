@@ -130,7 +130,8 @@ internal static partial class UpgradeReturnFixture
         return result.Output.Trim();
     }
 
-    internal static async Task<ProcessResult> RunProcess(string root, string program, string[] args, string? input = null, string? tools = null)
+    internal static async Task<ProcessResult> RunProcess(string root, string program, string[] args, string? input = null, string? tools = null,
+        IReadOnlyDictionary<string, string>? variables = null)
     {
         var info = new ProcessStartInfo(program)
         {
@@ -150,6 +151,7 @@ internal static partial class UpgradeReturnFixture
         info.Environment["GIT_AUTHOR_EMAIL"] = "test@example.invalid";
         info.Environment["GIT_COMMITTER_NAME"] = "Test";
         info.Environment["GIT_COMMITTER_EMAIL"] = "test@example.invalid";
+        foreach ((string name, string value) in variables ?? new Dictionary<string, string>()) info.Environment[name] = value;
         using Process process = Process.Start(info)!;
         CancellationToken cancellation = TestContext.Current.CancellationToken;
         Task<string> output = process.StandardOutput.ReadToEndAsync(cancellation);
@@ -197,6 +199,9 @@ internal static partial class UpgradeReturnFixture
         private readonly string tools;
         private readonly string root;
         private readonly string previous;
+
+        /// <summary>What the person's own environment adds for the printed steps, such as the file of their Git settings.</summary>
+        internal Dictionary<string, string> Variables { get; } = new(StringComparer.Ordinal);
 
         internal ReturnShell(string folder, string root, bool bootstrapOnly = false)
         {
@@ -293,13 +298,13 @@ internal static partial class UpgradeReturnFixture
             {
                 File.WriteAllLines(script, lines, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
                 string shell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
-                return await RunProcess(root, shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], input, tools);
+                return await RunProcess(root, shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], input, tools, Variables);
             }
 
             File.WriteAllLines(script, lines);
             // The macOS lane can run these fixtures in dash and zsh without adding a hosted CI dependency.
             string posixShell = Environment.GetEnvironmentVariable("VERICAIRN_TEST_RETURN_SHELL") ?? "/bin/sh";
-            return await RunProcess(root, posixShell, [script], input, tools);
+            return await RunProcess(root, posixShell, [script], input, tools, Variables);
         }
 
         private static IEnumerable<string> Commands(string step) => step.Split('\n')

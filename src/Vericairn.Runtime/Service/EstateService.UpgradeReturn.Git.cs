@@ -9,22 +9,42 @@ namespace Vericairn.Runtime.Service;
 
 public sealed partial class EstateService
 {
-    private static string GitReturnSetup(string git, string before, bool windows) =>
+    // A person's own Git settings must not change what the steps do. Each setting of Git's list was tried, and each one here stopped a
+    // step or changed its result. The pager and the file monitor did not, and are off so that no program of the person's waits or runs.
+    // What the person needs stays theirs: who they are, what Git ignores, filters, line endings and safe folders.
+    private const string ReturnGitSettings = " --no-pager -c core.quotePath=false -c core.fsmonitor=false -c core.hooksPath=/dev/null"
+        + " -c core.safecrlf=false -c submodule.recurse=false -c diff.orderFile=/dev/null -c log.showSignature=false -c color.ui=false"
+        + " -c color.grep=false -c grep.lineNumber=false -c grep.column=false -c grep.fullName=false -c grep.patternType=default"
+        + " -c i18n.commitEncoding=UTF-8 -c i18n.logOutputEncoding=UTF-8";
+
+    // The steps' own Git command. The variables that it clears change what grep prints, or make Git refuse the option for literal paths.
+    private static string GitCommand(string git, bool windows) =>
         windows
             ? $$"""
+                Remove-Item Env:GIT_GLOB_PATHSPECS, Env:GIT_ICASE_PATHSPECS -ErrorAction Ignore
                 function G {
                     $encoding = [Console]::OutputEncoding
                     try {
                         [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
                         # Handle Git's exit codes below, including grep's no-match status.
                         $PSNativeCommandUseErrorActionPreference = $false
-                        $lines = @({{git}} -c core.quotePath=false @args)
+                        $lines = @({{git}}{{ReturnGitSettings}} @args)
                         if ($LASTEXITCODE -ne 0 -and !($args[0] -ceq 'grep' -and $LASTEXITCODE -eq 1)) {
                             throw "Git $($args[0]) failed (exit $LASTEXITCODE)."
                         }
                         $lines
                     } finally { [Console]::OutputEncoding = $encoding }
                 }
+                """
+            : $$"""
+                unset GREP_OPTIONS GIT_GLOB_PATHSPECS GIT_ICASE_PATHSPECS
+                G() { {{git}}{{ReturnGitSettings}} "$@"; }
+                """;
+
+    private static string GitReturnSetup(string git, string before, bool windows) =>
+        windows
+            ? $$"""
+                {{GitCommand(git, windows)}}
                 $before = '{{before}}'
                 $savedBranch = 'vericairn-after-upgrade-' + (Split-Path $point -Leaf)
                 $savedRef = "refs/heads/$savedBranch"
@@ -36,7 +56,7 @@ public sealed partial class EstateService
                 }
                 """
             : $$"""
-                G() { {{git}} -c core.quotePath=false "$@"; }
+                {{GitCommand(git, windows)}}
                 before='{{before}}'
                 savedBranch="vericairn-after-upgrade-${point##*/}"
                 savedRef="refs/heads/$savedBranch"
@@ -63,7 +83,27 @@ public sealed partial class EstateService
         + ")[0-9]{4}-[0-9]{2}/[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9-]+-[0-9A-HJKMNP-TV-Z]{26}[.]md$";
 
     private static string PrepareGitReturn(string git, bool windows) =>
-        RefuseSparseCheckout(git, windows) + "\n" + (windows ? PrepareWindowsGitReturn : PrepareShellGitReturn);
+        RefuseSparseCheckout(git, windows) + "\n" + (windows ? RefuseClosedWindowsFolder + "\n" + PrepareWindowsGitReturn
+            : RefuseClosedShellFolder + "\n" + PrepareShellGitReturn);
+
+    // Git only warns about a folder that it cannot open, and leaves out what is in it.
+    private const string RefuseClosedShellFolder = """
+        for folder in records estate; do
+            if test -d "$estateRoot/$folder" && ! find "$estateRoot/$folder" -type d > /dev/null; then
+                printf '%s\n' 'The folder named above cannot be opened, so the steps cannot save what is in it. Nothing changed. Give yourself access to it, then run the steps again.' >&2
+                exit 1
+            fi
+        done
+        """;
+
+    private const string RefuseClosedWindowsFolder = """
+        foreach ($folder in 'records', 'estate') {
+            $path = Join-Path $estateRoot $folder
+            if (!(Test-Path -LiteralPath $path -PathType Container)) { continue }
+            try { Get-ChildItem -LiteralPath $path -Recurse -Force -ErrorAction Stop | Out-Null }
+            catch { throw "A folder of the estate cannot be opened, so the steps cannot save what is in it. Nothing changed. Give yourself access to it, then run the steps again. $($_.Exception.Message)" }
+        }
+        """;
 
     // In a sparse checkout, git add passes over a changed file outside it without an error, so a restore could replace the only
     // copy of that change. Git reads the setting for the estate's own worktree.
@@ -600,6 +640,7 @@ public sealed partial class EstateService
         windows
             ? $$"""
                 $ErrorActionPreference = 'Stop'
+                {{GitCommand(git, windows)}}
                 $savedBranch = Read-Host 'Saved Git branch, or commit'
                 $wanted = Read-Host 'Estate-relative record path'
                 $page = Read-Host 'Estate-relative generated page path, or Enter'
@@ -607,10 +648,8 @@ public sealed partial class EstateService
                 $source = if ($savedBranch -cmatch '^[0-9a-f]+$') { $savedBranch } else { "refs/heads/$savedBranch" }
                 $paths = @($wanted)
                 if ($page) { $paths += $page }
-                $repositoryRoot = {{git}} rev-parse --show-toplevel
-                if ($LASTEXITCODE -ne 0) { throw 'Could not locate the estate repository.' }
-                $prefix = {{git}} rev-parse --show-prefix
-                if ($LASTEXITCODE -ne 0) { throw 'Could not locate the estate in the repository.' }
+                $repositoryRoot = G rev-parse --show-toplevel
+                $prefix = G rev-parse --show-prefix
                 $estateRoot = Join-Path $repositoryRoot "$prefix."
                 {{WindowsReturnPathGuard}}
                 foreach ($name in $paths) {
@@ -621,19 +660,19 @@ public sealed partial class EstateService
                     GuardReturnPath $name
                     # git status does not show a change in a file that is marked with skip-worktree or assume-unchanged.
                     if (Test-Path -LiteralPath (Join-Path $estateRoot $name) -PathType Leaf) {
-                        $present = {{git}} hash-object -- $name
-                        $indexed = {{git}} ls-files --stage -- $name
+                        $present = G hash-object '--' $name
+                        $indexed = G ls-files --stage '--' $name
                         if ($indexed -and $indexed -notlike "* $present *") { throw "Copy the changes to $name aside before restoring it." }
                     }
                 }
-                $changes = {{git}} status --porcelain --ignored --untracked-files=all -- @paths
-                if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Copy changes to the selected files aside before restoring them.' }
-                {{git}} restore --ignore-skip-worktree-bits "--source=$source" --staged --worktree -- @paths
-                if ($LASTEXITCODE -ne 0) { throw 'Could not restore the selected files.' }
+                $changes = G status --porcelain --ignored --untracked-files=all '--' @paths
+                if ($changes) { throw 'Copy changes to the selected files aside before restoring them.' }
+                G restore --ignore-skip-worktree-bits "--source=$source" --staged --worktree '--' @paths
                 """
             : $$"""
                 set -e
                 (
+                    {{GitCommand(git, windows)}}
                     printf '%s\n' 'Saved Git branch, or commit:'
                     IFS= read -r savedBranch || exit
                     printf '%s\n' 'Estate-relative record path:'
@@ -642,8 +681,8 @@ public sealed partial class EstateService
                     IFS= read -r page || exit
                     {{RefuseSparseCheckout(git, windows)}}
                     case "$savedBranch" in ''|*[!0-9a-f]*) source="refs/heads/$savedBranch" ;; *) source="$savedBranch" ;; esac
-                    repositoryRoot=$({{git}} rev-parse --show-toplevel)
-                    prefix=$({{git}} rev-parse --show-prefix)
+                    repositoryRoot=$(G rev-parse --show-toplevel)
+                    prefix=$(G rev-parse --show-prefix)
                     estateRoot="$repositoryRoot/$prefix."
                     {{ShellReturnPathGuard}}
                     set -- "$wanted"
@@ -653,16 +692,16 @@ public sealed partial class EstateService
                         GuardReturnPath "$name" || exit
                         # git status does not show a change in a file that is marked with skip-worktree or assume-unchanged.
                         if test -f "$estateRoot/$name"; then
-                            present=$({{git}} hash-object -- "$name") && indexed=$({{git}} ls-files --stage -- "$name") || exit
+                            present=$(G hash-object -- "$name") && indexed=$(G ls-files --stage -- "$name") || exit
                             case "$indexed" in
                                 ''|*" $present "*) ;;
                                 *) printf 'Copy the changes to %s aside before restoring it.\n' "$name" >&2; exit 1 ;;
                             esac
                         fi
                     done
-                    changes=$({{git}} status --porcelain --ignored --untracked-files=all -- "$@") || exit
+                    changes=$(G status --porcelain --ignored --untracked-files=all -- "$@") || exit
                     if test -n "$changes"; then printf '%s\n' 'Copy changes to the selected files aside before restoring them.' >&2; exit 1; fi
-                    {{git}} restore --ignore-skip-worktree-bits --source="$source" --staged --worktree -- "$@"
+                    G restore --ignore-skip-worktree-bits --source="$source" --staged --worktree -- "$@"
                 )
                 """;
 
@@ -676,19 +715,7 @@ public sealed partial class EstateService
         windows
             ? $$"""
                 $ErrorActionPreference = 'Stop'
-                function G {
-                    $encoding = [Console]::OutputEncoding
-                    try {
-                        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-                        # Handle Git's exit codes below, including grep's no-match status.
-                        $PSNativeCommandUseErrorActionPreference = $false
-                        $lines = @({{git}} -c core.quotePath=false @args)
-                        if ($LASTEXITCODE -ne 0 -and !($args[0] -ceq 'grep' -and $LASTEXITCODE -eq 1)) {
-                            throw "Git $($args[0]) failed (exit $LASTEXITCODE)."
-                        }
-                        $lines
-                    } finally { [Console]::OutputEncoding = $encoding }
-                }
+                {{GitCommand(git, windows)}}
                 $point = Read-Host 'Restore point directory'
                 {{RefuseSparseCheckout(git, windows)}}
                 $id = Split-Path $point -Leaf
@@ -802,7 +829,7 @@ public sealed partial class EstateService
                 set -e
                 (
                     export LC_ALL=C
-                    G() { {{git}} -c core.quotePath=false "$@"; }
+                    {{GitCommand(git, windows)}}
                     printf '%s\n' 'Restore point directory:'
                     IFS= read -r point
                     {{RefuseSparseCheckout(git, windows)}}
