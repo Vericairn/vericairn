@@ -111,7 +111,7 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
 
     /// <summary>Each scanner invocation is bounded to five minutes, and its output to an object of the estate's object limit.</summary>
     public GitleaksScanner() : this(info => BoundedProcess.Run(info, TimeSpan.FromMinutes(5), OutputLimit,
-        cancellationToken: PushGuardCancellation.Token)) { }
+        cancellationToken: PushGuardCancellation.Token)) => ScanFolders.Watch();
 
     internal GitleaksScanner(Func<ProcessStartInfo, ProcessResult> run) => this.run = run;
 
@@ -144,12 +144,21 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
     private SecretScan Scan(string directory, string revision, string evidence, PushPlan? outgoing, GitHistoryScanLocations? locations,
         out IReadOnlyList<HistoryScanFinding> findings)
     {
-        findings = [];
         // The scan's own folder holds the rules, the ignore file and the report it writes, beside the empty folder in which every process
         // of the scan runs (FIX-160, ScanFolder).
         string temporary = Path.Combine(Path.GetTempPath(), "vericairn-scan-" + Guid.NewGuid().ToString("N"));
+        using ScanFolders.Scan running = ScanFolders.Begin(temporary, PushGuardCancellation.Token);
+        // Every process and read of the scan also stops when this process ends.
+        (SecretScan scan, findings) = PushGuardCancellation.Run(
+            () => (ScanIn(temporary, directory, revision, evidence, outgoing, locations, out IReadOnlyList<HistoryScanFinding> found), found), running.Stopped);
+        return scan;
+    }
+
+    private SecretScan ScanIn(string temporary, string directory, string revision, string evidence, PushPlan? outgoing, GitHistoryScanLocations? locations,
+        out IReadOnlyList<HistoryScanFinding> findings)
+    {
+        findings = [];
         string number = "unknown";
-        using IDisposable running = ScanFolders.Begin(temporary);
         using GitHardening hardening = Harden();
         try
         {
@@ -267,7 +276,7 @@ public sealed partial class GitleaksScanner : ISecretScanner, IHistorySecretScan
             import.Include(new(commit, "header"), text.HeaderWithoutIds.Span);
         }
 
-        if (import.Run(Start("git", own, ["fast-import", "--quiet", "--done"]), out _) != 0) return false;
+        if (import.Run(Start("git", own, ["fast-import", "--quiet", "--done"]), out _, PushGuardCancellation.Token) != 0) return false;
         ProcessResult imported = run(Start("git", own, ["--no-replace-objects", "rev-parse", "--verify", GitScanTextImport.Ref]));
         if (imported.Outcome != ProcessOutcome.Exited || imported.ExitCode != 0 || imported.StandardOutput.Trim() is not { } id || !Patterns.Commit.IsMatch(id)) return false;
         texts = new(own, new(id, import.Fields, new HashSet<string>(), new Dictionary<string, string>()));

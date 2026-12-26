@@ -43,7 +43,7 @@ internal sealed class GitScanTextImport(string folder) : IDisposable
     }
 
     /// <summary>Writes the disposable commit with <paramref name="fastImport"/> and returns git's exit code.</summary>
-    internal int Run(ProcessStartInfo fastImport, out bool timedOut)
+    internal int Run(ProcessStartInfo fastImport, out bool timedOut, CancellationToken cancellationToken = default)
     {
         // A disposable root presents each field as an added file to the same diff scanner as repository files.
         // Numeric paths identify the fields without including their text. Sharding keeps the import's directories small.
@@ -52,7 +52,7 @@ internal sealed class GitScanTextImport(string folder) : IDisposable
             Write("M 100644 " + marks[index] + " " + GitHistoryScanLocations.MetadataPath(index) + "\n");
         Write("\ndone\n");
         input.Position = 0;
-        return GitFileSource.Run(fastImport, out _, input, out timedOut);
+        return GitFileSource.Run(fastImport, out _, input, out timedOut, cancellationToken);
     }
 
     /// <inheritdoc />

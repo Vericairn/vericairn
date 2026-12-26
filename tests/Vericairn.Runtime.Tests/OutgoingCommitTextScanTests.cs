@@ -362,7 +362,7 @@ public sealed class OutgoingCommitTextScanTests : IDisposable
     public async Task AnExitingProcessLeavesNoFolderOfAScan(string end)
     {
         string folder = Path.Combine(root, "scan");
-        IDisposable running = ScanFolders.Begin(folder);
+        ScanFolders.Scan running = ScanFolders.Begin(folder, CancellationToken.None);
         Directory.CreateDirectory(folder);
         string text = Path.Combine(folder, "history-text");
         await File.WriteAllTextAsync(text, "A message.\n", TestContext.Current.CancellationToken);
@@ -372,6 +372,9 @@ public sealed class OutgoingCommitTextScanTests : IDisposable
         Task exit = Task.Run(() => ScanFolders.EndAll(own => own == folder, wait), TestContext.Current.CancellationToken);
         if (end == "the scan ends")
         {
+            // The exit stops the scan, which otherwise goes on.
+            await Task.Delay(Timeout.InfiniteTimeSpan, running.Stopped).ContinueWith(_ => { }, TaskScheduler.Default)
+                .WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
             Assert.False(exit.IsCompleted);
             Assert.True(ScanFolders.TryDelete(folder));
             running.Dispose();
