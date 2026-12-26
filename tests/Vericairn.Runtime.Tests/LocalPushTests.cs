@@ -752,8 +752,10 @@ public sealed partial class LocalPushTests : IDisposable
         return (worktree, basis, Git(worktree, "rev-parse", "HEAD"));
     }
 
-    private sealed class WorktreeScanner(Action<string, PushPlan> observe) : ISecretScanner
+    private sealed class WorktreeScanner(Action<string, PushPlan> observe) : ISecretScanner, IHistorySecretScanner
     {
+        public SecretScan ScanHistory(string directory, string refsDigest) => new("test-scanner", "1.0.0", refsDigest, "passed", 0);
+
         public SecretScan Scan(string directory, PushPlan plan)
         {
             observe(directory, plan);

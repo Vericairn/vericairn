@@ -20,6 +20,8 @@ namespace Vericairn.Runtime.Tests;
 public sealed class HistoryScanAdviceTests : IDisposable
 {
     private const string HeldKey = "FIX-90";
+    private const string Advice = "If only one branch other than the target, or only a tag, holds a finding, delete it at the host, then scan again. "
+        + "If the target holds one, do not delete the target: keep the repository private at its host, or make it private there again.";
     private static readonly string None = new('0', 40);
 
     private readonly string root = Path.Combine(Path.GetTempPath(), "advice-" + Guid.NewGuid().ToString("N"));
@@ -40,31 +42,60 @@ public sealed class HistoryScanAdviceTests : IDisposable
         string next = Commit(basis, "Reviewed content.", "Add reviewed content");
         string push = Update("refs/heads/topic", next), deletion = $"(delete) {None} refs/heads/leaked {leaked}\n";
 
-        const string way = "delete that branch or tag at the host, then scan again.";
         foreach (string updates in new[] { push, deletion })
         {
             GuardRefusedException refused = Refused(fixture, updates);
             Assert.Equal("change.visibility-mismatch", refused.Code);
-            Assert.Contains("If the scan finds something that only one branch or tag holds, " + way, refused.Message, StringComparison.Ordinal);
+            Assert.EndsWith(Advice + " Until the host and the record agree, the guard refuses a deletion too.", refused.Message, StringComparison.Ordinal);
         }
+        // The refusal of the deletion lasts until the host and the record agree, and a host that is private again agrees too.
+        fixture.Provider.Memory.HostVisibility = RepositoryVisibility.Private;
+        Assert.Empty(Judge(fixture, deletion));
+        fixture.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
         ChangeResponse found = Scan(fixture);
         Assert.Equal(leaked, Assert.Single(found.HistoryFindings!).ObjectId);
-        Assert.Contains("If only one branch or tag holds a finding, " + way, found.Message, StringComparison.Ordinal);
+        Assert.Contains(Advice, found.Message, StringComparison.Ordinal);
 
         // The person deletes the branch on the host's own page. Nothing passes through the clone.
         Git(Remote, "update-ref", "-d", "refs/heads/leaked", leaked);
         ChangeResponse passed = Scan(fixture);
         Assert.True(passed.Ok, passed.Message);
-        RecordEnvelope repository = Assert.Single(fixture.Estate.Load().Current("resource"));
-        JsonObject body = JsonNode.Parse(repository.Body.GetRawText())!.AsObject();
-        body["visibility"] = "public";
-        WriteOutcome published = fixture.Service.NewRecord(new("resource", fixture.Estate.OperatorId, JsonSerializer.SerializeToElement(body),
-            Supersedes: repository.Id));
+        WriteOutcome published = Publish(fixture);
         Assert.True(published.Ok, published.Problem?.Message);
 
         Assert.Empty(Judge(fixture, push));
         Git(Clone, "push", "--quiet", "--", Remote, next + ":refs/heads/topic");
         Assert.Equal(next, Git(Remote, "rev-parse", "refs/heads/topic"));
+    }
+
+    // Review 1360: the most ordinary finding stands on the only branch. Deleting it would leave an empty remote, whose scan passes.
+    [Theory]
+    [InlineData("held work order")]
+    [InlineData("credential")]
+    public void ATargetWithAFindingIsKeptAndItsRepositoryStaysPrivate(string finding)
+    {
+        ISecretScanner scanner = Scanner(finding);
+        string leaked = Leak(finding, Start(), "main");
+        using ChangesFlowTests.Fixture fixture = Open("private", scanner);
+        fixture.Provider.Memory.HostVisibility = RepositoryVisibility.Private;
+        Assert.Equal(leaked + "\trefs/heads/main", Git(Clone, "ls-remote", "--refs", "--", Remote));
+
+        ChangeResponse found = Scan(fixture);
+        Assert.Equal(leaked, Assert.Single(found.HistoryFindings!).ObjectId);
+        Assert.Contains(Advice, found.Message, StringComparison.Ordinal);
+        Assert.False(Publish(fixture).Ok);
+
+        // The person keeps the repository private, and work goes on from the target as it is.
+        string push = Update("refs/heads/topic", Commit(leaked, "Reviewed content.", "Add reviewed content"));
+        Assert.Empty(Judge(fixture, push));
+
+        // The host shows it to the public after all: the guard says the same, and the way back is the one it names.
+        fixture.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        GuardRefusedException refused = Refused(fixture, push);
+        Assert.Equal("change.visibility-mismatch", refused.Code);
+        Assert.Contains(Advice, refused.Message, StringComparison.Ordinal);
+        fixture.Provider.Memory.HostVisibility = RepositoryVisibility.Private;
+        Assert.Empty(Judge(fixture, push));
     }
 
     // The scan of a push covers every commit that the target does not hold, also those that the host already shows.
@@ -102,6 +133,15 @@ public sealed class HistoryScanAdviceTests : IDisposable
 
     private static ChangeResponse Scan(ChangesFlowTests.Fixture fixture) => fixture.Service.ChangesScan(new(fixture.Product, fixture.Estate.OperatorId));
 
+    // Revises the one repository resource to public.
+    private static WriteOutcome Publish(ChangesFlowTests.Fixture fixture)
+    {
+        RecordEnvelope repository = Assert.Single(fixture.Estate.Load().Current("resource"));
+        JsonObject body = JsonNode.Parse(repository.Body.GetRawText())!.AsObject();
+        body["visibility"] = "public";
+        return fixture.Service.NewRecord(new("resource", fixture.Estate.OperatorId, JsonSerializer.SerializeToElement(body), Supersedes: repository.Id));
+    }
+
     private IReadOnlyList<string> Judge(ChangesFlowTests.Fixture fixture, string updates) =>
         GuardJudgmentTests.Judge(fixture, updates, remote: Remote, directory: Clone);
 
@@ -134,12 +174,12 @@ public sealed class HistoryScanAdviceTests : IDisposable
         return basis;
     }
 
-    private string Leak(string finding, string basis)
+    private string Leak(string finding, string basis, string branch = "leaked")
     {
         string leaked = finding == "credential"
             ? Commit(basis, "credential = " + SecretScanConfigurationTests.Token(), "Add fixture content")
             : Commit(basis, "Fixture content.", "Implements " + HeldKey);
-        Git(Clone, "push", "--quiet", "--", Remote, leaked + ":refs/heads/leaked");
+        Git(Clone, "push", "--quiet", "--", Remote, leaked + ":refs/heads/" + branch);
         return leaked;
     }
 

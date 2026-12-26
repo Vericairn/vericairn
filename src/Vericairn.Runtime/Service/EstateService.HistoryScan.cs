@@ -19,6 +19,10 @@ public sealed partial class EstateService
     internal sealed record HistoryDestination(IPullRequestProvider? Provider, string ProviderId, string Name, string Remote,
         ChangeConfiguration? Configuration);
 
+    // What a person does about a finding while the record says private. Deleting the target would leave nothing to scan.
+    private const string PrivateHistoryAdvice = "If only one branch other than the target, or only a tag, holds a finding, delete it at the host, then scan again. "
+        + "If the target holds one, do not delete the target: keep the repository private at its host, or make it private there again.";
+
     /// <summary>Scans advertised repository history and records an aggregate observation signed on the runtime's machine.</summary>
     public ChangeResponse ChangesScan(ChangesScanRequest request)
     {
@@ -176,7 +180,7 @@ public sealed partial class EstateService
                         + "If its host does not show it to the public yet, keep it private there until a scan passes. "
                         + "The findings do not hold a push, unless its branch has one that the target does not have. Then start a new branch from the target."
                     : "This repository cannot be recorded as public until a scan passes. If its host already shows it to the public, revoke a real credential first. "
-                        + "If only one branch or tag holds a finding, delete that branch or tag at the host, then scan again.")
+                        + PrivateHistoryAdvice)
             : "The advertised history scan could not complete.";
         string message = summary + " " + policy.Gaps;
         var scan = new JsonObject

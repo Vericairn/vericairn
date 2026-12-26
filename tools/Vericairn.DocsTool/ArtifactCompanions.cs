@@ -277,8 +277,10 @@ internal static partial class ReferenceSet
     {
         int start = text.AsSpan(0, (int)occurrence.Offset).LastIndexOfAny('\r', '\n') + 1;
         int end = (int)occurrence.Offset + 40;
+        string entry = text[start..end];
+        if (start == 0) entry = entry.TrimStart('\uFEFF');
         return (end == text.Length || char.IsWhiteSpace(text[end]) || text[end] == '#') &&
-            allowed.Contains(text[start..end].TrimStart());
+            allowed.Contains(entry.TrimStart());
     }
 
     private static bool InRendition(string text, DocumentationCommits.Occurrence occurrence, HashSet<string> rendered)

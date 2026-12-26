@@ -282,8 +282,8 @@ public sealed partial class GitFileSource : IDocumentSource
     /// </summary>
     internal static int Run(ProcessStartInfo info, out byte[] output, Stream? input = null) => Run(info, out output, input, out _);
 
-    /// <summary>Runs git with the same output and input bounds, distinguishing a timeout from another failure.</summary>
-    internal static int Run(ProcessStartInfo info, out byte[] output, Stream? input, out bool timedOut)
+    /// <summary>Runs git with the same output and input bounds, distinguishing a timeout from another failure. Canceling stops git.</summary>
+    internal static int Run(ProcessStartInfo info, out byte[] output, Stream? input, out bool timedOut, CancellationToken cancellationToken = default)
     {
         timedOut = false;
         try
@@ -295,9 +295,10 @@ public sealed partial class GitFileSource : IDocumentSource
             }
 
             using Process process = Start(info);
+            using CancellationTokenRegistration stop = cancellationToken.Register(() => GitChildren.End(process, TimeSpan.Zero));
             using var buffer = new MemoryStream();
             Task copy = CopyBounded(process.StandardOutput.BaseStream, buffer);
-            Task<string> error = process.StandardError.ReadToEndAsync();
+            Task<string> error = process.StandardError.ReadToEndAsync(CancellationToken.None);
             Task feed = input is null ? Task.CompletedTask : FeedInput(input, process.StandardInput);
             if (!process.WaitForExit(30_000))
             {

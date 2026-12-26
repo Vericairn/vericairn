@@ -85,6 +85,32 @@ public sealed class GuardJudgmentTests
         Assert.Equal(count, f.Estate.Load().Records.Count);
     }
 
+    [Theory]
+    [InlineData("guard.workflow")]
+    [InlineData("guard.edition")]
+    public void TheGuardChecksTheExactUpdateUsingTheSelectedWorkflowAllowList(string code)
+    {
+        using var f = new Fixture();
+        JsonObject tools = f.OtherEntry();
+        const string allowList = "policy/workflow-actions";
+        tools["settings"] = new JsonObject { ["workflows"] = new JsonObject { ["allowList"] = allowList } };
+        f.Declare(f.Product, f.Entry("code"), tools);
+        string repository = tools["repository"]!.GetValue<string>();
+        string remote = f.Provider.PushRemote("Example/tools");
+        f.Adapter.WorkflowCheck = () => "The declared allow list does not include an action.";
+        f.Adapter.GuardPolicyCode = code;
+
+        var refusal = Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/topic"), repository, remote));
+
+        Assert.Equal(code, refusal.Code);
+        Assert.Contains(Head, refusal.Message, StringComparison.Ordinal);
+        var check = Assert.Single(f.Adapter.WorkflowChecks);
+        Assert.Equal(allowList, check.AllowList);
+        Assert.Equal(Head, check.Plan.Head);
+        Assert.Equal(Basis + ".." + Head, check.Plan.Range);
+        Assert.Equal(0, f.Adapter.Pushes);
+    }
+
     [Fact]
     public void AnUndeclaredRepositoryUsesTheDefaultBranchObservedAtItsRemote()
     {
@@ -345,8 +371,9 @@ public sealed class GuardJudgmentTests
                 + "One completed scan is enough, whatever it finds."
             : "The host reports a public repository and its resource does not. Scan the history and record the repository as public. "
                 + $"Run {command}, and revise the resource to public after a passing scan. "
-                + "If the scan finds something that only one branch or tag holds, delete that branch or tag at the host, then scan again. "
-                + "Until the record says public, the guard refuses its deletion too."), (refused.Code, refused.Message));
+                + "If only one branch other than the target, or only a tag, holds a finding, delete it at the host, then scan again. "
+                + "If the target holds one, do not delete the target: keep the repository private at its host, or make it private there again. "
+                + "Until the host and the record agree, the guard refuses a deletion too."), (refused.Code, refused.Message));
         RecordPassingHistory(f);
         if (!recordedPublic) RecordPublicRevision(f, f.Entry("code")["repository"]!.GetValue<string>());
         f.Adapter.ObservedHistory = MovedRefs;
@@ -973,6 +1000,36 @@ public sealed class GuardJudgmentTests
         AssertFirstPublicPushRefused(f, Update("work/change"), "https://github.com/Example/widget.git");
     }
 
+    // The scan on record is incomplete first, and admits nothing. One completed scan then does, whatever the host shows since.
+    [Fact]
+    public void TheFirstPublicGuardedPushRequiresWorkflowPolicyBeforeTheHistoryScan()
+    {
+        using var f = new Fixture(visibility: "public");
+        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        f.Estate.AdmitFileSigner();
+        f.Adapter.HistorySnapshot = new(AdvertisedRefs, new("scanner", "1.2.3", AdvertisedRefs, "incomplete", null), []);
+        Assert.NotNull(f.Service.ChangesScan(new(f.Product, f.Estate.OperatorId)).Operation);
+        f.Adapter.WorkflowCheck = () => "The workflow declares write-all permissions.";
+        string update = Update("work/change");
+        int records = f.Estate.Load().Records.Count;
+
+        GuardRefusedException policyRefusal = Assert.Throws<GuardRefusedException>(() => Judge(f, update));
+
+        Assert.Equal("guard.workflow", policyRefusal.Code);
+
+        f.Adapter.WorkflowCheck = null;
+        AssertFirstPublicPushRefused(f, update);
+        Assert.Equal(records, f.Estate.Load().Records.Count);
+
+        RecordPassingHistory(f, admitSigner: false);
+        f.Adapter.ObservedHistory = MovedRefs;
+        Assert.Empty(Judge(f, update));
+        Assert.Equal(3, f.Adapter.WorkflowChecks.Count);
+        Assert.Empty(f.Adapter.HistoryObservations);
+        Assert.Equal(0, f.Adapter.Pushes);
+        Assert.Equal(records + 1, f.Estate.Load().Records.Count);
+    }
+
     [Fact]
     public void AGuardScansOnlyTheOutgoingRangeAfterScanGatedPublicationAndRefMovement()
     {
@@ -1070,7 +1127,7 @@ public sealed class GuardJudgmentTests
         int scans = 0;
         scanner.BeforeScan = () => scans++;
         using EstateService service = EstateService.OpenReadOnly(estate.Root);
-        service.Providers = new() { PushAdapter = adapter, SecretScanner = scanner };
+        service.Providers = new() { PushAdapter = new ChangesFlowTests.PushWithoutWorkflowSource(adapter), SecretScanner = scanner };
         var destination = new BookGuardDestination();
         Assert.True(service.Providers.RegisterIfAbsent(destination));
 
@@ -1424,7 +1481,7 @@ public sealed class GuardJudgmentTests
         $"refs/heads/local {head ?? Head} refs/heads/{branch} {remoteHead ?? Zero}\n";
 
     // The fixture host only serves the widget and tools repositories that its checked changes configure.
-    private sealed class MemoryGuardDestination(ControlledProvider provider) : IGuardDestinationProvider
+    internal sealed class MemoryGuardDestination(ControlledProvider provider) : IGuardDestinationProvider
     {
         private readonly GitHubGuardDestination names = new();
 
