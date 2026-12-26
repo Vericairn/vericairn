@@ -143,9 +143,9 @@ internal sealed partial class ReleaseCoordinationService
     /// </summary>
     private Problem? CancellationRefusal(EstateModel model, string version, string identity, RecordEnvelope current, string status, RecordEnvelope? stop, string by)
     {
-        // A person's own start outweighs every journal.
+        // A record that names a run, or a person's own start, outweighs every journal: this one can be older than that build.
         SinceHeld? since = stop is null ? null : RecordedSince(model, model.Chain(current)[0] == stop.Id ? ReleaseRecord(model, stop) : current, stop);
-        if (since?.Start is { } start)
+        if ((since?.Start ?? since?.Run) is { } start)
             return new("release.reconcile", since!.Ended ? EndOutcome(model, version, since.End!, stop!) : StartOutcome(version, start, stop!), []);
         if (stop is null && status is "not-started" or "uncertain" or "known-failure" && ReleaseDestinationBinding.FromOperation(current) is { } binding
             && RecordedHere(model, binding.Product, version, binding.Provider, binding.Destination) is { } release)

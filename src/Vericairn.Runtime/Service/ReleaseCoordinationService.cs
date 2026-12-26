@@ -1212,7 +1212,8 @@ internal sealed partial class ReleaseCoordinationService(
                     // The intent or the stop is canceled already, and a proof still stands. It is used up without another record.
                     RecordEnvelope? already = status != "canceled" || releaseStop is null ? null
                         : ResumedStop(current, releaseStop) ? current : RetiredStop(session.Load(), current, releaseStop, identity);
-                    if (already is not null && dispatchJournal.Spend(JournalIdentity(identity), already, already, releaseStop))
+                    if (already is not null && EndedBeforeTheCall(session.Load(), already, releaseStop!, identity)
+                        && dispatchJournal.Spend(JournalIdentity(identity), already, already, releaseStop))
                         return new ReleaseResponse(identity, "canceled", $"{identity}: canceled. Its last approval had ended before the provider was called, and nothing can resume it now.",
                             true, OperationPin(already));
                     if (CancellationRefusal(session.Load(), request.Version, identity, current, status, releaseStop, request.By) is { } unproven)

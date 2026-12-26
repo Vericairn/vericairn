@@ -537,8 +537,9 @@ The release as intent, then observed effect:
    The release is then neither resumed nor canceled, and the answer leads to that run. Give the number as `run`
    in the `target` if you have it, and observe the release. A failure without a start changes nothing: the
    approval of the stop still counts. On the stop's own record, a failure closes the stop as a cancellation
-   does. A version that a release record calls published or withdrawn at its destination is not submitted
-   again. A `candidate` alone does not hold it, since you can record one before its build.
+   does. A release whose records name a run is never canceled, whatever the release journal says. A version that a
+   release record calls published or withdrawn at its destination is not submitted again. A `candidate` alone
+   does not hold it, since you can record one before its build.
 
    When the release journal, or the list of claims that the folders of an estate share, cannot be read, every
    version stays held and the answer names the file. Do not delete it, and do not put an older one in its

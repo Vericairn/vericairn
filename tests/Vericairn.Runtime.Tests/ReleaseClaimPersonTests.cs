@@ -29,8 +29,8 @@ public abstract class ReleaseClaimPerson
     /// <summary>A release in each state, and whether a person writes on its own record or on its stop's.</summary>
     protected static TheoryData<string, bool> Statements(int part)
     {
-        // Refused and then held on a line of its own, held at once, held again, ended by a change, canceled, and never held.
-        string[] chains = ["he", "be", "ae", "e", "eh", "ae+n", "hec", "h", "a", "l", "s"];
+        // Refused and then held on a line of its own, held at once, held again, ended by a change, resumed with each outcome, canceled, and never held.
+        string[] chains = ["he", "be", "ae", "e", "eh", "ae+n", "hem", "hel", "hes", "el", "es", "em", "hec", "h", "a", "l", "s"];
         return new(chains.SelectMany(chain => chain.Contains('e') ? new[] { (chain, false), (chain, true) } : [(chain, false)]).Where((_, index) => index % 3 == part));
     }
 
@@ -102,6 +102,10 @@ public abstract class ReleaseClaimPerson
         $"Operation {record.Id} records a start of release 1.0.0 after its stop {stop.Id} was held, and names {(run is null ? "no run" : "run " + run)}. It counts as started, so the release is neither "
             + "resumed nor canceled. Next: " + (run is null ? $"observe the release, which records its build when there is one. If there is none, {NextNumber}"
                 : $"observe the release, which records the build of that run when the provider proves it. If the run failed, {NextNumber}");
+
+    private protected static string Ran(RecordEnvelope record, RecordEnvelope stop, string run) =>
+        $"Operation {record.Id} resumed release 1.0.0 from the approved stop {stop.Id} and names run {run}. A build was started, so the release is neither resumed nor canceled. "
+            + $"Next: observe the release, which records the build of that run when the provider proves it. If the run failed, {NextNumber}";
 }
 
 /// <summary>Everything a person can say, in each state, with each earlier journal.</summary>
@@ -227,6 +231,67 @@ public sealed class ReleaseClaimPersonAnswerTests : ReleaseClaimPerson
         }
 
         Assert.True(world.Builds == 0 && signed.SequenceEqual(world.Operations()), world.Trace);
+    }
+
+    [Theory]
+    [InlineData("es", "uncertain")]
+    [InlineData("es", "known-failure")]
+    [InlineData("hes", "uncertain")]
+    [InlineData("hes", "known-failure")]
+    [InlineData("ehs", "uncertain")]
+    public void AnAttemptThatNamesItsRunIsNotCanceled(string chain, string status)
+    {
+        // The build was started, and its run is on record. A person then writes that its outcome is not known, or that it failed.
+        using var world = new World();
+        world.Run(chain);
+        IReadOnlyDictionary<string, byte[]>[] journals = [.. world.Journals];
+        string run = world.LastRun!;
+        Assert.True(world.Say(status).Ok);
+        Copy newest = world.Take();
+        RecordReference[] signed = world.Operations();
+        for (int moment = 0; moment < journals.Length; moment++)
+        {
+            world.Restore(newest, newest with { Journal = journals[moment] }, $"{chain}, {status} by hand, and the journal of moment {moment}");
+
+            world.Do(Command.Cancel);
+
+            ReleaseResponse answer = Assert.Single(world.Answers);
+            Assert.Equal(Ran(world.ReleaseRecord, world.Stops()[^1], run), answer.Message);
+            Assert.False(answer.Ok);
+            world.TryEveryWayOut();
+            Assert.True(world.Builds == 1 && signed.SequenceEqual(world.Operations()), world.Trace);
+        }
+
+        // The way that the answer names.
+        world.Restore(newest, newest);
+        world.Finish();
+        world.Do(Command.Reconcile);
+        Assert.True(Assert.Single(world.Answers) is { Ok: true, Status: "observed-success" }, world.Trace);
+    }
+
+    [Theory]
+    [InlineData("el")]
+    [InlineData("hel")]
+    public void AnAttemptThatAPersonCanceledIsNotSaidToHaveEndedBeforeTheCall(string chain)
+    {
+        // The answer was lost, and the build runs. A person cancels the attempt by hand. No journal knows more than they do.
+        using var world = new World();
+        world.Run(chain);
+        IReadOnlyDictionary<string, byte[]>[] journals = [.. world.Journals];
+        Assert.True(world.Say("canceled").Ok);
+        Copy newest = world.Take();
+        RecordReference[] signed = world.Operations();
+        for (int moment = 0; moment < journals.Length; moment++)
+        {
+            world.Restore(newest, newest with { Journal = journals[moment] }, $"{chain}, canceled by hand, and the journal of moment {moment}");
+
+            world.Do(Command.Cancel);
+
+            Assert.False(Assert.Single(world.Answers).Ok, world.Trace);
+            Assert.DoesNotContain("before the provider was called", world.Answers[^1].Message, StringComparison.Ordinal);
+            world.TryEveryWayOut();
+            Assert.True(world.Builds == 1 && signed.SequenceEqual(world.Operations()), world.Trace);
+        }
     }
 
     [Theory]

@@ -270,8 +270,9 @@ internal sealed partial class ReleaseCoordinationService
     /// <summary>What the records say of a release since a stop was held.</summary>
     /// <param name="Start">A start that no attempt to resume the stop accounts for.</param>
     /// <param name="End">A cancellation that is not an attempt's, or the closing of the stop itself.</param>
+    /// <param name="Run">The newest record that names a run, an attempt's included.</param>
     /// <param name="Ended">Whether the end is the last word: no start stands beside it.</param>
-    private sealed record SinceHeld(RecordEnvelope? Start, RecordEnvelope? End, bool Ended)
+    private sealed record SinceHeld(RecordEnvelope? Start, RecordEnvelope? End, RecordEnvelope? Run, bool Ended)
     {
         /// <summary>Whether the approval of the stop counts no longer, whatever the journal holds.</summary>
         public bool Over => Start is not null || End is not null;
@@ -288,8 +289,7 @@ internal sealed partial class ReleaseCoordinationService
     private SinceHeld RecordedSince(EstateModel model, RecordEnvelope current, RecordEnvelope stopped)
     {
         IReadOnlyList<string> line = model.Chain(current);
-        List<RecordEnvelope> starts = [], ends = [];
-        bool ran = false;
+        List<RecordEnvelope> starts = [], ends = [], runs = [];
         RecordEnvelope[] revisions = [.. model.OfType("operation").Where(record => record.Supersedes is not null && EstateModel.BodyString(record, "action") == ReleaseFlow.DispatchAction)
             .OrderBy(record => record.Id, StringComparer.Ordinal)];
         foreach (RecordEnvelope record in revisions)
@@ -299,16 +299,16 @@ internal sealed partial class ReleaseCoordinationService
             if (!ofTheStop && first != line[0] || !aside && string.CompareOrdinal(record.Id, stopped.Id) < 0) continue;
             // An attempt is a revision of the release's record that names the stop. The current record says what became of it.
             bool names = ResumedStop(record, stopped), attempt = names && first == line[0], run = RunOf(record) is not null, started = status is "dispatched" or "uncertain" or "observed-success";
-            ran |= run;
+            if (run) runs.Add(record);
             if (aside ? (run || started || MayHaveStarted(record)) && !revisions.Any(next => next.Supersedes == record.Id) : !attempt && (run || started)) starts.Add(record);
             if (!names && model.IsCurrent(record) && (status == "canceled" || status == "known-failure" && ofTheStop)) ends.Add(record);
         }
 
         JsonElement held = stopped.Body.GetProperty("target");
-        if (starts.Count == 0 && !ran && RecordedHere(model, ReleasePin(held, "product") ?? "", ReleasePin(held, "version") ?? "", EstateModel.BodyString(stopped, "provider") ?? "",
+        if (starts.Count == 0 && runs.Count == 0 && RecordedHere(model, ReleasePin(held, "product") ?? "", ReleasePin(held, "version") ?? "", EstateModel.BodyString(stopped, "provider") ?? "",
             ReleasePin(held, "releaseDestination") ?? "") is { } release) starts.Add(release);
         RecordEnvelope? start = starts.LastOrDefault(record => RunOf(record) is not null) ?? starts.LastOrDefault(), end = ends.LastOrDefault();
-        return new(start, end, end is not null && starts.TrueForAll(record => model.Chain(end).Contains(record.Id, StringComparer.Ordinal)));
+        return new(start, end, runs.LastOrDefault(), end is not null && starts.TrueForAll(record => model.Chain(end).Contains(record.Id, StringComparer.Ordinal)));
     }
 
     /// <summary>
@@ -332,6 +332,13 @@ internal sealed partial class ReleaseCoordinationService
         EstateModel.BodyString(ended, "status") == "canceled" && ResumedStop(ended, stopped)
         && ended.Supersedes is { } before && model.ById.TryGetValue(before, out RecordEnvelope? earlier) && !ResumedStop(earlier, stopped)
         && AwaitsNextHold(model, ended);
+
+    // Whether a canceled attempt ended before the provider was called, by its own proof or by what the records say. The proof of its stop alone
+    // does not say so: this journal can be older than the attempt, and a person can have canceled one whose outcome nobody knows.
+    private bool EndedBeforeTheCall(EstateModel model, RecordEnvelope canceled, RecordEnvelope stopped, string identity) =>
+        dispatchJournal.State(JournalIdentity(identity), canceled) == ReleaseClaimState.NothingStarted || EndedByRuntime(model, canceled, stopped)
+            || EstateModel.BodyString(canceled, "reconciliation")?.StartsWith(NoProviderCalled, StringComparison.Ordinal) == true
+            || canceled.Supersedes is { } before && model.ById.TryGetValue(before, out RecordEnvelope? earlier) && RefusedByLastCheck(earlier);
 
     // The identity of a stop that follows such a cancellation ends with its id. Once there is one, whatever became of it, nothing goes on from here.
     private static bool AwaitsNextHold(EstateModel model, RecordEnvelope ended) => !model.OfType("operation").Any(record =>
