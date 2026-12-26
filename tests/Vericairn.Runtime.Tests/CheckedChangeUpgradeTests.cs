@@ -852,7 +852,11 @@ public sealed partial class CheckedChangeUpgradeTests
         };
         command.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
         command.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(directory, "unused-config");
-        foreach (string value in new[] { "core.autocrlf=false", "user.name=Test", "user.email=test@example.invalid", "commit.gpgsign=false" })
+        // Git can pack a repository's objects in the background after a commit, while an upgrade reads them.
+        foreach (string value in new[]
+        {
+            "core.autocrlf=false", "user.name=Test", "user.email=test@example.invalid", "commit.gpgsign=false", "maintenance.auto=false", "gc.auto=0",
+        })
         {
             command.ArgumentList.Add("-c");
             command.ArgumentList.Add(value);

@@ -15,6 +15,7 @@ using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
 using Vericairn.Records.Tests;
 using Vericairn.Records.Updates;
+using Vericairn.Runtime.Providers;
 using Vericairn.Runtime.Service;
 using Vericairn.Runtime.Store;
 using Vericairn.Runtime.Upgrade;
@@ -875,6 +876,57 @@ public sealed class UpgradeReturnTests
         string changes = service.Session.Load().OfType("migration").Single().Body.GetProperty("changes").GetRawText();
         Assert.Contains(seen ? $"estate commit {commit} and this machine" : $"estate commit {commit} with a working tree that could not be checked and this machine",
             changes, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ThePinIsReadOnceMoreWhenGitPackedItsObjectsMeanwhile(int vanished)
+    {
+        using var estate = new TestEstate(recordFormat: 3);
+        estate.AdmitFileSigner();
+        await UpgradeReturnFixture.InitRepository(estate.Root);
+        await UpgradeReturnFixture.Commit(estate.Root, "Before upgrade");
+        string[] before = Snapshot(estate.Root, exclude: [".git"]);
+        using var releases = new PublishedReleaseFixture();
+        using var client = new HttpClient(releases);
+        using EstateService service = EstateService.OpenForUpgrade(estate.Root);
+        service.DependencyBuild = releases.Build;
+        service.DependencyPlatform = "linux-x64";
+        var source = new PackedWhileRead(vanished);
+        service.Providers = new() { VericairnReleases = new GitHubReleaseSource(client) };
+        service.Providers.Register(source);
+
+        (UpgradeResponse? response, Problem? problem) = service.Upgrade(new(PublishedReleaseFixture.Version, estate.OperatorId, Check: false) { OneWay = true });
+
+        Assert.Equal(2, source.Readings);
+        if (vanished == 1)
+        {
+            Assert.True(response?.Applied == true, problem?.Message);
+            return;
+        }
+        Assert.Null(response);
+        Assert.Contains("the entry is unavailable", problem!.Message, StringComparison.Ordinal);
+        Assert.EndsWith("Nothing changed.", problem.Message, StringComparison.Ordinal);
+        Assert.Equal(before, Snapshot(estate.Root, exclude: [".git"]));
+    }
+
+    // Git's background maintenance packs the loose objects and removes their folders, also while they are read.
+    private sealed class PackedWhileRead(int vanished) : ISourceAdapter, ISourceHeadFiles
+    {
+        private readonly GitCommandAdapter git = new();
+
+        internal int Readings { get; private set; }
+
+        public ProviderDescriptor Descriptor => git.Descriptor;
+
+        public bool IsRepository(string path) => git.IsRepository(path);
+
+        public RepositoryObservation Inspect(string path) => git.Inspect(path);
+
+        SourceHeadFiles? ISourceHeadFiles.ReadFilesAtHead(string root, IReadOnlyList<string> paths) => ++Readings <= vanished
+            ? throw new ProviderRefusedException("Could not read the Git metadata at \"2d\": the entry is unavailable.", new DirectoryNotFoundException())
+            : ((ISourceHeadFiles)git).ReadFilesAtHead(root, paths);
     }
 
     [Theory]

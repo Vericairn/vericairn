@@ -36,7 +36,15 @@ public sealed partial class EstateService
         SourceHeadFiles? head;
         try
         {
-            head = committedFiles.ReadFilesAtHead(session.Root, paths);
+            try
+            {
+                head = committedFiles.ReadFilesAtHead(session.Root, paths);
+            }
+            catch (ProviderRefusedException error) when (error.InnerException is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // Git's background maintenance can pack objects while they are read, and a folder of them is gone. They are all in the pack.
+                head = committedFiles.ReadFilesAtHead(session.Root, paths);
+            }
             if (head is null) return null;
             if (head.Commit is null) return Commit(EstateLayout.ManifestPath);
 
