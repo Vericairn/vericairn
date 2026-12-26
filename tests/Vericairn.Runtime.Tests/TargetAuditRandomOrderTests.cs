@@ -39,7 +39,7 @@ public sealed class TargetAuditRandomOrderTests
     }
 
     /// <summary>
-    /// The suite's own seeds. When one part of the correction is taken out, at least one of them fails, and mostly several. Three parts are
+    /// The suite's own seeds. When one part of the correction is taken out, at least one of them fails, and mostly several. Two parts are
     /// needed so rarely that only the rows of their own show them. A larger range runs on request: VERICAIRN_AUDIT_ORDER_SEEDS=1-2000.
     /// </summary>
     public static TheoryData<int> Seeds() => Environment.GetEnvironmentVariable("VERICAIRN_AUDIT_ORDER_SEEDS")?.Split('-') is [var first, var last]
