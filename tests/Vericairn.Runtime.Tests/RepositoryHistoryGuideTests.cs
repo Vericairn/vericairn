@@ -48,6 +48,8 @@ public sealed class RepositoryHistoryGuideTests
         Assert.Contains("A message in an encoding that is not based on ASCII, such as IBM037, can hide a credential", scan, StringComparison.Ordinal);
         Assert.Contains("It does not read the names of files, folders, branches and tags.", scan, StringComparison.Ordinal);
         Assert.Contains("when the process is killed outright", scan, StringComparison.Ordinal);
+        Assert.Contains("A process that was started with the termination signal ignored goes on after that signal, but its scan ends incomplete and the push is refused.",
+            scan, StringComparison.Ordinal);
 
         string Section(string title) => string.Join(' ', lines.Select(line => line.TrimStart()).SkipWhile(line => !line.StartsWith(title, StringComparison.Ordinal)).Skip(1)
             .TakeWhile(line => !line.StartsWith("## ", StringComparison.Ordinal) && !line.StartsWith("### ", StringComparison.Ordinal)));

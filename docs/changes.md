@@ -830,10 +830,12 @@ The scan only reads the clone. It puts these texts into its own folder,
 `vericairn-scan-` and an id in the temporary folder, which only the account that runs it
 can open. It deletes the folder when it ends, fails or is canceled. On macOS and Linux
 it also does so when a termination signal or a hang-up ends its process, such as when the
-terminal window is closed. The folder stays, with every message and author of the range,
-when the process is killed outright, as `kill -9` does, or the machine stops. On Windows
-it also stays when the console window is closed or the process is ended from outside.
-Delete such a folder yourself.
+terminal window is closed. A process that was started with the termination signal ignored
+goes on after that signal, but its scan ends incomplete and the push is refused. The
+folder stays, with every message and author of the range, when the process is killed
+outright, as `kill -9` does, or the machine stops. On Windows it also stays when the
+console window is closed or the process is ended from outside. Delete such a folder
+yourself.
 
 ### Disclosure holds (0.9.0)
 

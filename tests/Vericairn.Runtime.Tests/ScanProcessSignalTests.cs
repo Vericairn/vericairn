@@ -72,6 +72,22 @@ public sealed class ScanProcessSignalTests : IDisposable
         }
     }
 
+    // Review 1353: the runtime's handler runs although the signal was ignored, and cannot tell. The scan stops and the push is refused.
+    [Fact]
+    public async Task AProcessStartedWithTheTerminationSignalIgnoredGoesOnAndItsScanEndsIncomplete()
+    {
+        (Process process, _) = await StartScan("ignores");
+        using (process)
+        {
+            Assert.Equal(0, kill(process.Id, Terminate));
+            await process.WaitForExitAsync(TestContext.Current.CancellationToken).WaitAsync(TestTiming.HangTimeout, TestContext.Current.CancellationToken);
+
+            Assert.Equal("incomplete", (await process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken)).Trim());
+            Assert.Equal(0, process.ExitCode);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(Temporary));
+        }
+    }
+
     // Starts the scan in a process of its own and waits until the stand-in reads the texts. Answers that process and the stand-in's id.
     private async Task<(Process Process, int Reader)> StartScan(string mode)
     {
@@ -103,7 +119,9 @@ public sealed class ScanProcessSignalTests : IDisposable
         Git("commit", "--quiet", "--allow-empty", "-m", "A message that nobody else may keep");
 
         string program = Environment.ProcessPath!;
-        var info = new ProcessStartInfo(program) { UseShellExecute = false, RedirectStandardOutput = true };
+        var info = new ProcessStartInfo(mode == "ignores" ? "/bin/sh" : program) { UseShellExecute = false, RedirectStandardOutput = true };
+        // The shell becomes the program, which then starts with the signal ignored.
+        if (mode == "ignores") foreach (string argument in new[] { "-c", "trap '' TERM; exec \"$0\" \"$@\"", program }) info.ArgumentList.Add(argument);
         if (Path.GetFileNameWithoutExtension(program).Equals("dotnet", StringComparison.OrdinalIgnoreCase)) info.ArgumentList.Add(typeof(ScanProcessSignalTests).Assembly.Location);
         foreach (string argument in new[] { ProcessFixture, mode, Work, basis, Git("rev-parse", "HEAD") }) info.ArgumentList.Add(argument);
         info.Environment["TMPDIR"] = Temporary + "/";
