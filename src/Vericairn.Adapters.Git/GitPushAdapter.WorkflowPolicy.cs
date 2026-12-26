@@ -23,6 +23,20 @@ public sealed partial class GitPushAdapter
                 (directory, plan) => CheckWorkflowPolicy(directory, plan, allowList, destination))
             : null;
 
+    // A tree that passes can hold no refusal, whatever the range. Only for another one is the target read at the remote, as the push reads it.
+    PushPlan? IPushPolicyBasis.PlanFromHead(string directory, string remote, string target, ProductChangeDeclaration declaration)
+    {
+        if (WorkflowPolicy.AllowList(declaration, out _) is not string allowList) return null;
+        try
+        {
+            string head = Read(directory, "rev-parse", "--verify", "HEAD").Trim();
+            if (!Patterns.Commit.IsMatch(head) || CheckWorkflowTree(directory, head, allowList, remote) is null
+                || Observe(directory, remote, target) is not { } targetHead || !HasCommit(directory, targetHead)) return null;
+            return PrepareRange(directory, "operator/new", target, head, [], null, targetHead);
+        }
+        catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException) { return null; }
+    }
+
     internal string? CheckWorkflowPolicy(string directory, PushPlan plan, string allowList, string? destination = null)
     {
         if (!Patterns.Commit.IsMatch(plan.Head) || !Patterns.Commit.IsMatch(plan.Base) || !Patterns.Commit.IsMatch(plan.TargetHead)

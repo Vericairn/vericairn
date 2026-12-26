@@ -570,7 +570,10 @@ From 0.9.7 (FIX-273) it also refuses, before it signs anything, a record that it
 record while no merge can pass under that declaration, and a new revision of the product that holds the
 declaration. The refusal names the command that writes the product revision and how to land it
 ([each step](changes.md#revise-the-product-that-holds-the-settings-097)). It starts no action, so
-`operator unfinished` has nothing to show for it.
+`operator unfinished` has nothing to show for it. In a public repository it refuses in the same way
+while no completed scan of the repository's history is on record, and where the checked-out branch
+would bring a workflow to the target that the workflow policy refuses. The answer names the scan to run,
+and the same command then goes on ([the scan of a public repository](changes.md#first-push-to-an-already-public-repository-097)).
 
 After validating your signed record, it stores that record with every member required by the
 estate's declared generated registers, creates `operator/<record-id>` from the pinned head,
@@ -674,8 +677,8 @@ clone carries every settled trail record the working tree still holds untracked 
 commit, beside its own signed record and members. The commit check requires exactly those paths and
 their bytes, and the local checkpoint pins them, so a resumed action commits the same set and never
 another. The earlier action's signed record and commit are not changed. Only records the runtime
-wrote for the earlier actions it ran in this clone travel this way: any other untracked or changed
-file still refuses the action. The new action's own trail is written after its commit in turn, and
+wrote for the earlier actions it ran in this clone travel this way, and from 0.9.7 the signed records
+of scans of this repository's history. Any other untracked or changed file still refuses the action. The new action's own trail is written after its commit in turn, and
 the action after it carries that.
 
 Until a commit holds it, a settled trail exists only in the clone that ran the action. `vericairn

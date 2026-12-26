@@ -87,7 +87,7 @@ public sealed partial class EstateService
         RecordWritten? written = null;
         ChangeResponse? change = null;
         string? active = null;
-        (string Message, string NextStep)? uncarried = null;
+        (string Message, string NextStep, Problem? Cause)? uncarried = null;
         string stage = "prepare";
         lock (gate)
         {
@@ -151,9 +151,15 @@ public sealed partial class EstateService
                         "Start a different operator action, or inspect the retained records and branch under the original identity.", Branch: checkpoint.Branch, Head: checkpoint.Head);
                 // From 0.9.7 (FIX-273): a new action that could not be merged is refused here, before its first prompt and before an earlier
                 // action is finished. An action with a checkpoint goes on as it began, and an earlier one that stopped is still named first.
-                uncarried = checkpoint is null ? OperatorSettingsRefusal(model, request, configuration) : null;
+                if (checkpoint is null && OperatorSettingsRefusal(model, request, configuration) is { } settings) uncarried = (settings.Message, settings.NextStep, null);
+            }
+
+            // So is one whose push would be refused for what is known already, after the settings. The push asks for all of it again.
+            if (checkpoint is null && uncarried is null) uncarried = OperatorPushRefusal(configuration, resume);
+            lock (gate)
+            {
                 if (uncarried is { } refused && !EarlierActionStoppedLocked(active, identity))
-                    return new(identity, "refused", refused.Message, false, refused.NextStep);
+                    return new(identity, "refused", refused.Message, false, refused.NextStep, Problem: refused.Cause);
             }
 
             // Every record the action signs with presence is announced before the first prompt, from where the action stands; an
@@ -176,7 +182,7 @@ public sealed partial class EstateService
                 if (!finished.Ok)
                     return new(identity, "refused", "An earlier operator action is unfinished: " + finished.Message, false, finished.NextStep, Change: finished.Change);
             }
-            if (uncarried is { } unmergeable) return new(identity, "refused", unmergeable.Message, false, unmergeable.NextStep);
+            if (uncarried is { } unmergeable) return new(identity, "refused", unmergeable.Message, false, unmergeable.NextStep, Problem: unmergeable.Cause);
 
             bool merged;
             lock (gate)
@@ -194,7 +200,7 @@ public sealed partial class EstateService
                     OperatorCheckpoint? followed = string.IsNullOrEmpty(follows) ? null : OperatorCheckpointLocked(follows);
                     // The settled push and merge trails of earlier actions that this clone still holds untracked travel in this action's
                     // commit (FIX-126); the earlier actions' own records are not touched.
-                    Dictionary<string, string> carried = UncommittedTrailLocked(adapter);
+                    Dictionary<string, string> carried = UncommittedTrailLocked(adapter, configuration);
                     HashSet<string> tolerated = followed is null ? new(StringComparer.Ordinal) : OperatorReceiptsLocked(followed);
                     tolerated.UnionWith(carried.Keys);
                     RecordCommitBasis basis = adapter.Prepare(Root, tolerated);
@@ -571,7 +577,9 @@ public sealed partial class EstateService
             if (latest.Problem?.Code == DeadlineStopCode)
                 return Answer("stopped", latest.Message, false, OperatorResumes + resume
                     + (latest.Operation is null ? string.Empty : $" --reconciliation \"{DeadlineReconciliation}\""), latest);
-            string next = latest.Operation is null ? "Resolve the refusal and " + resume
+            string next = latest.Problem?.Code == PublicUnscanned ? $"Run the scan that the message names, then {resume} --reconciliation <explanation>. "
+                    + "The scan leaves a signed record in this clone. Leave it there: this action goes on beside it, and the next operator record takes it along."
+                : latest.Operation is null ? "Resolve the refusal and " + resume
                 : latest.Status is "known-failure" or "canceled" && QueuedMergeOperation(latest.Operation)
                     ? $"Observe the queued merge with vericairn changes observe --operation {latest.Operation.Id} --by {request.By}, which records it if the queue merged it since; otherwise resolve the known failure, then {resume} --reconciliation <explanation>"
                 : latest.Status is "known-failure" or "canceled" ? "Resolve the known failure, then " + resume + " --reconciliation <explanation>"
@@ -587,8 +595,8 @@ public sealed partial class EstateService
             lock (gate) return session.Load().ById.TryGetValue(operation.Id, out RecordEnvelope? record) && EstateModel.BodyString(record, "action") == "change-merge" && QueuedMerge(record);
         }
 
-        // This action's own receipts, those of the finished action it follows, whose receipts may still be uncommitted, and the earlier
-        // trail records it carries, untracked until its commit holds them.
+        // This action's own receipts, those of the finished action it follows, whose receipts may still be uncommitted, the earlier trail
+        // records it carries, untracked until its commit holds them, and the scans of this repository's history that its push can ask for.
         HashSet<string> Receipts()
         {
             lock (gate)
@@ -597,6 +605,7 @@ public sealed partial class EstateService
                 if (checkpoint!.Follows is string follows && OperatorCheckpointLocked(follows) is OperatorCheckpoint followed)
                     receipts.UnionWith(OperatorReceiptsLocked(followed));
                 receipts.UnionWith(checkpoint.CarriedFiles.Keys);
+                receipts.UnionWith(HistoryScanReceiptsLocked(OperatorConfiguration(checkpoint.Product)));
                 return receipts;
             }
         }

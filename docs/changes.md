@@ -196,6 +196,9 @@ before it.
      [merge-range review](operator-guide.md#exposure-stops-and-merge-range-review) describes.
      Sign the review with `vericairn --embedded operator record review` in place of
      `records new review`. The action pushes and merges your commit together with the review.
+     In a public repository without a completed scan of its history, the command stops before
+     it signs and names the scan. Run it, then the same command: its commit takes the scan's
+     record along.
      Then check out the target branch and update it. The review needs a device with verified
      presence, and the revision has to name the status. Without such a device, or to relax
      `hostStatus`, first take the status or its queue job out of the host's rules and use the
@@ -597,6 +600,17 @@ estate was upgraded, needs one completed scan of its whole history on record
 before its first guarded or checked push. Until then a push is refused with
 `change.public-unscanned`, which names the one command to run. This also applies
 to a repository that no product declares.
+
+`operator record` looks for that scan before it signs anything, and first at the
+[workflow policy](#workflow-policy-097) for the workflows that the checked-out branch
+would bring to the target. When it refuses there, it leaves no signature, no commit, no
+branch and no unfinished action. Run the scan that the answer names, then the same
+`operator record` command again. The scan leaves a signed record in the clone. It needs
+no commit of its own: the commit of your record takes it along. The push asks for both
+again. An action that was signed before, as by an earlier version, meets the refusal
+at its push. Run the scan, leave its record where it is, and repeat the command with
+`--reconciliation`. The action goes on beside that record, and the next `operator record`
+takes it along. Before a push of your own commits, commit the scan's record yourself.
 
 One completed scan is enough, whatever it finds. It has read everything that the
 remote advertised then. A scan that is incomplete, was stopped, or belongs to

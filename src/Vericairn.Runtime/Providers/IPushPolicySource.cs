@@ -16,6 +16,16 @@ namespace Vericairn.Runtime.Providers;
 public sealed record PushPolicyCheck(string Stage, string CheckedRefusalCode, string GuardRefusalCode,
     string RefusalSummary, string UnavailableMessage, Func<string, PushPlan, string?> ReadAndCheck);
 
+/// <summary>Says, before a push has its commit, what the push policy can already read. An adapter without it leaves that to the push.</summary>
+internal interface IPushPolicyBasis
+{
+    /// <summary>
+    /// The plan of a new branch that starts at the checked-out head and adds no file that the policy reads, as the remote shows its target now.
+    /// Null when the policy has nothing to say of that head, or when the plan cannot be known here.
+    /// </summary>
+    PushPlan? PlanFromHead(string directory, string remote, string target, ProductChangeDeclaration declaration);
+}
+
 /// <summary>An optional policy capability on a registered push adapter.</summary>
 public interface IPushPolicySource
 {

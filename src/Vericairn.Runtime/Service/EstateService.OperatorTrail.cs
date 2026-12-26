@@ -5,6 +5,7 @@ using System.Text.Json;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Hashing;
 using Vericairn.Records.Model;
+using Vericairn.Records.Types;
 using Vericairn.Runtime.Providers;
 
 namespace Vericairn.Runtime.Service;
@@ -125,14 +126,27 @@ public sealed partial class EstateService
         return trails;
     }
 
-    // What a new action carries into its commit: every settled trail record of an earlier action that the working tree holds untracked,
-    // by path and byte hash. Caller holds the gate.
-    private Dictionary<string, string> UncommittedTrailLocked(IRecordCommitAdapter adapter)
+    // The signed scans of this repository's history. The push of an action in a public repository needs one, and running it leaves its record
+    // in the action's own checkout. A new action takes an untracked one along, and an action that has begun goes on beside it. Nothing else
+    // passes with it: the record is read and its signature checked, and it names this repository. Caller holds the gate.
+    private HashSet<string> HistoryScanReceiptsLocked(ChangeConfiguration configuration)
+    {
+        EstateModel model = session.Load();
+        IReadOnlyList<string> lineage = ChangeCloneResources(model, configuration.EffectiveRepository);
+        return model.OfType("operation").Where(scan => EstateModel.BodyString(scan, "action") == ChangeOperationRules.HistoryScan
+            && MatchesRepository(model, scan, lineage, configuration.Provider.Provider, configuration.Destination) && SignatureChecks.IsAuthentic(model, scan))
+            .Select(scan => scan.ExpectedPath).ToHashSet(StringComparer.Ordinal);
+    }
+
+    // What a new action carries into its commit: every settled trail record of an earlier action, and every scan of this repository's history,
+    // that the working tree holds untracked, by path and byte hash. Caller holds the gate.
+    private Dictionary<string, string> UncommittedTrailLocked(IRecordCommitAdapter adapter, ChangeConfiguration configuration)
     {
         var carried = new Dictionary<string, string>(StringComparer.Ordinal);
-        List<(OperatorCheckpoint Checkpoint, IReadOnlyList<string> Untracked)> trails = UntrackedTrailsLocked(adapter, session.Load());
-        if (trails.Count == 0) return carried;
-        foreach (string path in trails.SelectMany(t => t.Untracked).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        IEnumerable<string> trails = UntrackedTrailsLocked(adapter, session.Load()).SelectMany(t => t.Untracked);
+        HashSet<string> scans = HistoryScanReceiptsLocked(configuration);
+        if (scans.Count > 0) trails = trails.Concat(adapter.Untracked(Root, scans) ?? new HashSet<string>());
+        foreach (string path in trails.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
         {
             RecordFile file = session.LoadedFile(path) ?? session.Files().Single(f => f.Path == path);
             carried.Add(path, ContentHash.Sha256(file.Bytes));

@@ -367,7 +367,7 @@ public sealed class GuardJudgmentTests
         GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() => Judge(f, updates));
 
         Assert.Equal((recordedPublic ? "change.public-unscanned" : "change.visibility-mismatch", recordedPublic
-            ? $"This repository is public, and no completed scan of its whole history is on record. Run {command}, then push again. "
+            ? $"This repository is public, and no completed scan of its whole history is on record. Run {command}, then {(push.Contains("update", StringComparison.Ordinal) ? "commit its record on this branch, then push again" : "push again")}. "
                 + "One completed scan is enough, whatever it finds."
             : "The host reports a public repository and its resource does not. Scan the history and record the repository as public. "
                 + $"Run {command}, and revise the resource to public after a passing scan. "
@@ -379,6 +379,21 @@ public sealed class GuardJudgmentTests
         f.Adapter.ObservedHistory = MovedRefs;
         Assert.Empty(Judge(f, updates));
         Assert.Empty(f.Adapter.HistoryObservations);
+    }
+
+    // The scan writes its record into the estate. Another repository's clone has nothing to commit.
+    [Fact]
+    public void AnotherClonesPushIsNotToldToCommitTheScansRecord()
+    {
+        using var f = new Fixture(visibility: "public");
+        f.Provider.Memory.HostVisibility = RepositoryVisibility.Public;
+        string elsewhere = Path.Combine(f.Estate.Root, "..", "another-clone");
+
+        Assert.Contains(", then commit its record on this branch, then push again. ", Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/change"))).Message, StringComparison.Ordinal);
+        GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() => Judge(f, Update("work/change"), directory: elsewhere));
+
+        Assert.Equal("change.public-unscanned", refused.Code);
+        Assert.Contains($"--by {f.Estate.OperatorId}, then push again. ", refused.Message, StringComparison.Ordinal);
     }
 
     // The target's rule comes before the repository's visibility and its scan, whatever else the push carries.
