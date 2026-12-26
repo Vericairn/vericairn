@@ -67,7 +67,7 @@ public sealed partial class EstateService
 
         if (repositoryCommit is not null)
             Step("Save the current repository on one branch through a temporary index. It holds every file Git does not ignore. Look at it before pushing it. If staging had its own version, it is in the saved commit's second parent. Run git show <branch>^2:./<estate-relative path> to see that version. After an interruption, the steps reuse that branch. If records or other estate files were committed since, the steps stop before they change anything, name them, and print the command that saves them on a second branch. Run it, then run the steps again.",
-                PrepareGitReturn(windows));
+                PrepareGitReturn(git, windows));
 
         Step("Move the present local state, including the event journal and database companions, to after-upgrade before copying anything back." + (localOnly
             ? " The folder also holds the replaced estate files. This is where the records written since the upgrade are kept."

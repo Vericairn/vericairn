@@ -317,7 +317,8 @@ with the reason and what to do.
    files and any distinct staged versions. Review that branch before pushing it. One marked commit restores the older
    estate's records, estate folder, generated registers and revision pages. Other files and their staging stay in place.
    The return stops before staging if a file and directory conflict at a path it puts back. Move the blocking version
-   aside, and commit the move if that version is committed. If records or other estate files were committed after an
+   aside, and commit the move if that version is committed. The steps refuse a sparse checkout before they change
+   anything. Run the `git sparse-checkout disable` command that they print, then run them again. If records or other estate files were committed after an
    interrupted run, the repeat stops before it changes anything, names them and prints the command that saves them on a
    second branch. Run it, then run the steps again. Rerunning after the marked commit changes nothing.
 4. Start the earlier release with the command in the output. The bootstrap for a release-pinned estate reads the

@@ -61,8 +61,31 @@ public sealed partial class EstateService
         "^(" + string.Join('|', RegisterDescriptors().Select(descriptor => Regex.Escape(DocumentPatterns.Prefix(descriptor.RequiredPattern!))))
         + ")[0-9]{4}-[0-9]{2}/[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9-]+-[0-9A-HJKMNP-TV-Z]{26}[.]md$";
 
-    private static string PrepareGitReturn(bool windows) =>
-        windows ? PrepareWindowsGitReturn : PrepareShellGitReturn;
+    private static string PrepareGitReturn(string git, bool windows) =>
+        RefuseSparseCheckout(git, windows) + "\n" + (windows ? PrepareWindowsGitReturn : PrepareShellGitReturn);
+
+    // In a sparse checkout, git add passes over a changed file outside it without an error, so a restore could replace the only
+    // copy of that change. Git reads the setting for the estate's own worktree.
+    private static string RefuseSparseCheckout(string git, bool windows) =>
+        windows
+            ? $$"""
+                $sparse = {{git}} config --type=bool --default=false --get core.sparseCheckout
+                if ($LASTEXITCODE -ne 0) { throw 'Could not read whether the estate is a sparse checkout.' }
+                if ($sparse -ceq 'true') {
+                    Write-Output 'Nothing changed. Bring every file back with this command, then run the same steps again:'
+                    Write-Output ({{ReturnQuote(git, windows)}} + ' sparse-checkout disable')
+                    throw 'The estate is a sparse checkout, and these steps can neither save nor restore the files outside it.'
+                }
+                """
+            : $$"""
+                sparse=$({{git}} config --type=bool --default=false --get core.sparseCheckout) || exit
+                if test "$sparse" = true; then
+                    printf '%s\n' 'The estate is a sparse checkout, and these steps can neither save nor restore the files outside it.' \
+                        'Nothing changed. Bring every file back with this command, then run the same steps again:' >&2
+                    printf '%s sparse-checkout disable\n' {{ReturnQuote(git, windows)}} >&2
+                    exit 1
+                fi
+                """;
 
     private static string PrepareShellGitReturn => $$"""
         export LC_ALL=C
@@ -230,7 +253,7 @@ public sealed partial class EstateService
                printf 'An unsaved version would be replaced: %s\n' "$refused" >&2
                printf '%s\n' 'Copy that version aside (including the staged version if different). Then put back the saved version and run the steps again.' >&2
                printf 'Set returnBranch to %s and returnPath to the path printed above.\n' "$savedBranch" >&2
-               printf '%s restore --source="$returnBranch" --staged --worktree -- "$returnPath"\n' "$returnGit" >&2
+               printf '%s restore --ignore-skip-worktree-bits --source="$returnBranch" --staged --worktree -- "$returnPath"\n' "$returnGit" >&2
                printf '%s\n' 'If the saved branch has no such path, remove the copied-aside file from the working tree and index before retrying.' >&2
                exit 1 ;;
             4) cat "$scratch/refused" >&2; exit 1 ;;
@@ -376,7 +399,7 @@ public sealed partial class EstateService
             Write-Error -ErrorAction Continue "An unsaved version would be replaced: $path"
             Write-Error -ErrorAction Continue 'Copy that version aside (including the staged version if different). Then put back the saved version and run the steps again.'
             Write-Error -ErrorAction Continue ('Set $returnBranch to {0} and $returnPath to the path printed above.' -f $savedBranch)
-            Write-Error -ErrorAction Continue ($returnGit + ' restore "--source=$returnBranch" --staged --worktree -- $returnPath')
+            Write-Error -ErrorAction Continue ($returnGit + ' restore --ignore-skip-worktree-bits "--source=$returnBranch" --staged --worktree -- $returnPath')
             throw 'If the saved branch has no such path, remove the copied-aside file from the working tree and index before retrying.'
         }
         function Parents($entries) {
@@ -465,6 +488,7 @@ public sealed partial class EstateService
 
     // Restoring from an empty tree removes the listed files alone. The temporary index of the working tree lets Git remove
     // working files that the real index does not track. Files are put back last, for a name that changed only in case.
+    // Without the option, Git finds no path of a file in the real index that is marked with skip-worktree, and stops half way.
     private static string CommitGitReturn(bool windows) =>
         windows
             ? """
@@ -481,8 +505,8 @@ public sealed partial class EstateService
                     Use-ReturnIndex (Join-Path $scratch 'working-index')
                     if ($removeWorking.Count) { G restore "--source=$empty" --staged --worktree "--pathspec-from-file=$(Join-Path $scratch 'remove-working')" }
                 } finally { Use-ReturnIndex $oldIndex }
-                if ($removeStaged.Count) { G restore "--source=$empty" --staged "--pathspec-from-file=$(Join-Path $scratch 'remove-staged')" }
-                if ($putBack.Count) { G restore "--source=$before" --staged --worktree "--pathspec-from-file=$(Join-Path $scratch 'put-back')" }
+                if ($removeStaged.Count) { G restore --ignore-skip-worktree-bits "--source=$empty" --staged "--pathspec-from-file=$(Join-Path $scratch 'remove-staged')" }
+                if ($putBack.Count) { G restore --ignore-skip-worktree-bits "--source=$before" --staged --worktree "--pathspec-from-file=$(Join-Path $scratch 'put-back')" }
                 $commit = G commit-tree $tree -p $head -m $mark
                 G update-ref -m $mark HEAD $commit $head
                 Remove-Item -LiteralPath $scratch -Recurse -ErrorAction Stop
@@ -499,8 +523,8 @@ public sealed partial class EstateService
                 if test -s "$scratch/remove-working"; then
                     (export GIT_INDEX_FILE="$scratch/working-index"; G restore --source="$empty" --staged --worktree --pathspec-from-file="$scratch/remove-working") || exit
                 fi
-                if test -s "$scratch/remove-staged"; then G restore --source="$empty" --staged --pathspec-from-file="$scratch/remove-staged" || exit; fi
-                if test -s "$scratch/put-back"; then G restore --source="$before" --staged --worktree --pathspec-from-file="$scratch/put-back" || exit; fi
+                if test -s "$scratch/remove-staged"; then G restore --ignore-skip-worktree-bits --source="$empty" --staged --pathspec-from-file="$scratch/remove-staged" || exit; fi
+                if test -s "$scratch/put-back"; then G restore --ignore-skip-worktree-bits --source="$before" --staged --worktree --pathspec-from-file="$scratch/put-back" || exit; fi
                 commit=$(G commit-tree "$tree" -p "$head" -m "$mark") && G update-ref -m "$mark" HEAD "$commit" "$head" || exit
                 """;
 
@@ -511,6 +535,7 @@ public sealed partial class EstateService
                 $savedBranch = Read-Host 'Saved Git branch'
                 $wanted = Read-Host 'Estate-relative record path'
                 $page = Read-Host 'Estate-relative generated page path, or Enter'
+                {{RefuseSparseCheckout(git, windows)}}
                 $paths = @($wanted)
                 if ($page) { $paths += $page }
                 $repositoryRoot = {{git}} rev-parse --show-toplevel
@@ -525,10 +550,16 @@ public sealed partial class EstateService
                         if (!$part -or $part -ieq '.git' -or $part.TrimEnd([char[]]' .') -cne $part) { throw "Unsafe estate path: $name" }
                     }
                     GuardReturnPath $name
+                    # git status does not show a change in a file that is marked with skip-worktree or assume-unchanged.
+                    if (Test-Path -LiteralPath (Join-Path $estateRoot $name) -PathType Leaf) {
+                        $present = {{git}} hash-object -- $name
+                        $indexed = {{git}} ls-files --stage -- $name
+                        if ($indexed -and $indexed -notlike "* $present *") { throw "Copy the changes to $name aside before restoring it." }
+                    }
                 }
                 $changes = {{git}} status --porcelain --ignored --untracked-files=all -- @paths
                 if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Copy changes to the selected files aside before restoring them.' }
-                {{git}} restore "--source=refs/heads/$savedBranch" --staged --worktree -- @paths
+                {{git}} restore --ignore-skip-worktree-bits "--source=refs/heads/$savedBranch" --staged --worktree -- @paths
                 if ($LASTEXITCODE -ne 0) { throw 'Could not restore the selected files.' }
                 """
             : $$"""
@@ -540,6 +571,7 @@ public sealed partial class EstateService
                     IFS= read -r wanted || exit
                     printf '%s\n' 'Estate-relative generated page path, or Enter:'
                     IFS= read -r page || exit
+                    {{RefuseSparseCheckout(git, windows)}}
                     repositoryRoot=$({{git}} rev-parse --show-toplevel)
                     prefix=$({{git}} rev-parse --show-prefix)
                     estateRoot="$repositoryRoot/$prefix."
@@ -549,10 +581,18 @@ public sealed partial class EstateService
                     for name do
                         case "/$name/" in *//*|*/./*|*/../*|*/.[gG][iI][tT]/*|*'\'*|*:*) printf 'Unsafe estate path: %s\n' "$name" >&2; exit 1 ;; esac
                         GuardReturnPath "$name" || exit
+                        # git status does not show a change in a file that is marked with skip-worktree or assume-unchanged.
+                        if test -f "$estateRoot/$name"; then
+                            present=$({{git}} hash-object -- "$name") && indexed=$({{git}} ls-files --stage -- "$name") || exit
+                            case "$indexed" in
+                                ''|*" $present "*) ;;
+                                *) printf 'Copy the changes to %s aside before restoring it.\n' "$name" >&2; exit 1 ;;
+                            esac
+                        fi
                     done
                     changes=$({{git}} status --porcelain --ignored --untracked-files=all -- "$@") || exit
                     if test -n "$changes"; then printf '%s\n' 'Copy changes to the selected files aside before restoring them.' >&2; exit 1; fi
-                    {{git}} restore --source="refs/heads/$savedBranch" --staged --worktree -- "$@"
+                    {{git}} restore --ignore-skip-worktree-bits --source="refs/heads/$savedBranch" --staged --worktree -- "$@"
                 )
                 """;
 
@@ -574,6 +614,7 @@ public sealed partial class EstateService
                     } finally { [Console]::OutputEncoding = $encoding }
                 }
                 $point = Read-Host 'Restore point directory'
+                {{RefuseSparseCheckout(git, windows)}}
                 $id = Split-Path $point -Leaf
                 $savedRef = "refs/heads/vericairn-after-upgrade-$id"
                 $returnGit = {{ReturnQuote(git, windows)}}
@@ -666,6 +707,7 @@ public sealed partial class EstateService
                     G() { {{git}} -c core.quotePath=false "$@"; }
                     printf '%s\n' 'Restore point directory:'
                     IFS= read -r point
+                    {{RefuseSparseCheckout(git, windows)}}
                     point="${point%/}"
                     id="${point##*/}"
                     savedRef="refs/heads/vericairn-after-upgrade-$id"

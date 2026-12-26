@@ -787,7 +787,8 @@ nothing is written. The return saves the working files that Git does not
 ignore and any distinct staged versions on one local branch. Review it before pushing. One marked commit restores the
 estate paths from the pre-upgrade commit, leaving other files and their staging in place. A file and a directory that
 conflict at a path the return puts back stop it before staging. Move the blocking version aside, and commit the move
-if that version is committed. When records or other estate files were committed after an interrupted run, the repeat stops
+if that version is committed. The steps refuse a sparse checkout before they change anything, and print the
+`git sparse-checkout disable` command to run before you repeat them. When records or other estate files were committed after an interrupted run, the repeat stops
 before it changes anything, names them and prints the command that saves them on a second branch. A repeat after the mark
 changes nothing. Use the printed recovery commands to recover compatible records by path or by selecting the sibling
 branch tip and fork commit. They list what is left on each saved branch, and the command that brings back a page. Run the

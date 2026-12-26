@@ -1576,7 +1576,10 @@ any live files.
   On return, one named
   local branch saves the current files that Git does not ignore, including uncommitted files. Look at that branch before
   pushing it. A distinct staged version is available from `git show <branch>^2:./<estate-relative path>` when the saved commit has a second
-  parent. If an unfinished merge prevents a save, finish or abort it before running the steps again.
+  parent. If an unfinished merge prevents a save, finish or abort it before running the steps again. The steps refuse a
+  sparse checkout before they change anything. Run the `git sparse-checkout disable` command that they print, then run
+  the same steps again. An edit that a `skip-worktree` or `assume-unchanged` mark hides from Git is saved like any other.
+  A file loses its mark when the return puts back another version of it.
 - The repository return puts the records, the estate folder, the generated registers and the pages named by document
   revision records back to the pre-upgrade commit in one marked commit. Other files and their staging stay in place.
   A file and a directory that conflict at a path the return puts back stop it before staging. The output names the paths

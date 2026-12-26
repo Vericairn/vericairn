@@ -77,8 +77,10 @@ public sealed class TestHomeTests
                 typeof(UpgradeReturnIndexTests),
                 typeof(UpgradeReturnInstructionsTests),
                 typeof(UpgradeReturnLayoutTests),
+                typeof(UpgradeReturnMarkTests),
                 typeof(UpgradeReturnPageTests),
                 typeof(UpgradeReturnRepeatTests),
+                typeof(UpgradeReturnSparseTests),
             ],
             // These measure the cost of search or status in isolation.
             ["search-performance"] = [typeof(SearchPerformanceTests)],
