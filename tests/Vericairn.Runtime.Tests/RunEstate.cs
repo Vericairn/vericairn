@@ -77,11 +77,60 @@ internal sealed class RunEstate : IDisposable
         Git(Clone, "add", "README.md");
         Git(Clone, "commit", "-q", "-m", "The first commit");
         string root = Git(Clone, "rev-parse", "HEAD");
-        Resource = Ok(Service.NewRecord(new NewRecordRequest("resource", Estate.OperatorId, Json($$"""{"kind":"repository","name":"widget","role":"The widget's source.","location":{"rootCommit":"{{root}}"},"visibility":"{{workspaceVisibility}}"}""")))).Id;
+        Resource = RegisterRepository("widget", "The widget's source.", root, workspaceVisibility);
         RepositoryClones.Register(Service.Session.Manifest.Estate, Resource, Clone);
         // From 0.9.4 (CODE-73) a format-3 brief with a path pattern names the repository its runs work in.
         Assignment = Ok(Service.Assign(new AssignRequest("W-1", Estate.BuilderId, Estate.OperatorId, Json(brief ?? Brief)) { Repository = Resource })).Id;
         standInOwner = FakeHarness.OwnStandIns(Scratch);
+    }
+
+    internal string RegisterRepository(string name, string role, string root, string visibility)
+    {
+        if (visibility == "public")
+        {
+            SoftwareRepositoryPublication.Register(Service.Providers);
+            var host = Service.Providers.PullRequests(FixtureRepositoryHost.Id) as FixtureRepositoryHost;
+            if (host is null)
+            {
+                host = new FixtureRepositoryHost();
+                Service.Providers.Register((IPullRequestProvider)host);
+                Service.Providers.RegisterIfAbsent((IGuardDestinationProvider)host);
+            }
+            host.PublicRoots.Add(root);
+        }
+        JsonElement body = JsonSerializer.SerializeToElement(new { kind = "repository", name, role, location = new { rootCommit = root }, visibility });
+        return Ok(Service.NewRecord(new("resource", Estate.OperatorId, body))).Id;
+    }
+
+    private sealed class FixtureRepositoryHost : IPullRequestProvider, IGuardDestinationProvider
+    {
+        internal const string Id = "fixture-run-repository";
+        internal HashSet<string> PublicRoots { get; } = new(StringComparer.Ordinal);
+        public string Provider => Id;
+        public ProviderDescriptor Descriptor { get; } =
+            new(Id, IPullRequestProvider.Contract, "implemented", ["observe-visibility"], [], Locations: ["rootCommit"]);
+
+        public GuardDestination? Resolve(JsonElement location) =>
+            Root(location) is { } root && PublicRoots.Contains(root) ? new(PushRemote(root), root) : null;
+
+        public bool LocationsMatch(JsonElement first, JsonElement second) => Root(first) is { } root && root == Root(second);
+        public bool MatchesSource(JsonElement location, string identity, string? address) => Root(location) == identity;
+        public string? MatchGuardAddress(string expectedAddress, string suppliedAddress) => expectedAddress == suppliedAddress ? expectedAddress : null;
+
+        public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return PublicRoots.Contains(destination) ? RepositoryVisibility.Public : RepositoryVisibility.Unavailable;
+        }
+
+        public string PushRemote(string destination) => "https://example.invalid/" + destination;
+        public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body) => throw new NotSupportedException();
+        public PullRequestObservation? Observe(string destination, string numberOrBranch) => throw new NotSupportedException();
+        public ChangeReceipt Merge(string destination, string number, string head) => throw new NotSupportedException();
+        public TargetObservation ObserveTarget(string destination, string branch, string commit) => throw new NotSupportedException();
+
+        private static string? Root(JsonElement location) => location.ValueKind == JsonValueKind.Object
+            && location.TryGetProperty("rootCommit", out JsonElement root) && root.ValueKind == JsonValueKind.String ? root.GetString() : null;
     }
 
     public TestEstate Estate { get; }

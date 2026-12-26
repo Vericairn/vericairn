@@ -671,6 +671,9 @@ public sealed class TargetAuditRandomOrderTests
                 return seen;
             }
             public string? ObserveVisibility(string destination) => Visibility;
+            // A push needs the recorded visibility, so it always sees that.
+            public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default) =>
+                memory.ObserveRepositoryVisibility(destination, cancellationToken);
             public TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through, CancellationToken cancellationToken) => world.Read(baseline, through);
         }
     }

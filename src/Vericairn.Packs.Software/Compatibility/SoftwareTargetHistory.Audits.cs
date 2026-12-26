@@ -59,7 +59,7 @@ internal sealed partial class SoftwareTargetHistory
                 if (!statement.IsLanded && !statement.IsReceipt || !Within(model, scope, record) || !model.Counts(record)) continue;
                 if (statement.IsReceipt)
                 {
-                    if (statement.Reading.Value is not null && SettledFactsAgree(model, record, statement.Scope)) records.Add(record);
+                    if (statement.Reading.Value is not null && SettledFactsAgree(record) && VisibilityPinMatches(model, record, statement.Scope)) records.Add(record);
                 }
                 else if (ChangeOperationRules.LastMergeDispatch(model, record) is not null) merges.Add(record.Id, record);
             }

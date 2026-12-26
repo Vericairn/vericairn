@@ -109,7 +109,7 @@ internal static class SoftwareTargetAudit
         if (visibility is null) gaps.Add(SoftwareTargetHistory.VisibilityUnread);
         if (input.RequiresStatus && rules is not { Complete: true }) gaps.Add(SoftwareTargetHistory.RulesUnread);
         return SoftwareTargetHistory.Receipt(range, head, rows, additions, input.Covered, visibility,
-            EstateModel.BodyString(input.Configuration.Repository, "visibility"), rulesDrift, rewrite,
+            input.Configuration.EffectiveRepository, rulesDrift, rewrite,
             gaps.Count == 0 ? null : string.Join(' ', gaps), linked, input.AvailableReceiptBytes, historyAttention, input.MeasureReceipt);
     }
 

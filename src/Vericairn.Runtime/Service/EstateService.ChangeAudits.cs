@@ -150,7 +150,7 @@ public sealed partial class EstateService
         ChangeAuditRead result = configuration.Provider.ReadCheckedAudit(
             new(configuration, scope, range, covered, CheckedChangeFacade.ResolvePushObservation(Providers, configuration) is not null,
                 EstateLayout.MaxFileBytes, Measure), cooperating.Token)
-            ?? AuditProfile.Unavailable(range, configuration.Repository);
+            ?? AuditProfile.Unavailable(range, configuration.EffectiveRepository);
         // The look that ends an action is no reading when the command's own deadline cut it short. Nobody saw what it left out.
         if (look is { Fresh: true }) cooperating.Token.ThrowIfCancellationRequested();
 

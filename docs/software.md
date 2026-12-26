@@ -34,6 +34,15 @@ scan of their exact commits; merges require declared checks at their pinned head
 The [checked repository changes guide](changes.md) describes declarations,
 authority, target-run observations and recovery from uncertain effects.
 
+From 0.9.7, the Software Domain Pack resolves the exact repository destination
+for a revision to public and checks the signed scan of its current advertised
+history. The scan covers reachable Git content, historical file and folder names,
+whole commit headers and messages, tag messages, and every advertised ref name.
+It gives the source object, kind of place and rule for each finding. The signed
+operation keeps aggregate evidence. For a host with no visibility reader, scan
+and revise the resource directly. See [Make a repository public](changes.md#make-a-repository-public-097)
+for the publication sequence, coverage gaps and Git commands for inspecting findings.
+
 ## Personal communication (0.7.0, COMMS-01)
 
 Communication has five independent fields: optional progress frequency, status

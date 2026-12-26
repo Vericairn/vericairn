@@ -216,8 +216,9 @@ public sealed class TargetAuditRetentionTests
             new(originalFirstParent, landing, [directPush]),
         ];
         ILookup<string, string?> covered = new[] { Merged }.ToLookup(commit => commit, _ => (string?)Head, StringComparer.Ordinal);
+        using var fixture = new Fixture();
         ChangeAuditRead read = SoftwareTargetHistory.Receipt(new(Basis), landing, [(landing, Basis, false, false)],
-            incompleteRead ? additions[..3] : additions, covered, "private", "private", [], false,
+            incompleteRead ? additions[..3] : additions, covered, "private", fixture.Service.Session.Load().Current("resource").Single(), [], false,
             incompleteRead ? "The target commit history could not be read completely." : null,
             historyComplete: !incompleteRead, availableBytes: 1, historyAttention: incompleteRead,
             measureReceipt: candidate => candidate.Facts.GetValueOrDefault("addition-3")?.EndsWith(directPush, StringComparison.Ordinal) == true ? 2 : 1);

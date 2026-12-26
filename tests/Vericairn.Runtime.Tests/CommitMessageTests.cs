@@ -329,16 +329,22 @@ public sealed class CommitMessageTests
         new() { ["key"] = key, ["kind"] = kind, ["version"] = version, ["parameters"] = parameters };
 
     // An estate policy as the operator declares it: a decision approves its exact definition, and the policy names that decision.
-    internal static RecordEnvelope Declare(TestEstate estate, Signing signing, string key, params JsonObject[] rules)
+    internal static RecordEnvelope Declare(TestEstate estate, Signing signing, string key, params JsonObject[] rules) =>
+        Declare(estate, signing.Signer, key, rules);
+
+    internal static RecordEnvelope Declare(TestEstate estate, IRecordSigner signer, string key, params JsonObject[] rules)
     {
-        RecordEnvelope policy = RecordDeclaration(estate, signing, key, rules);
+        RecordEnvelope policy = RecordDeclaration(estate, signer, key, rules);
         Assert.False(estate.Load().Findings.HasErrors, string.Join('\n', estate.Load().Findings));
         return policy;
     }
 
-    internal static RecordEnvelope RecordDeclaration(TestEstate estate, Signing signing, string key, params JsonObject[] rules)
+    internal static RecordEnvelope RecordDeclaration(TestEstate estate, Signing signing, string key, params JsonObject[] rules) =>
+        RecordDeclaration(estate, signing.Signer, key, rules);
+
+    private static RecordEnvelope RecordDeclaration(TestEstate estate, IRecordSigner signer, string key, params JsonObject[] rules)
     {
-        ArgumentNullException.ThrowIfNull(signing);
+        ArgumentNullException.ThrowIfNull(signer);
         var body = new JsonObject
         {
             ["key"] = key, ["title"] = "Commit messages", ["owner"] = estate.OperatorId, ["reason"] = "Keep the names agents run on out of pushed commits.",
@@ -356,12 +362,12 @@ public sealed class CommitMessageTests
                 ["definitionHash"] = PolicyRequirements.DefinitionHash(JsonSerializer.SerializeToElement(body)),
             }),
         };
-        RecordEnvelope approval = estate.Add("decision", estate.OperatorId, decision.ToJsonString(), signer: signing.Signer);
+        RecordEnvelope approval = estate.Add("decision", estate.OperatorId, decision.ToJsonString(), signer: signer);
         body["basis"] = new JsonArray(new JsonObject
         {
             ["decision"] = new JsonObject { ["type"] = approval.Type, ["id"] = approval.Id, ["hash"] = approval.ComputedHash }, ["requirement"] = "definition",
         });
-        return estate.Add("estate-policy", estate.OperatorId, body.ToJsonString(), signer: signing.Signer);
+        return estate.Add("estate-policy", estate.OperatorId, body.ToJsonString(), signer: signer);
     }
     // The operator's signing device, admitted in the estate: an estate policy and the decision approving it need its signature.
     internal sealed class Signing : IDisposable

@@ -1,7 +1,7 @@
 # Development record reference
 
 [record-reference.md](record-reference.md) is a generated development reference
-for the record contracts affected by templates and reserved package versions:
+for record contracts affected by templates, reserved package versions and checked changes:
 `living-document`, `document-review`, `document-revision`, `result`,
 `template-defaults`, `product`, `observation` and `operation`. It retains every
 field of each selected type, including fields that predate these additions.
@@ -10,8 +10,7 @@ The build's registered type descriptions supply the canonical selected input in
 [inputs/record-types.json](inputs/record-types.json). The standard
 `vericairn.software/record-reference` companion renders that input. Its generation
 basis records the exact source commit, renderer implementation, input digest and
-input byte hash. The input's version is the base build's version; this is a
-working reference for the 0.8.4 development additions, not an issued release set.
+input byte hash. The input records the development build that generated the reference.
 Frozen references continue to describe their own published builds.
 
 To regenerate, build the committed source, generate references with the existing

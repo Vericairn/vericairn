@@ -568,6 +568,8 @@ public sealed class PushCoverageTests : IDisposable
         public string Provider => Memory.Provider;
         public ProviderDescriptor Descriptor => Memory.Descriptor;
         public string PushRemote(string destination) => path;
+        public RepositoryVisibility ObserveRepositoryVisibility(string destination, CancellationToken cancellationToken = default) =>
+            Memory.ObserveRepositoryVisibility(destination, cancellationToken);
         public ChangeReceipt Open(string destination, string branch, string target, string head, string title, string body) => Memory.Open(destination, branch, target, head, title, body);
         public PullRequestObservation? Observe(string destination, string numberOrBranch) => Memory.Observe(destination, numberOrBranch);
         public ChangeReceipt Merge(string destination, string number, string head) { MergedHead = head; return Memory.Merge(destination, number, head); }

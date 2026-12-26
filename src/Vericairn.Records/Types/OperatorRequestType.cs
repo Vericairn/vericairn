@@ -99,6 +99,8 @@ public sealed class OperatorRequestType : IRecordType
             context.Error("operator-request.author", "The requester must be a known principal.");
         if (CheckedChangeUpgrade.IsRequest(context.Record))
             CheckedChangeUpgrade.ValidateRequest(context, to);
+        else if (RepositoryPublication.IsRequest(context.Record))
+            RepositoryPublication.ValidateRequest(context);
         else if (context.Record.Subject?.Type == "migration")
             InstructionReviewUpgrade.Validate(context, to);
         else if (context.Record.Subject?.Type == "operation")
@@ -117,7 +119,7 @@ public sealed class OperatorRequestType : IRecordType
             }
         }
         else if (context.Record.Subject?.Type is not ("work-order" or "release"))
-            context.Error("operator-request.subject", "A request pins the work order, release, qualifying instruction-review upgrade or exposure stop it serves.");
+            context.Error("operator-request.subject", "A request pins the work order, release, repository publication, qualifying instruction-review upgrade or exposure stop it serves.");
 
         RecordEnvelope? previous = context.Find(context.Record.Supersedes);
         if (previous is { Type: "operator-request" })
@@ -128,6 +130,7 @@ public sealed class OperatorRequestType : IRecordType
             bool marking = context.Record.By != author && context.Record.By == to && OptionalMarkOnly(previous, context.Record);
             if (context.Record.By != author && !marking || previous.Subject != context.Record.Subject ||
                 IdentityFields.Any(f => EstateModel.BodyString(previous, f) != EstateModel.BodyString(context.Record, f)) ||
+                RepositoryPublication.IsRequest(previous) && EstateModel.BodyString(previous, "destination") != EstateModel.BodyString(context.Record, "destination") ||
                 Raw(previous, "flowStep") != Raw(context.Record, "flowStep"))
                 context.Error("operator-request.revision", "A revision keeps its author, original requester, operator, source ask, subject and step; the operator it is put to may revise only its optional mark.");
             if (marking && (context.Principal(to) is not { } addressed || EstateModel.BodyString(addressed, "kind") != "human" || !context.HasRole(to, Roles.Operator)))

@@ -38,9 +38,7 @@ public sealed class RunExposureJourneyTests
         RunEstate.Git(run.Estate.Root, "init", "-q", "-b", "main");
         RunEstate.Git(run.Estate.Root, "commit", "-q", "--allow-empty", "-m", "The estate's first commit");
         string root = RunEstate.Git(run.Estate.Root, "rev-parse", "HEAD");
-        RunEstate.Ok(run.Service.NewRecord(new NewRecordRequest("resource", run.Estate.OperatorId, RunEstate.Json($$"""
-            {"kind":"repository","name":"estate","role":"The estate's records.","location":{"rootCommit":"{{root}}"},"visibility":"{{estateVisibility}}"}
-            """))));
+        run.RegisterRepository("estate", "The estate's records.", root, estateVisibility);
 
         var launcher = new JourneyLauncher(retrieval: true);
         run.Service.Providers.Register(launcher);

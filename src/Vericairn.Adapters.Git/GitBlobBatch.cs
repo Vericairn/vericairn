@@ -8,7 +8,7 @@ using System.Text;
 namespace Vericairn.Adapters.Git;
 
 /// <summary>
-/// One isolated <c>git cat-file --batch</c> over a registered clone, so the blobs of an exact commit are read through one
+/// One isolated <c>git cat-file --batch</c> over a repository, so exact objects are read through one
 /// process instead of one process each. It starts with the adapter's exact hardened arguments and environment. Each request is one
 /// exact object id, answered in full before the next is sent, so a response always belongs to the object that was asked
 /// for. An absent, mistyped, oversized, late or malformed response ends the reader; the caller then treats its whole read
@@ -49,8 +49,7 @@ internal sealed class GitBlobBatch : IDisposable
         {
             view ??= owned = GitHardening.Create();
             ProcessStartInfo info = GitFileSource.StartInfo(clone, view, ["cat-file", "--batch"]);
-            info.RedirectStandardInput = true;
-            return new(GitFileSource.Start(info), owned);
+            return Start(info, owned);
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException or Vericairn.Runtime.Providers.ProviderRefusedException)
         {
@@ -59,12 +58,41 @@ internal sealed class GitBlobBatch : IDisposable
         }
     }
 
+    /// <summary>Starts the batch using the caller's hardened Git command and view.</summary>
+    internal static GitBlobBatch? Start(ProcessStartInfo info)
+    {
+        try { return Start(info, null); }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static GitBlobBatch Start(ProcessStartInfo info, GitHardening? owned)
+    {
+        info.RedirectStandardInput = true;
+        info.StandardInputEncoding = new UTF8Encoding(false);
+        return new(GitFileSource.Start(info), owned);
+    }
+
     /// <summary>The exact bytes of one blob, or null when it cannot be read as a bounded blob; after null the reader is ended.</summary>
     internal byte[]? Read(string id, long maximumBytes = MaximumBlobBytes, TimeSpan? allowance = null)
         => Read(id, maximumBytes, allowance, out _);
 
     /// <summary>Distinguishes an oversized blob from an unreadable response.</summary>
     internal byte[]? Read(string id, long maximumBytes, TimeSpan? allowance, out bool oversized)
+        => Read(id, "blob", maximumBytes, allowance, out oversized);
+
+    /// <summary>The unmodified bytes of an exact commit object.</summary>
+    internal byte[]? ReadCommit(string id) => Read(id, "commit", MaximumBlobBytes, null, out _);
+
+    /// <summary>The unmodified bytes of an exact tree object.</summary>
+    internal byte[]? ReadTree(string id) => Read(id, "tree", MaximumBlobBytes, null, out _);
+
+    /// <summary>The unmodified bytes of an exact annotated tag object.</summary>
+    internal byte[]? ReadTag(string id) => Read(id, "tag", MaximumBlobBytes, null, out _);
+
+    private byte[]? Read(string id, string type, long maximumBytes, TimeSpan? allowance, out bool oversized)
     {
         oversized = false;
         if (ended || !IsObjectId(id)) return End();
@@ -75,7 +103,7 @@ internal sealed class GitBlobBatch : IDisposable
             requests.Write(Encoding.ASCII.GetBytes(id + "\n"));
             requests.Flush();
             string[] header = (Header() ?? "").Split(' ');
-            if (header.Length != 3 || header[0] != id || header[1] != "blob" ||
+            if (header.Length != 3 || header[0] != id || header[1] != type ||
                 !long.TryParse(header[2], NumberStyles.None, CultureInfo.InvariantCulture, out long size)) return End();
             if (size > Math.Min(maximumBytes, MaximumBlobBytes))
             {

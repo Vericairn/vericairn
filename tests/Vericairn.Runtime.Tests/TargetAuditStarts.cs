@@ -139,7 +139,8 @@ internal static class TargetAuditStarts
         if (through == Fact(merge, "mergeCommit") ? runId is not null || Fact(receipt, "targetRunHash") is not null
             : runId is null || !model.ById.TryGetValue(runId, out RecordEnvelope? run) || run.ComputedHash != Fact(receipt, "targetRunHash")
                 || !GoalRules.Before(run, receipt) || SoftwareTargetHistory.QueueGroup(model, merge, run) != through) return false;
-        return SoftwareTargetHistory.SettledFactsAgree(model, receipt, scope) && SoftwareTargetHistory.ValidFindings(receipt,
+        return SoftwareTargetHistory.SettledFactsAgree(receipt) && SoftwareTargetHistory.VisibilityPinMatches(model, receipt, scope)
+            && SoftwareTargetHistory.ValidFindings(receipt,
             commit => Merges(model, scope, receipt).Where(candidate => Fact(candidate, "mergeCommit") == commit).Select(candidate => Fact(candidate, "head")),
             commit => model.OfType("operation").Any(run => GoalRules.Before(run, receipt) && Fact(run, "operation") is { } id
                 && Merges(model, scope, receipt).FirstOrDefault(candidate => candidate.Id == id) is { } of && SoftwareTargetHistory.QueueGroup(model, of, run) == commit));

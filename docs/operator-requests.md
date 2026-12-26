@@ -1,8 +1,8 @@
 # Operator requests
 
 An operator request keeps an action someone asks you to perform, its reason, the
-exact text, command or files by hash, its destination, who asked, and the exact
-work order or release it serves. Requests and their outcomes remain in the estate.
+exact text, command or files by hash, its destination, who asked, and the record
+it serves. Requests and their outcomes remain in the estate.
 
 ```sh
 vericairn operator list
@@ -33,7 +33,10 @@ must still be current and open. A stale revision, a second close, a dismissal
 without a reason, or a close without an admitted signing device is refused.
 `--evidence evidence.json` supplies an optional array of objects with `summary`
 and optional `hash` and `location`. Standard input is available with `--evidence -`.
-A completed publication requires `--link` to retain its observed destination.
+Use `--link` for a publication whose outcome records an observed destination.
+From 0.9.7, a repository publication instead uses the provider's live visibility
+read and pins the public resource revision. Follow the scan and publication
+procedure before closing the request. [Make a repository public](changes.md#make-a-repository-public-097)
 
 These commands record what happened. They do not perform the action, post content,
 accept work, publish a release, push or merge the estate. `operator close`, which
@@ -66,7 +69,8 @@ each missing file and its hash, so its content is retrievable from any copy of t
 vericairn objects put post.md
 ```
 
-The subject pins the work order or release served by this request. Revisions keep
+The subject pins the record served by this request. For repository publication,
+use the current `resource:<id>:<hash>` and its declared host destination. Revisions keep
 the requester, addressed operator, subject and carry-over source. A changed draft
 gets a new record and hash; a closed request cannot be revised. Reading exact
 content does not execute it.
@@ -118,6 +122,10 @@ subject closes it as done. Its `facts` contain `outcome: "done"`, the requested
 It also carries the usual `asOf`, `summary` and `limitations`. The observation must
 follow the request and cannot claim a future effect. It creates no additional
 closure record.
+
+A repository publication is closed directly by the addressed operator. The
+runtime checks the resource revision and observes public host visibility before
+it records the signed outcome.
 
 A publication request is recorded before the effect. After the operator posts it,
 the outcome or observation records its actual destination. The software posts
