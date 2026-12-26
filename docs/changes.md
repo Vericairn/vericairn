@@ -1059,9 +1059,13 @@ uses the estate's defaults and protects the remote's default branch.
 
 When the guard is declared off, its fast-forward and message policy judgments
 are off. The required remote, target, range, complete message read, secret scan,
-disclosure, and workflow policy checks still apply. The guard prints the setting,
-reason and decision for relaxations it applies. Missing inputs, failed reads and
-timeouts stop the push. The guard writes no operation record.
+disclosure, and workflow policy checks still apply. A push is also still refused
+when the host shows the repository to the public and its record does not say so, and
+when a public repository has no
+[completed scan of its history](#first-push-to-an-already-public-repository-097) on
+record. The guard prints the setting, reason and decision for relaxations it applies.
+Missing inputs, failed reads and timeouts stop the push. The guard writes no
+operation record.
 
 The guard checks visibility for the bound destination, including repositories
 with no product declaration. If the provider's visibility read is unavailable,
