@@ -1,0 +1,86 @@
+# A diagnosis on a branch of its own that is never merged: the Daemon tests' process ended with a segmentation fault (exit 139) seven seconds
+# after its start in run 51947128662, with no test named. This starts the same share many times beside other suites and reads any crash.
+name: scratch-linux-crash
+on:
+  push:
+    branches: ["work/fix-252-097-r11-linux-crash*"]
+permissions:
+  contents: read
+jobs:
+  crash:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Restore (locked)
+        run: dotnet restore --locked-mode
+      - name: Build
+        run: dotnet build --no-restore --configuration Release
+      - name: Install a secret service and a debugger
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends gnome-keyring libsecret-tools dbus-daemon acl gdb
+      - name: Start the share again and again
+        env:
+          AVALONIA_TELEMETRY_OPTOUT: "1"
+          VERICAIRN_EXPECT_SECRET_SERVICE: "1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/dumps" "$RUNNER_TEMP/out"
+          python3 - <<'P'
+          import importlib.util, os, pathlib, sys
+          sys.path.insert(0, ".github/scripts")
+          spec = importlib.util.spec_from_file_location("run_tests", ".github/scripts/run-tests.py"); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+          share = m.checked_shares(pathlib.Path.cwd(), "ubuntu-latest")[0]
+          for name in ("Daemon", "Cli", "Records"):
+              own = [c for c in share if c.startswith(f"Vericairn.{name}.Tests.")]
+              pathlib.Path(os.environ["RUNNER_TEMP"], name + ".txt").write_text("\n".join(own) + "\n"); print(name, len(own))
+          P
+          cat > "$RUNNER_TEMP/loop.sh" <<'S'
+          printf throwaway | gnome-keyring-daemon --unlock --components=secrets > /dev/null
+          one() { # name, tag
+            mapfile -t c < "$RUNNER_TEMP/$1.txt"
+            timeout -s KILL 40 dotnet "artifacts/bin/Vericairn.$1.Tests/release/Vericairn.$1.Tests.dll" --filter-class "${c[@]}" > "$RUNNER_TEMP/out/$1-$2.txt" 2>&1
+            rc=$?
+            case $rc in 137|124|0|2|8) ;; *) echo "$1 $2 exit $rc"; tail -5 "$RUNNER_TEMP/out/$1-$2.txt" | cut -c1-300;; esac
+            [ "$1" = Daemon ] && [ "$rc" -eq 139 ] && echo "CRASH $2"
+            return 0
+          }
+          export DOTNET_DbgEnableMiniDump=1 DOTNET_DbgMiniDumpType=2 DOTNET_DbgMiniDumpName="$RUNNER_TEMP/dumps/core.%p" DOTNET_EnableCrashReport=1
+          end=$((SECONDS + 2100)); n=0
+          while [ $SECONDS -lt $end ]; do
+            n=$((n + 1))
+            one Daemon "$n-a" & one Daemon "$n-b" & one Cli "$n" & one Records "$n" & wait
+            pkill -KILL -f 'Vericairn' 2>/dev/null || true
+            if ls "$RUNNER_TEMP"/dumps/*.crashreport.json > /dev/null 2>&1 && grep -l . "$RUNNER_TEMP"/dumps/*.crashreport.json > /dev/null; then
+              for r in "$RUNNER_TEMP"/dumps/*.crashreport.json; do
+                echo "== report $r in round $n"
+                python3 "$RUNNER_TEMP/read.py" "$r" | head -150
+                core="${r%.crashreport.json}"
+                gdb -batch -ex "bt 40" "$(command -v dotnet)" "$core" 2>/dev/null | tail -45 | cut -c1-220
+                rm -f "$r" "$core"
+              done
+            fi
+            rm -f "$RUNNER_TEMP"/dumps/core.*
+          done
+          echo "ROUNDS $n"
+          S
+          cat > "$RUNNER_TEMP/read.py" <<'P'
+          import json, sys
+          p = json.load(open(sys.argv[1])).get("payload", {})
+          print("process", p.get("process_name"), "signal", json.dumps(p.get("signal", p.get("parameters", {})))[:300])
+          for t in p.get("threads", []):
+              if str(t.get("crashed", "")).lower() != "true": continue
+              print("thread", t.get("native_thread_id"), "managed", t.get("is_managed"), t.get("managed_exception_type"))
+              for f in t.get("stack_frames", [])[:60]:
+                  print("  ", f.get("is_managed"), (f.get("method_name") or f.get("unmanaged_name") or "")[:160], f.get("native_module") or f.get("filename"), f.get("native_offset") or f.get("module_address"))
+          P
+          dbus-run-session -- bash "$RUNNER_TEMP/loop.sh"
