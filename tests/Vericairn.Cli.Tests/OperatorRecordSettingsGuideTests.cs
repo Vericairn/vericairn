@@ -21,7 +21,7 @@ public sealed partial class OperatorRecordSettingsGuideTests
         "An answer that says that the request may have taken effect needs one step before that", "So does the later answer that the queued merge remains unconfirmed",
         "commit the scan's record on the same branch, and push again",
         "sign that one first", "For a target without a merge queue, leave both fields out", "Then check out the target branch and update it",
-        "You write that workflow for the repository. The [queue job contract](#queue-job-contract) has an example", "Commit every new record and every generated file",
+        "You write that workflow for the repository. The [queue job contract](#queue-job-contract) has an example and says what the workflow policy asks for beside it", "Commit every new record and every generated file",
     ];
 
     [Fact]
