@@ -170,9 +170,13 @@ public sealed partial class EstateService
         string status = passed ? "observed-success" : "known-failure";
         string summary = passed ? "The advertised history scan passed."
             : verdict == "findings" ? "The advertised history scan found material requiring review. "
+                // The scan does not read the host. A record can say public before the host does, so the answer speaks of the record.
                 + (EstateModel.BodyString(effective, "visibility") == "public"
-                    ? "This repository is already public: if a finding is a real credential, revoke it first. The findings do not hold its pushes."
-                    : "This repository cannot be recorded as public until a scan passes. If its host already shows it to the public, revoke a real credential first.")
+                    ? "If a finding is a real credential, revoke it first. This repository is recorded as public. "
+                        + "If its host does not show it to the public yet, keep it private there until a scan passes. "
+                        + "The findings do not hold a push, unless its branch has one that the target does not have. Then start a new branch from the target."
+                    : "This repository cannot be recorded as public until a scan passes. If its host already shows it to the public, revoke a real credential first. "
+                        + "If only one branch or tag holds a finding, delete that branch or tag at the host, then scan again.")
             : "The advertised history scan could not complete.";
         string message = summary + " " + policy.Gaps;
         var scan = new JsonObject

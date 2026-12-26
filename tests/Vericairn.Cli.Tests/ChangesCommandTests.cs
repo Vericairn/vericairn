@@ -237,7 +237,8 @@ public sealed class ChangesCommandTests
     }
 
     [Theory]
-    [InlineData("guard", "one completed changes scan --history on record before its first push", "does not hold later pushes")]
+    [InlineData("guard", "one completed changes scan --history on record before its first push",
+        "What that scan finds does not hold a later push, unless the pushed branch has a finding that the target does not have.")]
     [InlineData("scan", "one completed scan before its first push, whatever it finds", "public in the records only after a passing scan")]
     public void HelpSaysWhatAPublicRepositoryNeedsBeforeItsFirstPush(string name, string rule, string rest)
     {

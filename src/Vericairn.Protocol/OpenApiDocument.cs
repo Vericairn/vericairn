@@ -1189,7 +1189,7 @@ public static class OpenApiDocument
             ("operation", "object"), ("observation", "object"), ("ask", "object"), ("pullRequest", "string"), ("head", "string"),
             ("mergeCommit", "string"), ("checkStatus", "string"), ("audit", "object"), ("auditAsk", "object"), ("problem", "object"),
             ("historyFindings", "array"));
-        changeResponse["properties"]!["historyFindings"]!["description"] = "Each finding's source object, kind of place, and rule. Present when the history scan finds material to review. In a repository that is already public they hold no push.";
+        changeResponse["properties"]!["historyFindings"]!["description"] = "Each finding's source object, kind of place, and rule. Present when the history scan finds material to review. In a repository recorded as public they do not hold a push, unless its branch has one that the target does not have.";
         changeResponse["properties"]!["historyFindings"]!["items"] = SchemaReference("HistoryScanFinding");
         return new JsonObject
         {

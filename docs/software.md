@@ -516,7 +516,20 @@ The release as intent, then observed effect:
    stop stays. The answer names the cause, such as a changed file in a registered clone, a moved default
    branch or a due document. Correct it and run the same `release observe --resume` again: the approval still
    counts. If the product was revised, the release is held again, and you review and approve it with the
-   product's current revision. If Vericairn ends before that new hold is written, run the same command again.
+   product's current revision. If Vericairn ends before that new hold is written, run the same command again:
+   its answer says whether the release goes on.
+
+   When the computer stops in the short time between a resumption's record and its claim, that release can be
+   neither resumed nor canceled: observe it, and use the next version number if there is no build. The records
+   then show a resumption whose outcome nobody knows, and it counts as started whatever the release journal
+   says, because a journal that was put back from a backup looks the same.
+
+   When the release journal, or the list of claims that the folders of an estate share, cannot be read, every
+   version stays held and the answer names the file. Do not delete it, and do not put an older one in its
+   place: a release that has a build could then be started again. A backup is as dangerous as deleting the file,
+   unless it was made after the last submission, resumption and cancellation of every release of the estate.
+   Without such a backup, leave the file as it is and submit the next version number from another Vericairn
+   home that has the newest records.
 
    While a living document of the
    product is due at level `refuse`, or is unavailable while it declares `refuse`, the submission is refused before the intent,

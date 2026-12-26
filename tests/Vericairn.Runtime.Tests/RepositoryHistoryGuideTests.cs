@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Text.Json;
+using Vericairn.Protocol;
+
 namespace Vericairn.Runtime.Tests;
 
 public sealed class RepositoryHistoryGuideTests
@@ -59,12 +62,34 @@ public sealed class RepositoryHistoryGuideTests
         Assert.Contains("One completed scan is enough, whatever it finds.", section, StringComparison.Ordinal);
         Assert.Contains("revoke it first", section, StringComparison.Ordinal);
         Assert.Contains("each old commit message that holds one is a finding too", section, StringComparison.Ordinal);
-        Assert.Contains("a finding there refuses the push", section, StringComparison.Ordinal);
         Assert.Contains("A new scan is worth running now and then", section, StringComparison.Ordinal);
         Assert.Contains("git fetch <address> '+refs/pull/*/head:refs/pull/*/head' git for-each-ref --contains <commit-id>", section, StringComparison.Ordinal);
         string guard = Section("## The pre-push guard");
-        Assert.Contains("What that scan found does not hold later pushes.", guard, StringComparison.Ordinal);
-        Assert.DoesNotContain("at the host, then scan again", guard, StringComparison.Ordinal);
+        Assert.Contains("What that scan found does not hold a later push, unless the pushed branch has a finding that the target does not have.", guard,
+            StringComparison.Ordinal);
+    }
+
+    // Review 1351: each sentence says what the rule does, also where it does less than a reader could hope for.
+    [Theory]
+    [InlineData("The scan of a push reads the files of every commit that the target does not hold.")]
+    [InlineData("From 0.9.7 (FIX-250) it also reads their messages and the names and addresses of the people in them. A finding there refuses the push.")]
+    [InlineData("Only a scan of the whole history reads the names of files, folders, branches and tags.")]
+    [InlineData("If a branch has a finding in what this scan reads, and the target does not have it, the branch takes no push, not even one that takes the content out. Start a new branch from the target.")]
+    [InlineData("If only one branch or tag holds a finding, delete that branch or tag at the host, then scan again.")]
+    [InlineData("If the host does not show the repository to the public yet, keep it private there until a scan passes.")]
+    public void TheGuideSaysWhatAPushAndAFindingDo(string sentence)
+    {
+        Assert.Contains(sentence, Section("### First push to an already-public repository"), StringComparison.Ordinal);
+        Assert.DoesNotContain("Everything that a push itself brings", string.Join(' ', File.ReadAllLines(Guide())), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheSchemaSaysWhatAFindingHolds()
+    {
+        const string rule = "In a repository recorded as public they do not hold a push, unless its branch has one that the target does not have.";
+        using JsonDocument schema = JsonDocument.Parse(OpenApiDocument.Json);
+        Assert.EndsWith(rule, schema.RootElement.GetProperty("components").GetProperty("schemas").GetProperty("ChangeResponse")
+            .GetProperty("properties").GetProperty("historyFindings").GetProperty("description").GetString(), StringComparison.Ordinal);
     }
 
     private static string Section(string heading) => string.Join(' ', File.ReadAllLines(Guide())

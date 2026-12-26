@@ -189,9 +189,39 @@ public sealed class PublicPushScanTests
         Assert.Equal("change.visibility-mismatch", Refused(f, guarded: false).Code);
     }
 
-    private static void Scan(ChangesFlowTests.Fixture f, string scan)
+    // The record comes first and the host later. A new scan in between can find what someone else pushed, which nobody has read yet.
+    [Theory]
+    [InlineData(RepositoryVisibility.Private)]
+    [InlineData(RepositoryVisibility.Public)]
+    [InlineData(RepositoryVisibility.Unavailable)]
+    public void AScanOfARepositoryRecordedAsPublicSaysToKeepAPrivateHostPrivate(RepositoryVisibility host)
     {
-        if (scan == "none") return;
+        using var f = new ChangesFlowTests.Fixture();
+        f.Estate.AdmitFileSigner();
+        f.Provider.Memory.HostVisibility = RepositoryVisibility.Private;
+        Scan(f, "passed");
+        f.Adapter.ObservedHistory = Refs;
+        RecordEnvelope repository = Assert.Single(f.Estate.Load().Current("resource"));
+        JsonObject body = JsonNode.Parse(repository.Body.GetRawText())!.AsObject();
+        body["visibility"] = "public";
+        WriteOutcome published = Revise(f, repository.Id, body);
+        Assert.True(published.Ok, published.Problem?.Message);
+        f.Provider.Memory.HostVisibility = host;
+
+        ChangeResponse found = Scan(f, "findings")!;
+
+        Assert.StartsWith("The advertised history scan found material requiring review. If a finding is a real credential, revoke it first. "
+            + "This repository is recorded as public. If its host does not show it to the public yet, keep it private there until a scan passes. "
+            + "The findings do not hold a push, unless its branch has one that the target does not have. Then start a new branch from the target. ",
+            found.Message, StringComparison.Ordinal);
+        JsonElement observed = f.Estate.Load().ById[found.Operation!.Id].Body.GetProperty("observed");
+        Assert.Equal(found.Message, observed.GetProperty("summary").GetString());
+        if (host != RepositoryVisibility.Unavailable) Admitted(f, guarded: true, ChangesFlowTests.Head);
+    }
+
+    private static ChangeResponse? Scan(ChangesFlowTests.Fixture f, string scan)
+    {
+        if (scan == "none") return null;
         SecretScan evidence = scan switch
         {
             "findings" => new("scanner", "1.2.3", Refs, "findings", 2),
@@ -223,6 +253,7 @@ public sealed class PublicPushScanTests
         ChangeResponse response = f.Service.ChangesScan(request);
         Assert.Equal(scan is "passed" or "another repository", response.Ok);
         Assert.Equal(scan is "stopped" or "findings of an unknown version", response.Operation is null);
+        return response;
 
         static IDisposable Stopped()
         {

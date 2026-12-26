@@ -29,7 +29,12 @@ namespace Vericairn.Runtime.Store;
 /// record of the refusal, a cancellation, a stop for approval, or one more claim. An unsettled claim permits nothing, and no record is
 /// signed that says nothing was started. A fence permits no claim. An entry that cannot be read counts as an unsettled claim. An attempt
 /// that resumes a stop has no proof of its own: until its claim is entered the stop's still stands. A cancellation can use it, and so can
-/// the next resumption of the same stop, when the last check before the handoff refused the attempt or the process ended before its claim.
+/// the next resumption of the same stop, but only when the attempt's own record says that the last check refused it.
+/// </para>
+/// <para>
+/// This journal can itself be put back to an earlier moment, with the Vericairn home or alone, and then lacks its latest claim. So an
+/// attempt to resume a stop whose outcome the records do not know counts as started, whatever the journal says. An ordinary submission
+/// needs no such rule: its proof stands on the record of the attempt itself, and an earlier journal has none for a later record.
 /// </para>
 /// <para>
 /// What uses a proof up. The step that goes on from it takes it over, in the same transaction that gives the next record its own. The
@@ -143,10 +148,6 @@ internal sealed class ReleaseDispatchJournal(EstateSession session, Action<strin
     /// home's or another computer's, and nothing here says what became of it.
     /// </summary>
     internal bool Knows(RecordEnvelope stop) => Judge(DatabasePath, read => read(Held, stop.Id) == stop.ComputedHash, false);
-
-    /// <summary>Whether a cancellation of the release used up this stop's proof, or that of the attempt it canceled.</summary>
-    internal bool EndedBy(RecordEnvelope stop, RecordEnvelope cancellation) => Judge(DatabasePath, read =>
-        new[] { stop.Id, cancellation.Supersedes }.OfType<string>().Any(record => read(TakenOver, record) == cancellation.ComputedHash), false);
 
     /// <summary>Whether nothing was started for the version, as far as this stop's own proof and every later claim show.</summary>
     internal bool ProvesNeverDispatched(RecordEnvelope stop, string identity) => Judge(DatabasePath, read =>

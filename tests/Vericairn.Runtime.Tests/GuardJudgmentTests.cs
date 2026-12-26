@@ -344,7 +344,9 @@ public sealed class GuardJudgmentTests
             ? $"This repository is public, and no completed scan of its whole history is on record. Run {command}, then push again. "
                 + "One completed scan is enough, whatever it finds."
             : "The host reports a public repository and its resource does not. Scan the history and record the repository as public. "
-                + $"Run {command}, and revise the resource to public after a passing scan."), (refused.Code, refused.Message));
+                + $"Run {command}, and revise the resource to public after a passing scan. "
+                + "If the scan finds something that only one branch or tag holds, delete that branch or tag at the host, then scan again. "
+                + "Until the record says public, the guard refuses its deletion too."), (refused.Code, refused.Message));
         RecordPassingHistory(f);
         if (!recordedPublic) RecordPublicRevision(f, f.Entry("code")["repository"]!.GetValue<string>());
         f.Adapter.ObservedHistory = MovedRefs;
@@ -378,8 +380,8 @@ public sealed class GuardJudgmentTests
         GuardRefusedException refused = Assert.Throws<GuardRefusedException>(() => Judge(f, updates));
 
         Assert.Equal(push == "a tag of its name" ? "change.visibility-mismatch" : "guard.target", refused.Code);
-        Assert.DoesNotContain("at the host", refused.Message, StringComparison.Ordinal);
         if (push == "a tag of its name") return;
+        Assert.DoesNotContain("at the host", refused.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("scan", refused.Message, StringComparison.Ordinal);
         Assert.Empty(f.Provider.VisibilityReads);
         Assert.Equal(0, f.Adapter.Preparations);

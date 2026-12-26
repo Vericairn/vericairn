@@ -343,8 +343,8 @@ scan and revise the resource directly.
    Review the displayed material locally. The signed record keeps only the
    finding count alongside the aggregate evidence. A finding blocks publication
    in 0.9.7, including when local review determines it contains harmless text. It
-   does not hold the pushes of a repository that is
-   [already public](#first-push-to-an-already-public-repository-097).
+   does not hold the pushes of a repository that is recorded as public,
+   [with one exception](#first-push-to-an-already-public-repository-097).
 
    Review objects beyond the advertised refs, pull-request, issue and discussion
    text, release assets, Actions logs and artifacts, and the wiki on the host.
@@ -364,7 +364,8 @@ scan and revise the resource directly.
    the revision, the next push needs one completed scan of that resource.
 
 3. Once the resource records public visibility, change the host's visibility
-   to public. If you recorded an operator request, close it with
+   to public. If you scan again before that and the scan finds something, keep
+   the host private until a scan passes. If you recorded an operator request, close it with
    `operator done <request-id> --by <operator-id> --expected <request-hash>`.
    The addressed operator closes the request without a link. Completion pins
    the public resource revision and requires a live provider observation that
@@ -477,18 +478,29 @@ remote advertised then. A scan that is incomplete, was stopped, or belongs to
 another repository admits nothing. The scan belongs to the resource at its
 recorded location, so a changed location needs a scan of its own.
 
-Findings of that scan do not hold pushes, because everyone can read them already.
-The answer names each one, and the record keeps their number. Read them with the
-[commands for each kind of place](#make-a-repository-public-097). If a finding is
-a real credential, revoke it first. It has been public, and taking it out of the
-history does not make it secret again. If the estate has blocked terms, each old
-commit message that holds one is a finding too, also one from before the policy.
+The answer names each finding, and the record keeps their number. Read them with
+the [commands for each kind of place](#make-a-repository-public-097). If a finding
+is a real credential, revoke it first. Once it has been public, taking it out of the
+history does not make it secret again. If the host does not show the repository to the
+public yet, keep it private there until a scan passes. If the estate has blocked terms,
+each old commit message that holds one is a finding too, also one from before the policy.
+
+Findings of that scan do not hold a push, with one exception. The scan of a push
+covers every commit that the target does not hold, also those that the host already
+shows. If a branch has a finding in what this scan reads, and the target does not have
+it, the branch takes no push, not even one that takes the content out. Start a new
+branch from the target.
 
 What this protects, and what it does not:
 
-- Everything that a push itself brings is scanned each time. Its messages, the
-  blocked terms and the disclosure holds are checked too, and a finding there
-  refuses the push.
+- The scan of a push reads the files of every commit that the target does not hold.
+  From 0.9.7 (FIX-250) it also reads their messages and the names and addresses of
+  the people in them. A finding there refuses the push. The commit-message rules, the
+  blocked terms and the disclosure holds are checked too.
+- Only a scan of the whole history reads the names of files, folders, branches and
+  tags. A credential in such a name goes out with a push, holds no later one, and is
+  found when you scan the history again. A later release is to read these names at a
+  push too (FIX-276).
 - Branches, tags and pull requests that appear on the host later ask for no new
   scan, and nobody has looked at them until you run one. A new scan is worth
   running now and then, above all where other people open pull requests.
@@ -517,6 +529,8 @@ there, such as the private resource of the clone.
 
 A repository that is public on its host while its record says private is refused
 with `change.visibility-mismatch`, and only a passing scan makes that record
+public. If only one branch or tag holds a finding, delete that branch or tag at the
+host, then scan again. The guard refuses its deletion too until the record says
 public. Register a public repository as public from the start:
 `sources adopt` records private unless you add `--visibility public`.
 
@@ -1062,7 +1076,8 @@ always refused.
 A public repository needs
 [one completed scan of its history](#first-push-to-an-already-public-repository-097)
 on record before its first push, also before one that only deletes a branch. What
-that scan found does not hold later pushes.
+that scan found does not hold a later push, unless the pushed branch has a finding
+that the target does not have.
 
 A repository on a host that no installed provider serves needs no declaration,
 and no declared provider can resolve one. Remove its entry from the product's
