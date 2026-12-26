@@ -676,7 +676,7 @@ internal sealed partial class ReleaseCoordinationService(
             else if (resume is null && dispatchJournal.IsFenced(JournalIdentity(identity)))
                 setup.Add(new("error", "release.claim", identity, "The runtime has already fenced this provider destination and version for reconciliation. Recover the original intent before dispatch."));
 
-            if (resume is not null && prior is not null && RefusedResume(prior, resume.Stop)
+            if (resume is not null && prior is not null && RefusedResume(beforeCheckpoint, prior, resume.Stop)
                 && StoppedRelease(beforeCheckpoint, prior, identity)?.Reference == resume.Stop.Reference
                 && stopApproval(beforeCheckpoint, resume.Stop, request.By)?.Reference == resume.Approval.Reference
                 && !releaseDispatches.Contains(identity))
@@ -1207,10 +1207,9 @@ internal sealed partial class ReleaseCoordinationService(
                 {
                     // One hold, so that no other runtime claims the version between the journal's answer and the signed cancellation.
                     using WorkingTreeLock.Hold? settlement = session.WriteLock is null ? null : session.HoldWriteLock();
-                    // The intent or the stop is canceled already, for a cause that did not end the release. The hold ends without another record.
+                    // The intent or the stop is canceled already, and a proof still stands. It is used up without another record.
                     RecordEnvelope? already = status != "canceled" || releaseStop is null ? null
-                        : RefusedResume(current, releaseStop) || StillHeld(session.Load(), current, releaseStop, identity) ? current
-                        : RetiredStop(session.Load(), current, releaseStop, identity);
+                        : ResumedStop(current, releaseStop) ? current : RetiredStop(session.Load(), current, releaseStop, identity);
                     if (already is not null && dispatchJournal.Spend(JournalIdentity(identity), already, already, releaseStop))
                         return new ReleaseResponse(identity, "canceled", $"{identity}: canceled. Its last approval had ended before the provider was called, and nothing can resume it now.",
                             true, OperationPin(already));
@@ -1414,7 +1413,8 @@ internal sealed partial class ReleaseCoordinationService(
         if (waitingForExactProof is not null)
             return failedRunId is not null ? HeldFailedRun(waitingForExactProof, waitingRunUrl)
                 : new(identity, "held", waitingForExactProof + " Dispatch remains held."
-                        + (releaseStop is not null && HeldElsewhere(session.Load(), request.Version, identity, request.By) is { } holder ? " " + holder.Message : string.Empty), true,
+                        + (releaseStop is not null && HeldElsewhere(session.Load(), request.Version, identity, request.By) is { } holder ? " " + holder.Message
+                            : releaseStop is not null && waitingRunUrl is null && OutcomeUnknown(current, releaseStop) ? $" {CountsAsStarted}. {NoBuildFound(request.Version)}" : string.Empty), true,
                     Operation: OperationPin(releaseStop ?? current), Pending: "provider reconciliation", Run: runId, Url: waitingRunUrl) { Recovery = recovery };
 
         if (needExactProof)

@@ -43,7 +43,8 @@ public sealed class ReleaseClaimHomesTests
             RecordEnvelope claim = world.Operation("uncertain"), stop = world.Stops()[^1];
             Assert.Equal($"Operation {claim.Id} claimed release 1.0.0 for the approved stop {stop.Id}. The release journal of this folder has no entry of that claim, "
                 + "so nothing here proves that no build was started, and nothing was canceled. "
-                + "Next: settle the release in the folder and Vericairn home that resumed it, or observe it here to record its build.", refused.Message);
+                + "Next: settle the release in the folder and Vericairn home that resumed it, or observe it here to record its build. "
+                + "If that was here and there is no build, use the next version number, for example 1.0.1.", refused.Message);
             Assert.Equal("claimed", refused.Recovery?.Evidence);
         }
         world.Do(Command.SubmitReconciled);
@@ -74,7 +75,8 @@ public sealed class ReleaseClaimHomesTests
         ReleaseResponse refused = Assert.Single(world.Answers);
         Assert.Equal("release.claim", refused.Problem?.Code);
         Assert.Equal($"Stop {Assert.Single(world.Stops()).Id} holds release 1.0.0. The release journal of this folder has no entry of that stop, so nothing here proves that "
-            + "no build was started, and nothing was canceled. Next: cancel or resume the release in the folder and Vericairn home that held it.", refused.Message);
+            + "no build was started, and nothing was canceled. Next: cancel or resume the release in the folder and Vericairn home that held it. "
+            + "If that was here, use the next version number, for example 1.0.1.", refused.Message);
         Assert.Equal(before, world.Operations());
 
         // There the cancellation works, and it ends the version in both homes.
@@ -89,6 +91,30 @@ public sealed class ReleaseClaimHomesTests
             world.Do(Command.Resume);
             Assert.Equal(0, world.Builds);
         }
+    }
+
+    [Theory]
+    [InlineData("journal")]
+    [InlineData("shared")]
+    public void TheNextVersionGoesOnInAnotherHomeWhereAFileOfClaimsIsLost(string name)
+    {
+        // What the answer on such a file says to do: leave it, and submit the next version from a home that has the newest records.
+        using var world = new World(secondHome: true);
+        world.Run("el");
+        world.DamageJournal(name);
+        ReleaseResponse held = world.SubmitVersion("1.0.1");
+        Assert.False(held.Ok);
+        Assert.Contains("leave the file as it is and submit the next version number from another Vericairn home that has the newest records.", held.Message, StringComparison.Ordinal);
+
+        world.GoTo(2);
+        world.Bring(added: false);
+        world.TryEveryWayOut();
+        Assert.Equal(0, world.Builds);
+        ReleaseResponse next = world.SubmitVersion("1.0.1");
+
+        Assert.True(next.Ok, next.Message);
+        Assert.Equal(1, world.Builds);
+        Assert.Equal(0, world.Service.Validate().Errors);
     }
 
     [Theory]
@@ -190,11 +216,15 @@ public sealed class ReleaseClaimHomesTests
             var random = new Random(seed);
             using var world = new World(secondHome: true) { Name = $"Seed {seed}" };
             List<Copy> copies = [world.Take()];
+            // In every third walk each home's journal can be put back to an earlier moment, and its records stay the newest.
+            bool olderJournal = seed % 3 == 0;
             for (int step = 0; step < 24; step++)
             {
                 world.GoTo(random.Next(2) + 1);
                 switch (random.Next(6))
                 {
+                    case 0 when olderJournal: world.PutJournalBack(random.Next(world.Journals.Count)); break;
+                    case 1 when olderJournal: world.Bring(added: true); break;
                     case 0: world.Restore(copies[random.Next(copies.Count)]); break;
                     case 1: world.Bring(added: false); break;
                     case 2: world.Bring(added: true); break;
@@ -202,6 +232,7 @@ public sealed class ReleaseClaimHomesTests
 
                 world.Next = random.Next(20) switch { < 6 => Outcome.RefusedBefore, < 11 => Outcome.RefusedByHost, < 14 => Outcome.LostAnswer, _ => Outcome.Started };
                 world.Exposed = random.Next(2) == 0;
+                if (olderJournal && random.Next(2) == 0) (world.Next, world.Exposed) = (Outcome.LostAnswer, true);
                 world.LastCheck = random.Next(12) switch { 0 => Change.Product, 1 => Change.Clone, 2 => Change.Evidence, _ => Change.None };
                 world.Early = random.Next(2) == 0;
                 Command command = random.Next(20) switch
@@ -220,7 +251,8 @@ public sealed class ReleaseClaimHomesTests
                 world.GoTo(home);
                 foreach (Copy copy in copies.OrderBy(_ => random.Next()).Take(4))
                 {
-                    world.Restore(copy);
+                    if (olderJournal) world.PutJournalBack(random.Next(world.Journals.Count));
+                    else world.Restore(copy);
                     world.TryEveryWayOut();
                 }
 

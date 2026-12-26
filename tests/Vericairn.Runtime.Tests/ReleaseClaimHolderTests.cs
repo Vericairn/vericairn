@@ -147,7 +147,9 @@ public sealed class ReleaseClaimHolderTests
         var records = Records(fixture.Service);
 
         string answer = $"{says}: {file}. It says {holds}, so every version stays held until it can be read. Next: end other Vericairn commands and try again. If that does not help, let the file "
-            + "belong to your account alone, readable and writable by nobody else, or restore it from a backup of the Vericairn home. Do not delete it: an older copy of the records could then start a second build.";
+            + "belong to your account alone, readable and writable by nobody else. Do not delete the file, and do not put an older one in its place: a release that has a build could then be started again. "
+            + "A backup is as dangerous as deleting the file, unless it was made after the last submission, resumption and cancellation of every release of this estate. "
+            + "Without such a backup, leave the file as it is and submit the next version number from another Vericairn home that has the newest records.";
         ReleaseGateSource.Prepare(fixture.Service, Repository, fixture.Commit);
         foreach (ReleaseResponse refused in new[]
         {
@@ -168,7 +170,7 @@ public sealed class ReleaseClaimHolderTests
         AssertNoRecordNames(fixture.Service, state);
         Assert.Equal(dispatched, fixture.Provider.Builds.Dispatches.Count);
 
-        // Restored as the answer says, the file holds nothing back.
+        // The newest content put back, as the answer allows, holds nothing back.
         File.WriteAllBytes(file, sound);
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         Assert.True(fixture.Service.ReleaseObserve(fixture.Observe with { Resume = stop.Id }).Ok);

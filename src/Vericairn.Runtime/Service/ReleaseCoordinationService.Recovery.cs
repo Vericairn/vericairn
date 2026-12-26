@@ -66,16 +66,17 @@ internal sealed partial class ReleaseCoordinationService
             || EstateModel.BodyString(attempt, "identity") is not { } identity)
             return null;
 
+        RecordEnvelope? original = attempt;
         if (ReleasePin(attempt.Body.GetProperty("target"), "priorReleaseIntent") is { } prior)
         {
-            if (!context.Model.ById.TryGetValue(prior, out RecordEnvelope? original)
+            if (!context.Model.ById.TryGetValue(prior, out original)
                 || EstateModel.BodyString(original, "provider") != provider
                 || EstateModel.BodyString(original, "identity") is not { } originalIdentity)
                 return null;
             identity = originalIdentity;
         }
         string journalIdentity = JournalIdentity(identity);
-        if (dispatchJournal.HasOpenClaim(journalIdentity) || dispatchJournal.IsFenced(journalIdentity))
+        if (dispatchJournal.HasOpenClaim(journalIdentity) || dispatchJournal.IsFenced(journalIdentity) || MayHaveStarted(context.Model.Latest(original)))
             return new(attempt.Reference, EffectAttemptState.PossibleDispatch);
         return dispatchJournal.ProvesNeverDispatched(attempt, journalIdentity)
             ? new(attempt.Reference, EffectAttemptState.NeverDispatched) : null;
@@ -118,8 +119,8 @@ internal sealed partial class ReleaseCoordinationService
         string evidence = RecordedRecoveredRelease(model, current, stopped) is not null || ReleasedElsewhere(model, current) ? "settled"
             : RetiredStop(model, current, stopped, identity) is not null ? VerifiedNonDispatch
             : EstateModel.BodyString(model.Latest(stopped), "status") == "canceled" && !consumed ? "canceled"
-            : consumed && (RefusedResume(current, stopped) || StillHeld(model, current, stopped, identity)) ? VerifiedNonDispatch
-            : consumed && dispatchJournal.EndedBy(stopped, current) ? "canceled"
+            : consumed && (RefusedResume(model, current, stopped) || StillHeld(model, current, stopped, identity)) ? VerifiedNonDispatch
+            : consumed && status == "canceled" && !dispatchJournal.HasOpenClaim(JournalIdentity(identity)) ? "canceled"
             : unreadable && !consumed ? PossibleDispatch
             : consumed || dispatchJournal.HasOpenClaim(JournalIdentity(identity)) ? "claimed"
             : status is "dispatched" or "observed-success" or "uncertain" ? PossibleDispatch
@@ -135,6 +136,8 @@ internal sealed partial class ReleaseCoordinationService
             VerifiedNonDispatch when request is not null && !OperatorRequests.Closures(model, request).Any() => "review",
             VerifiedNonDispatch => "none",
             _ when unreadable => "none",
+            // The attempt's own record says that nothing was started. The home that held the stop can go on, and there is nothing to reconcile.
+            _ when consumed && RefusedByLastCheck(current) && !dispatchJournal.Knows(stopped) => "none",
             _ => "reconcile",
         };
         return new(stopped.Id, request?.Id, evidence, action)
@@ -200,7 +203,9 @@ internal sealed partial class ReleaseCoordinationService
         {
             "review" => "The release is held before dispatch. The operator can review and approve the exact request with presence.",
             "resume" => "The release is held before dispatch. Resume the exact stopped operation to run the current release checks and claim it.",
+            "reconcile" when OutcomeUnknown(current, stopped) => UnknownOutcome(ReleasePin(stopped.Body.GetProperty("target"), "version") ?? "", current, stopped),
             "reconcile" => "The provider outcome needs reconciliation. Observe the original identity and exact draft. Dispatch remains held.",
+            _ when view.Evidence == "claimed" && RefusedByLastCheck(current) => HeldInAnotherHome(ReleasePin(stopped.Body.GetProperty("target"), "version") ?? "", stopped),
             _ when view.Evidence == VerifiedNonDispatch => "The release is held before dispatch. Its exact operator request is unavailable or closed without an applicable approval.",
             _ when view.Evidence == "settled" => "The stopped release has a reconciled provider outcome.",
             _ => "The stopped release was canceled. Its disposition supplies no dispatch authority.",
@@ -210,26 +215,51 @@ internal sealed partial class ReleaseCoordinationService
             Problem: preview && reason is null ? null : new(code, reason?.Message ?? message, reason?.Findings ?? [])) { Recovery = view };
     }
 
-    private bool RefusedResume(RecordEnvelope attempt, RecordEnvelope stopped)
+    private bool RefusedResume(EstateModel model, RecordEnvelope attempt, RecordEnvelope stopped)
     {
         return ResumedStop(attempt, stopped) && EstateModel.BodyString(attempt, "identity") is { } identity
+            && (EstateModel.BodyString(attempt, "status") != "canceled" || AwaitsNextHold(model, attempt))
             && dispatchJournal.State(JournalIdentity(identity), attempt) == ReleaseClaimState.NothingStarted;
     }
 
     /// <summary>
-    /// Whether the stop still holds the release for one resumption: this journal proves that nothing was started, and the records show no
-    /// cancellation and no run. A resumption that the last check refused, or that ended before its claim, leaves the stop so.
+    /// Whether the stop still holds the release for one resumption. This journal proves that nothing was started, and the records say so
+    /// too: nobody attempted the stop, the last check refused the attempt, or the runtime ended the approval and has not held the release
+    /// again. A journal that was put back from an earlier moment holds the same proof, so the records have the last word.
     /// </summary>
     private bool StillHeld(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity)
     {
         if (!dispatchJournal.CanResume(stopped, JournalIdentity(identity))) return false;
-        bool attempted = ResumedStop(current, stopped);
         RecordEnvelope latest = model.Latest(stopped);
-        return attempted
-            ? (latest.Id == stopped.Id || latest.Id == current.Id) && EstateModel.BodyString(current, "status") is "uncertain" or "known-failure" or "canceled"
-                && ReleasePin(current.Body.GetProperty("target"), "run") is null && ReleasePin(RunExposure.Child(current.Body, "observed"), "reference") is null
-            : latest.Id == stopped.Id;
+        return latest.Id == stopped.Id && !ResumedStop(current, stopped)
+            || (latest.Id == stopped.Id || latest.Id == current.Id) && ResumedStop(current, stopped)
+                && (RefusedByLastCheck(current) || EndedByRuntime(model, current, stopped));
     }
+
+    /// <summary>Whether the record of an attempt says itself that the last check refused it before the provider was called.</summary>
+    private static bool RefusedByLastCheck(RecordEnvelope attempt) => EstateModel.BodyString(attempt, "status") == "known-failure"
+        && ReleasePin(attempt.Body.GetProperty("target"), "run") is null && RunExposure.Child(attempt.Body, "observed") is { ValueKind: JsonValueKind.Object } observed
+        && ReleasePin(observed, "reference") is null && ReleasePin(observed, "summary")?.StartsWith(ReleaseFlow.RefusedBeforeDispatch + NoProviderCalled, StringComparison.Ordinal) == true;
+
+    /// <summary>Whether the records show an attempt to resume a stop of the release, and not that it was refused or ended before any dispatch.</summary>
+    private static bool MayHaveStarted(RecordEnvelope current) => ReleasePin(current.Body.GetProperty("target"), "releaseStop") is not null
+        && EstateModel.BodyString(current, "status") != "canceled" && !RefusedByLastCheck(current);
+
+    /// <summary>Whether the records show an attempt to resume this stop, and neither its refusal nor its run. It counts as started.</summary>
+    private static bool OutcomeUnknown(RecordEnvelope current, RecordEnvelope stopped) => ResumedStop(current, stopped) && MayHaveStarted(current)
+        && EstateModel.BodyString(current, "status") is "not-started" or "uncertain" or "known-failure"
+        && ReleasePin(current.Body.GetProperty("target"), "run") is null && ReleasePin(RunExposure.Child(current.Body, "observed"), "reference") is null;
+
+    // The runtime's own ending of an approval names it where the record before did not. A person's cancellation names nothing of its own:
+    // it only keeps what the canceled attempt named.
+    private static bool EndedByRuntime(EstateModel model, RecordEnvelope ended, RecordEnvelope stopped) =>
+        EstateModel.BodyString(ended, "status") == "canceled" && ResumedStop(ended, stopped)
+        && ended.Supersedes is { } before && model.ById.TryGetValue(before, out RecordEnvelope? earlier) && !ResumedStop(earlier, stopped)
+        && AwaitsNextHold(model, ended);
+
+    // The identity of a stop that follows such a cancellation ends with its id. Once there is one, whatever became of it, nothing goes on from here.
+    private static bool AwaitsNextHold(EstateModel model, RecordEnvelope ended) => !model.OfType("operation").Any(record =>
+        OutwardExposure.IsStop(record) && EstateModel.BodyString(record, "identity")?.EndsWith(":" + ended.Id, StringComparison.Ordinal) == true);
 
     // A refused resumption that entered no claim: the stop stays, and with it the approval of its exact subject.
     private ReleaseResponse StaysHeld(ReleaseResponse refusal, EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string by)
@@ -246,9 +276,9 @@ internal sealed partial class ReleaseCoordinationService
     }
 
     // A runtime ends an approval whose product or evidence changed on the stop's own line, where the release's intent is canceled already.
-    // The cancellation names that approval, which a person's does not. The stop that replaces it can still be missing.
+    // The stop that replaces it can still be missing.
     private static RecordEnvelope? Retired(EstateModel model, RecordEnvelope stopped) =>
-        model.Latest(stopped) is { } latest && latest.Id != stopped.Id && EstateModel.BodyString(latest, "status") == "canceled" && ResumedStop(latest, stopped) ? latest : null;
+        model.Latest(stopped) is { } latest && EndedByRuntime(model, latest, stopped) ? latest : null;
 
     /// <summary>The cancellation from which a retired stop is still to be replaced, where this journal proves that nothing was started.</summary>
     private RecordEnvelope? RetiredStop(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity) =>
@@ -311,7 +341,7 @@ internal sealed partial class ReleaseCoordinationService
                 CompleteStop(model, current, stopped, identity);
                 model = session.Load();
             }
-            if (!RefusedResume(current, stopped) && !StillHeld(model, current, stopped, identity) && RetiredStop(model, current, stopped, identity) is null)
+            if (!RefusedResume(model, current, stopped) && !StillHeld(model, current, stopped, identity) && RetiredStop(model, current, stopped, identity) is null)
                 return HeldRelease(model, current, stopped, identity, request.By);
             RecordEnvelope? approved = stopApproval(model, stopped, request.By);
             if (approved is null)
