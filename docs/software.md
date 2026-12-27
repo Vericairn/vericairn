@@ -1455,8 +1455,10 @@ Hashing a hand-edited output or keeping its headings does not make it current.
 Both the candidate and retained build pins must be available locally; a shallow clone missing either is unavailable.
 
 For a packaged build, `generate --artifacts dist` additionally retains the SBOM, lock files, frozen index,
-documentation declarations, exact workflow originals and a capture from FIX-13's actual parser. The companion
-manifest names the source of the retained documentation manifest. For a version in the build commit's frozen
+documentation declarations, exact workflow originals and a capture from FIX-13's actual parser. The workflow
+report lists the validated pins for UTF-8 allow lists with or without an initial byte order mark, using LF,
+CRLF, or CR line endings and allowing Unicode whitespace at entry edges. The companion manifest names the
+source of the retained documentation manifest. For a version in the build commit's frozen
 index, the tool requires the exact Git manifest and checks its digest against the index. For a version without
 a frozen set, it retains the manifest from the build's documentation ZIP, which packages the provisional set
 when release preparation has yet to assemble the version's set. It writes the
@@ -1496,11 +1498,20 @@ Nuget.org receives exactly the package assets the operator publishes, verified a
 an acceptance record; a published prerelease also triggers it. The operator binds the two by publishing
 the exact accepted draft. Changing both assets and their checksum file would not be caught by that comparison.
 
-From 0.7.2, CI checks every workflow's external action and reusable-workflow reference against
-`.github/workflows/actions.allow`, requiring a full commit SHA. Tags, short hashes, expressions, local
-actions and container references are refused; from 0.8.2 a reusable workflow beside the others in
-`.github/workflows` is allowed, since the same check covers it. This checks the repository's declared list,
-not the organization's live Actions settings.
+CI has required full commit pins for external actions and reusable workflows since 0.7.2. From 0.9.7
+(CODE-101), the product's `workflow-policy` job applies the same offline policy as the checked push and
+pre-push guard on the same committed tree. That policy includes the product's restrictions on owners of
+repository pins. The offline policy and CI's GitHub identity check read the allow list as UTF-8,
+ignore an initial byte order mark and trim whitespace at the edges of entries. A covered push checks its
+proposed branch head. Pull-request CI judges the branch merged with its target, so the tree it checks can
+differ from the pushed head.
+
+The product's `.github/workflows/actions.allow` lists each external action or reusable workflow by exact
+commit. Container actions use listed `docker://image@sha256:digest` references. The policy checks local
+composite actions under `.github/actions/` and reusable workflows under `.github/workflows/` in the same
+committed tree. Every workflow declares top-level `permissions`. The check refuses `write-all`,
+`pull_request_target` and `workflow_run`. [Checked repository changes](changes.md#workflow-policy-097)
+describes repository-specific allow lists and push refusals.
 
 From 0.9.4 (CI-08), no package or listing is published without the operator's approval. `nuget.yml`'s and
 `mcp-registry.yml`'s publication jobs run in the GitHub environment `release`, which the operator creates in
@@ -1518,8 +1529,10 @@ with the release id asks again. A stolen token or a changed workflow cannot publ
 jobs, such as Homebrew and winget, run in the same environment: CI refuses a job that requests an identity
 token or reads a secret outside it.
 
-Each `actions.allow` entry also records its owner's and repository's GitHub ids (`owner=<id> repository=<id>`).
-Beside the offline pin check, CI asks GitHub for the repository under each action's name and fails when its
+Each repository entry in the product's `actions.allow` records its owner's and repository's GitHub IDs
+(`owner=<id> repository=<id>`). The shared offline policy requires both IDs and checks that entries for
+the same owner or repository agree on its ID. Container references use digest-only entries. CI also asks
+GitHub for the repository under each action's name and fails when its
 ids differ from the recorded ones, when GitHub serves it only under another name, as after a rename or
 transfer, or when the pinned commit is not in it, so a repository deleted and re-created under the same
 name by another account is not trusted by name. CI also lints every workflow with actionlint 1.7.12 and
@@ -1559,8 +1572,14 @@ balanced by each test class's measured duration, with six on Windows, four on ma
 `ci-gate`, the one `ci.yml` check the branch rulesets require beside `secret-scan`, passes only when every job
 the event runs passed, and for every event but a pull request it requires the full gate whatever the run
 planned, with every share the shard plan gives each platform. A run that failed only because GitHub's runners
-did, killed or lost while still setting up, is re-run once by `retry.yml`. The builder's queue script queues
-the pull request of a group that failed only because of its runners again. Within a test step, CI retries
+did, killed or lost while still setting up, is re-run once by `retry.yml`. Test failures, timeouts, and
+cancellations never cause `retry.yml` to re-run a workflow. The builder's queue script queues the pull
+request of a group that failed only because of its runners again. The retry workflow keeps unfinished
+judgments in a checkpoint between scheduled polls. When GitHub confirms a pending run is gone, the
+poll removes it from the checkpoint. A transient lookup failure stays pending. The repository's own CI
+manages these retries.
+
+Within a test step, CI retries
 when the run's xUnit reports account for every failure and hold at most five, counting each theory row and a
 timed-out test's own cleanup error. CI runs each affected method once more, including those that reached
 their own time limit. The retry's reports must show that each failed case passed, under a full display name

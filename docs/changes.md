@@ -81,10 +81,11 @@ revision needs an admitted device's signature. The first list reader and other r
 unmarked exact trailer or refuse settings remain readable and use the estate's
 message rules. An exemption pattern can use `*` within a branch-name segment and
 `**` across segments. A pattern that
-matches the target is refused. CODE-101 will apply the workflow setting before
-a push and CODE-99 applies the host-status setting on the checked push, checked
-merge, observation, and presence-planning paths. The Software Domain Pack
-supplies the default workflow allow-list path.
+matches the target is refused. The Git provider uses `settings.workflows` to select
+its [workflow policy](#workflow-policy-097) before a push. The Software Domain Pack
+supplies the default workflow allow-list path. CODE-99 applies the host-status setting
+on the checked push, checked merge, observation, and presence-planning paths. See the
+[checked-push host status](#checked-push-host-status-097) for the host status setting.
 
 Record each looser setting once in the entry's `relaxations` array. Each item
 names the setting, a nonblank reason of up to 2,000 characters and the id of the
@@ -461,6 +462,38 @@ records a different visibility, the push refuses with
 `change.visibility-mismatch`. A failed or incomplete host read refuses with
 `change.visibility-unavailable`. A resource recorded as public remains subject
 to the public disclosure hold while the host transition is pending.
+
+### Workflow policy (0.9.7)
+
+When the covered commit range changes a file under `.github/workflows/` or
+`.github/actions/`, or changes the selected allow list, the checked push and
+pre-push guard check the proposed head's committed tree before transport. A head
+with workflows needs a committed allow list. The default is
+`.github/workflows/actions.allow`. A repository entry can select another path, for
+example with `"settings": {"workflows": {"allowList": "ci/actions.allow"}}`. The
+path is relative to the repository root. To opt out, set `"workflows": "none"`
+and `"requiresReader": true` in that entry's `settings`. Have the operator sign
+the product revision with the `workflows` relaxation, its reason and the
+recorded decision.
+
+Each external action or reusable workflow uses a full commit pin listed exactly in
+the allow list. Container actions use listed SHA-256 digests. A container entry
+contains only its `docker://image@sha256:digest` reference. The check reads local
+composite actions and reusable workflows from the same tree. It requires top-level
+workflow `permissions` and refuses `write-all`, `pull_request_target` and
+`workflow_run`. A missing required allow list or unreadable policy evidence
+refuses the push. The checked send in `operator record` reports
+`change.workflow-policy`. The guard reports `guard.workflow`. Standalone
+`changes push` records a held intent for review.
+
+The Vericairn product's CI and the push check apply the same offline rules on the
+same committed tree. For the product, each repository pin must record
+`owner=<id> repository=<id>`, and entries for the same owner or repository must
+agree on its ID. Both checks read the allow list as UTF-8, ignore an initial
+byte order mark and trim whitespace at the edges of entries. Use spaces or tabs
+between the pin and ID fields. Pull-request CI judges the branch merged with its
+target. The push check covers only the proposed branch head. CI also verifies
+repository identities and commits with GitHub.
 
 ### First push to an already-public repository (0.9.7)
 
@@ -1009,7 +1042,9 @@ The disclosure hold checks the full published tag ref as well as its exact
 commit range, including a tag on a commit the target already holds. The scanner
 covers commit ranges, so publishing an annotated tag or a tag that
 points to another object is refused. Ref updates outside branches and tags are
-always refused.
+always refused. The guard applies the [workflow policy](#workflow-policy-097) when
+the covered range changes workflow files, action files or the selected allow list.
+A workflow refusal reports `guard.workflow`.
 
 A public repository needs
 [one completed scan of its history](#first-push-to-an-already-public-repository-097)
@@ -1023,10 +1058,14 @@ and no declared provider can resolve one. Remove its entry from the product's
 uses the estate's defaults and protects the remote's default branch.
 
 When the guard is declared off, its fast-forward and message policy judgments
-are off. The required remote, target, range, complete message read, secret scan
-and disclosure checks still apply. The guard prints the setting, reason and
-decision for relaxations it applies. Missing inputs, failed reads and timeouts
-stop the push. The guard writes no operation record.
+are off. The required remote, target, range, complete message read, secret scan,
+disclosure, and workflow policy checks still apply. A push is also still refused
+when the host shows the repository to the public and its record does not say so, and
+when a public repository has no
+[completed scan of its history](#first-push-to-an-already-public-repository-097) on
+record. The guard prints the setting, reason and decision for relaxations it applies.
+Missing inputs, failed reads and timeouts stop the push. The guard writes no
+operation record.
 
 The guard checks visibility for the bound destination, including repositories
 with no product declaration. If the provider's visibility read is unavailable,

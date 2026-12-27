@@ -178,6 +178,27 @@ public sealed partial class EstateService
                 treatAsPublic: visibility.ApplyPublicHold);
             // With no message rules, preserve the disclosure judgment's specific refusal before the mandatory message read.
             if (!hasMessageRules) CheckPushMessages(judgment.Effective, adapter, directory, plan, guarded: false);
+            if (adapter is IPushPolicySource source)
+            {
+                PushPolicyCheck? policy = source.PolicyForPush(remote, claim.Configuration.Declaration, out string? appliedRelaxation);
+                if (appliedRelaxation is not null)
+                {
+                    CheckedChangeRelaxation approval = judgment.Relaxations.FirstOrDefault(item => item.Setting == appliedRelaxation)
+                        ?? throw new ProviderRefusedException("The push policy reported an unapproved relaxation. Review the repository settings.");
+                    RecordChangeRelaxation(claim.Body, approval.Setting, approval.Reason, approval.Decision);
+                }
+                if (policy is not null)
+                {
+                    BeforeDispatch(claim, policy.Stage);
+                    if (PushPolicy.Check(policy, directory, plan) is string policyFailure)
+                    {
+                        ChangeResponse refused = TryFinishChange(claim, "known-failure", policy.RefusalSummary, $"{policyFailure} Nothing was pushed.");
+                        return refused.Status == "known-failure"
+                            ? refused with { Problem = new(policy.CheckedRefusalCode, refused.Message, []) }
+                            : refused;
+                    }
+                }
+            }
             // The basis is recorded from the dispatch on, where the scan passed: a push refused before it records none, so its retry may
             // choose one (FIX-154).
             target["basis"] = basis;
