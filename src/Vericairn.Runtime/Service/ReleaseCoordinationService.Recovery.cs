@@ -214,6 +214,7 @@ internal sealed partial class ReleaseCoordinationService
                 EndOutcome(model, version, end, stopped),
             _ when since.Start is { } start && (view.Evidence == PossibleDispatch || start.Type == "release") => StartOutcome(version, start, stopped),
             "reconcile" when OutcomeUnknown(current, stopped) => UnknownOutcome(version, current, stopped),
+            "reconcile" when WithoutARun(version, current) is { } unnamed => unnamed,
             "reconcile" => "The provider outcome needs reconciliation. Observe the original identity and exact draft. Dispatch remains held.",
             _ when view.Evidence == "claimed" && RefusedByLastCheck(current) => HeldInAnotherHome(version, stopped),
             _ when view.Evidence == VerifiedNonDispatch => "The release is held before dispatch. Its exact operator request is unavailable or closed without an applicable approval.",
@@ -401,12 +402,15 @@ internal sealed partial class ReleaseCoordinationService
         && ended.Supersedes is { } before && model.ById.TryGetValue(before, out RecordEnvelope? earlier) && !ResumedStop(earlier, stopped)
         && AwaitsNextHold(model, ended);
 
-    // Whether a canceled attempt ended before the provider was called, by its own proof or by what the records say. The proof of its stop alone
-    // does not say so: this journal can be older than the attempt, and a person can have canceled one whose outcome nobody knows.
+    // Whether a canceled attempt ended before the provider was called, by its own proof or by what only the runtime can have recorded. The proof
+    // of its stop alone does not say so: this journal can be older than the attempt, and a person can have canceled one whose outcome nobody knows.
     private bool EndedBeforeTheCall(EstateModel model, RecordEnvelope canceled, RecordEnvelope stopped, string identity) =>
         dispatchJournal.State(JournalIdentity(identity), canceled) == ReleaseClaimState.NothingStarted || EndedByRuntime(model, canceled, stopped)
-            || EstateModel.BodyString(canceled, "reconciliation")?.StartsWith(NoProviderCalled, StringComparison.Ordinal) == true
             || canceled.Supersedes is { } before && model.ById.TryGetValue(before, out RecordEnvelope? earlier) && RefusedByLastCheck(earlier);
+
+    // The last check gives this reason to an attempt that it cancels. A person can write the same words, so they prove nothing by themselves.
+    private static bool SaysNoProviderCalled(RecordEnvelope canceled) =>
+        EstateModel.BodyString(canceled, "reconciliation")?.StartsWith(NoProviderCalled, StringComparison.Ordinal) == true;
 
     // Between the identity of a release and the ids of the records that its stop came after.
     private const string StopSeparator = ":exposure:";

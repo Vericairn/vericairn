@@ -110,7 +110,8 @@ public sealed class GitHubReleaseTagTests
 
         var uncertain = Assert.IsType<ProviderUncertainException>(failure);
         Assert.Contains("list of dispatched runs at commit 0123456789ab " + answer, uncertain.Message, StringComparison.Ordinal);
-        Assert.Contains("reconcile before any retry", uncertain.Message, StringComparison.Ordinal);
+        // The provider says what it saw. What follows depends on the release's proof, and the runtime says it.
+        Assert.DoesNotContain("reconcile", uncertain.Message, StringComparison.Ordinal);
         Assert.Equal([RunList], listings);
     }
 

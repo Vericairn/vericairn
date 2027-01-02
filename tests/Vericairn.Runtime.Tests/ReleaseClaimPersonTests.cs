@@ -312,15 +312,19 @@ public sealed class ReleaseClaimPersonAnswerTests : ReleaseClaimPerson
     }
 
     [Theory]
-    [InlineData("el")]
-    [InlineData("hel")]
-    public void AnAttemptThatAPersonCanceledIsNotSaidToHaveEndedBeforeTheCall(string chain)
+    [InlineData("el", null)]
+    [InlineData("hel", null)]
+    [InlineData("el", "Admission changed before dispatch; no provider was called. The clone was changed.")]
+    [InlineData("hel", "Admission changed before dispatch; no provider was called. The clone was changed.")]
+    public void AnAttemptThatAPersonCanceledIsNotSaidToHaveEndedBeforeTheCall(string chain, string? reason)
     {
-        // The answer was lost, and the build runs. A person cancels the attempt by hand. No journal knows more than they do.
+        // The answer was lost, and the build runs. A person cancels the attempt by hand, in their own words or in those that the runtime gives as
+        // its reason. No journal knows more than they do.
         using var world = new World();
         world.Run(chain);
         IReadOnlyDictionary<string, byte[]>[] journals = [.. world.Journals];
-        Assert.True(world.Say("canceled").Ok);
+        Assert.True(world.ByHand(world.ReleaseRecord, body => { (body["status"], body["reconciliation"]) = ("canceled", reason ?? "By hand."); return body; }).Ok);
+        string canceled = world.ReleaseRecord.Id;
         Copy newest = world.Take();
         RecordReference[] signed = world.Operations();
         for (int moment = 0; moment < journals.Length; moment++)
@@ -329,8 +333,9 @@ public sealed class ReleaseClaimPersonAnswerTests : ReleaseClaimPerson
 
             world.Do(Command.Cancel);
 
-            Assert.False(Assert.Single(world.Answers).Ok, world.Trace);
-            Assert.DoesNotContain("before the provider was called", world.Answers[^1].Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("before the provider was called", Assert.Single(world.Answers).Message, StringComparison.Ordinal);
+            // The words of the runtime let the cancellation stand as settled. The answer says who ended it, and not why.
+            Assert.True(!world.Answers[^1].Ok || reason is not null && world.Answers[^1].Message.EndsWith($": canceled. Operation {canceled} ended it, and nothing can resume it now.", StringComparison.Ordinal), world.Trace);
             world.TryEveryWayOut();
             Assert.True(world.Builds == 1 && signed.SequenceEqual(world.Operations()), world.Trace);
         }
@@ -502,7 +507,7 @@ public sealed class ReleaseClaimPersonAnswerTests : ReleaseClaimPerson
         {
             world.Restore(newest, newest with { Journal = journals[moment] }, $"'{chain}', published by hand, and the journal of moment {moment}");
             world.Do(Command.SubmitReconciled);
-            Assert.Contains($"Release {published} records this version as published at this destination, so it was built already. A version has one build: use the next version number, for example 1.0.1.",
+            Assert.Contains($"Release {published} records this version as published at this destination, so it was built already. A version has one build. Next: use the next version number, for example 1.0.1.",
                 world.Answers[^1].Message, StringComparison.Ordinal);
             Assert.True(!chain.Contains('e') || world.Answers[^1].Recovery is { Evidence: "settled", NextAction: "none" }, world.Trace);
             world.TryEveryWayOut();

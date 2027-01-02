@@ -3,6 +3,8 @@
 
 using System.Net;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -24,7 +26,14 @@ public sealed partial class GitHubProductReleaseProofTests
         // GitHub took the dispatch, and its answer named no run. No observation can record that build, and nothing proves that there is none.
         using var fixture = new Fixture(receipt: false);
         RecordEnvelope? stop = resumed ? fixture.ResumeAHeldRelease() : null;
-        if (!resumed) fixture.Dispatch();
+        if (!resumed)
+        {
+            ReleaseResponse sent = fixture.Service.ReleaseSubmit(fixture.Submit);
+            Assert.Equal("uncertain", sent.Status);
+            Assert.EndsWith(" Nothing here proves that no build was started. Next: " + LookAtTheProvider, sent.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("bserve", sent.Message, StringComparison.Ordinal);
+        }
+
         var before = fixture.RecordPins();
 
         ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
@@ -41,6 +50,17 @@ public sealed partial class GitHubProductReleaseProofTests
             Assert.All(answers.Skip(1), answer => Assert.EndsWith(" Nothing here proves that no build was started, so the release is neither resumed nor canceled. Next: "
                 + LookAtTheProvider, answer.Message, StringComparison.Ordinal));
         }
+        else
+        {
+            answers.AddRange(canceled, fixture.Service.ReleaseSubmit(fixture.Submit), fixture.Service.ReleaseSubmit(fixture.Submit with { Reconciliation = "I saw no run." }));
+            RecordEnvelope current = Assert.Single(fixture.Service.Session.Load().Current("operation"), record => EstateModel.BodyString(record, "status") == "uncertain");
+            Assert.All(answers.Skip(1), answer =>
+            {
+                Assert.Contains($"What became of operation {current.Id} is not known here. Nothing here proves that no build was started, so the release is neither submitted again nor canceled. Next: "
+                    + LookAtTheProvider, answer.Message, StringComparison.Ordinal);
+                Assert.DoesNotContain("bserve", answer.Message, StringComparison.Ordinal);
+            });
+        }
 
         Assert.All(answers, answer =>
         {
@@ -48,6 +68,24 @@ public sealed partial class GitHubProductReleaseProofTests
             Assert.DoesNotContain("which records its build", answer.Message, StringComparison.Ordinal);
         });
         Assert.Equal(before, fixture.RecordPins());
+        Assert.Equal(1, fixture.Dispatches);
+    }
+
+    [Fact]
+    public void AnAttemptThatAPersonCanceledWithoutItsRunLeadsToTheProviderToo()
+    {
+        // The answer of the resumption named no run, and a person canceled the attempt by hand. This journal still has its claim.
+        using var fixture = new Fixture(receipt: false);
+        RecordEnvelope stop = fixture.ResumeAHeldRelease();
+        RecordEnvelope attempt = Assert.Single(fixture.Service.Session.Load().Current("operation"), record => EstateModel.BodyString(record, "status") == "uncertain");
+        JsonObject body = JsonNode.Parse(attempt.Body.GetRawText())!.AsObject();
+        (body["status"], body["reconciliation"]) = ("canceled", "I saw no run.");
+        RecordWritten canceled = RunEstate.Ok(fixture.Service.NewRecord(new("operation", fixture.Observe.By, JsonSerializer.SerializeToElement(body),
+            $"product:{attempt.Subject!.Id}", attempt.Id, Expected: attempt.ComputedHash)));
+
+        foreach (ReleaseResponse answer in new[] { fixture.Service.ReleaseSubmit(fixture.Submit), fixture.Service.ReleaseObserve(fixture.Observe with { Resume = stop.Id }) })
+            Assert.Equal($"What became of operation {canceled.Id} is not known here. Nothing here proves that no build was started, so the release is neither submitted again nor canceled. Next: "
+                + LookAtTheProvider, answer.Message);
         Assert.Equal(1, fixture.Dispatches);
     }
 
@@ -65,6 +103,8 @@ public sealed partial class GitHubProductReleaseProofTests
         Assert.Throws<OperationCanceledException>(() => fixture.Service.ReleaseSubmit(fixture.Submit));
         fixture.Reopen();
 
+        Assert.Contains("The release journal of this folder proves that nothing was started. Next: use release observe --cancel <reason>, then submit the release again.",
+            fixture.Service.ReleaseSubmit(fixture.Submit).Message, StringComparison.Ordinal);
         ReleaseResponse observed = fixture.Service.ReleaseObserve(fixture.Observe);
 
         Assert.EndsWith(" Dispatch remains held. The release journal of this folder proves that nothing was started. Next: use release observe --cancel <reason>, then submit the release again.",

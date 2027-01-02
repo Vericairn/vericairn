@@ -159,7 +159,8 @@ internal sealed partial class ReleaseCoordinationService
         if (state == ReleaseClaimState.LaterStep)
             return new("release.claim", OlderRecords(version) + " " + RestoreNewest, []);
         if (stop is null)
-            return EndedVersion(model, current, version, identity, EstateModel.BodyString(current, "provider") ?? "") ?? new("release.reconcile", "The runtime has no verified non-dispatch for the original operation. Observe its provider outcome and keep this version held if a run may have started.", []);
+            return EndedVersion(model, current, version, identity, EstateModel.BodyString(current, "provider") ?? "") ?? new("release.reconcile", WithoutARun(version, current)
+                ?? "The runtime has no verified non-dispatch for the original operation. Observe its provider outcome and keep this version held if a run may have started.", []);
 
         // The caller names a status that no cancellation follows.
         bool resumed = ResumedStop(current, stop);
@@ -209,7 +210,7 @@ internal sealed partial class ReleaseCoordinationService
 
     // A person can record a version that they built and published themselves without its operation. It has its one build all the same.
     private static string BuiltAlready(string version, RecordEnvelope release) =>
-        $"Release {release.Id} records this version as {EstateModel.BodyString(release, "status")} at this destination, so it was built already. A version has one build: {NextNumber(version)}";
+        $"Release {release.Id} records this version as {EstateModel.BodyString(release, "status")} at this destination, so it was built already. A version has one build. Next: {NextNumber(version)}";
 
     // A person ended the release, or closed its stop, by a record of their own.
     private static string EndOutcome(EstateModel model, string version, RecordEnvelope end, RecordEnvelope stop) =>
@@ -222,14 +223,19 @@ internal sealed partial class ReleaseCoordinationService
     private static RecordEnvelope ReleaseRecord(EstateModel model, RecordEnvelope stop) => model.Latest(
         ReleasePin(stop.Body.GetProperty("target"), "priorReleaseIntent") is { } prior && model.ById.TryGetValue(prior, out RecordEnvelope? original) ? original : stop);
 
+    // What follows a submission whose answer named no run, where no observation can record the build. Null where one can.
+    private string? WithoutARun(string version, RecordEnvelope current) => RunOf(current) is not null || !NeedsItsRun(current) ? null
+        : $"What became of operation {current.Id} is not known here. {CountsAsStarted}, so the release is neither submitted again nor canceled. Next: "
+            + LookForTheRun(version, ReleasePin(current.Body.GetProperty("target"), "releaseCommit"));
+
     /// <summary>
     /// Whether the release's provider proves a build by the run that its answer named, and by nothing else. When that answer was lost, no
     /// observation can record the build. The provider says so without a request.
     /// </summary>
-    private bool NeedsItsRun(RecordEnvelope stop)
+    private bool NeedsItsRun(RecordEnvelope operation)
     {
-        JsonElement target = stop.Body.GetProperty("target");
-        if (Providers.Release(EstateModel.BodyString(stop, "provider") ?? "") is not IReleaseDispatchProof proof) return false;
+        JsonElement target = operation.Body.GetProperty("target");
+        if (Providers.Release(EstateModel.BodyString(operation, "provider") ?? "") is not IReleaseDispatchProof proof) return false;
         try
         {
             return proof.ObserveReceiptProof(DispatchFor(ReleasePin(target, "releaseDestination") ?? "", ReleaseSettings(target), ReleasePin(target, "version") ?? "",

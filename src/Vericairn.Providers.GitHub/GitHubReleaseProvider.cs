@@ -143,7 +143,7 @@ public sealed partial class GitHubReleaseProvider : IReleaseProvider, IReleaseDi
             ? new DispatchReceipt(id!.Value.ToString(CultureInfo.InvariantCulture), url,
                 $"Workflow {workflow} dispatched on {reference}; run {id} started.", RecordParser.FormatTimestamp(dispatchedAt))
             : new DispatchReceipt(null, null,
-                $"Workflow {workflow} was dispatched on {reference}, but GitHub returned no exact run receipt. Observe and reconcile before any retry.",
+                $"Workflow {workflow} was dispatched on {reference}, but GitHub returned no exact run receipt.",
                 RecordParser.FormatTimestamp(dispatchedAt))) with { Redirects = requests.Redirects };
     }
 

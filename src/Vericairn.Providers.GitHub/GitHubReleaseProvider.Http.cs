@@ -175,7 +175,7 @@ public sealed partial class GitHubReleaseProvider
                 }
                 catch (ProviderRefusedException failure)
                 {
-                    throw new ProviderUncertainException($"{failure.Message} The workflow request may have been sent; observe and reconcile before any retry.");
+                    throw new ProviderUncertainException($"{failure.Message} The workflow request may have been sent.");
                 }
             }
             if (hop.Status is 401 or 403 or 404 or 422)
@@ -188,11 +188,10 @@ public sealed partial class GitHubReleaseProvider
                         VerifiedNonDispatch = true,
                     };
                 throw new ProviderUncertainException($"GitHub refused the dispatch with HTTP {hop.Status}, but its {runs} "
-                    + (run is null ? "could not be read in full" : $"shows {run} of {workflow}, which can be this release")
-                    + "; observe and reconcile before any retry.");
+                    + (run is null ? "could not be read in full" : $"shows {run} of {workflow}, which can be this release") + ".");
             }
             if (hop.Bytes is not { } result)
-                throw new ProviderUncertainException($"The GitHub dispatch at {uri.IdnHost} returned HTTP {hop.Status} after handoff; observe and reconcile before any retry.");
+                throw new ProviderUncertainException($"The GitHub dispatch at {uri.IdnHost} returned HTTP {hop.Status} after handoff.");
             return result;
         }
 
@@ -346,7 +345,7 @@ public sealed partial class GitHubReleaseProvider
             {
                 // Transport errors can contain signed addresses or reflected headers.
                 if (dispatch)
-                    throw new ProviderUncertainException($"The GitHub dispatch at {uri.IdnHost} failed after handoff; observe and reconcile before any retry.");
+                    throw new ProviderUncertainException($"The GitHub dispatch at {uri.IdnHost} failed after handoff.");
                 throw new ProviderRefusedException($"The GitHub release request to {uri.IdnHost} failed or exceeded its read limit.");
             }
         }

@@ -755,6 +755,8 @@ internal sealed partial class ReleaseCoordinationService(
                 _ when resume is null && RecordedHere(model, request.Product, request.Version, providerId, destination) is { } release && status != "observed-success" =>
                     BuiltAlready(request.Version, release),
                 "observed-success" => "This release was already observed as built; a corrective release is a new version.",
+                "not-started" or "dispatched" or "uncertain" when resume is null && WithoutARun(request.Version, current!) is { } unnamed =>
+                    dispatchJournal.State(JournalIdentity(identity), current) == ReleaseClaimState.NothingStarted ? WithoutItsRun(request.Version, identity, current!, releaseCommit) : unnamed,
                 "not-started" when resume is null => "The intent has no dispatch receipt; its effect is unknown. Observe and reconcile it before any retry.",
                 "dispatched" or "uncertain" when resume is null => "The operation is unresolved; observe and reconcile it before any retry.",
                 // The recorded observation says why the attempt failed, for example each file its draft's checksum file names and the
@@ -769,7 +771,8 @@ internal sealed partial class ReleaseCoordinationService(
             else if (resume is null && !setup.Any(objection => objection.Code == "release.claim") && !dispatchJournal.CanClaimOrdinary(JournalIdentity(identity), current))
                 first.Objections.Add(new("error", "release.reconcile", identity, current is not null && dispatchJournal.State(JournalIdentity(identity), current) == ReleaseClaimState.Unclaimed
                     ? UnknownAttempt
-                    : "The runtime cannot prove the original release never reached the provider. Observe and reconcile before any repeat."));
+                    : current is null ? "The runtime cannot prove the original release never reached the provider. Observe and reconcile before any repeat."
+                    : WithoutARun(request.Version, current) ?? "The runtime cannot prove the original release never reached the provider. Observe and reconcile before any repeat."));
             if (checkOnly)
             {
                 List<ReleaseObjection> objections = first.Objections.Distinct().Select(f => Objection(f, releaseCheck)).ToList();
@@ -1054,8 +1057,8 @@ internal sealed partial class ReleaseCoordinationService(
             string message = newStatus switch
             {
                 "dispatched" => "The intent was recorded before the dispatch. Observe the run and the draft; publication stays the operator's manual step.",
-                "uncertain" => "The dispatch may or may not have started a run. Observe and reconcile under this identity before any retry."
-                    + (uncertainDetail is null ? string.Empty : " " + uncertainDetail),
+                "uncertain" => "The dispatch may or may not have started a run." + (uncertainDetail is null ? string.Empty : " " + uncertainDetail) + " "
+                    + (run is null && NeedsItsRun(attempt) ? $"{CountsAsStarted}. Next: {LookForTheRun(request.Version, releaseCommit)}" : "Observe and reconcile under this identity before any retry."),
                 _ => "Nothing was dispatched. Fix the cause, then retry with a reconciliation.",
             };
             return new ReleaseResponse(identity, newStatus, providerRefusal?.Message ?? message, newStatus == "dispatched",
@@ -1213,10 +1216,10 @@ internal sealed partial class ReleaseCoordinationService(
                     // The intent or the stop is canceled already, and a proof still stands. It is used up without another record.
                     RecordEnvelope? already = status != "canceled" || releaseStop is null ? null
                         : ResumedStop(current, releaseStop) ? current : RetiredStop(session.Load(), current, releaseStop, identity);
-                    if (already is not null && EndedBeforeTheCall(session.Load(), already, releaseStop!, identity)
-                        && dispatchJournal.Spend(JournalIdentity(identity), already, already, releaseStop))
-                        return new ReleaseResponse(identity, "canceled", $"{identity}: canceled. Its last approval had ended before the provider was called, and nothing can resume it now.",
-                            true, OperationPin(already));
+                    bool before = already is not null && EndedBeforeTheCall(session.Load(), already, releaseStop!, identity);
+                    if (already is not null && (before || SaysNoProviderCalled(already)) && dispatchJournal.Spend(JournalIdentity(identity), already, already, releaseStop))
+                        return new ReleaseResponse(identity, "canceled", $"{identity}: canceled. " + (before ? "Its last approval had ended before the provider was called" : $"Operation {already.Id} ended it")
+                            + ", and nothing can resume it now.", true, OperationPin(already));
                     if (CancellationRefusal(session.Load(), request.Version, identity, current, status, releaseStop, request.By) is { } unproven)
                         return ReleaseProblem(identity, status, unproven) with { Recovery = recovery };
                     if (status is not ("not-started" or "uncertain" or "known-failure"))
