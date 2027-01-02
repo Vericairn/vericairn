@@ -214,7 +214,8 @@ public sealed class GitRecordCommitAdapter : IRecordCommitAdapter
             return headers.Length == 4 && headers[0].StartsWith("tree ", StringComparison.Ordinal)
                 && headers[1].StartsWith("parent ", StringComparison.Ordinal)
                 && IdentityMatches(headers[2], "author " + identity) && IdentityMatches(headers[3], "committer " + identity)
-                && commit[(separator + 2)..] == CommitMessage(recordPath, carriedCount, trailers) + "\n";
+                && (commit[(separator + 2)..] == CommitMessage(recordPath, carriedCount, trailers) + "\n"
+                    || commit[(separator + 2)..] == CommitMessage(recordPath, carriedCount, trailers, earlier: true) + "\n");
         }
         catch (DecoderFallbackException)
         {
@@ -246,9 +247,11 @@ public sealed class GitRecordCommitAdapter : IRecordCommitAdapter
         }
     }
 
-    private static string CommitMessage(string record, int carriedCount, IReadOnlyList<string> trailers) =>
+    // What it carries can be the trail of earlier actions or a scan of the history. Earlier versions, whose action can go on here, called each a trail record.
+    private static string CommitMessage(string record, int carriedCount, IReadOnlyList<string> trailers, bool earlier = false) =>
         "Record operator action " + Path.GetFileNameWithoutExtension(record)
-        + (carriedCount == 0 ? string.Empty : $" and carry {carriedCount} trail {(carriedCount == 1 ? "record" : "records")} of earlier actions")
+        + (carriedCount == 0 ? string.Empty : earlier ? $" and carry {carriedCount} trail {(carriedCount == 1 ? "record" : "records")} of earlier actions"
+            : $" and carry {carriedCount} earlier {(carriedCount == 1 ? "record" : "records")}")
         + (trailers.Count == 0 ? string.Empty : "\n\n" + string.Join('\n', trailers));
 
     // No replacement objects, and reading the index never starts an fsmonitor hook program.

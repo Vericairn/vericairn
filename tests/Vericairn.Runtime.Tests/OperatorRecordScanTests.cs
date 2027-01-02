@@ -44,6 +44,10 @@ public sealed class OperatorRecordScanTests
         AssertCompleted(completed);
         Assert.Equal(scan, e.Git("ls-tree", "-r", "--name-only", completed.Head!, "--", scan));
         Assert.Equal(!landed, e.Git("diff-tree", "--no-commit-id", "--name-only", "-r", completed.Head!).Contains(scan, StringComparison.Ordinal));
+        // The commit goes into a public history. It names what it carries: no earlier action left a trail here.
+        string subject = e.Git("log", "-1", "--format=%s", completed.Head!);
+        Assert.Equal($"Record operator action {completed.Record!.Id}" + (landed ? "" : " and carry 1 earlier record"), subject.Trim());
+        Assert.Equal(!landed, completed.NextStep?.Contains(" Its commit carried 1 earlier record that waited in this clone.", StringComparison.Ordinal));
         Assert.Equal(0, e.Service.Validate().Errors);
         AssertCompleted(e.Record("Second decision", updated: true));
     }

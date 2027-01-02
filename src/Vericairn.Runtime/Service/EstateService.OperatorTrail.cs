@@ -181,7 +181,7 @@ public sealed partial class EstateService
     {
         int carried = checkpoint.CarriedFiles.Count;
         return "The signed record and checked merge are complete."
-            + (carried == 0 ? string.Empty : $" Its commit carried {(carried == 1 ? "1 trail record" : carried + " trail records")} of earlier actions.")
+            + (carried == 0 ? string.Empty : $" Its commit carried {(carried == 1 ? "1 earlier record" : carried + " earlier records")} that waited in this clone.")
             + " Its own push and merge trail stays uncommitted in this clone until the next operator action carries it into its commit.";
     }
 }

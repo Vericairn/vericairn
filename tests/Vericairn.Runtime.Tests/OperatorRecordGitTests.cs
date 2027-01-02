@@ -144,7 +144,7 @@ public sealed class OperatorRecordGitTests : IDisposable
         string head = adapter.Commit(root, "operator/example", start.Head, RecordFiles, receipts, carried);
         Assert.Equal(new[] { RecordPath, trail }.Order(StringComparer.Ordinal), Git("diff-tree", "--no-commit-id", "--name-only", "-r", start.Head, head).Split('\n'));
         Assert.Equal(trailText.TrimEnd(), Git("show", head + ":" + trail));
-        Assert.Contains("and carry 1 trail record of earlier actions", Git("log", "-1", "--format=%s", head), StringComparison.Ordinal);
+        Assert.Contains("and carry 1 earlier record", Git("log", "-1", "--format=%s", head), StringComparison.Ordinal);
         Assert.Empty(Git("status", "--porcelain=v1", "--untracked-files=all"));
         Assert.Empty(adapter.Untracked(root, receipts)!);
         Assert.Equal(head, adapter.Commit(root, "operator/example", start.Head, RecordFiles, receipts, carried));
@@ -152,6 +152,12 @@ public sealed class OperatorRecordGitTests : IDisposable
         adapter.Verify(root, head, start.Head, RecordFiles, carried);
         // The commit holds exactly the record and the carried records: without them it is not the original commit.
         Assert.Throws<ProviderRefusedException>(() => adapter.Verify(root, head, start.Head, RecordFiles));
+
+        // An action that an earlier version committed goes on here, with the words of that version.
+        Assert.True(adapter.HasRuntimeCommitMetadata(root, head, RecordPath, 1, []));
+        Git("-c", "user.name=" + Git("show", "-s", "--format=%cn", head), "-c", "user.email=" + Git("show", "-s", "--format=%ce", head), "commit", "--amend", "--no-gpg-sign",
+            "--cleanup=verbatim", "-m", $"Record operator action {Path.GetFileNameWithoutExtension(RecordPath)} and carry 1 trail record of earlier actions");
+        Assert.True(adapter.HasRuntimeCommitMetadata(root, Git("rev-parse", "HEAD"), RecordPath, 1, []));
     }
 
     [Theory]
@@ -810,10 +816,10 @@ public sealed class OperatorRecordGitTests : IDisposable
         // The next action carries every untracked record of the first trail into its own commit; the first record stays as it was.
         OperatorRecordResponse next = service.OperatorRecord(Accept(estate, milestones[1]), TestContext.Current.CancellationToken);
         Assert.True(next.Ok, next.Message + " " + next.NextStep);
-        Assert.Contains($"Its commit carried {trail.Length} trail records of earlier actions.", next.NextStep, StringComparison.Ordinal);
+        Assert.Contains($"Its commit carried {trail.Length} earlier records that waited in this clone.", next.NextStep, StringComparison.Ordinal);
         Assert.Equal(new[] { next.Record!.Path }.Concat(trail).Order(StringComparer.Ordinal), Git("diff-tree", "--no-commit-id", "--name-only", "-r", main, next.Head!).Split('\n'));
         Assert.Equal(firstRecord, File.ReadAllBytes(Path.Combine(root, first.Record.Path)));
-        Assert.Contains($"and carry {trail.Length} trail records of earlier actions", Git("log", "-1", "--format=%s", next.Head!), StringComparison.Ordinal);
+        Assert.Contains($"and carry {trail.Length} earlier records", Git("log", "-1", "--format=%s", next.Head!), StringComparison.Ordinal);
 
         // Now only the next action's own trail waits, and the check names that action alone.
         string[] left = Untracked();
