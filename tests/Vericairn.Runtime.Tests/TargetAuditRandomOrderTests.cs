@@ -40,11 +40,13 @@ public sealed class TargetAuditRandomOrderTests
     }
 
     /// <summary>
-    /// The suite's own seeds. A larger range runs on request: VERICAIRN_AUDIT_ORDER_SEEDS=1-2000.
+    /// The suite's own seeds. When an action's own look, the order of the audits, the recovery of a lost ask before each read, its way with the
+    /// action or the start after a later audited merge is taken out, several of them fail. A larger range runs on request:
+    /// VERICAIRN_AUDIT_ORDER_SEEDS=1-2000.
     /// </summary>
     public static TheoryData<int> Seeds() => Environment.GetEnvironmentVariable("VERICAIRN_AUDIT_ORDER_SEEDS")?.Split('-') is [var first, var last]
         ? [.. Enumerable.Range(int.Parse(first, CultureInfo.InvariantCulture), int.Parse(last, CultureInfo.InvariantCulture) - int.Parse(first, CultureInfo.InvariantCulture) + 1)]
-        : [19, 27, 39, 69, 86, 128, 131, 274, 294, 804];
+        : [3, 5, 13, 23, 30, 34, 35, 40, 44, 47];
 
     // Each action adds some twenty signed records, and every write judges the whole estate.
     private const int Actions = 4;
@@ -121,6 +123,8 @@ public sealed class TargetAuditRandomOrderTests
         private int clock;
         private int commits;
         private int questions;
+        private (int All, int Merged) oldCopies;
+        private int pastEnd;
 
         internal World(int seed)
         {
@@ -181,13 +185,17 @@ public sealed class TargetAuditRandomOrderTests
             if (actions.Count == 0) { NextAction(); return; }
             if (seed % 2 == 1 && random.Next(4) != 0)
             {
-                if (random.Next(5) == 0) OldCopy();
-                else Push();
+                switch (random.Next(6))
+                {
+                    case 0: OldCopy(); break;
+                    case 1: PassOver(); break;
+                    default: Push(); break;
+                }
                 return;
             }
             if (seed % 10 == 4 && random.Next(3) != 0) { Hide(); return; }
             // A lost question often meets an action or an observation before the next audit.
-            switch (model.Lost.Length > 0 && random.Next(2) == 0 ? random.Next(12, 18) : random.Next(20))
+            switch (model.Lost.Length > 0 && random.Next(2) == 0 ? random.Next(12, 18) : random.Next(22))
             {
                 case <= 3: Push(); break;
                 case 4 or 5: BreakOrMend(); break;
@@ -197,6 +205,7 @@ public sealed class TargetAuditRandomOrderTests
                 case 12 or 13: Observe(); break;
                 case 14 or 15 when Active is not null: Finish(); break;
                 case 18 or 19: OldCopy(); break;
+                case 20 or 21: PassOver(); break;
                 default: NextAction(); break;
             }
         }
@@ -218,7 +227,9 @@ public sealed class TargetAuditRandomOrderTests
                 Check(processes[0].OperatorRecord(action.Request, TestContext.Current.CancellationToken) is { Ok: true }, "a finished action no longer answers");
             Check(processes[0].Validate().Errors == 0, "the estate has errors");
             TargetAuditStarts.Compare(processes[0].Session.Load(), Check);
-            TestContext.Current.TestOutputHelper?.WriteLine($"Seed {seed}: {questions} questions name {model.Named.All} findings, {model.Named.Again} of them again.");
+            TestContext.Current.TestOutputHelper?.WriteLine($"Seed {seed}: {questions} questions name {model.Named.All} findings, {model.Named.Again} of them again. "
+                + $"The branch came back from {oldCopies.All} old copies, {oldCopies.Merged} of them with a checked merge. "
+                + $"{pastEnd} audits of a merge started after it.");
         }
 
         // The branch grows, or is moved as somebody with the right to push can move it. What leaves it mostly comes back, and somebody often
@@ -241,6 +252,7 @@ public sealed class TargetAuditRandomOrderTests
         private void OldCopy()
         {
             string before = branch.Tip;
+            int merges = actions.Count;
             string[] below = [.. branch.Line(before).SkipWhile(commit => commit != first).Skip(1)];
             if (below.Length == 0) { Push(); return; }
             string? start = random.Next(2) == 0 ? null : Start();
@@ -248,15 +260,48 @@ public sealed class TargetAuditRandomOrderTests
             steps.Add($"the branch is reset to {Short(branch.Tip)}, which is older than the first merge");
             Left(before);
             if (random.Next(3) == 0) LookAround(start);
-            if (random.Next(4) != 0) NextAction();
+            if (random.Next(5) != 0) NextMerge();
             else Grow();
             LookAround(start);
+            oldCopies = (oldCopies.All + 1, oldCopies.Merged + (actions.Count > merges ? 1 : 0));
             string old = branch.Tip;
             branch.Tip = before;
             steps.Add($"the branch goes back to {Short(branch.Tip)}");
             Left(old);
             LookAround(start);
             if (random.Next(2) == 0) NextAction();
+        }
+
+        // A merge is audited while something cannot be read, and a later merge's audit reads past it. Then the older one is observed again, where
+        // it is or after the branch was put back to it.
+        private void PassOver()
+        {
+            int merges = actions.Count;
+            if (random.Next(2) == 0) fault = new("end", branch.Tip, "The end of the branch could not be read.");
+            else visibility = null;
+            steps.Add(fault is { Kind: "end" } ? "unread: the end of the branch" : "host: no visibility");
+            NextMerge();
+            (fault, visibility, rules) = (null, "private", Rules(false, CheckedPushStatus.Context));
+            steps.Add("all can be read again");
+            if (actions.Count == merges) return;
+            if (random.Next(2) == 0) Grow();
+            NextMerge();
+            string before = branch.Tip, older = actions[merges].Landing;
+            if (actions.Count > merges + 1 && random.Next(2) == 0 && branch.Line(before).Contains(older))
+            {
+                branch.Tip = older;
+                steps.Add($"the branch is put back to merge {Short(older)}");
+                Left(before);
+            }
+            Observe(merges);
+            if (random.Next(2) == 0) LookAround(null);
+        }
+
+        // The next action, which no pending check holds back.
+        private void NextMerge()
+        {
+            passed.UnionWith(actions.Select(action => action.Landing));
+            NextAction(passes: true);
         }
 
         // What cannot be read comes and goes while the branch moves, and the looks mostly come from the same start.
@@ -404,11 +449,11 @@ public sealed class TargetAuditRandomOrderTests
             }, run => Check(run.Look is null || run.Look.Start == (from ?? first), "the audit on demand starts elsewhere"));
         }
 
-        private void Observe()
+        private void Observe(int? number = null)
         {
             // The runtime's own advice after a lost question names its audit or its merge.
-            string merge = actions[random.Next(actions.Count)].Merge;
-            string operation = random.Next(3) == 0 && model.Lost is [var receipt, ..] ? receipt : merge;
+            string merge = actions[number ?? random.Next(actions.Count)].Merge;
+            string operation = number is null && random.Next(3) == 0 && model.Lost is [var receipt, ..] ? receipt : merge;
             bool looks = operation == merge && !HasWholeAudit(merge);
             Command((operation == merge ? "changes observe of merge " + (1 + actions.FindIndex(action => action.Merge == merge)) : "changes observe of an audit"), service =>
             {
@@ -433,7 +478,7 @@ public sealed class TargetAuditRandomOrderTests
                 : service.OperatorFinish(new(By, wait), TestContext.Current.CancellationToken), (run, response) => Finished(run, response, action, mayStop: false));
         }
 
-        private void NextAction()
+        private void NextAction(bool passes = false)
         {
             // The last request is for the end, when the next action has to start.
             if (requests.Count == (settling ? 0 : 1)) return;
@@ -446,7 +491,7 @@ public sealed class TargetAuditRandomOrderTests
             OperatorAction? before = Active;
             bool clean = foreign.Count == 0;
             tree.Switch(branch.Tip);
-            nextPasses = settling || random.Next(2) == 0;
+            nextPasses = settling || passes || random.Next(2) == 0;
             int wait = Wait();
             OperatorRecordRequest request = requests.Peek() with { WaitSeconds = wait };
             Act("operator record", wait, service => service.OperatorRecord(request, TestContext.Current.CancellationToken), (run, response) =>
@@ -627,6 +672,7 @@ public sealed class TargetAuditRandomOrderTests
             string[] silent = [.. Found(branch.Read(before, through, fault)).Select(finding => finding.Sentence).Except(found.Select(finding => finding.Sentence))];
             Check(silent.Length == 0, "an audit named this before FIX-267, and this one does not: " + string.Join(" ", silent));
             Check(baseline == before, $"the audit starts at {Short(baseline)}, and before FIX-267 at {Short(before)}");
+            if (baseline != through && branch.Line(baseline).Contains(through)) pastEnd++;
             HashSet<string> older = branch.Reach(first!);
             foreach (string commit in branch.Reach(baseline).Where(commit => !older.Contains(commit) && !actions.Exists(action => action.Landing == commit)))
                 Check(model.IsAsked(Unmatched(commit)), $"the audit starts after {Short(commit)}, about which nobody was asked");

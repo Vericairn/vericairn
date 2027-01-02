@@ -52,6 +52,26 @@ public sealed class TargetAuditVerdictTests
     }
 
     [Fact]
+    public void AnAuditThatFoundSomethingCoversItsRangeOnlyWithItsAsk()
+    {
+        using var host = new Host();
+        Assert.Null(host.Merge(host.Fixture.Service, "1", 1).AuditAsk);
+        ChangeResponse second = host.Merge(host.Fixture.Service, "2", 3);
+        Assert.Contains(Line[2], host.Question(second.AuditAsk), StringComparison.Ordinal);
+        EstateModel model = host.Fixture.Service.Session.Load();
+        RecordEnvelope[] records = [.. model.Records.Where(record => record.Type != "ask")];
+        var unasked = new EstateModel(model.Root, records, records.ToDictionary(record => record.Id, StringComparer.Ordinal), model.SupersededBy, new FindingList()) { Manifest = model.Manifest };
+
+        RecordEnvelope merge = model.ById[second.Operation!.Id];
+        RecordEnvelope next = Changed(merge, target => target["mergeCommit"] = Line[4], id: "01M00000000000000000000000");
+        var scope = new ChangeAuditScope(ChangeAuditProfile.Fact(merge, "repository")!, EstateModel.BodyString(merge, "provider")!, "Example/widget", "main");
+        Assert.Equal(Line[3], ChangeAuditProfile.Shipped.Range(model, scope, next)!.Baseline);
+        Assert.Empty(ChangeAuditProfile.Shipped.Unasked(model, scope));
+        Assert.Equal(Line[1], ChangeAuditProfile.Shipped.Range(unasked, scope, next)!.Baseline);
+        Assert.Equal(second.Audit!.Id, Assert.Single(ChangeAuditProfile.Shipped.Unasked(unasked, scope)).Id);
+    }
+
+    [Fact]
     public void AReceiptThatSkipsAPushWithAPlausibleStartHidesNothing()
     {
         using var host = new Host();
@@ -72,15 +92,15 @@ public sealed class TargetAuditVerdictTests
         Assert.Equal(Line[1], audits.Range(forged, scope, merge)!.Baseline);
         RecordEnvelope next = Changed(merge, target => target["mergeCommit"] = Line[4], id: "01M00000000000000000000000");
         Assert.Equal(Line[1], audits.Range(forged, scope, next)!.Baseline);
+    }
 
-        static RecordEnvelope Changed(RecordEnvelope record, Action<JsonObject> change, string? id = null)
-        {
-            JsonObject body = JsonNode.Parse(record.Body.GetRawText())!.AsObject();
-            change(body["target"]!.AsObject());
-            RemoveCommits(body);
-            return new(record.Type, id ?? record.Id, record.At, record.By, record.Subject, record.Supersedes, JsonSerializer.SerializeToElement(body), record.DeclaredHash,
-                record.ComputedHash, record.Signatures, record.Format);
-        }
+    private static RecordEnvelope Changed(RecordEnvelope record, Action<JsonObject> change, string? id = null)
+    {
+        JsonObject body = JsonNode.Parse(record.Body.GetRawText())!.AsObject();
+        change(body["target"]!.AsObject());
+        RemoveCommits(body);
+        return new(record.Type, id ?? record.Id, record.At, record.By, record.Subject, record.Supersedes, JsonSerializer.SerializeToElement(body), record.DeclaredHash,
+            record.ComputedHash, record.Signatures, record.Format);
     }
 
     [Fact]
