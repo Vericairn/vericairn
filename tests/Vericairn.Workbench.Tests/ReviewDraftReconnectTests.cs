@@ -2,10 +2,8 @@
 // Copyright (c) 2026 Jason Furr
 
 using System.Text.Json;
-using Avalonia;
 using Avalonia.Headless;
 using Avalonia.Input;
-using Avalonia.Styling;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Identity;
@@ -398,29 +396,9 @@ public sealed partial class ReviewTabTests
         finally { await fixture.Ui(window.Close); }
     }
 
-    private Task<MainWindow> ShowReconnectWindowAsync(ShellViewModel shell, int width, int height, bool dark) =>
-        fixture.Ui(() =>
-        {
-            shell.SelectedRegion = shell.Regions.First(region => region.Name == "Work");
-            ThemeVariant theme = dark ? ThemeVariant.Dark : ThemeVariant.Light;
-            var window = new MainWindow(shell) { Width = width, Height = height, RequestedThemeVariant = theme };
-            window.Show();
-            window.UpdateLayout();
-            Assert.Equal(new Size(width, height), window.ClientSize);
-            Assert.Equal(theme, window.ActualThemeVariant);
-            return window;
-        });
-
     private static void PressReviewSend(MainWindow window)
     {
         var shortcut = OperatingSystem.IsMacOS() ? RawInputModifiers.Meta : RawInputModifiers.Control;
         window.KeyPress(Key.Enter, shortcut, PhysicalKey.Enter, null);
-    }
-
-    private static async Task<WriteOutcome> StoreThenLoseReplyAsync(Task<WriteOutcome> write)
-    {
-        WriteOutcome result = await write;
-        Assert.True(result.Ok, result.Problem?.Message);
-        throw new ClientTimeoutException(outcomeUnknown: true);
     }
 }

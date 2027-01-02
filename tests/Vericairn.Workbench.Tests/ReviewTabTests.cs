@@ -17,17 +17,8 @@ using Vericairn.Runtime.Service;
 namespace Vericairn.Workbench.Tests;
 
 [Collection("workbench")]
-public sealed partial class ReviewTabTests(HeadlessFixture fixture)
+public sealed partial class ReviewTabTests(HeadlessFixture headless) : ReviewPages(headless)
 {
-    private const string Order = """{"key":"W-1","kind":"ordinary","title":"Prepare the reading copy","intent":"Prepare a copy for review.","scope":["manuscript"],"exitQuestion":"Is it ready to read?","inputs":[],"deliverables":["reading copy"]}""";
-    private const string Brief = """{"outcome":"A reading copy.","sources":[],"permittedChanges":["the manuscript"],"prohibitedEffects":["no publication"],"workspace":["example repository"],"limits":[],"expectedOutputs":["reading copy"],"reviewCriteria":["the chapters are complete"],"recovery":"Record the missing sections before stopping."}""";
-    private const string Complete = """{"outcome":"completed","summary":"The reading copy is ready.","outputs":[],"evidence":[],"checks":[{"name":"completeness","outcome":"passed","summary":"All chapters are present."}],"limitations":[],"unresolvedEffects":[],"nextStep":"none"}""";
-    private const string ReviewDraft = "Chapter two is missing its closing paragraph.";
-    private const string ReviewFindings = "error: the closing paragraph is missing";
-    private const string AcceptanceDraft = "Accepted for the next reading.";
-
-    private static CancellationToken Token => TestContext.Current.CancellationToken;
-
     [Theory]
     [InlineData(1200, 800, false, false)]
     [InlineData(1200, 800, true, true)]
@@ -332,18 +323,6 @@ public sealed partial class ReviewTabTests(HeadlessFixture fixture)
             await fixture.Ui(window.Close);
         }
     }
-
-    private Task<MainWindow> ShowTargetWindowAsync(ShellViewModel shell, int width, int height, bool dark) =>
-        fixture.Ui(() =>
-        {
-            ThemeVariant theme = dark ? ThemeVariant.Dark : ThemeVariant.Light;
-            var window = new MainWindow(shell) { Width = width, Height = height, RequestedThemeVariant = theme };
-            window.Show();
-            window.UpdateLayout();
-            Assert.Equal(new Size(width, height), window.ClientSize);
-            Assert.Equal(theme, window.ActualThemeVariant);
-            return window;
-        });
 
     [Theory]
     [InlineData("review", 1200, 800)]
@@ -690,66 +669,6 @@ public sealed partial class ReviewTabTests(HeadlessFixture fixture)
         Assert.Contains(second, shell.Documents);
         Assert.Equal("The second checkout has its own draft.", second.ReviewSummary);
         Assert.Same(reopened, Assert.Single(shell.Documents.OfType<ReviewWorkspace>(), tab => !ReferenceEquals(tab, second)));
-    }
-
-    private static ShellViewModel NewShell(Func<string, IEstateConnection> connect, string person) =>
-        new(connect, new FakeRuntimeManager(), new Preferences(Seed.Temp("wb-review-tab-prefs"))) { ActingOverride = person };
-
-    private sealed record Estate(string Root, string Operator, string Contributor, string Reviewer, string Result);
-
-    private static Estate SeedEstate(bool addDevices = false, string profile = "repository-synced")
-    {
-        string root = Seed.Temp("wb-review-tab");
-        string scratch = Seed.Temp("wb-review-tab-seed");
-        string op = Seed.Init(root, profile: profile);
-        string contributor = Seed.Admit(root, op, scratch, "Contributor One", "agent", "contributor");
-        string reviewer = Seed.Admit(root, op, scratch, "Reviewer One", "agent", "reviewer");
-        if (addDevices)
-        {
-            AddDevice(root, op, op, "Operator device");
-            AddDevice(root, op, reviewer, "Reviewer device");
-        }
-
-        using EstateService api = EstateService.Open(root);
-        WriteOutcome order = api.NewRecord(new("work-order", op, Seed.Json(Order)));
-        Assert.True(order.Ok, order.Problem?.Message);
-        return new Estate(root, op, contributor, reviewer, AddResult(api, op, contributor));
-    }
-
-    private static string AddResult(EstateService api, string op, string contributor, string? id = null)
-    {
-        WriteOutcome assignment = api.Assign(new("W-1", contributor, op, Seed.Json(Brief)));
-        Assert.True(assignment.Ok, assignment.Problem?.Message);
-        WriteOutcome attempt = api.Attempt(new(assignment.Written!.Id, contributor, "the reading copy", "Read through the manuscript."));
-        Assert.True(attempt.Ok, attempt.Problem?.Message);
-        WriteOutcome result = api.NewRecord(new("result", contributor, Seed.Json(Complete),
-            $"attempt:{attempt.Written!.Id}:{attempt.Written.Hash}", Id: id));
-        Assert.True(result.Ok, result.Problem?.Message);
-        return result.Written!.Id;
-    }
-
-    private static void AddDevice(string root, string op, string principal, string name)
-    {
-        string id = Seed.Id(Seed.Cli("--estate", root, "--json", "devices", "create", "--principal", principal, "--name", name, "--custody", "file"));
-        Seed.Cli("--estate", root, "--json", "devices", "admit", id, "--by", op, "--note", "A Workbench test device.");
-    }
-
-    private static void FillReview(ReviewWorkspace page) =>
-        (page.ReviewSummary, page.ReviewOutcome, page.ReviewFindings, page.AcceptanceStatement) =
-        (ReviewDraft, "fail", ReviewFindings, AcceptanceDraft);
-
-    private static void FillComposer(AssignmentComposer page, string contributor)
-    {
-        page.Contributor = page.Contributors.Single(row => row.Id == contributor);
-        page.Outcome = "A complete reading copy.";
-        page.PermittedChanges = "the manuscript";
-        page.ProhibitedEffects = "no publication";
-        page.Workspace = "example repository";
-        page.Limits = "one reading session";
-        page.ExpectedOutputs = "reading copy";
-        page.ReviewCriteria = "the chapters are complete";
-        page.Recovery = "Record what remains.";
-        page.Note = "Start with chapter two.";
     }
 
     private static void CopyEstate(string source, string destination)

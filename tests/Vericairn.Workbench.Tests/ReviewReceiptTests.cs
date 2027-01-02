@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using Avalonia;
-using Avalonia.Automation;
-using Avalonia.Controls;
-using Avalonia.Headless;
-using Avalonia.Input;
-using Avalonia.VisualTree;
 using Vericairn.Protocol;
 using Vericairn.Runtime.Service;
 
@@ -14,15 +8,6 @@ namespace Vericairn.Workbench.Tests;
 
 public sealed partial class ReviewTabTests
 {
-    private const string SecondReview = "Read the revised copy.";
-
-    public static TheoryData<string, int, int> ReceiptForms => new()
-    {
-        { "review", 1200, 800 }, { "review", 720, 480 },
-        { "acceptance", 1200, 800 }, { "acceptance", 720, 480 },
-        { "assignment", 1200, 800 }, { "assignment", 720, 480 },
-    };
-
     [Theory]
     [MemberData(nameof(ReceiptForms))]
     public Task AReceiptDisablesBothSendRoutesInTheSameTabUntilTheWordsAreEdited(string form, int width, int height) =>
@@ -199,68 +184,6 @@ public sealed partial class ReviewTabTests
             Assert.Equal(latestReceipt, ReceiptStatus(reopened));
         });
 
-    private async Task WithReceiptFormAsync(string form, int width, int height,
-        Func<Estate, ShellViewModel, MainWindow, Document, Task> check)
-    {
-        Estate estate = SeedEstate(addDevices: true);
-        if (form == "acceptance")
-        {
-            using var service = EstateService.Open(estate.Root);
-            RecordResponse subject = Assert.IsType<RecordResponse>(service.Record(estate.Result));
-            foreach (string summary in new[] { "Read the first copy.", SecondReview })
-            {
-                WriteOutcome review = service.NewRecord(new("review", estate.Reviewer,
-                    Seed.Json($$"""{"independence":"independent-agent","outcome":"pass","summary":"{{summary}}","findings":[]}"""),
-                    $"result:{subject.Id}:{subject.Hash}"));
-                Assert.True(review.Ok, review.Problem?.Message);
-            }
-        }
-
-        using var shell = NewShell(root => new ReviewTestConnection(root), estate.Operator);
-        await fixture.UiAsync(() => shell.OpenEstateAsync(estate.Root, Token));
-        MainWindow window = await ShowTargetWindowAsync(shell, width, height, dark: width < 1000);
-        try
-        {
-            Document page = await OpenReceiptFormAsync(estate, shell, form);
-            await check(estate, shell, window, page);
-        }
-        finally { await fixture.Ui(window.Close); }
-    }
-
-    private Task<Document> OpenReceiptFormAsync(Estate estate, ShellViewModel shell, string form) =>
-        fixture.UiAsync<Document>(async () => form == "assignment"
-            ? Assert.IsType<AssignmentComposer>(await shell.OpenComposerAsync("W-1", Token))
-            : Assert.IsType<ReviewWorkspace>(await shell.OpenReviewAsync(estate.Result, Token)));
-
-    private async Task<string> SendFirstAsync(Estate estate, ShellViewModel shell, MainWindow window, Document page, string form)
-    {
-        await fixture.Ui(() =>
-        {
-            if (page is AssignmentComposer composer) Assert.NotEqual(estate.Contributor, composer.Contributor?.Id);
-            FillFirst(estate, window, page, form);
-        });
-        await SendReceiptFormAsync(shell, window, page, form, pointer: true);
-        string receipt = ReceiptStatus(page);
-        Assert.StartsWith($"Written: {form}", receipt, StringComparison.Ordinal);
-        Assert.Equal(1, StoredReceiptCount(estate, form));
-        using var service = EstateService.Open(estate.Root);
-        string? id = page is AssignmentComposer assignment ? assignment.WrittenId : ((ReviewWorkspace)page).WrittenId;
-        RecordResponse stored = Assert.IsType<RecordResponse>(service.Record(Assert.IsType<string>(id)));
-        Assert.NotEmpty(stored.Envelope.GetProperty("signatures").EnumerateArray());
-        return receipt;
-    }
-
-    private async Task AssertUnchangedSendAsync(Estate estate, ShellViewModel shell, MainWindow window, Document page,
-        string form, string receipt)
-    {
-        bool buttonEnabled = await fixture.Ui(() => ReceiptButton(window, page, form).IsEnabled);
-        await SendReceiptFormAsync(shell, window, page, form, pointer: true);
-        await SendReceiptFormAsync(shell, window, page, form, pointer: false);
-        Assert.Equal(1, StoredReceiptCount(estate, form));
-        Assert.Equal(receipt, ReceiptStatus(page));
-        Assert.False(buttonEnabled);
-    }
-
     private async Task AssertEditedFormAsync(Estate estate, ShellViewModel shell, MainWindow window, string form, string receipt)
     {
         string open = await fixture.Ui(() => Shown(window, form));
@@ -295,105 +218,4 @@ public sealed partial class ReviewTabTests
 
         TypeReceiptField(window, form, "New words for this subject.");
     }
-
-    private static void AssertEmptyReceiptForm(Document page)
-    {
-        if (page is AssignmentComposer assignment)
-        {
-            Assert.Equal((string.Empty, string.Empty, string.Empty, string.Empty, string.Empty),
-                (assignment.Outcome, assignment.PermittedChanges, assignment.ProhibitedEffects, assignment.Workspace, assignment.Limits));
-            Assert.Equal((string.Empty, string.Empty, string.Empty, string.Empty),
-                (assignment.ExpectedOutputs, assignment.ReviewCriteria, assignment.Recovery, assignment.Note));
-            Assert.Equal(assignment.Contributors[0], assignment.Contributor);
-        }
-        else if (page is ReviewWorkspace review)
-        {
-            Assert.Equal(("pass", string.Empty, string.Empty, string.Empty),
-                (review.ReviewOutcome, review.ReviewSummary, review.ReviewFindings, review.AcceptanceStatement));
-            Assert.All(review.Reviews, earlier => Assert.False(earlier.Selected));
-        }
-    }
-
-    private Task SendReceiptFormAsync(ShellViewModel shell, MainWindow window, Document page, string form, bool pointer) =>
-        fixture.UiAsync(async () =>
-        {
-            if (pointer)
-            {
-                Button button = ReceiptButton(window, page, form);
-                button.BringIntoView();
-                window.UpdateLayout();
-                Point point = Assert.IsType<Point>(button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), window));
-                Assert.True(new Rect(window.ClientSize).Contains(point));
-                window.MouseMove(point, RawInputModifiers.None);
-                window.MouseDown(point, MouseButton.Left, RawInputModifiers.None);
-                window.MouseUp(point, MouseButton.Left, RawInputModifiers.None);
-            }
-            else
-            {
-                Keys.Focus(window, ReceiptField(form));
-                RawInputModifiers modifiers = RawInputModifiers.Control;
-                if (form == "acceptance") modifiers |= RawInputModifiers.Shift;
-                window.KeyPress(Key.Enter, modifiers, PhysicalKey.Enter, null);
-                window.KeyRelease(Key.Enter, modifiers, PhysicalKey.Enter, null);
-            }
-
-            await shell.PendingOperation.WaitAsync(TestTiming.HangTimeout, Token);
-        });
-
-    private static int StoredReceiptCount(Estate estate, string form)
-    {
-        using var service = EstateService.Open(estate.Root);
-        return service.Records(form).Count(record => record.Envelope.GetProperty("by").GetString() == estate.Operator)
-            - (form == "assignment" ? 1 : 0);
-    }
-
-    private static Button ReceiptButton(MainWindow window, Document page, string form)
-    {
-        window.UpdateLayout();
-        return Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<Button>(), button =>
-            button.IsEffectivelyVisible && ReferenceEquals(button.DataContext, page) && Equals(button.Content, $"Send the {form}"));
-    }
-
-    private static void TypeReceiptField(MainWindow window, string form, string words)
-    {
-        string field = ReceiptField(form);
-        Keys.Focus(window, field);
-        TextBox box = Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<TextBox>(), box => box.IsFocused
-            && AutomationProperties.GetName(box) == field);
-        if (words.Length == 0) box.Text = string.Empty;
-        else
-        {
-            box.SelectAll();
-            Keys.Type(window, words, field);
-        }
-    }
-
-    private static string FirstWords(string form) => form switch
-    {
-        "review" => ReviewDraft,
-        "acceptance" => AcceptanceDraft,
-        _ => "Prepare a complete reading copy.",
-    };
-
-    private static string ReceiptField(string form) => form switch
-    {
-        "review" => "Review summary",
-        "acceptance" => "Acceptance statement",
-        _ => "Outcome",
-    };
-
-    private static string ReceiptWords(Document page, string form) => page switch
-    {
-        AssignmentComposer assignment => assignment.Outcome,
-        ReviewWorkspace review when form == "review" => review.ReviewSummary,
-        ReviewWorkspace review => review.AcceptanceStatement,
-        _ => throw new InvalidOperationException("Expected a form that can be sent."),
-    };
-
-    private static string ReceiptStatus(Document page) => page switch
-    {
-        AssignmentComposer assignment => assignment.Status,
-        ReviewWorkspace review => review.Status,
-        _ => throw new InvalidOperationException("Expected a form that can be sent."),
-    };
 }
