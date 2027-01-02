@@ -3,6 +3,7 @@
 
 using System.CommandLine;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Vericairn.Cli;
 using Vericairn.Mcp;
 using Vericairn.Protocol;
@@ -12,8 +13,57 @@ using Vericairn.Runtime.Tests;
 namespace Vericairn.Cli.Tests;
 
 [Collection("cli")]
-public sealed class OperatorRecordCommandTests
+public sealed partial class OperatorRecordCommandTests
 {
+    // FIX-273: the refusal reaches the terminal and its JSON whole, leaves nothing for operator unfinished, holds no ready item back, and
+    // the command inside it, run as printed, lets the same record pass.
+    [Fact]
+    public Task ARecordThatCouldNotMergeIsRefusedWithTheCommandThatLetsItPass()
+    {
+        CliHarness.EnsureHome();
+        return OperatorRecordTests.AcceptanceFixture.RunUnmergeableAsync((api, request, product, met) =>
+        {
+            string scratch = CliHarness.TempDirectory("operator-record-refusal");
+            try
+            {
+                string body = CliHarness.WriteJson(scratch, "acceptance.json", request.Body.GetRawText());
+                string[] record = ["operator", "record", request.Type, "--by", request.By, "--subject", request.Subject!, "--body", body, "--wait-seconds", "0"];
+                string[] ready = ["--json", "operator", "act", "--ready", "--by", request.By];
+                int records = api.Session.Load().Records.Count;
+                CliHarness.Outcome listed = Run(ready);
+
+                CliHarness.Outcome json = Run(["--json", .. record]);
+                Assert.Equal(CommandContext.HasErrors, json.Code);
+                var refused = Assert.IsType<OperatorRecordResponse>(JsonSerializer.Deserialize<OperatorRecordResponse>(json.Out, ProtocolJson.Options));
+                OperatorRecordRefusals.AssertSettings(refused, product, request.By);
+                CliHarness.Outcome text = Run(record);
+                Assert.Equal(CommandContext.HasErrors, text.Code);
+                // The terminal marks each row of the runtime's words and folds them between words, here into 18 rows of 80 columns.
+                Assert.Equal(18, text.Out.TrimEnd('\n').Split('\n').Length);
+                string shown = text.Out.Replace("\nruntime: ", " ", StringComparison.Ordinal);
+                Assert.Contains(refused.Message + " " + refused.NextStep.Replace('\n', ' '), shown, StringComparison.Ordinal);
+                Assert.Equal(records, api.Session.Load().Records.Count);
+                CliHarness.Outcome unfinished = Run("operator", "unfinished");
+                Assert.Equal((CommandContext.Clean, "This clone has no unfinished operator action.\n"), (unfinished.Code, unfinished.Out));
+                Assert.Equal(listed, Run(ready));
+
+                // The in-process harness supplies standard input through the equivalent file option.
+                string[] printed = PrintedCommand().Match(shown).Groups["command"].Value.Split(' ');
+                CliHarness.Outcome written = Run([.. printed, CliHarness.WriteJson(scratch, "product.json", met.GetRawText())]);
+                Assert.True(written.Code == CommandContext.Clean, written.Out + written.Err);
+                CliHarness.Outcome completed = Run(record);
+                Assert.True(completed.Code == CommandContext.Clean, completed.Out + completed.Err);
+            }
+            finally { CliHarness.Delete(scratch); }
+            return Task.CompletedTask;
+
+            CliHarness.Outcome Run(params string[] options) => CliHarness.RunWithApi(api, null, ["--estate", api.Session.Root, .. options]);
+        });
+    }
+
+    [GeneratedRegex(@"vericairn (?<command>records new product --supersedes \S+ --by \S+ --body) - ")]
+    private static partial Regex PrintedCommand();
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
