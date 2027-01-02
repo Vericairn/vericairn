@@ -249,6 +249,14 @@ public sealed class ChangesCommandTests
     }
 
     [Fact]
+    public void GuardHelpSaysWhatTheSecretScanReads()
+    {
+        RootCommand root = CliApp.Build(cancellationToken: TestContext.Current.CancellationToken);
+        Command guard = root.Subcommands.Single(c => c.Name == "changes").Subcommands.Single(c => c.Name == "guard");
+        Assert.Contains("the added lines and each commit's message, author and committer", guard.Description, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void EmbeddedRecoveryUsesTheRecordedOperationWithoutRepeatingItsPins()
     {
         CliHarness.EnsureHome();

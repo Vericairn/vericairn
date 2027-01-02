@@ -85,8 +85,7 @@ public sealed partial class EstateService
         if (visibility.Mismatch is { } mismatch)
             throw new GuardRefusedException(mismatch.Code, mismatch.Message
                 + $" Run {HistoryScanCommand(model, historySelection)}, and revise the resource to public after a passing scan. "
-                + "If the scan finds something that only one branch or tag holds, delete that branch or tag at the host, then scan again. "
-                + "Until the record says public, the guard refuses its deletion too.");
+                + PrivateHistoryAdvice + " Until the host and the record agree, the guard refuses a deletion too.");
         bool applyPublicHold = recordedPublic || usesHostVisibility && visibility.ApplyPublicHold;
         // The hook or declaration still identifies an estate clone for the outside-record check.
         RecordEnvelope disclosureRepository = effectivePublic ? effectiveRepository : resource;
@@ -130,7 +129,10 @@ public sealed partial class EstateService
                 string detail = scan?.Verdict switch
                 {
                     "unavailable" => "The required gitleaks version could not be run. Install a supported version and retry.",
-                    "findings" => "The scan found a possible secret. Review the covered range before retrying.",
+                    // The scan reads the commits' texts too (FIX-250), and its answer does not say where the finding is.
+                    "findings" => "The scan found a possible secret in the covered range. Review its files and each commit's message, author and committer. "
+                        + "If the secret is in a message or an author, change that commit before it is pushed."
+                        + (plan.RemoteHead is null ? string.Empty : " If the remote branch already holds the commit, revoke the credential first, then push the corrected commits on a new branch."),
                     "incomplete" => "The scanner could not read the complete range. Check the clone and scanner before retrying.",
                     _ => error.Message,
                 };
