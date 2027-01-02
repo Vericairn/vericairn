@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using Avalonia;
 using Avalonia.Automation;
@@ -50,7 +51,7 @@ public sealed partial class ReviewTabTests
                 try { await walk.RunAsync(shell, window, steps: 90); }
                 catch (Exception error) when (error is not OperationCanceledException)
                 {
-                    throw new Xunit.Sdk.XunitException($"Walk {seed} stopped after:\n{string.Join('\n', walk.Log)}\n{error}");
+                    throw new Xunit.Sdk.XunitException($"Walk {seed} stopped after:\n{string.Join('\n', walk.Log)}\n  {FormWalk.Of(shell)}\n{error}");
                 }
             });
         }
@@ -95,6 +96,8 @@ public sealed partial class ReviewTabTests
                 ? answer((Task<WriteOutcome>)call()!) : call(),
         };
 
+        internal static string Of(ShellViewModel shell) => $"shell {(shell.IsBusy ? "busy" : "free")}: {Lines(shell.Status)}";
+
         private void Count(string what) => Seen[what] = Seen.GetValueOrDefault(what) + 1;
 
         internal async Task RunAsync(ShellViewModel shell, MainWindow window, int steps)
@@ -107,6 +110,7 @@ public sealed partial class ReviewTabTests
             }
 
             foreach (Page page in pages) await OpenAsync(shell, window, page);
+            Log.Add("  " + Of(shell));
             for (int step = 0; step < steps; step++)
             {
                 await IdleAsync(shell);
@@ -156,6 +160,7 @@ public sealed partial class ReviewTabTests
                         break;
                 }
 
+                Log.Add("  " + Of(shell));
                 CheckOpenPage(shell, window);
             }
         }
@@ -171,12 +176,21 @@ public sealed partial class ReviewTabTests
             }
         }
 
-        // The window reads progress on a timer, and the shell drops a command that comes while another one runs (FIX-272).
+        // The window reads progress on a timer, and the shell drops a command that comes while another one runs (FIX-272). What the window
+        // left for the dispatcher, such as moving the focus to a receipt, comes before a person's next act, and such a read can begin among
+        // it. So look again after these jobs, until the shell is free and no job waits (FIX-282).
         private static async Task IdleAsync(ShellViewModel shell)
         {
-            while (shell.IsBusy) await shell.PendingOperation.WaitAsync(TestTiming.HangTimeout, Token);
-            // What the window left for the dispatcher, such as moving the focus to a receipt, comes before a person's next act.
+            long started = Stopwatch.GetTimestamp();
             Dispatcher.UIThread.RunJobs();
+            while (shell.IsBusy)
+            {
+                TimeSpan left = TestTiming.HangTimeout - Stopwatch.GetElapsedTime(started);
+                try { await shell.PendingOperation.WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero, Token); }
+                catch (TimeoutException) { left = TimeSpan.Zero; }
+                Assert.True(left > TimeSpan.Zero, $"Waited {TestTiming.HangTimeout} for a free shell with no waiting job; {Of(shell)}");
+                Dispatcher.UIThread.RunJobs();
+            }
         }
 
         private async Task OpenAsync(ShellViewModel shell, MainWindow window, Page page)
@@ -324,12 +338,16 @@ public sealed partial class ReviewTabTests
             if (random.Next(2) == 0) Click(window, page.Open!, form);
             else Shortcut(window, form);
             Task send = shell.PendingOperation;
+            // The press itself runs waiting jobs too. When a read of progress begins among them, the shell drops the press: it is busy, and not sending.
+            string atSend = Of(shell);
+            bool dropped = on && shell.IsBusy && !shell.Status.StartsWith("Send ", StringComparison.Ordinal);
             try
             {
                 await Task.WhenAny(entered.Task, send).WaitAsync(TestTiming.HangTimeout, Token);
                 if (!send.IsCompleted && random.Next(2) == 0)
                 {
                     during = "an edit";
+                    // The shell is busy here on purpose, with the send that the walk holds until this edit is made. Only the jobs run.
                     Dispatcher.UIThread.RunJobs();
                     Edit(window, page);
                     if (random.Next(3) == 0) GoToAnotherTab(shell, window);
@@ -340,11 +358,11 @@ public sealed partial class ReviewTabTests
             reply = null;
 
             string[] added = [.. Stored(form).Except(before)];
-            Log.Add($"press Send for the {form} of {page.Name}: Send was {(on ? "on" : "off")}, {during} during the send, {added.Length} stored{(lose ? ", reply lost" : string.Empty)}. {ReceiptStatus(page.Open!)}");
+            Log.Add($"press Send for the {form} of {page.Name} ({atSend}): Send was {(on ? "on" : "off")}, {during} during the send, {added.Length} stored{(lose ? ", reply lost" : string.Empty)}. {ReceiptStatus(page.Open!)}");
             if (!on || added.Length == 0)
             {
                 Assert.Empty(added);
-                Count(on ? "refused" : "off");
+                Count(!on ? "off" : dropped ? "dropped" : "refused");
                 return;
             }
 
