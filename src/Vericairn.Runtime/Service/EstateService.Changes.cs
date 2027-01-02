@@ -245,8 +245,7 @@ public sealed partial class EstateService
                         throw ProviderRefusedException.WorktreeCheckout("The registered clone changed before the checked push.");
                     if (worktree is not null)
                         checkoutGuard!.RequireWorktreeGuard(worktree, directory, guardedIdentity, session.Root, guardedRepository!);
-                    if (UnscannedPublicPush(session.Load(), claim.Configuration.EffectiveRepository, claim.Configuration.Provider.Provider,
-                        claim.Configuration.Destination, $"--repository {claim.Configuration.Declaration.Key} --product {claim.Configuration.Product.Id}") is { } problem)
+                    if (UnscannedPublicPush(session.Load(), claim.Configuration, operatorCommit is not null) is { } problem)
                         throw new ChangeSafetyException(problem);
                 }, recordHandoff: PushHandoffRequired(claim.Configuration));
                 claim.EffectMayHaveStarted = true;

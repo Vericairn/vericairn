@@ -17,17 +17,21 @@ namespace Vericairn.Cli.Tests;
 public sealed class ReleaseFallbackGuideTests
 {
     [Theory]
-    [InlineData(2)]
-    [InlineData(3)]
-    public void TheGuidesFallbackEndsInARecordedPublication(int format)
+    [InlineData(2, "missing attempt")]
+    [InlineData(3, "missing attempt")]
+    [InlineData(2, "no run number")]
+    [InlineData(3, "no run number")]
+    [InlineData(3, "no run number after a resumption")]
+    public void TheGuidesFallbackEndsInARecordedPublication(int format, string stopped)
     {
         CliHarness.EnsureHome();
-        using var fixture = new GitHubProductReleaseProofTests.Fixture(recordFormat: format);
+        using var fixture = new GitHubProductReleaseProofTests.Fixture(receipt: stopped == "missing attempt", recordFormat: format);
         string scratch = CliHarness.TempDirectory("release-fallback");
         try
         {
-            string operation = fixture.Dispatch().Operation!.Id;
-            fixture.ChangeEvidence("missing attempt");
+            RecordEnvelope? stop = stopped == "no run number after a resumption" ? fixture.ResumeAHeldRelease() : null;
+            string operation = stop is null ? fixture.Dispatch().Operation!.Id : fixture.Service.Session.Load().Latest(stop).Id;
+            if (stopped == "missing attempt") fixture.ChangeEvidence(stopped);
             ReleaseResponse stuck = fixture.Service.ReleaseObserve(fixture.Observe);
             Assert.Equal("held", stuck.Status);
 

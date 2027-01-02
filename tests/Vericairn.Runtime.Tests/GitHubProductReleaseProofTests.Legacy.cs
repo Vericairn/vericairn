@@ -551,7 +551,7 @@ public sealed partial class GitHubProductReleaseProofTests
         Assert.All([submitted, observed], held => Assert.Equal((stop.Id, "verified-non-dispatch", "review"),
             (held.Recovery?.StopOperation, held.Recovery?.Evidence, held.Recovery?.NextAction)));
         Assert.True(canceled.Ok, canceled.Message);
-        Assert.Equal("The stopped release was canceled. Its disposition supplies no dispatch authority.", fixture.Service.ReleaseSubmit(fixture.Submit).Message);
+        Assert.Equal("The stopped release was canceled. Its disposition supplies no dispatch authority. Next: use the next version number, for example 1.0.1.", fixture.Service.ReleaseSubmit(fixture.Submit).Message);
     }
 
     [Theory]

@@ -73,6 +73,16 @@
 > estate has blocked terms, old commit messages that hold one are findings of the
 > scan too.
 >
+> `operator record` looks for that scan before it signs anything, and for a workflow
+> that the checked-out branch would bring to the target and the workflow policy
+> refuses. A refusal there leaves no signature, commit, branch or unfinished action.
+> Run the scan that it names, then the same command again: the commit of your record
+> takes the scan's own signed record along. An action that was signed before meets the
+> refusal at its push. Run the scan, leave its record in the clone, and repeat the
+> command with `--reconciliation`. The push still judges everything itself. For a
+> push of your own commits from the estate's clone, the guard's answer says to commit
+> the scan's record on the branch before you push again.
+>
 > A target audit pins the resource revision used for the visibility comparison.
 > It raises a visibility ask only when the host reports public and the resource
 > records another visibility. Other differences remain in the audit evidence.

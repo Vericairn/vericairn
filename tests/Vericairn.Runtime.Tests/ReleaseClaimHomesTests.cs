@@ -98,6 +98,8 @@ public sealed class ReleaseClaimHomesTests
             world.GoTo(home);
             if (home == 2) world.Bring(added: false);
             world.Do(Command.SubmitReconciled);
+            Assert.EndsWith(home == 1 ? "Next: use the next version number, for example 1.0.1." : "Next: go on in the folder and Vericairn home that held it, if a later step is recorded there. "
+                + "Otherwise use the next version number, for example 1.0.1.", Assert.Single(world.Answers).Message, StringComparison.Ordinal);
             world.Do(Command.Resume);
             Assert.Equal(0, world.Builds);
         }

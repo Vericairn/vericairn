@@ -60,7 +60,7 @@ public sealed class PublicPushScanTests
         (string code, string message) = Refused(f, guarded);
         Assert.Equal("change.public-unscanned", code);
         Assert.Equal("This repository is public, and no completed scan of its whole history is on record. "
-            + $"Run vericairn changes scan --history --repository default --product {Product(f)} --by {f.Estate.OperatorId}, then push again. "
+            + $"Run vericairn changes scan --history --repository default --product {Product(f)} --by {f.Estate.OperatorId}, then {(guarded ? "commit its record on this branch, then push again" : "push again")}. "
             + "One completed scan is enough, whatever it finds.", message);
         Assert.Equal(0, f.Adapter.Pushes);
     }

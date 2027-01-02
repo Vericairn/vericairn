@@ -95,6 +95,34 @@ public sealed partial class EstateService
         }
     }
 
+    // What the push of a new record would be refused for, as far as it is known before the signature: a workflow that the checked-out branch
+    // would bring to the target, and a public repository without a completed scan of its history. The push judges both by the same code, at
+    // its exact head, and asks everything again, so this is an early answer and no permission.
+    private (string Message, string NextStep, Problem? Cause)? OperatorPushRefusal(ChangeConfiguration configuration, string resume)
+    {
+        if (Providers.PushAdapter is { } adapter and IPushPolicySource source and IPushPolicyBasis basis)
+        {
+            try
+            {
+                string directory = ChangeClone(configuration), remote = ResolveEffectEndpoint(adapter, configuration.Provider.PushRemote(configuration.Destination));
+                if (source.PolicyForPush(remote, configuration.Declaration, out _) is { } policy
+                    && basis.PlanFromHead(directory, remote, configuration.Target, configuration.Declaration) is { } plan
+                    && PushPolicy.Check(policy, directory, plan) is string refusal)
+                    return ($"Nothing was signed. {refusal} The checked-out branch would bring it to {configuration.Target}, which does not hold it.",
+                        "Correct the workflow on this branch, or take its commit off the branch, then " + resume, new(policy.CheckedRefusalCode, refusal, []));
+            }
+            // What cannot be read now is the push's to say.
+            catch (Exception exception) when (exception is ProviderRefusedException or ProviderUncertainException or IOException or UnauthorizedAccessException) { }
+        }
+
+        lock (gate)
+        {
+            return UnscannedPublicPush(session.Load(), configuration, operatorRecord: true) is not { } unscanned ? null
+                : ("Nothing was signed. " + unscanned.Message, $"Run the scan that the message names, then {resume}. The scan leaves a signed record in this clone. "
+                    + "It needs no commit of its own: this record's commit takes it along.", unscanned);
+        }
+    }
+
     // Whether another action of this clone is unfinished and its own records cannot finish it. Caller holds the gate.
     private bool EarlierActionStoppedLocked(string? active, string identity) => !string.IsNullOrEmpty(active) && active != identity
         && (OperatorCheckpointLocked(active) is not { } earlier || !OperatorProgressLocked(active, earlier).Finishable);
@@ -105,7 +133,12 @@ public sealed partial class EstateService
     {
         lock (gate)
         {
-            try { return OperatorSettingsRefusal(session.Load(), new("decision", string.Empty, default), OperatorConfiguration(null)) is null; }
+            try
+            {
+                (EstateModel model, ChangeConfiguration configuration) = (session.Load(), OperatorConfiguration(null));
+                return OperatorSettingsRefusal(model, new("decision", string.Empty, default), configuration) is null
+                    && UnscannedPublicPush(model, configuration, operatorRecord: true) is null;
+            }
             catch (ProviderRefusedException) { return false; }
             catch (Exception exception) when (exception is ProviderUncertainException or IOException or UnauthorizedAccessException or InvalidOperationException or JsonException
                 or ArgumentException or KeyNotFoundException or System.Data.Common.DbException or System.Security.Cryptography.CryptographicException) { return null; }

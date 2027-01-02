@@ -446,13 +446,17 @@ public sealed class OperatorRecordGitTests : IDisposable
     }
 
     // An operator record makes the only checked push of 0.9.7. Its branch starts at the local main, which can hold more than the target.
-    [Fact]
-    public void AnOperatorRecordRequiresWorkflowPolicyBeforeTheHistoryScan()
+    // An adapter that can say so before the commit exists lets both be refused before the signature. Without that, the signed action meets them
+    // at its push, and goes on beside the record of the scan that it asked for.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnOperatorRecordRequiresWorkflowPolicyBeforeTheHistoryScan(bool beforeTheSignature)
     {
         using var estate = new TestEstate(3);
         estate.AdmitFileSigner();
         string target = string.Empty;
-        var remote = new RecordedRemote(() => target) { ScanPasses = true };
+        var remote = new RecordedRemote(() => target) { ScanPasses = true, CheckedOut = beforeTheSignature ? () => Git("rev-parse", "HEAD") : null };
         remote.Memory.HostVisibility = RepositoryVisibility.Public;
         RecordEnvelope scanned = Repository("""{"github":"Example/estate"}""", supersedes: null);
         RecordEnvelope declared = Product(scanned, supersedes: null);
@@ -484,34 +488,44 @@ public sealed class OperatorRecordGitTests : IDisposable
              "statement":"Keep the recorded terms.","summary":"A test decision.","synthesis":"An exact revision.","effects":["Record the terms."],"affects":[],"notAuthorized":[]}
             """), WaitSeconds: 0);
 
+        // A signed action meets the missing scan only when the one on record is gone at its push, as for an action of an earlier version.
+        string? present = null;
+        if (!beforeTheSignature)
+        {
+            present = service.ChangesScan(new(product.Id, estate.OperatorId)).Operation!.Path;
+            File.AppendAllText(Path.Combine(root, ".git", "info", "exclude"), "/" + present + "\n");
+        }
+
         OperatorRecordResponse policyRefusal = service.OperatorRecord(request, TestContext.Current.CancellationToken);
 
         Assert.False(policyRefusal.Ok);
-        Assert.Equal("change.workflow-policy", policyRefusal.Change?.Problem?.Code);
+        Assert.Equal("change.workflow-policy", (policyRefusal.Problem ?? policyRefusal.Change?.Problem)?.Code);
+        Assert.Equal(beforeTheSignature, policyRefusal.Record is null);
         Assert.Contains("forbidden trigger", policyRefusal.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0, remote.Pushes);
         Assert.Equal(0, remote.Memory.Effects);
 
         // The target holds the workflow now, so this push brings none.
         target = Git("rev-parse", "main");
+        if (present is not null) File.Delete(Path.Combine(root, present));
         OperatorRecordResponse historyRefusal = service.OperatorRecord(request with { Reconciliation = "The policy refused before the push. The target holds that commit now." },
             TestContext.Current.CancellationToken);
 
         Assert.False(historyRefusal.Ok);
-        Assert.Equal("change.public-unscanned", historyRefusal.Change?.Problem?.Code);
+        Assert.Equal("change.public-unscanned", (historyRefusal.Problem ?? historyRefusal.Change?.Problem)?.Code);
+        Assert.Equal(beforeTheSignature, historyRefusal.Record is null);
         Assert.Equal(policyRefusal.Head, historyRefusal.Head);
         Assert.Equal(0, remote.Pushes);
         Assert.Equal(0, remote.Memory.Effects);
 
         ChangeResponse scan = service.ChangesScan(new(product.Id, estate.OperatorId));
         Assert.True(scan.Ok, scan.Message);
-        // The scan's own record is no part of this action, and the retained checkout holds nothing else.
-        File.AppendAllText(Path.Combine(root, ".git", "info", "exclude"), "/" + scan.Operation!.Path + "\n");
         OperatorRecordResponse recorded = service.OperatorRecord(request with { Reconciliation = "The push was refused before it started. One completed scan is on record now." },
             TestContext.Current.CancellationToken);
 
         Assert.True(recorded.Ok, recorded.Message + " " + recorded.NextStep);
-        Assert.Equal(policyRefusal.Head, recorded.Head);
+        if (!beforeTheSignature) Assert.Equal(policyRefusal.Head, recorded.Head);
+        Assert.Equal(beforeTheSignature, Git("ls-tree", "-r", "--name-only", recorded.Head!).Contains(scan.Operation!.Path, StringComparison.Ordinal));
         Assert.Equal(1, remote.Pushes);
         Assert.Equal(2, remote.Memory.Effects);
 
@@ -1657,8 +1671,11 @@ public sealed class OperatorRecordGitTests : IDisposable
         return result.StandardOutput;
     }
 
-    private sealed class RecordedRemote(Func<string> targetTip) : IPushAdapter, IRepositoryHistoryAdapter, ISecretScanner, ICheckedPushProvider, IPushPolicySource
+    private sealed class RecordedRemote(Func<string> targetTip) : IPushAdapter, IRepositoryHistoryAdapter, ISecretScanner, ICheckedPushProvider, IPushPolicySource, IPushPolicyBasis
     {
+        internal Func<string>? CheckedOut { get; init; }
+        public PushPlan? PlanFromHead(string directory, string remote, string target, ProductChangeDeclaration declaration) =>
+            CheckedOut is null ? null : new("operator/new", target, CheckedOut(), targetTip(), null, targetTip());
         private static readonly string AdvertisedRefs = ContentHash.Sha256("fixture advertised refs"u8);
         internal MemoryPullRequestProvider Memory { get; } = new();
         private readonly GitPushAdapter git = new();

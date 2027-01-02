@@ -54,6 +54,8 @@ internal static partial class OperatorRecordSettingsRoute
 
         // Whether the guard judges a person's own push. What another machine without the guard landed was not judged.
         internal bool Guarded { get; set; } = true;
+        // Whether a scan of the history comes to its end.
+        internal bool ScanCompletes { get; set; } = true;
         // What the guard said when it held a push for a scan of a public repository's history.
         internal string? HeldForAScan { get; private set; }
 
@@ -88,7 +90,7 @@ internal static partial class OperatorRecordSettingsRoute
             RepositoryClones.Register(f.Estate.Estate.Id, repository, Root);
             var push = new GitPushAdapter();
             Service = EstateService.Open(Root);
-            Service.Providers = new() { RecordCommitAdapter = new GitRecordCommitAdapter(), PushAdapter = push, SecretScanner = new NothingFound() };
+            Service.Providers = new() { RecordCommitAdapter = new GitRecordCommitAdapter(), PushAdapter = push, SecretScanner = new NothingFound(() => ScanCompletes) };
             Service.Providers.Register((IPullRequestProvider)Host);
             Service.Providers.Register(new GitCommandAdapter());
             Service.Providers.RegisterIfAbsent((IGuardDestinationProvider)Host);
@@ -247,7 +249,8 @@ internal static partial class OperatorRecordSettingsRoute
 
             if (!relax && Host.Queue && workflow && Says("once a workflow you add (see guide) reports it")) WriteQueueWorkflow();
             string main = Git("rev-parse", "main"), branch = $"work/followed-{++branches}";
-            string head = CommitNew(branch, Says("Commit every new record and generated file") ? _ => true : IsProductRevision), number = Offer(branch);
+            CommitNew(branch, Says("Commit every new record and generated file") ? _ => true : IsProductRevision);
+            string number = Offer(branch);
             if (!MergeOnTheHost(number))
             {
                 Assert.True(Says("also for a merge the host blocks") && Says("docs/changes.md#revise-the-product-that-holds-the-settings-097"));
@@ -260,7 +263,8 @@ internal static partial class OperatorRecordSettingsRoute
                 }
                 else
                 {
-                    OperatorRecordResponse carried = RecordRangeReview(main, head);
+                    // The scan of a public repository can have put its record on the branch too.
+                    OperatorRecordResponse carried = RecordRangeReview(main, Git("rev-parse", "HEAD"));
                     Assert.True(carried.Ok, carried.Message);
                 }
             }
@@ -374,8 +378,9 @@ internal static partial class OperatorRecordSettingsRoute
         });
 
         // The same name is the same input, so a repeated call resumes the action. Where the host's queue holds the change, it runs once.
-        internal OperatorRecordResponse Record(string name, string? reconciliation = null)
+        internal OperatorRecordResponse Record(string name, string? reconciliation = null, bool updated = false)
         {
+            if (updated) UpdateMain();
             if (!decisions.TryGetValue(name, out JsonElement body)) decisions[name] = body = DecisionBody(name);
             return Run(new("decision", By, body, WaitSeconds: 0, Reconciliation: reconciliation));
         }
@@ -465,14 +470,39 @@ internal static partial class OperatorRecordSettingsRoute
         }
 
         // Runs the scan with the command that the refusal names, and returns the path of its record.
-        private string ScanAsTold(string refusal)
+        internal string ScanAsTold(string refusal, bool completes = true)
         {
             Match command = HistoryScanCommand().Match(refusal);
             Assert.True(command.Success, refusal);
             ChangeResponse scanned = Service.ChangesScan(new(command.Groups["product"].Value, command.Groups["by"].Value, command.Groups["key"].Value));
-            Assert.True(scanned.Ok, scanned.Message);
+            Assert.True(scanned.Ok == completes, scanned.Message);
             return Assert.IsType<RecordWritten>(scanned.Operation ?? scanned.Observation).Path;
         }
+
+        internal string Scan() => Service.ChangesScan(new(Product, By, "estate")).Operation!.Path;
+
+        internal string Write(string relative, string text)
+        {
+            string path = Path.Combine([Root, .. relative.Split('/')]);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, text);
+            return relative;
+        }
+
+        internal void Remove(string relative) => File.Delete(Path.Combine([Root, .. relative.Split('/')]));
+
+        // Git does not show this file as a change, so no action takes it along.
+        internal void Ignore(string relative) => File.AppendAllText(Path.Combine(Root, ".git", "info", "exclude"), "/" + relative + "\n");
+
+        internal string NewDecision(string title)
+        {
+            WriteOutcome written = Service.NewRecord(new("decision", By, DecisionBody(title)));
+            Assert.True(written.Ok, written.Problem?.Message);
+            return written.Written!.Path;
+        }
+
+        // As from another machine without the guard.
+        internal void PushMainToTheHost() => Git("push", bare, "main:refs/heads/main");
 
         private bool MergeOnTheHost(string number)
         {
@@ -497,9 +527,10 @@ internal static partial class OperatorRecordSettingsRoute
         }
     }
 
-    private sealed class NothingFound : ISecretScanner, IHistorySecretScanner
+    private sealed class NothingFound(Func<bool> completes) : ISecretScanner, IHistorySecretScanner
     {
-        public SecretScan ScanHistory(string directory, string refsDigest) => new("scanner", "1.0.0", refsDigest, "passed", 0);
+        public SecretScan ScanHistory(string directory, string refsDigest) =>
+            completes() ? new("scanner", "1.0.0", refsDigest, "passed", 0) : new("scanner", "1.0.0", refsDigest, "unavailable", null);
         public SecretScan Scan(string directory, PushPlan plan) => new("scanner", "1.0.0", plan.Range, "passed", 0);
     }
 
@@ -515,7 +546,7 @@ internal static partial class OperatorRecordSettingsRoute
     [GeneratedRegex(@"needs mergeQueue: required, and its job, (?<job>\S+), (?<rest>[^.\n]+)\.")]
     private static partial Regex QueueNeeds();
 
-    [GeneratedRegex(@"Run vericairn changes scan --history --repository (?<key>\S+) --product (?<product>\S+) --by (?<by>\S+), then push again\.")]
+    [GeneratedRegex(@"Run vericairn changes scan --history --repository (?<key>\S+) --product (?<product>\S+) --by (?<by>\S+), then (commit its record on this branch, then push again|push again|run the same operator record command again)\.")]
     private static partial Regex HistoryScanCommand();
 
     [GeneratedRegex(@"uses: (?<pin>[^\s#]+@[0-9a-f]{40})")]

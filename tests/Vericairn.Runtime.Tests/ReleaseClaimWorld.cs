@@ -3,6 +3,7 @@
 
 using System.Collections.Immutable;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
 using Vericairn.Records.Model;
@@ -212,14 +213,74 @@ internal sealed class ReleaseClaimWorld : IDisposable
         Check([], known);
     }
 
-    /// <summary>A person records by hand that the unknown attempt failed, without its run.</summary>
-    public WriteOutcome FailByHand()
+    /// <summary>A person records by hand that the unknown attempt failed, without its run, for this reason.</summary>
+    public WriteOutcome FailByHand(string reason) => ByHand(Unknown!, body => ReleaseFlow.AfterRefusal(JsonSerializer.SerializeToElement(body), reason));
+
+    /// <summary>How many requests to the operator this folder holds, answered or not.</summary>
+    public int Requests => Service.Session.Load().OfType("operator-request").Count();
+
+    /// <summary>The number of the last run at the provider, whoever started it.</summary>
+    public string? LastRun => host.LastRun;
+
+    /// <summary>A person takes a record of the release as a template and writes its next revision by hand.</summary>
+    public WriteOutcome ByHand(RecordEnvelope record, Func<JsonObject, JsonObject> change)
     {
-        RecordEnvelope attempt = Unknown!;
-        WriteOutcome written = Service.NewRecord(new("operation", fixture.Operator, JsonSerializer.SerializeToElement(ReleaseFlow.AfterRefusal(attempt.Body, "I found no run.")),
-            $"product:{attempt.Subject!.Id}", attempt.Id, Expected: attempt.ComputedHash));
+        JsonObject body = change(JsonNode.Parse(record.Body.GetRawText())!.AsObject());
+        WriteOutcome written = Service.NewRecord(new("operation", fixture.Operator, JsonSerializer.SerializeToElement(body),
+            $"{record.Subject!.Type}:{record.Subject.Id}" + (record.Subject.Hash is { } hash ? ":" + hash : ""), record.Id, Expected: record.ComputedHash));
         // That statement is the person's own. What the runtime signs after it is judged as ever.
-        if (written.Written is { } record) judged.Add(record.Id);
+        if (written.Written is { } own) judged.Add(own.Id);
+        home.Reopen();
+        return written;
+    }
+
+    /// <summary>
+    /// A person starts the build themselves, beside the runtime, and it counts as one of the version's from now on. The run's number, or
+    /// null when they lost it.
+    /// </summary>
+    public string StartOutside()
+    {
+        foreach (RecordEnvelope record in Service.Session.Load().Records) judged.Add(record.Id);
+        home.Builds++;
+        started = started.Union(Releases());
+        string run = host.SimulateOutsideDispatch().RunId!;
+        trace.Add($"A person starts run {run} at the provider ({home.Builds} builds).");
+        return run;
+    }
+
+    /// <summary>
+    /// A person writes the next revision of the release's own record, or of the stop's: what they canceled, started, observed or found
+    /// failed, with a run's number or without. Every fact that the record before it names stays.
+    /// </summary>
+    public WriteOutcome Say(string status, string? run = null, bool ofTheStop = false)
+    {
+        RecordEnvelope record = ofTheStop ? Service.Session.Load().Latest(Stops()[^1]) : ReleaseRecord;
+        WriteOutcome written = ByHand(record, body =>
+        {
+            body["status"] = status;
+            body["reconciliation"] = "By hand.";
+            if (run is not null) body["target"]!["run"] = run;
+            if (status is "dispatched" or "uncertain" or "observed-success") body["dispatchedAt"] ??= "2026-12-26T10:00:00Z";
+            body.Remove("observed");
+            if (status is "known-failure" or "observed-success")
+            {
+                body["observed"] = new JsonObject { ["summary"] = "What I found at the provider.", ["at"] = "2026-12-26T10:00:00Z" };
+                if (run is not null) body["observed"]!["reference"] = run;
+            }
+            return body;
+        });
+        trace.Add($"A person writes {status}{(run is null ? "" : $" with run {run}")} on the {(ofTheStop ? "stop's" : "release's")} record {record.Id}: "
+            + $"{(written.Ok ? written.Written!.Id : written.Problem?.Message)} ({home.Builds} builds)");
+        return written;
+    }
+
+    /// <summary>The operator writes any other record by hand.</summary>
+    public WriteOutcome Write(string type, JsonObject body, RecordReference? subject = null, string? revises = null)
+    {
+        WriteOutcome written = Service.NewRecord(new(type, fixture.Operator, JsonSerializer.SerializeToElement(body),
+            subject is null ? null : $"{subject.Type}:{subject.Id}" + (subject.Hash is { } hash ? ":" + hash : ""), revises));
+        if (written.Written is { } own) judged.Add(own.Id);
+        trace.Add($"A person writes a {type}: {(written.Ok ? written.Written!.Id : written.Problem?.Message)} ({home.Builds} builds)");
         home.Reopen();
         return written;
     }
@@ -420,6 +481,10 @@ internal sealed class ReleaseClaimWorld : IDisposable
     public RecordEnvelope? Unknown => Service.Session.Load().Current("operation").FirstOrDefault(record => EstateModel.BodyString(record, "status") is "not-started" or "uncertain"
         && record.Body.GetProperty("target") is var target && RunExposure.Text(target, "releaseStop") is not null && RunExposure.Text(target, "run") is null);
 
+    /// <summary>The newest record of the release itself, and not of a stop that holds it on a line of its own.</summary>
+    public RecordEnvelope ReleaseRecord => Service.Session.Load().Current("operation").Last(record => EstateModel.BodyString(record, "action") == ReleaseFlow.DispatchAction
+        && RunExposure.Text(record.Body.GetProperty("target"), "priorReleaseIntent") is null);
+
     /// <summary>Every attempt to resume a stop, as it was signed before its handoff, oldest first.</summary>
     public RecordEnvelope[] Attempts() => [.. Service.Session.Load().OfType("operation").Where(record => EstateModel.BodyString(record, "status") == "uncertain"
         && RunExposure.Text(record.Body.GetProperty("target"), "releaseStop") is not null).OrderBy(record => record.Id, StringComparer.Ordinal)];
@@ -445,15 +510,18 @@ internal sealed class ReleaseClaimWorld : IDisposable
     public RecordEnvelope[] Stops() => [.. Service.Session.Load().OfType("operation").Where(record => OutwardExposure.IsStop(record)
         && record.Supersedes is null && EstateModel.BodyString(record, "action") == ReleaseFlow.DispatchAction)];
 
-    private void Approve(RecordEnvelope stop)
+    /// <summary>The operator approves this stop, or dismisses its request, when that is there and open; the record of it, or null.</summary>
+    public RecordWritten? Approve(RecordEnvelope stop, bool dismiss = false)
     {
-        if (Service.Session.Load().Current("operator-request").FirstOrDefault(item => item.Subject == stop.Reference) is not { } request) return;
+        if (Service.Session.Load().Current("operator-request").FirstOrDefault(item => item.Subject == stop.Reference) is not { } request) return null;
         IReadOnlyList<IDeviceKeyStore>? here = Service.KeyStores;
         Service.KeyStores = home.Desk;
         Service.RenderedCutReview = (device, _) => device == home.Signer.Device;
-        _ = Service.OperatorRequestDone(request.Id, new(fixture.Operator, Expected: request.ComputedHash));
+        WriteOutcome approval = dismiss ? Service.OperatorRequestDismiss(request.Id, new(fixture.Operator, Reason: "I do not want it.", Expected: request.ComputedHash))
+            : Service.OperatorRequestDone(request.Id, new(fixture.Operator, Expected: request.ComputedHash));
         Service.RenderedCutReview = null;
         Service.KeyStores = here;
+        return approval.Written;
     }
 
     // A new product revision between the intent and its handoff is an admission that changed.

@@ -389,9 +389,10 @@ file from the destination settings, `SHA256SUMS` by default. List every other at
 with its SHA-256. The provider compares the list and hashes to GitHub's attachments and reported
 digests. The exact successful run supplies the candidate commit. An exact draft target or an
 existing release tag must agree with it. The workflow can use its own notes, jobs and packaging.
-Missing or ambiguous evidence holds the release. A receipt without a run number cannot prove a general release. Keep the original identity
-held and use the existing release disposition after reconciliation establishes the outcome.
-Cancellation requires verified non-dispatch.
+Missing or ambiguous evidence holds the release. When GitHub's answer to the dispatch is lost or names no
+run number, no observation can record that build. Look at GitHub for a run of the submitted commit. If there
+is one, finish the release by hand, as described under "When checked observation cannot finish a release"
+below. If there is none, use the next version number. Cancellation requires verified non-dispatch.
 
 The general proof establishes the run, its commit, its successful finish and the draft's matching
 checksums. It does not establish that the run produced the files. Someone who can write to the
@@ -528,7 +529,23 @@ The release as intent, then observed effect:
    When the computer stops in the short time between a resumption's record and its claim, that release can be
    neither resumed nor canceled: observe it, and use the next version number if there is no build. The records
    then show a resumption whose outcome nobody knows, and it counts as started whatever the release journal
-   says, because a journal that was put back from a backup looks the same.
+   says, because a journal that was put back from a backup looks the same. Under GitHub's general proof no
+   observation can record such a build. Look at GitHub for a run of the commit, and finish the release by hand
+   if there is one, as described below.
+
+   A second moment ends a version. When the last check cancels an attempt because the product or the approved
+   evidence has changed, and the computer stops before the release journal knows of that cancellation, nothing
+   was started, but the release does not go on. Use the next version number.
+
+   What you record by hand while a release is held counts. If you cancel the release on its own `operation`,
+   the held stop is no longer resumed: use the next version number. If you record a start there, as
+   `dispatched`, `uncertain` or `observed-success`, it is the version's one build, with or without its `run`.
+   The release is then neither resumed nor canceled, and the answer leads to that run. Give the number as `run`
+   in the `target` if you have it, and observe the release. A failure without a start changes nothing: the
+   approval of the stop still counts. On the stop's own record, a failure closes the stop as a cancellation
+   does. A release whose records name a run is never canceled, whatever the release journal says. A version that a
+   release record calls published or withdrawn at its destination is not submitted again. A `candidate` alone
+   does not hold it, since you can record one before its build.
 
    When the release journal, or the list of claims that the folders of an estate share, cannot be read, every
    version stays held and the answer names the file. Do not delete it, and do not put an older one in its
@@ -612,7 +629,10 @@ The release as intent, then observed effect:
    it neither submits nor observes that release unless the record states the facts it needs. When you take an
    older release's record as a template, leave out the evidence line that begins "Release admission basis".
    Only `release submit` writes it, and a first record by hand that carries it without the signed
-   `releaseCommit` and `release-authorities` is refused.
+   `releaseCommit` and `release-authorities` is refused. The facts `releaseStop` and `releaseStopHash` in a
+   release's `target` say which approved stop the runtime resumed or ended. By hand, a revision keeps both as the
+   record before it has them, and a cancellation adds neither. Any other one is refused, because the release could
+   go on after it.
 3. The operator accepts the exact candidate (`vericairn records new acceptance --by <operator id> --subject release:<id>:<hash> --body <file>`,
    whose body states `statement`, `basis` and `self`). Run `vericairn release observe` again immediately before publishing.
    The runtime repeats the original dispatch's draft proof and compares the proven tag, commit, and recorded

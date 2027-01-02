@@ -47,6 +47,10 @@ public sealed class RepositoryHistoryGuideTests
         Assert.Contains("Revoke it first. Then push the corrected commits on a new branch.", scan, StringComparison.Ordinal);
         Assert.Contains("A message in an encoding that is not based on ASCII, such as IBM037, can hide a credential", scan, StringComparison.Ordinal);
         Assert.Contains("It does not read the names of files, folders, branches and tags.", scan, StringComparison.Ordinal);
+        Assert.Contains("A passed scan is no proof that a message or an author holds no credential. Keep credentials out of them, and revoke one that was written there.", scan, StringComparison.Ordinal);
+        Assert.Contains("One that a comma, a full stop or a bracket follows is missed for about half of the kinds that were tried, in a message as in a file.", scan, StringComparison.Ordinal);
+        Assert.Contains("A line such as `From:` or `Author:` in a message, and a co-author whose address stands on the next line, are read as running text, so most rules miss a credential between brackets there. "
+            + "In an address, most rules also miss one that a plus sign or a point follows.", scan, StringComparison.Ordinal);
         Assert.Contains("when the process is killed outright", scan, StringComparison.Ordinal);
         Assert.Contains("A process that was started with the termination signal ignored goes on after that signal, but its scan ends incomplete and the push is refused.",
             scan, StringComparison.Ordinal);
@@ -71,10 +75,27 @@ public sealed class RepositoryHistoryGuideTests
             StringComparison.Ordinal);
     }
 
+    // FIX-277: what four of the scan's allowances pass, and who scans a repository again.
+    [Fact]
+    public void TheGuideSaysWhatTheCorrectedAllowancesPassAndWhoScansAgain()
+    {
+        string section = Section("### Coverage (0.9.4)");
+
+        Assert.Contains("one of the words `true`, `false` and `null`, each only when it is the whole value;", section, StringComparison.Ordinal);
+        Assert.Contains("A variable passes only as the whole password, and a reference in double braces only as the whole user and the whole password;",
+            section, StringComparison.Ordinal);
+        Assert.Contains("a token of the older form without a digit, and none of the newer form, which begins with `hvs.`;", section, StringComparison.Ordinal);
+        Assert.Contains("If you used the scan before 0.9.7, run [`changes scan --history`](#make-a-repository-public-097) once for each repository.",
+            section, StringComparison.Ordinal);
+        Assert.Contains("only a new scan reads old commits with the new rules.", section, StringComparison.Ordinal);
+    }
+
     // Review 1351: each sentence says what the rule does, also where it does less than a reader could hope for.
     [Theory]
     [InlineData("What a push adds to files, and the [message, author and committer](#commit-messages-and-authors-in-the-scan-097) of each of its commits, is scanned each time. The names of files, folders, branches and tags are not. A finding refuses the push.")]
-    [InlineData("Only a scan of the whole history reads the names of files, folders, branches and tags.")]
+    [InlineData("Only a scan of the whole history reads the names of files, folders, branches and tags. A credential in such a name goes out with a push and holds no later one, and a scan of the history looks for it. It does not always find one in a file name with an ending, such as `.txt`. No release is set for reading these names at a push.")]
+    [InlineData("When it refuses there, it leaves no signature, no commit, no branch and no unfinished action. Run the scan that the answer names, then the same `operator record` command again.")]
+    [InlineData("Run the scan, leave its record where it is, and repeat the command with `--reconciliation`.")]
     [InlineData("If a branch has a finding in what this scan reads, and the target does not have it, the branch takes no push, not even one that takes the content out. Start a new branch from the target.")]
     [InlineData("If only one branch other than the target, or only a tag, holds a finding, delete it at the host, then scan again.")]
     [InlineData("If the target holds one, do not delete the target: keep the repository private at its host, or make it private there again.")]

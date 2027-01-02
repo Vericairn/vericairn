@@ -29,7 +29,7 @@ internal sealed partial class ReleaseCoordinationService(
     EstateRecordAccess recordAccess,
     Func<ProviderRegistry> providers,
     Func<string, RecordResponse?> readRecord,
-    Func<NewRecordRequest, ImmutableArray<byte[]>, WriteOutcome> writeRecord,
+    Func<NewRecordRequest, ImmutableArray<byte[]>, bool, WriteOutcome> writeRecord,
     Func<RecordDraft, EstateModel, PublicationObservationChecks, WriteOutcome> writePublicationObservation,
     Func<EstateModel, string, string, string?, IReadOnlySet<string>, string?, ReleasePolicyAssessment> assessPolicies,
     Func<ReleasePolicyAssessment, IReadOnlyList<string>, IReadOnlyList<RecordReference>, byte[]> serializeBasis,
@@ -62,7 +62,7 @@ internal sealed partial class ReleaseCoordinationService(
     /// signing: the stored record's own signature proves the device could sign it, so no trial signature precedes it (FIX-130). The
     /// observation a publication pins is judged with the record and stored with it, so a refused publication retains nothing (FIX-201).
     /// </summary>
-    private WriteOutcome WriteRecord(NewRecordRequest request, byte[]? publicationObservation = null)
+    private WriteOutcome WriteRecord(NewRecordRequest request, byte[]? publicationObservation = null, bool submitted = false)
     {
         lock (gate)
         {
@@ -72,7 +72,7 @@ internal sealed partial class ReleaseCoordinationService(
                 return WriteOutcome.Fail(new("release.operator", LiveOperatorRequired, []));
             if (model.Manifest?.RecordFormat >= 3 && recordAccess.HeldSigner(new RecordDraft(request.Type, request.By, request.Body), model) is { Device: null } held)
                 return WriteOutcome.Fail(new("refused", held.Refusal ?? "The acting principal has no admitted held signing device for the release evidence; retain and reconcile the original identity.", []));
-            return writeRecord(request, publicationObservation is null ? [] : [publicationObservation]);
+            return writeRecord(request, publicationObservation is null ? [] : [publicationObservation], submitted);
         }
     }
 
@@ -626,7 +626,7 @@ internal sealed partial class ReleaseCoordinationService(
                 JsonObject canceled = ReleaseFlow.Canceled(abandoned.Body, reason.Message);
                 // The approval that it ends tells this cancellation from a person's, and lets the release go on from it.
                 BindReleaseApproval(canceled, approval);
-                WriteOutcome refusal = recordAccess.WriteLocked(new("operation", request.By, Element(canceled), abandoned.Subject, abandoned.Id, now()), model);
+                WriteOutcome refusal = recordAccess.WriteLocked(new("operation", request.By, Element(canceled), abandoned.Subject, abandoned.Id, now()) { Submitted = true }, model);
                 if (!refusal.Ok)
                     return ReleaseProblem(identity, "held", refusal.Problem! with { Message = reason.Message + " " + refusal.Problem!.Message });
                 model = session.Load();
@@ -662,7 +662,7 @@ internal sealed partial class ReleaseCoordinationService(
             if (resume is null && prior is not null && StoppedRelease(beforeCheckpoint, prior, identity) is { } stoppedPrior && !checkOnly)
             {
                 CompleteStop(beforeCheckpoint, prior, stoppedPrior, identity);
-                if (isRecoveryOperator(beforeCheckpoint, request.By, false)
+                if (isRecoveryOperator(beforeCheckpoint, request.By, false) && !RecordedSince(beforeCheckpoint, prior, stoppedPrior).Over
                     && !OperatorRequestType.StopRequestRoots(session.Load(), stoppedPrior).Any())
                     _ = ensureOutwardExposureRequest(stoppedPrior, destination);
                 return HeldRelease(session.Load(), prior, stoppedPrior, identity, request.By);
@@ -751,6 +751,8 @@ internal sealed partial class ReleaseCoordinationService(
                 : releaseDispatches.Contains(identity) ? "A dispatch is still in progress; observe and reconcile it before any retry." : status switch
             {
                 _ when ended is not null => null,
+                _ when resume is null && RecordedHere(model, request.Product, request.Version, providerId, destination) is { } release && status != "observed-success" =>
+                    BuiltAlready(request.Version, release),
                 "observed-success" => "This release was already observed as built; a corrective release is a new version.",
                 "not-started" when resume is null => "The intent has no dispatch receipt; its effect is unknown. Observe and reconcile it before any retry.",
                 "dispatched" or "uncertain" when resume is null => "The operation is unresolved; observe and reconcile it before any retry.",
@@ -914,7 +916,7 @@ internal sealed partial class ReleaseCoordinationService(
                                 : "the admission changed before dispatch, so the intent is canceled instead");
                     WriteOutcome settled = cannotSign
                         ? WriteOutcome.Fail(new("refused", signerRefusal ?? "No admitted held signer that signed the intent remains to record cancellation.", []))
-                        : recordAccess.WriteLocked(new("operation", request.By, Element(canceled), new("product", request.Product, null), previousId, now()), currentModel);
+                        : recordAccess.WriteLocked(new("operation", request.By, Element(canceled), new("product", request.Product, null), previousId, now()) { Submitted = true }, currentModel);
                     if (settled.Ok)
                     {
                         RecordEnvelope? prior = claimRevision.Supersedes is { } predecessor ? currentModel.ById.GetValueOrDefault(predecessor) : null;
@@ -1210,7 +1212,8 @@ internal sealed partial class ReleaseCoordinationService(
                     // The intent or the stop is canceled already, and a proof still stands. It is used up without another record.
                     RecordEnvelope? already = status != "canceled" || releaseStop is null ? null
                         : ResumedStop(current, releaseStop) ? current : RetiredStop(session.Load(), current, releaseStop, identity);
-                    if (already is not null && dispatchJournal.Spend(JournalIdentity(identity), already, already, releaseStop))
+                    if (already is not null && EndedBeforeTheCall(session.Load(), already, releaseStop!, identity)
+                        && dispatchJournal.Spend(JournalIdentity(identity), already, already, releaseStop))
                         return new ReleaseResponse(identity, "canceled", $"{identity}: canceled. Its last approval had ended before the provider was called, and nothing can resume it now.",
                             true, OperationPin(already));
                     if (CancellationRefusal(session.Load(), request.Version, identity, current, status, releaseStop, request.By) is { } unproven)
@@ -1414,6 +1417,7 @@ internal sealed partial class ReleaseCoordinationService(
             return failedRunId is not null ? HeldFailedRun(waitingForExactProof, waitingRunUrl)
                 : new(identity, "held", waitingForExactProof + " Dispatch remains held."
                         + (releaseStop is not null && HeldElsewhere(session.Load(), request.Version, identity, request.By) is { } holder ? " " + holder.Message
+                            : usedReceiptProof && (runId is null || RecordedDispatchRun(session.Load(), current, runId) is null) ? " " + WithoutItsRun(request.Version, identity, current, pinnedCommit)
                             : releaseStop is not null && waitingRunUrl is null && OutcomeUnknown(current, releaseStop) ? $" {CountsAsStarted}. {NoBuildFound(request.Version)}" : string.Empty), true,
                     Operation: OperationPin(releaseStop ?? current), Pending: "provider reconciliation", Run: runId, Url: waitingRunUrl) { Recovery = recovery };
 
@@ -1446,7 +1450,7 @@ internal sealed partial class ReleaseCoordinationService(
                         reconciled["target"]!["releaseStopHash"] = releaseStop.ComputedHash;
                     }
                     reconciled["target"]!["run"] = run!.RunId;
-                    WriteOutcome revision = WriteRecord(new NewRecordRequest("operation", request.By, Element(reconciled), $"product:{product}", current.Id));
+                    WriteOutcome revision = WriteRecord(new NewRecordRequest("operation", request.By, Element(reconciled), $"product:{product}", current.Id), submitted: true);
                     if (!revision.Ok) return ReleaseProblem(identity, "held", revision.Problem!);
                     current = CurrentOperation(identity)!;
                     body = current.Body;
@@ -2566,20 +2570,21 @@ internal sealed partial class ReleaseCoordinationService(
     {
         RecordEnvelope original = model.ById[model.Chain(current)[0]];
         string stopIdentity = ReleaseStopIdentity(identity, model, current);
-        if (EstateModel.BodyString(current, "status") == "canceled")
+        RecordEnvelope? named = NamedStop(current.Body) is { } pins && model.ById.GetValueOrDefault(pins.Stop) is { } pinned && OutwardExposure.IsStop(pinned)
+            && pinned.ComputedHash == pins.Hash ? pinned : null;
+        // A cancellation can be followed by the next hold. The records after that hold name it, unless a person wrote them.
+        foreach (string id in model.Chain(current).Reverse())
         {
-            string replacementIdentity = stopIdentity + ":" + current.Id;
+            if (EstateModel.BodyString(model.ById[id], "status") != "canceled") continue;
+            string replacementIdentity = stopIdentity + ":" + id;
             bool Replaces(RecordEnvelope record) => OutwardExposure.IsStop(record) && EstateModel.BodyString(record, "identity") is { } name
                 && (name == replacementIdentity || name.StartsWith(replacementIdentity + ":", StringComparison.Ordinal));
             RecordEnvelope? replacement = model.Current("operation").FirstOrDefault(record => Replaces(record) && EstateModel.BodyString(record, "status") == "not-started")
                 // The newest one can have been retired, with the stop after it still to be written.
                 ?? model.OfType("operation").Where(record => Replaces(record) && Retired(model, record) is not null).OrderBy(record => record.Id, StringComparer.Ordinal).LastOrDefault();
-            if (replacement is not null) return replacement;
+            if (replacement is not null && (id == current.Id || named is null || string.CompareOrdinal(replacement.Id, named.Id) > 0)) return replacement;
         }
-        if (ReleasePin(current.Body.GetProperty("target"), "releaseStop") is { } stopId
-            && model.ById.GetValueOrDefault(stopId) is { } claimed && OutwardExposure.IsStop(claimed)
-            && ReleasePin(current.Body.GetProperty("target"), "releaseStopHash") == claimed.ComputedHash)
-            return claimed;
+        if (named is not null) return named;
         if (OutwardExposure.IsStop(original)) return original;
         return model.OfType("operation").FirstOrDefault(record => OutwardExposure.IsStop(record) && EstateModel.BodyString(record, "identity") == stopIdentity);
     }

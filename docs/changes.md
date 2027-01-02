@@ -196,6 +196,9 @@ before it.
      [merge-range review](operator-guide.md#exposure-stops-and-merge-range-review) describes.
      Sign the review with `vericairn --embedded operator record review` in place of
      `records new review`. The action pushes and merges your commit together with the review.
+     In a public repository without a completed scan of its history, the command stops before
+     it signs and names the scan. Run it, then the same command: its commit takes the scan's
+     record along.
      Then check out the target branch and update it. The review needs a device with verified
      presence, and the revision has to name the status. Without such a device, or to relax
      `hostStatus`, first take the status or its queue job out of the host's rules and use the
@@ -599,6 +602,17 @@ before its first guarded or checked push. Until then a push is refused with
 `change.public-unscanned`, which names the one command to run. This also applies
 to a repository that no product declares.
 
+`operator record` looks for that scan before it signs anything, and first at the
+[workflow policy](#workflow-policy-097) for the workflows that the checked-out branch
+would bring to the target. When it refuses there, it leaves no signature, no commit, no
+branch and no unfinished action. Run the scan that the answer names, then the same
+`operator record` command again. The scan leaves a signed record in the clone. It needs
+no commit of its own: the commit of your record takes it along. The push asks for both
+again. An action that was signed before, as by an earlier version, meets the refusal
+at its push. Run the scan, leave its record where it is, and repeat the command with
+`--reconciliation`. The action goes on beside that record, and the next `operator record`
+takes it along. Before a push of your own commits, commit the scan's record yourself.
+
 One completed scan is enough, whatever it finds. It has read everything that the
 remote advertised then. A scan that is incomplete, was stopped, or belongs to
 another repository admits nothing. The scan belongs to the resource at its
@@ -625,9 +639,9 @@ What this protects, and what it does not:
   tags are not. A finding refuses the push. The commit-message rules, the blocked terms
   and the disclosure holds are checked too.
 - Only a scan of the whole history reads the names of files, folders, branches and
-  tags. A credential in such a name goes out with a push, holds no later one, and is
-  found when you scan the history again. A later release is to read these names at a
-  push too (FIX-276).
+  tags. A credential in such a name goes out with a push and holds no later one, and a
+  scan of the history looks for it. It does not always find one in a file name with an
+  ending, such as `.txt`. No release is set for reading these names at a push.
 - Branches, tags and pull requests that appear on the host later ask for no new
   scan, and nobody has looked at them until you run one. A new scan is worth
   running now and then, above all where other people open pull requests.
@@ -730,21 +744,36 @@ file, a vendored or generated tree, an image or a document is found, and no samp
 credential is admitted, such as an AWS key id ending in `EXAMPLE`. Its only
 allowances are its own, each for a value that is not the credential its rule finds:
 
-- for every rule, a placeholder, template reference, boolean, run of one repeated
-  character, format specifier or file path;
+- for every rule, a placeholder, template reference, run of one repeated character,
+  format specifier or file path, and one of the words `true`, `false` and `null`, each
+  only when it is the whole value;
 - for generic keys, a value without a digit, gitleaks' list of key, token and secret
   phrases that name no credential (such as `public_key` or `key_id`) with its list of
   common words, and build secret mounts and module imports;
-- for basic authorization in curl, placeholders and variable references;
+- for basic authorization in curl, placeholders and variable references. A variable
+  passes only as the whole password, and a reference in double braces only as the whole
+  user and the whole password;
 - for Kubernetes secrets, template or empty values, and kind and data in separate
   documents;
 - for NuGet configuration passwords, environment variable references;
-- for Vault service tokens, a value without a digit;
+- for Vault service tokens, a token of the older form without a digit, and none of the
+  newer form, which begins with `hvs.`;
 - from 0.9.4, for every rule, a line of a history checkpoint's inventory in the
   estate's objects, as the next paragraph describes;
 - from 0.9.5, for the access-token rule described below, a git revision that a release basis
   the push carries records, in the objects that hold that basis, as the paragraph
   after next describes.
+
+Before 0.9.7 the allowance for `true`, `false` and `null` passed more than these words
+(FIX-277). A credential that had one of them in it by chance passed the scan too, and a
+private key is long enough for that to happen. The allowance for Vault service tokens
+passed about one in 50 of the newer tokens in the same way, and two of those for basic
+authorization in curl passed a password that held what they name. The rules of 0.8.2 to
+0.9.6 have these faults, and so do gitleaks' own, which the scan used before. From 0.9.7
+the scan finds these credentials, in a push and in a repository's history. A push does
+not read again what an earlier push or the target already holds. If you used the scan
+before 0.9.7, run [`changes scan --history`](#make-a-repository-public-097) once for
+each repository. If it finds a real credential, revoke it first.
 
 From 0.9.4 (FIX-150, decision 01M7N48B8CGR54YTJZMAMJTYGH), the scan passes a
 history checkpoint's inventory whatever its record ids contain. An inventory
@@ -814,6 +843,8 @@ there is scanned like any other text.
 
 The recorded scan's version names gitleaks' version and the configuration's SHA-256,
 for example `8.30.1; rules sha256:…`, so each scan identifies the rules it applied.
+A release with other rules has another SHA-256. Pushes and scans on record keep their
+result, and only a new scan reads old commits with the new rules.
 Each merge commit of the range is read as its patch against its first parent,
 which holds every line the merge adds: its own, written by hand or in resolving a
 conflict, and those it brings in from its other parents, even from one outside
@@ -941,8 +972,15 @@ If the remote branch already holds the commit, the credential has left. Revoke i
 Then push the corrected commits on a new branch. The old branch stays refused, because
 the commit stays in its range, and a pushed branch is never rewritten.
 
-The scan of a push has two limits here:
+A passed scan is no proof that a message or an author holds no credential. Keep credentials
+out of them, and revoke one that was written there. The scan of a push has these limits here:
 
+- In running text most rules accept a credential only before a space, a quote, a semicolon
+  or the end of its line. One that a comma, a full stop or a bracket follows is missed for
+  about half of the kinds that were tried, in a message as in a file.
+- A line such as `From:` or `Author:` in a message, and a co-author whose address stands on
+  the next line, are read as running text, so most rules miss a credential between brackets
+  there. In an address, most rules also miss one that a plus sign or a point follows.
 - It reads a message by its bytes. A message in an encoding that is not based on ASCII,
   such as IBM037, can hide a credential from the scan while `git log` shows it. The scan
   of a whole history has this limit too.

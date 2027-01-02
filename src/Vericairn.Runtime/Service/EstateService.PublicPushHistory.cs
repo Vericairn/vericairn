@@ -18,13 +18,18 @@ public sealed partial class EstateService
     // A push to a public repository needs one completed scan of its whole history on record. Neither that scan's findings nor refs that the
     // host shows later hold a push here. The scan of the push itself covers every commit that the target does not hold, each time.
     private static Problem? UnscannedPublicPush(EstateModel model, RecordEnvelope repository, string provider, string destination,
-        string selection)
+        string selection, string again = "push again")
     {
         if (EstateModel.BodyString(repository, "visibility") != "public"
             || CompletedHistoryScans(model, ChangeCloneResources(model, repository), provider, destination).Count > 0) return null;
         return new(PublicUnscanned, "This repository is public, and no completed scan of its whole history is on record. "
-            + $"Run {HistoryScanCommand(model, selection)}, then push again. One completed scan is enough, whatever it finds.", []);
+            + $"Run {HistoryScanCommand(model, selection)}, then {again}. One completed scan is enough, whatever it finds.", []);
     }
+
+    // The same judgment of the declared repository, for a push or for the operator record that would make it.
+    private static Problem? UnscannedPublicPush(EstateModel model, ChangeConfiguration configuration, bool operatorRecord) =>
+        UnscannedPublicPush(model, configuration.EffectiveRepository, configuration.Provider.Provider, configuration.Destination,
+            $"--repository {configuration.Declaration.Key} --product {configuration.Product.Id}", operatorRecord ? "run the same operator record command again" : "push again");
 
     private static string HistoryScanCommand(EstateModel model, string selection) =>
         $"vericairn changes scan --history {selection} --by {model.RootOperator ?? "<principal-id>"}";

@@ -63,7 +63,7 @@ internal sealed partial class ReleaseCoordinationService
         + "Next: submit the release again in the folder and Vericairn home that made the attempt. If that was here, use the next version number.";
 
     // How every version since 0.8.0 begins the reason of an intent that its last check canceled before the provider was called.
-    private const string NoProviderCalled = "Admission changed before dispatch; no provider was called. ";
+    internal const string NoProviderCalled = "Admission changed before dispatch; no provider was called. ";
 
     // Every release submit signs the basis of its admission in the version's first record, and has since 0.8.0.
     private const string AdmissionBasis = "Release admission basis ";
@@ -143,9 +143,17 @@ internal sealed partial class ReleaseCoordinationService
     /// </summary>
     private Problem? CancellationRefusal(EstateModel model, string version, string identity, RecordEnvelope current, string status, RecordEnvelope? stop, string by)
     {
+        // A record that names a run, or a person's own start, outweighs every journal: this one can be older than that build.
+        SinceHeld? since = stop is null ? null : RecordedSince(model, model.Chain(current)[0] == stop.Id ? ReleaseRecord(model, stop) : current, stop);
+        if ((since?.Start ?? since?.Run) is { } start)
+            return new("release.reconcile", since!.Ended ? EndOutcome(model, version, since.End!, stop!) : StartOutcome(version, start, stop!), []);
+        if (stop is null && status is "not-started" or "uncertain" or "known-failure" && ReleaseDestinationBinding.FromOperation(current) is { } binding
+            && RecordedHere(model, binding.Product, version, binding.Provider, binding.Destination) is { } release)
+            return new("release.identity", BuiltAlready(version, release), []);
         string journalIdentity = JournalIdentity(identity);
         ReleaseClaimState state = dispatchJournal.State(journalIdentity, current);
         if (state == ReleaseClaimState.NothingStarted) return null;
+        if (since?.End is { } end && status != "canceled" && model.Latest(stop!).Id != stop!.Id) return new("release.reconcile", EndOutcome(model, version, end, stop), []);
         if (HeldElsewhere(model, version, identity, by) is { } elsewhere) return elsewhere;
         if (state == ReleaseClaimState.LaterStep)
             return new("release.claim", OlderRecords(version) + " " + RestoreNewest, []);
@@ -163,7 +171,8 @@ internal sealed partial class ReleaseCoordinationService
             return new("release.reconcile", "A claim is unresolved. Observe and verify the original provider outcome before cancellation.", []);
         return new("release.claim", dispatchJournal.Knows(stop) ? OlderRecords(version) + " " + RestoreNewest : resumed && !RefusedByLastCheck(current)
             ? $"Operation {current.Id} claimed release {version} for the approved stop {stop.Id}. The release journal of this folder has no entry of that claim, so nothing here proves that no build was started, and nothing was canceled. "
-                + $"Next: settle the release in the folder and Vericairn home that resumed it, or observe it here to record its build. If that was here and there is no build, {NextNumber(version)}"
+                + "Next: settle the release in the folder and Vericairn home that resumed it" + (NeedsItsRun(stop) ? $". If that was here, {LookForTheRun(version, ReleasePin(stop.Body.GetProperty("target"), "releaseCommit"))}"
+                    : $", or observe it here to record its build. If that was here and there is no build, {NextNumber(version)}")
             : HeldInAnotherHome(version, stop, " and nothing was canceled"), []);
     }
 
@@ -172,9 +181,66 @@ internal sealed partial class ReleaseCoordinationService
             + $"Next: cancel or resume the release in the folder and Vericairn home that held it. If that was here, {NextNumber(version)}";
 
     // The records show that the approved stop was to be resumed, and not what followed. This home's journal can be older than that.
-    private static string UnknownOutcome(string version, RecordEnvelope attempt, RecordEnvelope stop) =>
+    private string UnknownOutcome(string version, RecordEnvelope attempt, RecordEnvelope stop) =>
         $"Operation {attempt.Id} was to resume release {version} from the approved stop {stop.Id}, and its outcome is not known. {CountsAsStarted}, so the release is neither resumed nor canceled. "
-            + $"Next: observe the release, which records its build when there is one. {NoBuildFound(version)}";
+            + "Next: " + FindTheBuild(version, stop);
+
+    private string FindTheBuild(string version, RecordEnvelope stop) => NeedsItsRun(stop) ? LookForTheRun(version, ReleasePin(stop.Body.GetProperty("target"), "releaseCommit"))
+        : $"observe the release, which records its build when there is one. {NoBuildFound(version)}";
+
+    // A record says that a build was started: the attempt's own, or a person's beside the stop.
+    private string StartOutcome(string version, RecordEnvelope start, RecordEnvelope stop)
+    {
+        if (start.Type == "release") return BuiltAlready(version, start);
+        string? run = RunOf(start);
+        bool attempt = ResumedStop(start, stop);
+        if (attempt && run is null) return UnknownOutcome(version, start, stop);
+        return (attempt ? $"Operation {start.Id} resumed release {version} from the approved stop {stop.Id} and names run {run}. A build was started"
+                : $"Operation {start.Id} records a start of release {version} after its stop {stop.Id} was held, and names {(run is null ? "no run" : "run " + run)}. It counts as started")
+            + ", so the release is neither resumed nor canceled. Next: "
+            + (run is null ? FindTheBuild(version, stop) : $"observe the release, which records the build of that run when the provider proves it. If the run failed, {NextNumber(version)}");
+    }
+
+    // A person can record a version that they built and published themselves without its operation. It has its one build all the same.
+    private static string BuiltAlready(string version, RecordEnvelope release) =>
+        $"Release {release.Id} records this version as {EstateModel.BodyString(release, "status")} at this destination, so it was built already. A version has one build: {NextNumber(version)}";
+
+    // A person ended the release, or closed its stop, by a record of their own.
+    private static string EndOutcome(EstateModel model, string version, RecordEnvelope end, RecordEnvelope stop) =>
+        (EstateModel.BodyString(end, "status") != "canceled" ? $"Operation {end.Id} closed stop {stop.Id} of release {version} as failed"
+            : model.Chain(end)[0] == stop.Id ? $"Operation {end.Id} canceled stop {stop.Id} of release {version}"
+            : $"Operation {end.Id} canceled release {version} after its stop {stop.Id} was held")
+        + $", so the stop is not resumed. Next: {NextNumber(version)}";
+
+    /// <summary>The release's own current record, for a stop that can have a line of its own.</summary>
+    private static RecordEnvelope ReleaseRecord(EstateModel model, RecordEnvelope stop) => model.Latest(
+        ReleasePin(stop.Body.GetProperty("target"), "priorReleaseIntent") is { } prior && model.ById.TryGetValue(prior, out RecordEnvelope? original) ? original : stop);
+
+    /// <summary>
+    /// Whether the release's provider proves a build by the run that its answer named, and by nothing else. When that answer was lost, no
+    /// observation can record the build. The provider says so without a request.
+    /// </summary>
+    private bool NeedsItsRun(RecordEnvelope stop)
+    {
+        JsonElement target = stop.Body.GetProperty("target");
+        if (Providers.Release(EstateModel.BodyString(stop, "provider") ?? "") is not IReleaseDispatchProof proof) return false;
+        try
+        {
+            return proof.ObserveReceiptProof(DispatchFor(ReleasePin(target, "releaseDestination") ?? "", ReleaseSettings(target), ReleasePin(target, "version") ?? "",
+                ReleasePin(target, "releaseCommit")), null) is not null;
+        }
+        catch (ProviderRefusedException) { return false; }
+    }
+
+    private static string LookForTheRun(string version, string? commit) =>
+        $"look at the provider for a run of {(commit is { Length: >= 12 } ? "commit " + commit[..12] : "the submitted commit")}. If there is one, finish the release by hand as Vericairn's guide describes under "
+            + $"\"When checked observation cannot finish a release\". {NoBuildFound(version)}";
+
+    // An observation that cannot be made without the run, which no answer named.
+    private string WithoutItsRun(string version, string identity, RecordEnvelope current, string? commit) =>
+        dispatchJournal.State(JournalIdentity(identity), current) == ReleaseClaimState.NothingStarted
+            ? "The release journal of this folder proves that nothing was started. Next: use release observe --cancel <reason>, then submit the release again."
+            : $"{CountsAsStarted}. Next: {LookForTheRun(version, commit)}";
 
     private const string CountsAsStarted = "Nothing here proves that no build was started";
 
@@ -183,9 +249,12 @@ internal sealed partial class ReleaseCoordinationService
     private static string NextNumber(string version) => $"use the next version number{NextVersion(version)}.";
 
     /// <summary>Whether a revision of the release was written to claim this exact stop.</summary>
-    private static bool ResumedStop(RecordEnvelope current, RecordEnvelope stop)
+    private static bool ResumedStop(RecordEnvelope current, RecordEnvelope stop) => NamedStop(current.Body) == (stop.Id, stop.ComputedHash);
+
+    /// <summary>The stop that a record of the release names, by its id and hash. The records tell by it who attempted the stop, and who ended its approval.</summary>
+    internal static (string Stop, string Hash)? NamedStop(JsonElement body)
     {
-        JsonElement target = PolicyRecords.Property(current.Body, "target");
-        return ReleasePin(target, "releaseStop") == stop.Id && ReleasePin(target, "releaseStopHash") == stop.ComputedHash;
+        JsonElement target = PolicyRecords.Property(body, "target");
+        return ReleasePin(target, "releaseStop") is { } stop && ReleasePin(target, "releaseStopHash") is { } hash ? (stop, hash) : null;
     }
 }

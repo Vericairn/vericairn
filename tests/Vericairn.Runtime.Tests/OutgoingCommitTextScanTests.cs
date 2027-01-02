@@ -168,6 +168,60 @@ public sealed class OutgoingCommitTextScanTests : IDisposable
         Assert.Empty(Git(Remote, "for-each-ref", "refs/heads/work"));
     }
 
+    // FIX-277: the allowance for the words true, false and null passes one of them alone, and no credential that holds one.
+    [Theory]
+    [InlineData("a file", false)]
+    [InlineData("a file", true)]
+    [InlineData("a message", false)]
+    [InlineData("a message", true)]
+    public void ACredentialThatHoldsAWordOfAnAllowanceRefusesThePush(string place, bool guarded)
+    {
+        string basis = Start();
+        using var f = Open();
+        var expected = new List<string>();
+        var outcomes = new List<string>();
+        foreach ((string rule, string held, string text) in MadeUpCredentials.HoldingAWord())
+        {
+            string kind = rule + ", " + held;
+            string head = place == "a file" ? Commit([basis], "Change", Tree("settings.txt", text + "\n")) : Commit([basis], "Change\n\n" + text + "\n");
+            if (guarded)
+            {
+                expected.Add(kind + ": guard.scan");
+                string answer = "admitted";
+                try { Judge(f, head); }
+                catch (GuardRefusedException refused) { answer = refused.Code; }
+                outcomes.Add(kind + ": " + answer);
+                continue;
+            }
+
+            // A branch of its own, so that one that is pushed leaves the next push as it is.
+            string branch = "work/" + kind.Replace(", ", "-", StringComparison.Ordinal).Replace(' ', '-');
+            CheckOut(head, branch);
+            ChangeResponse response = f.Service.ExerciseCheckedPush(new(f.Product, branch, head, f.Estate.OperatorId));
+            EstateModel model = f.Service.Session.Load();
+            JsonElement scan = model.Latest(model.ById[response.Operation!.Id]).Body.GetProperty("scan");
+            expected.Add(kind + ": refused, findings 1");
+            outcomes.Add($"{kind}: {(response.Ok ? "pushed" : "refused")}, {scan.GetProperty("verdict").GetString()} {scan.GetProperty("findingCount").GetInt32()}");
+        }
+        Assert.Equal(expected, outcomes);
+        Assert.Empty(Git(Remote, "for-each-ref", "refs/heads/work"));
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData("False")]
+    [InlineData("NULL")]
+    public void AWordAloneStillPassesInAFileAndInAMessage(string word)
+    {
+        string basis = Start();
+        string text = $"widget_token = {word}\npassword: \"{word}\"\napi_key = '{word}'\n";
+        string head = Commit([basis], "Change\n\n" + text, Tree("settings.txt", text));
+        Assert.Empty(Judge(head));
+        (ChangeResponse response, JsonElement scan, _) = Push(head);
+        Assert.True(response.Ok, response.Message);
+        Assert.Equal(("passed", 0), (scan.GetProperty("verdict").GetString(), scan.GetProperty("findingCount").GetInt32()));
+    }
+
     [Theory]
     [InlineData("one commit")]
     [InlineData("empty message")]

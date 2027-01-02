@@ -1617,7 +1617,7 @@ keywords = ["zendesk"]
 [[allowlists]]
 description = "Placeholders, template references, booleans, repeated characters, format specifiers and file paths"
 regexes = [
-    '''(?i)^true|false|null$''',
+    '''(?i)^(?:true|false|null)$''',
     '''^(?i:a+|b+|c+|d+|e+|f+|g+|h+|i+|j+|k+|l+|m+|n+|o+|p+|q+|r+|s+|t+|u+|v+|w+|x+|y+|z+|\*+|\.+)$''',
     '''^\$(?:\d+|{\d+})$''',
     '''^\$(?:[A-Z_]+|[a-z_]+)$''',
@@ -3110,9 +3110,9 @@ targetRules = ["curl-auth-user"]
 regexes = [
     '''['"]?<[^>]+>['"]?:['"]?<[^>]+>|<[^:]+:[^>]+>['"]?''',
     '''[^:]+:\[[^]]+]''',
-    '''['"]?[^:]+['"]?:['"]?\$(?:\d|\w+|\{(?:\d|\w+)})['"]?''',
+    '''^['"]?[^:]+['"]?:['"]?\$(?:\d|\w+|\{(?:\d|\w+)})['"]?$''',
     '''\$\([^)]+\):\$\([^)]+\)''',
-    '''['"]?\$?{{[^}]+}}['"]?:['"]?\$?{{[^}]+}}['"]?''',
+    '''^['"]?\$?{{[^}]+}}['"]?:['"]?\$?{{[^}]+}}['"]?$''',
 ]
 
 [[allowlists]]
@@ -3141,7 +3141,7 @@ regexes = [
 description = "Vault service tokens: a value without a digit"
 targetRules = ["vault-service-token"]
 regexes = [
-    '''s\.[A-Za-z]{24}''',
+    '''^s\.[A-Za-z]{24}$''',
 ]
 
 [[allowlists]]

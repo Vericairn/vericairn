@@ -181,7 +181,10 @@ public sealed partial class EstateService
             }
         }
         cancellationToken.ThrowIfCancellationRequested();
-        if (UnscannedPublicPush(model, historyRepository, provider.Provider, historyDestination, historySelection) is { } historyProblem)
+        // The scan's record is written into the estate. A push of the estate's own clone takes it along when a commit of the branch holds it.
+        // A deletion carries no commit, and the clone of another repository does not have the record.
+        string again = SameAbsoluteDirectory(Root, directory) && updates.Any(update => update.Head is not null) ? "commit its record on this branch, then push again" : "push again";
+        if (UnscannedPublicPush(model, historyRepository, provider.Provider, historyDestination, historySelection, again) is { } historyProblem)
             throw new GuardRefusedException(historyProblem.Code, historyProblem.Message);
         cancellationToken.ThrowIfCancellationRequested();
         if (warnings.Count != 0)

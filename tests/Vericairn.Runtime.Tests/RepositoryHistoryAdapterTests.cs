@@ -559,6 +559,30 @@ public sealed class RepositoryHistoryAdapterTests : IDisposable
         return Git(Clone, "rev-parse", "HEAD");
     }
 
+    // FIX-277: the scan of a whole history applies the same allowances as the scan of a push.
+    [Theory]
+    [InlineData("content")]
+    [InlineData("message")]
+    public void ACredentialThatHoldsAWordOfAnAllowanceIsFound(string kind)
+    {
+        GitleaksScanner scanner = InstalledScanner();
+        string basis = Start();
+        var expected = new List<string>();
+        foreach ((string rule, string held, string text) in MadeUpCredentials.HoldingAWord())
+        {
+            string name = rule + "-" + held.Replace(' ', '-');
+            string id = kind == "content" ? CommitFrom(basis, name, text + "\n") : CommitFrom(basis, "Change\n\n" + text, name);
+            Git(Source, "push", "--quiet", "--", Remote, id + ":refs/tags/" + name);
+            expected.Add(id + " " + kind + " " + rule);
+        }
+
+        RepositoryHistoryScan scan = Adapter().ScanHistory(Clone, Remote, scanner);
+
+        Assert.Equal(expected.Order(StringComparer.Ordinal),
+            scan.Findings.Select(finding => finding.ObjectId + " " + finding.Kind + " " + finding.Rule).Order(StringComparer.Ordinal));
+        Assert.Equal(("findings", expected.Count), (scan.Secrets.Verdict, scan.Secrets.FindingCount));
+    }
+
     [Theory]
     [InlineData("author", "author", false)]
     [InlineData("author", "author", true)]
