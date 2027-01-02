@@ -23,6 +23,13 @@ internal static class WorkspaceCleanup
         DeleteWindows(Path.GetFullPath(path));
     }
 
+    /// <summary>
+    /// The attributes to set through an open handle so that an entry is no longer read-only. Windows takes 0 there as "change nothing"
+    /// (FILE_BASIC_INFO), so an entry without another attribute gets the one that stands for none.
+    /// </summary>
+    internal static FileAttributes WithoutReadOnly(FileAttributes attributes) =>
+        (attributes & ~FileAttributes.ReadOnly) is var left && left == 0 ? FileAttributes.Normal : left;
+
     private static void DeleteWindows(string path)
     {
         FileAttributes attributes;
@@ -54,7 +61,7 @@ internal static class WorkspaceCleanup
                             throw new IOException("The read-only hard link could not be removed without changing its other names.", new Win32Exception(Marshal.GetLastPInvokeError()));
                         return;
                     }
-                    File.SetAttributes(entry, attributes & ~FileAttributes.ReadOnly);
+                    File.SetAttributes(entry, WithoutReadOnly(attributes));
                 }
             }
         }

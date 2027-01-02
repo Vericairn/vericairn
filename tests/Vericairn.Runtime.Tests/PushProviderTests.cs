@@ -9,10 +9,11 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Vericairn.Adapters.Git;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Runtime.Tests;
 
-public sealed class PushProviderTests
+public sealed class PushProviderTests(PushProviderTests.OutgoingRepository outgoing) : IClassFixture<PushProviderTests.OutgoingRepository>
 {
     private static readonly string Head = new('a', 40);
     private static readonly string Basis = new('c', 40);
@@ -32,19 +33,24 @@ public sealed class PushProviderTests
         var scanner = new GitleaksScanner(info =>
         {
             if (AsksForTheGitDirectory(info)) return Success(GitDirectory + "\n");
-            if (info.FileName == "git") return Success("2");
+            if (info.FileName == "git") return Git(info);
             if (info.ArgumentList[0] == "version") return Success("8.30.1");
             Assert.Contains("--redact=100", info.ArgumentList);
             Assert.Contains("--ignore-gitleaks-allow", info.ArgumentList);
-            Assert.Contains("--log-opts=" + Plan.Range + " --full-history --no-renames -m --no-ext-diff --no-textconv --text --submodule=short", info.ArgumentList);
+            Assert.Contains("--log-opts=" + (ReadsTexts(info) ? TextRevision : Plan.Range) + " --full-history --no-renames -m --no-ext-diff --no-textconv --text --submodule=short", info.ArgumentList);
             Assert.Contains("--report-format=template", info.ArgumentList);
             string template = info.ArgumentList.Single(a => a.StartsWith("--report-template=", StringComparison.Ordinal)).Split('=', 2)[1];
-            Assert.Equal("{{ len . }}", File.ReadAllText(template));
+            // The report on the commits' texts also names where each finding stands, so that one is counted once. It never holds a text.
+            string asked = File.ReadAllText(template);
+            if (ReadsTexts(info)) Assert.DoesNotMatch(@"\.(Secret|Match|Line|Message|Author|Email|Description)\b", asked);
+            else Assert.Equal("{{ len . }}", asked);
             string configuration = info.ArgumentList.Single(a => a.StartsWith("--config=", StringComparison.Ordinal)).Split('=', 2)[1];
             Assert.Equal(GitleaksScanner.Configuration, File.ReadAllBytes(configuration));
             string ignored = info.ArgumentList.Single(a => a.StartsWith("--gitleaks-ignore-path=", StringComparison.Ordinal)).Split('=', 2)[1];
             Assert.Empty(File.ReadAllText(ignored));
             string report = info.ArgumentList.Single(a => a.StartsWith("--report-path=", StringComparison.Ordinal)).Split('=', 2)[1];
+            // The commits' texts hold nothing here (FIX-250). OutgoingCommitTextScanTests scans texts that hold a credential.
+            if (ReadsTexts(info)) return NothingFound(info);
             File.WriteAllText(report, count.ToString(CultureInfo.InvariantCulture));
             return new(ProcessOutcome.Exited, true, exit, "untrusted scanner output", diagnostics ? "untrusted scanner diagnostics" : string.Empty);
         });
@@ -69,7 +75,7 @@ public sealed class PushProviderTests
         {
             started.Add(info);
             if (AsksForTheGitDirectory(info)) return Success(GitDirectory + "\n");
-            if (info.FileName == "git") return Success("2");
+            if (info.FileName == "git") return Git(info);
             if (info.ArgumentList[0] == "version") return Success("8.30.1");
             string report = info.ArgumentList.Single(a => a.StartsWith("--report-path=", StringComparison.Ordinal)).Split('=', 2)[1];
             File.WriteAllText(report, "0");
@@ -156,21 +162,22 @@ public sealed class PushProviderTests
     // when each starts, which is gitleaks' source. The first asks gitleaks its version and the second asks git, from the clone, for the
     // clone's git directory; every later process reads that directory through GIT_DIR alone, with the empty folder as its work tree. The
     // rules and the empty ignore file lie beside that folder, no GITLEAKS_ or other inherited git variable of the caller's reaches any
-    // process, and the folder is gone once the scan returns.
+    // process, and the folder is gone once the scan returns. From 0.9.7 (FIX-250) the processes that read the outgoing commits' texts
+    // name the repository beside that folder in which the scan put them, and no other.
     [Fact]
     public void EveryProcessOfTheScanRunsInAnEmptyFolderOfItsOwnAndReadsTheClonesGitDirectoryByName()
     {
         // Variables of the caller's own, each name this test's alone.
         string[] inherited = ["GITLEAKS_VERICAIRN_SCAN_TEST", "GIT_VERICAIRN_SCAN_TEST"];
         string clone = Path.Combine(Path.GetTempPath(), "vericairn-scan-clone-" + Guid.NewGuid().ToString("N"));
-        string gitDirectory = Path.Combine(clone, ".git");
-        Directory.CreateDirectory(gitDirectory);
+        string gitDirectory = GitDirectory;
+        Directory.CreateDirectory(clone);
         var started = new List<(ProcessStartInfo Info, bool Empty)>();
         var scanner = new GitleaksScanner(info =>
         {
             started.Add((info, Directory.Exists(info.WorkingDirectory) && !Directory.EnumerateFileSystemEntries(info.WorkingDirectory).Any()));
             if (AsksForTheGitDirectory(info)) return Success(gitDirectory + "\n");
-            if (info.FileName == "git") return Success("2");
+            if (info.FileName == "git") return Git(info);
             if (info.ArgumentList[0] == "version") return Success("8.30.1");
             string report = info.ArgumentList.Single(a => a.StartsWith("--report-path=", StringComparison.Ordinal)).Split('=', 2)[1];
             File.WriteAllText(report, "0");
@@ -201,15 +208,20 @@ public sealed class PushProviderTests
         Assert.Equal(["version"], started[0].Info.ArgumentList);
         Assert.Equal(["-C", clone, "rev-parse", "--absolute-git-dir"], Requested(started[1].Info));
         Assert.All(started.Take(2), process => Assert.False(process.Info.Environment.ContainsKey("GIT_DIR") || process.Info.Environment.ContainsKey("GIT_WORK_TREE")));
+        string texts = Path.Combine(Path.GetDirectoryName(folder)!, "texts");
         Assert.All(started.Skip(2), process =>
         {
-            Assert.Equal(gitDirectory, process.Info.Environment["GIT_DIR"]);
+            Assert.Equal(ReadsTexts(process.Info) ? texts : gitDirectory, process.Info.Environment["GIT_DIR"]);
             Assert.Equal(folder, process.Info.Environment["GIT_WORK_TREE"]);
         });
-        ProcessStartInfo scan = Assert.Single(started, process => process.Info.FileName == "gitleaks" && process.Info.ArgumentList[0] == "git").Info;
-        Assert.Equal(folder, scan.ArgumentList[^1]);
-        foreach (string option in new[] { "--config=", "--gitleaks-ignore-path=" })
-            Assert.Equal(Path.GetDirectoryName(folder), Path.GetDirectoryName(scan.ArgumentList.Single(a => a.StartsWith(option, StringComparison.Ordinal))[option.Length..]));
+        ProcessStartInfo[] scans = [.. started.Select(process => process.Info).Where(info => info.FileName == "gitleaks" && info.ArgumentList[0] == "git")];
+        Assert.Equal([false, true], scans.Select(ReadsTexts));
+        foreach (ProcessStartInfo scan in scans)
+        {
+            Assert.Equal(folder, scan.ArgumentList[^1]);
+            foreach (string option in new[] { "--config=", "--gitleaks-ignore-path=" })
+                Assert.Equal(Path.GetDirectoryName(folder), Path.GetDirectoryName(scan.ArgumentList.Single(a => a.StartsWith(option, StringComparison.Ordinal))[option.Length..]));
+        }
     }
 
     // FIX-150, after the Reviewer's review: before gitleaks runs, the scanner reads every commit, tree and blob the push carries, checked
@@ -223,6 +235,10 @@ public sealed class PushProviderTests
     [InlineData("patches truncated", "incomplete")]
     [InlineData("patches time out", "incomplete")]
     [InlineData("gitleaks stops early", "incomplete")]
+    [InlineData("list of commits fails", "incomplete")]
+    [InlineData("a commit cannot be read", "incomplete")]
+    [InlineData("texts' patches fail", "incomplete")]
+    [InlineData("gitleaks stops early in the texts", "incomplete")]
     public void AHistoryReadThatFailsOrStopsEarlyLeavesTheScanIncomplete(string read, string verdict)
     {
         string nothing = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
@@ -231,6 +247,19 @@ public sealed class PushProviderTests
         var scanner = new GitleaksScanner(info =>
         {
             if (AsksForTheGitDirectory(info)) return Success(GitDirectory + "\n");
+            // FIX-250: the same rule holds for the texts of the commits that the push carries.
+            if (ListsCommits(info) && read == "list of commits fails") return new(ProcessOutcome.Exited, true, 128, string.Empty, "untrusted: bad revision");
+            if (ListsCommits(info) && read == "a commit cannot be read") return Success(string.Join('\n', outgoing.Commits.Append(Moved)) + "\n");
+            if (NamesTexts(info)) return Git(info);
+            if (ReadsTexts(info) && info.FileName == "git")
+            {
+                Assert.Equal(["--no-replace-objects", "log", "-p", "-U0", TextRevision, "--full-history", "--no-renames", "-m", "--no-ext-diff", "--no-textconv", "--text",
+                    "--submodule=short", "--output=" + nothing], Requested(info));
+                return read == "texts' patches fail" ? new(ProcessOutcome.Exited, true, 128, string.Empty, "untrusted: unable to read") : Success();
+            }
+            if (ReadsTexts(info))
+                return NothingFound(info, read == "gitleaks stops early in the texts" ? "ERR [git] fatal: unable to read " + new string('e', 40) + "\n" : string.Empty);
+
             if (info.FileName == "git" && info.ArgumentList.Contains("--verify-objects"))
             {
                 reads.Add("objects");
@@ -258,7 +287,7 @@ public sealed class PushProviderTests
                 };
             }
 
-            if (info.FileName == "git") return Success("2");
+            if (info.FileName == "git") return Git(info);
             if (info.ArgumentList[0] == "version") return Success("8.30.1");
             scans++;
             // gitleaks' git read takes exactly the options the scanner's own patch read repeats.
@@ -274,7 +303,7 @@ public sealed class PushProviderTests
         Assert.Equal(verdict == "passed", scan.Passed(Plan));
         Assert.DoesNotContain("untrusted", JsonSerializer.Serialize(scan), StringComparison.Ordinal);
         Assert.Equal(read.StartsWith("objects", StringComparison.Ordinal) ? ["objects"] : ["objects", "patches"], reads);
-        Assert.Equal(read is "complete" or "gitleaks stops early" ? 1 : 0, scans);
+        Assert.Equal(read is "complete" || read.StartsWith("gitleaks", StringComparison.Ordinal) ? 1 : 0, scans);
     }
 
     // FIX-150: the inventory allowance applies only when every file it could reach that the range adds or changes holds nothing but
@@ -333,7 +362,7 @@ public sealed class PushProviderTests
                 };
             }
 
-            if (info.FileName == "git") return Success("2");
+            if (info.FileName == "git") return Git(info);
             if (info.ArgumentList[0] == "version") return Success("8.30.1");
             string configuration = info.ArgumentList.Single(a => a.StartsWith("--config=", StringComparison.Ordinal)).Split('=', 2)[1];
             applied = File.ReadAllBytes(configuration);
@@ -408,7 +437,7 @@ public sealed class PushProviderTests
                 return range == "read fails" ? new(ProcessOutcome.Exited, true, 128, string.Empty, string.Empty) : Success(Encoding.UTF8.GetString(content));
             }
 
-            if (info.FileName == "git") return Success("2");
+            if (info.FileName == "git") return Git(info);
             if (info.ArgumentList[0] == "version") return Success("8.30.1");
             string configuration = info.ArgumentList.Single(a => a.StartsWith("--config=", StringComparison.Ordinal)).Split('=', 2)[1];
             applied = File.ReadAllBytes(configuration);
@@ -439,7 +468,7 @@ public sealed class PushProviderTests
     [InlineData("Failed")]
     public void MissingTimedOutAndIncompleteScannersNeverPass(string outcome)
     {
-        var scanner = new GitleaksScanner(info => AsksForTheGitDirectory(info) ? Success(GitDirectory + "\n") : info.FileName == "git" ? Success("2")
+        var scanner = new GitleaksScanner(info => AsksForTheGitDirectory(info) ? Success(GitDirectory + "\n") : info.FileName == "git" ? Git(info)
             : info.ArgumentList[0] == "version" ? Success("8.30.1")
             : new(Enum.Parse<ProcessOutcome>(outcome), outcome != "NotStarted", null, string.Empty, string.Empty));
         SecretScan scan = scanner.Scan(Path.GetTempPath(), Plan);
@@ -631,7 +660,65 @@ public sealed class PushProviderTests
     private static ProcessResult Success(string output = "") => new(ProcessOutcome.Exited, true, 0, output, string.Empty);
 
     // The clone's git directory, as git names it to the scan's first git process (FIX-160): an existing directory, by an absolute path.
-    private static readonly string GitDirectory = Path.GetTempPath();
+    // The scan reads the texts of the commits that the range is said to hold from it with git itself (FIX-250).
+    private string GitDirectory => outgoing.Directory;
+
+    private const string TextRevision = "refs/vericairn/history-text";
+
+    // Whether a process of the scan reads the outgoing commits' texts, which the scan put into a repository of its own (FIX-250).
+    private static bool ReadsTexts(ProcessStartInfo info) => info.ArgumentList.Any(argument => argument.Contains(TextRevision, StringComparison.Ordinal));
+
+    // Whether git is asked for the commit that holds those texts.
+    private static bool NamesTexts(ProcessStartInfo info) => info.FileName == "git" && info.ArgumentList.Contains("rev-parse") && ReadsTexts(info);
+
+    private static bool ListsCommits(ProcessStartInfo info) => info.FileName == "git" && info.ArgumentList.Contains("^" + Basis);
+
+    // The answer of a git process of the scan that a test does not look at: the commits of the range, the commit of their texts, or a number.
+    private ProcessResult Git(ProcessStartInfo info)
+    {
+        if (NamesTexts(info)) return Success(Moved + "\n");
+        if (!ListsCommits(info)) return Success("2");
+        Assert.Equal(["--no-replace-objects", "rev-list", Head, "^" + Basis, "^" + Basis], Requested(info));
+        return Success(string.Join('\n', outgoing.Commits) + "\n");
+    }
+
+    private static ProcessResult NothingFound(ProcessStartInfo info, string diagnostics = "")
+    {
+        File.WriteAllText(info.ArgumentList.Single(a => a.StartsWith("--report-path=", StringComparison.Ordinal)).Split('=', 2)[1], "0");
+        return new(ProcessOutcome.Exited, true, 0, string.Empty, diagnostics);
+    }
+
+    /// <summary>A repository with the two commits that the fixed plan's range stands for.</summary>
+    public sealed class OutgoingRepository : IDisposable
+    {
+        public string Directory { get; } = Path.Combine(Path.GetTempPath(), "vericairn-outgoing-" + Guid.NewGuid().ToString("N"));
+
+        public IReadOnlyList<string> Commits { get; }
+
+        public OutgoingRepository()
+        {
+            TestPrerequisites.RequireGit();
+            System.IO.Directory.CreateDirectory(Directory);
+            Run("init", "--quiet", "--bare");
+            string tree = Run("write-tree");
+            string first = Run("commit-tree", tree, "-m", "First");
+            Commits = [Run("commit-tree", tree, "-p", first, "-m", "Second"), first];
+        }
+
+        public void Dispose() => WorkspaceCleanup.Delete(Directory);
+
+        private string Run(params string[] arguments)
+        {
+            var info = new ProcessStartInfo("git") { WorkingDirectory = Directory, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+            info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
+            info.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(Directory, "no-configuration");
+            foreach (string argument in (string[])["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", .. arguments])
+                info.ArgumentList.Add(argument);
+            ProcessResult result = BoundedProcess.Run(info, TestTiming.HangTimeout);
+            Assert.True(result is { Outcome: ProcessOutcome.Exited, ExitCode: 0 }, "The fixture's git command did not succeed: " + arguments[0]);
+            return result.StandardOutput.Trim();
+        }
+    }
 
     private static bool AsksForTheGitDirectory(ProcessStartInfo info) => info.FileName == "git" && info.ArgumentList.Contains("--absolute-git-dir");
 
