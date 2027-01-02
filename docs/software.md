@@ -537,13 +537,16 @@ The release as intent, then observed effect:
    evidence has changed, and the computer stops before the release journal knows of that cancellation, nothing
    was started, but the release does not go on. Use the next version number.
 
-   What you record by hand while a release is held counts. If you cancel the release on its own `operation`,
-   the held stop is no longer resumed: use the next version number. If you record a start there, as
+   What you record by hand while a release is held counts. A cancellation ends the release, on its own
+   `operation` or on any of its stops: nothing is resumed any more, and the version needs the next number. This
+   also holds for an earlier stop that another one followed, because the records do not say which of the two
+   came first. `release observe --cancel` of a held release ends it in the same way, also in a copy of the
+   records where a later stop holds it. If you record a start on the release's own `operation`, as
    `dispatched`, `uncertain` or `observed-success`, it is the version's one build, with or without its `run`.
    The release is then neither resumed nor canceled, and the answer leads to that run. Give the number as `run`
    in the `target` if you have it, and observe the release. A failure without a start changes nothing: the
-   approval of the stop still counts. On the stop's own record, a failure closes the stop as a cancellation
-   does. A release whose records name a run is never canceled, whatever the release journal says. A version that a
+   approval of the stop still counts. On the current stop's own record, a failure closes that stop, so it is not
+   resumed either. A release whose records name a run is never canceled, whatever the release journal says. A version that a
    release record calls published or withdrawn at its destination is not submitted again. A `candidate` alone
    does not hold it, since you can record one before its build.
 

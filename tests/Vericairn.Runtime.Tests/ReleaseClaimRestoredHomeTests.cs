@@ -56,6 +56,9 @@ public abstract class ReleaseClaimRestoredHome
                     if (settles) settled++;
                     cases++;
 
+                    // Nothing else holds a build back any longer, and the resumption comes before a cancellation of this home's own.
+                    world.Correct();
+                    world.Do(Command.Resume);
                     foreach (Command command in Enum.GetValues<Command>()) world.Do(command);
                     world.TryEveryWayOut();
                     world.CancelByHand();
@@ -64,7 +67,7 @@ public abstract class ReleaseClaimRestoredHome
                     // The world holds that no build is followed by another or by a record that says otherwise. Here no build follows at all: the
                     // newest records tell of a build, of an outcome that nobody knows, or of a release that a person canceled. Only a person who
                     // settles their own cancellation away lets such a release go on.
-                    Assert.True(world.Builds == before || settles && chain.EndsWith('c'), world.Trace);
+                    Assert.True(world.Open && (world.Builds == before || settles && chain.EndsWith('c')), world.Trace);
                 }
             }
         }
@@ -188,20 +191,61 @@ public sealed class ReleaseClaimRestoredHomeAnswerTests : ReleaseClaimRestoredHo
     [Theory]
     [InlineData("heh")]
     [InlineData("heb")]
-    public void AStopThatALaterOneSettledCanBeCanceledByHandWithoutAnEffect(string chain)
+    public void TheCancellationOfAnEarlierStopEndsTheReleaseToo(string chain)
     {
-        // The host refused the first approved stop, and the release is held by the next one. The first one's record is still open. To cancel it says
-        // nothing of the second.
+        // The host refused the first approved stop, and the release is held by the next one. A cancellation of the first one can have been written
+        // before there was a second, in a home that was put back since. The records do not say which.
         using var world = new World();
         world.Run(chain);
         RecordEnvelope[] stops = world.Stops();
         Assert.Equal(2, stops.Length);
         WriteOutcome written = world.ByHand(stops[0], body => { (body["status"], body["reconciliation"]) = ("canceled", "It is settled."); return body; });
         Assert.True(written.Ok, written.Problem?.Message);
+        world.Correct();
 
         world.Do(Command.Resume);
 
-        Assert.True(world.Builds == 1, world.Trace);
+        Assert.Equal($"Operation {written.Written!.Id} canceled release 1.0.0 apart from its stop {stops[1].Id}, so the stop is not resumed. Next: use the next version number, for example 1.0.1.",
+            world.Answers[^1].Message);
+        world.TryEveryWayOut();
+        Assert.True(world.Builds == 0, world.Trace);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACancellationFromBeforeTheHomeWasPutBackEndsTheReleaseBehindALaterStop(bool byHand)
+    {
+        // Held, and canceled by hand or with the release's own command. The home is put back to the hold. There the approved stop is resumed and
+        // refused, so the next stop holds the release. The cancellation then comes back.
+        using var world = new World();
+        Copy backup = world.Run("he")[^1];
+        RecordEnvelope first = Assert.Single(world.Stops());
+        if (byHand) Assert.True(world.Say("canceled", ofTheStop: true).Ok, world.Trace);
+        else
+        {
+            world.Do(Command.Cancel);
+            Assert.EndsWith(": canceled. That ends the release, also in a copy of its records where a later stop holds it. Next: use the next version number, for example 1.0.1. Your reason: It never left.",
+                Assert.Single(world.Answers).Message, StringComparison.Ordinal);
+        }
+
+        RecordEnvelope canceled = world.Service.Session.Load().Latest(first);
+        Assert.Equal("canceled", EstateModel.BodyString(canceled, "status"));
+        Copy newest = world.Take();
+        world.PutBack(backup);
+        world.Step('b');
+        RecordEnvelope next = Assert.Single(world.Stops(), stop => stop.Id != first.Id);
+        Assert.NotNull(world.Approve(next));
+        world.Pull(newest);
+        world.Correct();
+
+        world.Do(Command.Resume);
+
+        Assert.Equal($"Operation {canceled.Id} canceled release 1.0.0 apart from its stop {next.Id}, so the stop is not resumed. Next: use the next version number, for example 1.0.1.",
+            world.Answers[^1].Message);
+        Assert.True(world.Open && world.Builds == 0, world.Trace);
+        world.TryEveryWayOut();
+        Assert.True(world.Builds == 0, world.Trace);
     }
 
     [Fact]

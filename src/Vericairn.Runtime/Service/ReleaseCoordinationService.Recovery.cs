@@ -287,27 +287,25 @@ internal sealed partial class ReleaseCoordinationService
     /// </summary>
     /// <remarks>
     /// A run, a start or an intent without its outcome counts as started, whatever followed it, and so does a version that a release record
-    /// calls published or withdrawn at this destination. A cancellation ends the release. A failure without a start says nothing new; written
-    /// on the stop's own record it closes the stop.
+    /// calls published or withdrawn at this destination. A cancellation ends the release, also one of an earlier stop: whether that stop had
+    /// been followed by another one when it was written is nowhere on record. A failure without a start says nothing new; written on the
+    /// stop's own record it closes the stop.
     /// </remarks>
     private SinceHeld RecordedSince(EstateModel model, RecordEnvelope current, RecordEnvelope stopped)
     {
         IReadOnlyList<string> line = model.Chain(current);
         HashSet<string> before = CameAfter(model, stopped);
-        // What became of an earlier stop of this release is settled by the one that followed it.
-        HashSet<string> settled = [.. before.Select(id => NamedStop(model.ById[id].Body)?.Stop).OfType<string>()];
         List<RecordEnvelope> starts = [], ends = [], runs = [];
         foreach (RecordEnvelope record in OfTheVersion(model, current))
         {
             if (before.Contains(record.Id) || OutwardExposure.IsStop(record)) continue;
-            string first = model.Chain(record)[0];
-            bool names = ResumedStop(record, stopped), run = RunOf(record) is not null, ofTheStop = first == stopped.Id;
+            bool names = ResumedStop(record, stopped), run = RunOf(record) is not null, ofTheStop = model.Chain(record)[0] == stopped.Id;
             if (run) runs.Add(record);
             // An attempt is a revision of the release's own record that names the stop. The current record says what became of it, where it follows it.
             if (names && line.Contains(record.Id, StringComparer.Ordinal)) continue;
             if (run || CountsAsAStart(record)) starts.Add(record);
             string? status = EstateModel.BodyString(record, "status");
-            if (model.IsCurrent(record) && !NamesItAnew(model, record) && !settled.Contains(first) && (status == "canceled" || status == "known-failure" && ofTheStop && !names)) ends.Add(record);
+            if (model.IsCurrent(record) && !NamesItAnew(model, record) && (status == "canceled" || status == "known-failure" && ofTheStop && !names)) ends.Add(record);
         }
 
         JsonElement held = stopped.Body.GetProperty("target");

@@ -164,6 +164,16 @@ internal sealed class ReleaseClaimWorld : IDisposable
     /// <summary>Removes every cause that held a build back.</summary>
     public void Correct() => (Next, Exposed, LastCheck, Early) = (Outcome.Started, false, Change.None, false);
 
+    /// <summary>
+    /// Whether a build could have started since the records last changed: a command that starts one ran to its end, every cause outside
+    /// Vericairn that holds one back was removed, and nobody had canceled the held release before it. A case that is not open proves nothing
+    /// of the rule, since no build would have started without it either.
+    /// </summary>
+    public bool Open { get; private set; }
+
+    // This home's own cancellation of a held release, after which nothing starts in any case.
+    private bool over;
+
     /// <summary>The commands that could start a build, or sign that none was started, one after the other.</summary>
     public void TryEveryWayOut()
     {
@@ -177,6 +187,7 @@ internal sealed class ReleaseClaimWorld : IDisposable
     {
         Commands++;
         int reached = 0;
+        bool held = Stops().Length > 0, free = !over && (Next, Exposed, LastCheck) == (Outcome.Started, false, Change.None) && command == (held ? Command.Resume : Command.SubmitReconciled);
         bool known = home.Builds > 0 || Releases().Overlaps(started);
         Expose();
         if (Early) Apply();
@@ -203,6 +214,8 @@ internal sealed class ReleaseClaimWorld : IDisposable
 
         changed = false;
         Answers = answers;
+        Open |= free && !ended;
+        over |= held && command == Command.Cancel && answers.Exists(answer => answer is { Ok: true, Status: "canceled" });
         trace.Add($"{(homes.Count > 1 ? $"Home {homes.IndexOf(home) + 1}, " : "")}{command}{(ended ? $", ended at {end}" : "")}: "
             + string.Join(" | ", answers.Select(answer => $"{answer.Status} [{answer.Recovery?.Evidence}] {answer.Message}")) + $" ({home.Builds} builds)");
         home.Reopen();
@@ -383,6 +396,7 @@ internal sealed class ReleaseClaimWorld : IDisposable
     public void Restore(Copy records, Copy? end = null, string? start = null)
     {
         if (start is not null) trace.Clear();
+        (Open, over) = (false, false);
         trace.Add(start ?? "The records are put back to an earlier copy.");
         foreach (string path in Files().Where(path => !records.Files.ContainsKey(path)).ToArray()) File.Delete(Path.Combine(Service.Root, path));
         foreach ((string path, byte[] bytes) in records.Files)

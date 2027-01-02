@@ -53,6 +53,7 @@ public abstract class ReleaseClaimPerson
             if (all) cases += PutBackAndPulledIn(world, chain, said, ofTheStop, copies);
             for (int moment = 0; moment < journals.Length; moment++)
             {
+                bool open = false;
                 // A resumption that is refused writes nothing, so the cancellation after it stands where it would have stood first.
                 foreach (Command first in all ? Enum.GetValues<Command>() : [Command.Resume])
                 {
@@ -69,8 +70,11 @@ public abstract class ReleaseClaimPerson
                     // The world holds that no build is followed by another, or by a record or an answer that says otherwise. Only a failure lets a release go on.
                     Assert.True(world.Builds == builds || said == "F" && builds == 0, world.Trace);
                     if (world.Builds > builds) went++;
+                    open |= world.Open;
                     cases++;
                 }
+
+                Assert.True(open, world.Trace);
             }
         }
 
@@ -88,6 +92,7 @@ public abstract class ReleaseClaimPerson
         {
             foreach (string meanwhile in new[] { "", "b", "h", "e", "eh", "em", "c", "a", "ae" })
             {
+                bool open = false, went = false;
                 foreach (Command first in Enum.GetValues<Command>())
                 {
                     world.Restore(copies[^1], copies[^1], $"{chain}: {said} on the {(ofTheStop ? "stop's" : "release's")} record, put back to the moment after step {backup}, then '{meanwhile}', then the newest records");
@@ -98,7 +103,7 @@ public abstract class ReleaseClaimPerson
                     world.PutBack(copies[backup]);
                     int builds = world.Builds;
                     foreach (char letter in meanwhile) world.Step(letter);
-                    if (world.Builds > builds) break;
+                    if (went = world.Builds > builds) break;
                     world.Pull(newest);
                     world.Correct();
 
@@ -108,8 +113,11 @@ public abstract class ReleaseClaimPerson
 
                     // A failure alone, and a build that was never started, let the release go on to its one build.
                     Assert.True(world.Builds == builds || said == "F" && builds == 0, world.Trace);
+                    open |= world.Open;
                     cases++;
                 }
+
+                Assert.True(open || went, world.Trace);
             }
         }
 

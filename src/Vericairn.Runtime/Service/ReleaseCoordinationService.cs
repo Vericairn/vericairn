@@ -1236,7 +1236,9 @@ internal sealed partial class ReleaseCoordinationService(
                     RecordEnvelope cancellation = session.Load().ById[canceled.Written!.Id];
                     _ = releaseStop is null ? dispatchJournal.TakeOver(JournalIdentity(identity), current, cancellation)
                         : dispatchJournal.Spend(JournalIdentity(identity), current, cancellation, releaseStop);
-                    return new ReleaseResponse(identity, "canceled", $"{identity}: canceled; {request.Cancel}", true, canceled.Written);
+                    return new ReleaseResponse(identity, "canceled", releaseStop is null ? $"{identity}: canceled; {request.Cancel}"
+                        : $"{identity}: canceled. That ends the release, also in a copy of its records where a later stop holds it. Next: {NextNumber(request.Version)} Your reason: {request.Cancel}",
+                        true, canceled.Written);
                 }
                 catch (WorkingTreeLockException conflict)
                 {
