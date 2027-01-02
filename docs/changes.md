@@ -1496,10 +1496,10 @@ keeps the audit incomplete and raises no ask by itself. While a merge's audit is
 incomplete, coverage stays where it was. The next merge's audit then starts at
 the same commit and names the same commits again.
 
-A checked merge's audit says nothing about a commit that an earlier audit named
-when the branch lost that commit and has it again, so run `changes audit` after
-a branch was put back: it names every commit without a checked merge that the
-branch has after its start.
+A checked merge's audit says nothing about a commit that a complete audit of an
+earlier merge named, also when the branch lost that commit and has it again. So
+run `changes audit` after a branch was put back: it names every commit without a
+checked merge that the branch has after its start.
 
 An older merge can still have an incomplete audit when a later merge is audited
 past it. `changes observe` of the older merge then starts after the later one.
