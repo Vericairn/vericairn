@@ -1591,7 +1591,7 @@ under `docs/` outside `docs/releases/`, and the root `README.md` and `ROADMAP.md
 the test classes that read the repository's documentation. A merge queue group, a push to main or a
 `release/*` branch whose commit the queue has not already tested (above), and a manual run run the full gate:
 every platform's shares, both Remote builds and the packaging path, docs-only groups included. The shares are
-balanced by each test class's measured duration, with six on Windows, four on macOS and three on Linux.
+balanced by each test class's measured duration, with seven on Windows, four on macOS and three on Linux.
 `ci-gate`, the one `ci.yml` check the branch rulesets require beside `secret-scan`, passes only when every job
 the event runs passed, and for every event but a pull request it requires the full gate whatever the run
 planned, with every share the shard plan gives each platform. A run that failed only because GitHub's runners

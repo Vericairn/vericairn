@@ -9,7 +9,7 @@
       "reserve": 0.11
     },
     "windows-latest": {
-      "shares": 6,
+      "shares": 7,
       "reserve": 0.04
     }
   },
@@ -1155,9 +1155,10 @@
       "Vericairn.Workbench.Tests.ReleaseNoticeTests": 6.76,
       "Vericairn.Workbench.Tests.ReleaseRecoveryWorkspaceTests": 3.05,
       "Vericairn.Workbench.Tests.ReviewFindingsTests": 6.98,
+      "Vericairn.Workbench.Tests.ReviewFormTests": 191.1,
       "Vericairn.Workbench.Tests.ReviewNoticeAndLayoutTests": 33.51,
       "Vericairn.Workbench.Tests.ReviewSubmissionTests": 116.4,
-      "Vericairn.Workbench.Tests.ReviewTabTests": 397.38,
+      "Vericairn.Workbench.Tests.ReviewTabTests": 206.28,
       "Vericairn.Workbench.Tests.RunCardTests": 2.7,
       "Vericairn.Workbench.Tests.SharedApiValuesTests": 0.48,
       "Vericairn.Workbench.Tests.ShellSmokeTests": 2.95,
