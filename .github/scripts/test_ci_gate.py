@@ -14,7 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 STEP = "      - name: Require every job this event runs\n"
-COUNTS = {"ubuntu-latest": 3, "macos-latest": 4, "windows-latest": 6}
+COUNTS = {"ubuntu-latest": 3, "macos-latest": 4, "windows-latest": 7}
 FULL_GATE = ("plan", "workflow-policy", "build-test", "dotnet-11", "remote-ios", "remote-android", "package")
 ci_plan = runpy.run_path(str(Path(__file__).with_name("ci-plan.py")))
 
