@@ -81,13 +81,17 @@ internal static class CliHarness
         finally { Console.SetIn(previous); }
     }
 
+    internal static Outcome RunWithApiAndErrorWriter(IEstateApi api, StringWriter error, params string[] args) =>
+        RunCommand(new(new(), new NoReleaseSource(), TimeProvider.System), api, args, capturedError: error);
+
     internal static Outcome RunWithOperatorInput(IEstateApi api, byte[] input, params string[] args) =>
         RunCommand(new(new(), new NoReleaseSource(), TimeProvider.System), api, args, () => input);
 
-    private static Outcome RunCommand(ReleaseUpdates? updates, IEstateApi? api, string[] args, Func<byte[]>? operatorStandardInput = null)
+    private static Outcome RunCommand(ReleaseUpdates? updates, IEstateApi? api, string[] args, Func<byte[]>? operatorStandardInput = null,
+        StringWriter? capturedError = null)
     {
         var standardOut = new StringWriter { NewLine = "\n" };
-        var standardError = new StringWriter { NewLine = "\n" };
+        var standardError = capturedError ?? new StringWriter { NewLine = "\n" };
         TextWriter previousOut = Console.Out;
         TextWriter previousError = Console.Error;
         Console.SetOut(standardOut);

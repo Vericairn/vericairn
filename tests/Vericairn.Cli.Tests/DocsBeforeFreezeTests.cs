@@ -194,6 +194,7 @@ public sealed class DocsBeforeFreezeTests
     [Fact]
     public void TheEstatesEarlierReleasesAreCheckedAndEachChecksOutcomeIsRecordedAtTheGuidesCleanCommit()
     {
+        CliHarness.EnsureHome(); // The fixture registers its clone in the home that the commands read.
         using var f = new DocumentPassFixture();
         CliHarness.Outcome Run(params string[] args) => CliHarness.RunWithApi(f.Service, null, ["--estate", f.Estate.Root, .. args]);
         string declaration = Path.Combine(f.Repository.Root, "docs", "releases", "documents.json");
@@ -269,6 +270,7 @@ public sealed class DocsBeforeFreezeTests
     [Fact]
     public void WithoutPreviousOrByTheCheckReadsTheEstatesEarlierReleasesThroughAReadOnlyRuntime()
     {
+        CliHarness.EnsureHome(); // The fixture registers its clone in the home that the commands read.
         using var f = new DocumentPassFixture();
         string declaration = Path.Combine(f.Repository.Root, "docs", "releases", "documents.json");
         f.Repository.WriteFile("docs/releases/documents.json", """["install.md"]""");

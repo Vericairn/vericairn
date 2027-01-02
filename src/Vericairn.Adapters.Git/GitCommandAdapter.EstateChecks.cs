@@ -5,10 +5,11 @@ using System.Diagnostics;
 using System.Globalization;
 using Vericairn.Records.Estate;
 using Vericairn.Runtime.Providers;
+using Vericairn.Runtime.Workers;
 
 namespace Vericairn.Adapters.Git;
 
-public sealed partial class GitCommandAdapter
+public sealed partial class GitCommandAdapter : ISourceHeadFiles
 {
     /// <inheritdoc />
     public IReadOnlySet<string>? IgnoredEstateEntries(string root)
@@ -128,14 +129,97 @@ public sealed partial class GitCommandAdapter
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentException.ThrowIfNullOrWhiteSpace(commit);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        string git = Path.Combine(root, ".git");
-        if (!Directory.Exists(git) && !File.Exists(git)) return null;
-        if (commit.Length is not (40 or 64) || !commit.All(char.IsAsciiHexDigitLower) || path.StartsWith('-') || path.Contains(':', StringComparison.Ordinal)) return null;
+        if (commit.Length is not (40 or 64) || !commit.All(char.IsAsciiHexDigitLower) || !CommitFilePath(path)) return null;
         try
         {
-            return GitFileSource.RunIsolated(root, out byte[] bytes, "cat-file", "blob", commit + ":" + path) == 0 ? bytes : null;
+            using GitHardening? hardening = GitFileSource.OpenView(root, out _);
+            if (hardening is null) return null;
+            string prefix = CommitPathPrefix(hardening, hardening.Acquire(root).Root, root);
+            return GitFileSource.RunIsolated(hardening, root, out byte[] bytes, "cat-file", "blob", commit + ":" + prefix + path) == 0 ? bytes : null;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { return null; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or ProviderRefusedException) { return null; }
+    }
+
+    SourceHeadFiles? ISourceHeadFiles.ReadFilesAtHead(string root, IReadOnlyList<string> paths)
+    {
+        if (AcquisitionGitView.FindRoot(root) is not { } repository) return null;
+
+        using GitHardening hardening = Harden();
+        // In a linked worktree, a submodule or beside a separate Git folder, .git is a file. Git says which folders it stands for.
+        // Only this read follows them outside the operator boundary.
+        (string Administration, string Common)? folders = null;
+        if (new FileInfo(Path.Combine(repository, ".git")) is { Exists: true, LinkTarget: null })
+            folders = Locate(hardening, repository, root, "--git-dir", "--git-common-dir") is [{ Length: > 0 } administration, { Length: > 0 } common]
+                ? (administration, common)
+                : throw new ProviderRefusedException("Git could not find the folders that the repository's .git file names.");
+        AcquisitionGitView view = hardening.Acquire(root, folders);
+        string prefix = CommitPathPrefix(hardening, view.Root, root);
+        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        if (Git(hardening, view.Directory, out string head, "rev-parse", "--verify", "--quiet", "HEAD^{commit}") != 0)
+        {
+            // show-ref also returns 1 for a malformed loose ref. Only an absent branch can be unborn.
+            if (Git(hardening, view.Directory, out string branch, "symbolic-ref", "--quiet", "--no-recurse", "HEAD") == 0
+                && branch.Trim() is string reference && reference.StartsWith("refs/heads/", StringComparison.Ordinal)
+                && Git(hardening, view.Directory, out _, "check-ref-format", reference) == 0
+                && !Path.Exists(Path.Combine(view.Directory, reference))
+                && Git(hardening, view.Directory, out _, "show-ref", "--verify", "--quiet", reference) == 1)
+                return new SourceHeadFiles(null, files);
+
+            throw new ProviderRefusedException("Git could not read the checked-out commit.");
+        }
+
+        string commit = head.Trim();
+        if (!WorkspaceGitScope.ObjectId(commit))
+            throw new ProviderRefusedException("Git did not return an exact id for the checked-out commit.");
+
+        foreach (string path in paths)
+        {
+            if (!CommitFilePath(path)) throw new ProviderRefusedException($"The pin path {path} cannot be read as a repository-relative file.");
+            string name = prefix + path;
+            if (Git(hardening, view.Directory, out string entry, "ls-tree", "-z", "--full-tree", commit, "--", ":(literal)" + name) != 0)
+                throw new ProviderRefusedException($"Git could not read the committed tree entry for {path}.");
+            if (entry.Length == 0) continue;
+
+            int tab = entry.IndexOf('\t');
+            if (tab < 0 || entry[(tab + 1)..] != name + "\0"
+                || !(entry.StartsWith("100644 blob ", StringComparison.Ordinal) || entry.StartsWith("100755 blob ", StringComparison.Ordinal)))
+                throw new ProviderRefusedException($"The committed path {path} is not a regular file.");
+
+            if (GitFileSource.RunIsolated(hardening, root, out byte[] bytes, "cat-file", "blob", commit + ":" + name) != 0)
+                throw new ProviderRefusedException($"Git could not read the committed blob for {path}.");
+
+            files.Add(path, bytes);
+        }
+
+        return new SourceHeadFiles(commit, files);
+    }
+
+    private static bool CommitFilePath(string path) => !path.StartsWith('-') && !path.Contains(':', StringComparison.Ordinal)
+        && !path.Contains('\\', StringComparison.Ordinal) && path.Split('/').All(part => part is not ("" or "." or ".."));
+
+    // Git's own spelling of the estate's place, as its trees hold it. The file system can keep an accent in another form.
+    private string CommitPathPrefix(GitHardening hardening, string repository, string root) =>
+        WorkspacePaths.Canonical(root) == repository ? string.Empty
+        : Locate(hardening, repository, root, "--show-prefix") is [{ Length: > 1 } prefix] && prefix.EndsWith('/') ? prefix
+        : throw new ProviderRefusedException("Git could not place the estate in the repository's working tree.");
+
+    // rev-parse names places alone. It opens no object, starts no program that the repository names, and writes nothing.
+    private string[]? Locate(GitHardening hardening, string repository, string root, params string[] questions)
+    {
+        string top = WorkspacePaths.Canonical(repository);
+        string marker = Path.Combine(top, ".git");
+        var info = new ProcessStartInfo("git")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+            CreateNoWindow = true, WorkingDirectory = WorkspacePaths.Canonical(root),
+        };
+        hardening.Apply(info, ["--git-dir=" + (Path.Exists(marker) ? marker : top), "--work-tree=" + top, "rev-parse", "--path-format=absolute", .. questions]);
+        ProcessResult result = run(info);
+        if (result.Outcome != ProcessOutcome.Exited)
+            throw new ProviderRefusedException($"Git could not say where the repository keeps its data: git {result.Description}.");
+        if (result.ExitCode != 0) return null;
+        string[] answers = result.StandardOutput.TrimEnd('\n').Split('\n');
+        return answers.Length == questions.Length ? answers : null;
     }
 
     /// <summary>Runs git against the estate's own repository with both directories pinned, ambient overrides, alternate indexes and configuration discarded, and no fsmonitor or signature program.</summary>

@@ -15,6 +15,7 @@ public sealed class DocsPassCommandTests
     [Fact]
     public void ListsReleaseChangesWritesOnlyPatchFilesAndAssignsOneSelectedDocument()
     {
+        CliHarness.EnsureHome(); // The fixture registers its clone in the home that the commands read.
         using var f = new DocumentPassFixture();
         using var output = new TestEstate();
         CliHarness.Outcome Run(params string[] args) => CliHarness.RunWithApi(f.Service, null, ["--estate", f.Estate.Root, .. args]);
@@ -46,6 +47,7 @@ public sealed class DocsPassCommandTests
     [Fact]
     public void JsonReadPreservesTypedPatchesAndInvalidSelectionsOrIncompleteAssignmentOptionsWriteNothing()
     {
+        CliHarness.EnsureHome(); // The fixture registers its clone in the home that the commands read.
         using var f = new DocumentPassFixture();
         CliHarness.Outcome Run(params string[] args) => CliHarness.RunWithApi(f.Service, null, ["--estate", f.Estate.Root, .. args]);
         CliHarness.Outcome listing = Run("--json", "docs", "pass", "0.2.0", "--product", "widget");
