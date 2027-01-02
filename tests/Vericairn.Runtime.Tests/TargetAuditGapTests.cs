@@ -21,7 +21,7 @@ public sealed class TargetAuditGapTests
     [InlineData("unreadable endpoint", Unreadable)]
     [InlineData("invalid side list", "side commit")]
     [InlineData("rewritten target", "rewritten")]
-    public void FiveObservationsOfOneMergeReuseTheGapOnDisk(string condition, string finding)
+    public void EachObservationOfAMergeWithAGapAuditsItAgainAndAsks(string condition, string finding)
     {
         var provider = new TargetAuditTests.AuditProvider();
         using var fixture = new Fixture(provider: provider);
@@ -62,23 +62,23 @@ public sealed class TargetAuditGapTests
             .Select(_ => fixture.Service.ChangesObserve(request)).ToArray();
 
         Assert.Equal(6, reads);
-        Assert.Single(fixture.Service.Session.Load().Current("ask"));
-        Assert.Single(AuditReceipts(fixture));
-        Assert.Equal(15, custody.Reasons.Count);
-        Assert.Equal(Enumerable.Repeat((3, 3), 5), fixture.Service.PresencePrompts(new(cursor)).Notices
+        Assert.Equal(6, fixture.Service.Session.Load().Current("ask").Count());
+        Assert.Equal(6, AuditReceipts(fixture).Length);
+        Assert.Equal(35, custody.Reasons.Count);
+        Assert.Equal(Enumerable.Repeat((7, 7), 5), fixture.Service.PresencePrompts(new(cursor)).Notices
             .Where(notice => notice.Kind == "finished").Select(notice => (notice.Count, notice.Made)));
         Assert.All(observations, observed =>
         {
             Assert.True(observed.Ok, observed.Message);
             Assert.Equal(merge.Operation, observed.Operation);
-            Assert.Equal(merge.Audit, observed.Audit);
-            Assert.Equal(merge.AuditAsk, observed.AuditAsk);
+            AssertGap(fixture, observed.Audit, observed.AuditAsk, finding);
         });
+        Assert.Equal(6, observations.Append(merge).Select(observed => observed.AuditAsk).Distinct().Count());
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
     [Fact]
-    public void OnDemandAuditAndObservationOfTheSameEndpointReturnTheMergeGap()
+    public void AnAuditOnDemandAsksAgainAboutTheGapThatAMergesAuditFound()
     {
         var provider = new TargetAuditTests.AuditProvider
         {
@@ -95,20 +95,20 @@ public sealed class TargetAuditGapTests
         AssertGap(fixture, merge.Audit, merge.AuditAsk, Unreadable);
         var request = new ChangesAuditRequest(fixture.Product, fixture.Estate.OperatorId);
 
-        ChangeResponse audit = WithPresence(fixture, custody, 0, () => fixture.Service.ChangesAudit(request));
+        ChangeResponse audit = WithPresence(fixture, custody, 4, () => fixture.Service.ChangesAudit(request));
         Assert.Equal("uncertain", audit.Status);
-        Assert.Equal(merge.Audit, audit.Observation);
-        Assert.Equal(merge.AuditAsk, audit.Ask);
+        AssertGap(fixture, audit.Observation, audit.Ask, Unreadable);
+        Assert.NotEqual(merge.AuditAsk, audit.Ask);
         ChangeResponse observed = WithPresence(fixture, custody, 0,
             () => fixture.Service.ChangesObserve(new(audit.Observation!.Id, fixture.Estate.OperatorId)));
         Assert.Equal(audit.Observation, observed.Observation);
         Assert.Equal(audit.Ask, observed.Ask);
-        Assert.Single(AuditReceipts(fixture));
-        Assert.Single(fixture.Service.Session.Load().Current("ask"));
+        Assert.Equal(2, AuditReceipts(fixture).Length);
+        Assert.Equal(2, fixture.Service.Session.Load().Current("ask").Count());
     }
 
     [Fact]
-    public void ACheckedMergeCanReuseTheGapThatAnOnDemandAuditRecordedFirst()
+    public void AMergeAsksInItsOwnAuditAboutAGapThatAnOnDemandAuditFoundFirst()
     {
         var provider = new TargetAuditTests.AuditProvider
         {
@@ -133,19 +133,19 @@ public sealed class TargetAuditGapTests
         string by = fixture.Estate.OperatorId;
         ChangeResponse audit = WithPresence(fixture, custody, 4, () => fixture.Service.ChangesAudit(new(fixture.Product, by)));
         AssertGap(fixture, audit.Observation, audit.Ask, Unreadable);
-        ChangeResponse observed = WithPresence(fixture, custody, 3,
+        ChangeResponse observed = WithPresence(fixture, custody, 7,
             () => fixture.Service.ChangesObserve(new(merge.Operation!.Id, by)));
 
         Assert.True(observed.Ok, observed.Message);
-        Assert.Equal(audit.Observation, observed.Audit);
-        Assert.Equal(audit.Ask, observed.AuditAsk);
-        Assert.Single(AuditReceipts(fixture));
-        Assert.Single(fixture.Service.Session.Load().Current("ask"));
+        AssertGap(fixture, observed.Audit, observed.AuditAsk, Unreadable);
+        Assert.NotEqual(audit.Ask, observed.AuditAsk);
+        Assert.Equal(2, AuditReceipts(fixture).Length);
+        Assert.Equal(2, fixture.Service.Session.Load().Current("ask").Count());
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
     [Fact]
-    public void AChangedGapAndAnUnmatchedCommitAtTheSameEndpointEachRaiseAnAsk()
+    public void EachAuditAsksAboutAllThatItFound()
     {
         string reason = Unreadable;
         bool readOlderLanding = false;
@@ -173,14 +173,14 @@ public sealed class TargetAuditGapTests
         readOlderLanding = true;
         ChangeResponse unmatched = Audit(4);
         RecordEnvelope ask = AssertGap(fixture, unmatched.Observation, unmatched.Ask, $"Target commit `{DirectPush}` has no recorded checked merge.");
-        // The gap has its ask already, so this one is about the new commit only.
-        Assert.DoesNotContain(reason, EstateModel.BodyString(ask, "question"), StringComparison.Ordinal);
+        // The gap has an ask already, and this one names it again.
+        Assert.Contains(reason, EstateModel.BodyString(ask, "question"), StringComparison.Ordinal);
         Assert.NotEqual(changed.Ask, unmatched.Ask);
-        ChangeResponse repeat = Audit(0);
-        Assert.Equal(unmatched.Observation, repeat.Observation);
-        Assert.Equal(unmatched.Ask, repeat.Ask);
-        Assert.Equal(3, AuditReceipts(fixture).Length);
-        Assert.Equal(3, fixture.Service.Session.Load().Current("ask").Count());
+        ChangeResponse repeat = Audit(4);
+        Assert.NotEqual(unmatched.Observation, repeat.Observation);
+        Assert.NotEqual(unmatched.Ask, repeat.Ask);
+        Assert.Equal(4, AuditReceipts(fixture).Length);
+        Assert.Equal(4, fixture.Service.Session.Load().Current("ask").Count());
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
@@ -210,16 +210,16 @@ public sealed class TargetAuditGapTests
         RecordEnvelope newAsk = AssertGap(fixture, reopened.Observation, reopened.Ask, Unreadable);
         Assert.NotEqual(originalAsk.Id, newAsk.Id);
         Assert.Equal(EstateModel.BodyString(originalAsk, "question"), EstateModel.BodyString(newAsk, "question"));
-        Assert.Equal(reopened.Ask, Audit(0).Ask);
-        Assert.Equal(3, AuditReceipts(fixture).Length);
-        Assert.Equal(2, fixture.Service.Session.Load().Current("ask").Count());
+        Assert.NotEqual(reopened.Ask, Audit(4).Ask);
+        Assert.Equal(4, AuditReceipts(fixture).Length);
+        Assert.Equal(3, fixture.Service.Session.Load().Current("ask").Count());
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void AnInterruptedGapAskIsRecoveredBeforeAnUnchangedRepeat(bool observeReceipt)
+    public void AnInterruptedGapAskIsRecoveredBeforeTheNextAudit(bool observeReceipt)
     {
         int reads = 0;
         var provider = new TargetAuditTests.AuditProvider
@@ -253,16 +253,16 @@ public sealed class TargetAuditGapTests
         Assert.Equal(1, reads);
         Assert.Equal(interrupted.Observation, recovered.Observation);
         AssertGap(fixture, recovered.Observation, recovered.Ask, Unreadable);
-        ChangeResponse repeated = WithPresence(fixture, custody, 0, () => fixture.Service.ChangesAudit(request));
-        Assert.Equal(recovered.Observation, repeated.Observation);
-        Assert.Equal(recovered.Ask, repeated.Ask);
-        Assert.Single(AuditReceipts(fixture));
-        Assert.Single(fixture.Service.Session.Load().Current("ask"));
+        ChangeResponse repeated = WithPresence(fixture, custody, 4, () => fixture.Service.ChangesAudit(request));
+        Assert.NotEqual(recovered.Observation, repeated.Observation);
+        Assert.NotEqual(recovered.Ask, repeated.Ask);
+        Assert.Equal(2, AuditReceipts(fixture).Length);
+        Assert.Equal(2, fixture.Service.Session.Load().Current("ask").Count());
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
     [Fact]
-    public void ARepeatedMergeObservationRecoversAnInterruptedGapAskOnce()
+    public void AMergeObservationRecoversAnInterruptedGapAskAndThenAuditsAgain()
     {
         var provider = new TargetAuditTests.AuditProvider
         {
@@ -285,23 +285,24 @@ public sealed class TargetAuditGapTests
         fixture.Reopen();
         custody = UsePresence(fixture, device);
         var request = new ChangesObserveRequest(merge.Operation!.Id, fixture.Estate.OperatorId);
-        ChangeResponse recovered = WithPresence(fixture, custody, 4, () => fixture.Service.ChangesObserve(request));
+        ChangeResponse recovered = WithPresence(fixture, custody, 8, () => fixture.Service.ChangesObserve(request));
 
+        // The lost ask comes first, and it is about the first audit.
         Assert.True(recovered.Ok, recovered.Message);
-        Assert.Equal(merge.Audit, recovered.Audit);
         AssertGap(fixture, recovered.Audit, recovered.AuditAsk, Unreadable);
-        ChangeResponse repeated = WithPresence(fixture, custody, 3, () => fixture.Service.ChangesObserve(request));
-        Assert.Equal(recovered.Audit, repeated.Audit);
-        Assert.Equal(recovered.AuditAsk, repeated.AuditAsk);
-        Assert.Single(AuditReceipts(fixture));
-        Assert.Single(fixture.Service.Session.Load().Current("ask"));
+        RecordEnvelope[] asks = [.. fixture.Service.Session.Load().Current("ask").OrderBy(ask => ask.Id, StringComparer.Ordinal)];
+        Assert.Equal(new[] { merge.Audit.Id, recovered.Audit!.Id }, asks.Select(ask => ask.Subject!.Id));
+        ChangeResponse repeated = WithPresence(fixture, custody, 7, () => fixture.Service.ChangesObserve(request));
+        Assert.NotEqual(recovered.AuditAsk, repeated.AuditAsk);
+        Assert.Equal(3, AuditReceipts(fixture).Length);
+        Assert.Equal(3, fixture.Service.Session.Load().Current("ask").Count());
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void AnAnsweredOrWithdrawnAskStillNamesTheUnchangedGap(bool withdraw)
+    public void AnUnchangedGapIsAskedAboutAgainAfterItsAskWasAnsweredOrWithdrawn(bool withdraw)
     {
         var provider = new TargetAuditTests.AuditProvider
         {
@@ -329,13 +330,13 @@ public sealed class TargetAuditGapTests
         }
         Assert.Equal(withdraw ? "withdrawn" : "answered", Asks.State(fixture.Service.Session.Load(), ask).State);
 
-        ChangeResponse repeated = WithPresence(fixture, custody, 0, () => fixture.Service.ChangesAudit(request));
+        ChangeResponse repeated = WithPresence(fixture, custody, 4, () => fixture.Service.ChangesAudit(request));
 
-        Assert.Equal(first.Observation, repeated.Observation);
-        Assert.Equal(first.Ask, repeated.Ask);
-        Assert.Single(AuditReceipts(fixture));
-        Assert.Single(fixture.Service.Session.Load().Current("ask"));
-        Assert.Empty(fixture.Service.OperatorAnswerCandidates(by).Items);
+        AssertGap(fixture, repeated.Observation, repeated.Ask, Unreadable);
+        Assert.NotEqual(first.Ask, repeated.Ask);
+        Assert.Equal(2, AuditReceipts(fixture).Length);
+        Assert.Equal(2, fixture.Service.Session.Load().Current("ask").Count());
+        Assert.Single(fixture.Service.OperatorAnswerCandidates(by).Items);
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 

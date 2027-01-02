@@ -169,7 +169,7 @@ public sealed partial class GitHubTargetHistoryTests
     }
 
     [Fact]
-    public void RepeatedPartialReadsReuseTheAskWhenOnlyTheHostsCountChanges()
+    public void EachPartialReadGivesTheHostsOwnCount()
     {
         HistoryNode basis = Node(1);
         HistoryNode missing = Node(2, basis.Sha);
@@ -189,18 +189,14 @@ public sealed partial class GitHubTargetHistoryTests
         var request = new ChangesAuditRequest(fixture.Product, fixture.Estate.OperatorId) { From = basis.Sha };
 
         ChangeResponse initial = fixture.Service.ChangesAudit(request);
-        ChangeResponse same = fixture.Service.ChangesAudit(request);
         total = 3;
         ChangeResponse counted = fixture.Service.ChangesAudit(request);
 
         Assert.Equal("uncertain", initial.Status);
-        Assert.Equal(initial.Observation, same.Observation);
-        Assert.Equal(initial.Ask, same.Ask);
-        Assert.Equal(same.Observation, counted.Observation);
-        Assert.Equal(same.Ask, counted.Ask);
-        Assert.Contains("reported 2 commits", Question(fixture, counted), StringComparison.Ordinal);
-        Assert.Single(fixture.Service.Session.Load().Current("ask"));
-        Assert.Equal(6, requests.Count(route => route == comparison));
+        Assert.Contains("reported 2 commits", Question(fixture, initial), StringComparison.Ordinal);
+        Assert.Contains("reported 3 commits", Question(fixture, counted), StringComparison.Ordinal);
+        Assert.Equal(2, fixture.Service.Session.Load().Current("ask").Count());
+        Assert.Equal(4, requests.Count(route => route == comparison));
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 

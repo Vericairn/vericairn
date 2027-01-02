@@ -23,15 +23,16 @@ namespace Vericairn.Runtime.Tests;
 /// <summary>
 /// Random orders of events on one target: operator actions that merge, wait and finish, audits on demand and observations in two processes
 /// on one clone, direct pushes and side commits, a branch that loses its newest commits and checked merges, gets them back, is pushed from an
-/// old copy or takes an old commit in under a new merge, parts of the history and host settings that cannot be read or change for a while,
-/// interruptions at each write of an audit, and what the other process does while one reads. <see cref="TargetAuditModel"/> says after
-/// every record which question must stand for what, by what the branch held. A failure states its seed and its steps.
+/// old copy or takes an old commit in under a new merge, also from below the first audited commit, parts of the history and host settings that
+/// cannot be read or change for a while, interruptions at each write of an audit, and what the other process does while one reads. What
+/// version 0.9.7 named before FIX-267 is the measure: each look finds at least what a look found then with the same records and the same
+/// branch, and by <see cref="TargetAuditModel"/> its own question names all of it. A failure states its seed and its steps.
 /// </summary>
 public sealed class TargetAuditRandomOrderTests
 {
     [Theory]
     [MemberData(nameof(Seeds))]
-    public void EveryFindingHasOneQuestionAndEveryActionGoesOn(int seed)
+    public void EveryLookNamesAllThatItFoundAndEveryActionGoesOn(int seed)
     {
         using var world = new World(seed);
         for (int turn = 0; turn < world.Turns; turn++) world.Step();
@@ -39,17 +40,17 @@ public sealed class TargetAuditRandomOrderTests
     }
 
     /// <summary>
-    /// The suite's own seeds. When one part of the correction is taken out, at least one of them fails, and mostly several. Two parts are
-    /// needed so rarely that only the rows of their own show them. A larger range runs on request: VERICAIRN_AUDIT_ORDER_SEEDS=1-2000.
+    /// The suite's own seeds. A larger range runs on request: VERICAIRN_AUDIT_ORDER_SEEDS=1-2000.
     /// </summary>
     public static TheoryData<int> Seeds() => Environment.GetEnvironmentVariable("VERICAIRN_AUDIT_ORDER_SEEDS")?.Split('-') is [var first, var last]
         ? [.. Enumerable.Range(int.Parse(first, CultureInfo.InvariantCulture), int.Parse(last, CultureInfo.InvariantCulture) - int.Parse(first, CultureInfo.InvariantCulture) + 1)]
         : [19, 27, 39, 69, 86, 128, 131, 274, 294, 804];
 
     // Each action adds some twenty signed records, and every write judges the whole estate.
-    private const int Actions = 3;
+    private const int Actions = 4;
     private const string VisibilityUnread = "The host's visibility could not be read.";
     private const string RulesUnread = "The required host rules could not be read.";
+    private const string Rewritten = "The first-parent path no longer reaches the recorded baseline. The target may have been rewritten.";
     // The writes of an audit. The question is lost more often than the others, because that leaves something behind.
     private static readonly string[] AuditWrites = ["not-started", "dispatched", "settle", "ask", "ask"];
 
@@ -79,7 +80,7 @@ public sealed class TargetAuditRandomOrderTests
         }
     }
 
-    private sealed record OperatorAction(OperatorRecordRequest Request, string Merge, string Landing, int Requested);
+    private sealed record OperatorAction(OperatorRecordRequest Request, string Merge, string Landing);
 
     private sealed class World : IDisposable
     {
@@ -96,10 +97,11 @@ public sealed class TargetAuditRandomOrderTests
         private readonly Stack<Run> running = new();
         private readonly List<string> steps = [];
 
-        // The target's branch, its first commit, the tips that it was moved away from, the one of them that was last, the merges whose checks have passed, and the starts of
-        // the audits on demand.
+        // The target's branch, its oldest commit, where the first merge found it, the tips that it was moved away from, the one of them that was last, the merges whose
+        // checks have passed, and the starts of the audits on demand.
         private readonly TargetBranch branch = new();
         private readonly string root;
+        private string? first;
         private readonly List<string> earlier = [];
         private string? moved;
         private readonly HashSet<string> passed = new(StringComparer.Ordinal);
@@ -118,13 +120,13 @@ public sealed class TargetAuditRandomOrderTests
         private Action? during;
         private int clock;
         private int commits;
-        private int requested;
+        private int questions;
 
         internal World(int seed)
         {
             this.seed = seed;
             random = new(seed);
-            model = new(branch, Check);
+            model = new(Check);
             string by = estate.OperatorId;
             RecordEnvelope repository = estate.Add("resource", by, """{"kind":"repository","name":"Widget","role":"Estate","location":{"github":"Example/widget"},"visibility":"private"}""");
             product = estate.Add("product", by, $$"""
@@ -140,7 +142,8 @@ public sealed class TargetAuditRandomOrderTests
             }
             RepositoryClones.Register(estate.Estate.Id, repository.Id, estate.Root);
             root = branch.Tip = branch.Add(Commit());
-            tree = new(estate.Root, Commit) { Head = root };
+            for (int below = random.Next(1, 4); below > 0; below--) branch.Tip = branch.Add(Commit(), branch.Tip);
+            tree = new(estate.Root, Commit) { Head = branch.Tip };
             host = new(this);
             processes = [Open(0), Open(1)];
             string device = processes[0].DeviceCreate(new(by, "Operator device", "file")).Written!.Id;
@@ -176,10 +179,15 @@ public sealed class TargetAuditRandomOrderTests
         internal void Step()
         {
             if (actions.Count == 0) { NextAction(); return; }
-            if (seed % 2 == 1 && random.Next(4) != 0) { Push(); return; }
+            if (seed % 2 == 1 && random.Next(4) != 0)
+            {
+                if (random.Next(5) == 0) OldCopy();
+                else Push();
+                return;
+            }
             if (seed % 10 == 4 && random.Next(3) != 0) { Hide(); return; }
             // A lost question often meets an action or an observation before the next audit.
-            switch (model.Lost.Length > 0 && random.Next(2) == 0 ? random.Next(12, 18) : random.Next(18))
+            switch (model.Lost.Length > 0 && random.Next(2) == 0 ? random.Next(12, 18) : random.Next(20))
             {
                 case <= 3: Push(); break;
                 case 4 or 5: BreakOrMend(); break;
@@ -188,6 +196,7 @@ public sealed class TargetAuditRandomOrderTests
                 case 9 or 10 or 11: Audits(); break;
                 case 12 or 13: Observe(); break;
                 case 14 or 15 when Active is not null: Finish(); break;
+                case 18 or 19: OldCopy(); break;
                 default: NextAction(); break;
             }
         }
@@ -208,8 +217,8 @@ public sealed class TargetAuditRandomOrderTests
             foreach (OperatorAction action in actions)
                 Check(processes[0].OperatorRecord(action.Request, TestContext.Current.CancellationToken) is { Ok: true }, "a finished action no longer answers");
             Check(processes[0].Validate().Errors == 0, "the estate has errors");
-            foreach (string difference in TargetAuditStarts.Compare(processes[0].Session.Load(), Check)) TestContext.Current.TestOutputHelper?.WriteLine(difference);
-            TestContext.Current.TestOutputHelper?.WriteLine($"Seed {seed}: {model.Judged.All} findings, {model.Judged.Doubtful} of them doubtful.");
+            TargetAuditStarts.Compare(processes[0].Session.Load(), Check);
+            TestContext.Current.TestOutputHelper?.WriteLine($"Seed {seed}: {questions} questions name {model.Named.All} findings, {model.Named.Again} of them again.");
         }
 
         // The branch grows, or is moved as somebody with the right to push can move it. What leaves it mostly comes back, and somebody often
@@ -225,6 +234,29 @@ public sealed class TargetAuditRandomOrderTests
                 Move();
                 LookAround(start);
             }
+        }
+
+        // An old copy from below the first audited commit is on the branch for a while, and mostly a checked merge lands on it. Then the
+        // branch goes back, and all that it had is on it again.
+        private void OldCopy()
+        {
+            string before = branch.Tip;
+            string[] below = [.. branch.Line(before).SkipWhile(commit => commit != first).Skip(1)];
+            if (below.Length == 0) { Push(); return; }
+            string? start = random.Next(2) == 0 ? null : Start();
+            branch.Tip = below[random.Next(below.Length)];
+            steps.Add($"the branch is reset to {Short(branch.Tip)}, which is older than the first merge");
+            Left(before);
+            if (random.Next(3) == 0) LookAround(start);
+            if (random.Next(4) != 0) NextAction();
+            else Grow();
+            LookAround(start);
+            string old = branch.Tip;
+            branch.Tip = before;
+            steps.Add($"the branch goes back to {Short(branch.Tip)}");
+            Left(old);
+            LookAround(start);
+            if (random.Next(2) == 0) NextAction();
         }
 
         // What cannot be read comes and goes while the branch moves, and the looks mostly come from the same start.
@@ -292,6 +324,11 @@ public sealed class TargetAuditRandomOrderTests
                     Grow();
                     break;
             }
+            Left(before);
+        }
+
+        private void Left(string before)
+        {
             moved = before;
             earlier.Remove(before);
             if (!branch.Line(branch.Tip).Contains(before)) earlier.Add(before);
@@ -364,7 +401,7 @@ public sealed class TargetAuditRandomOrderTests
             {
                 ChangeResponse answer = service.ChangesAudit(new(product, By) { From = from });
                 return (answer.Observation, answer.Ask, answer.Message);
-            });
+            }, run => Check(run.Look is null || run.Look.Start == (from ?? first), "the audit on demand starts elsewhere"));
         }
 
         private void Observe()
@@ -372,12 +409,19 @@ public sealed class TargetAuditRandomOrderTests
             // The runtime's own advice after a lost question names its audit or its merge.
             string merge = actions[random.Next(actions.Count)].Merge;
             string operation = random.Next(3) == 0 && model.Lost is [var receipt, ..] ? receipt : merge;
+            bool looks = operation == merge && !HasWholeAudit(merge);
             Command((operation == merge ? "changes observe of merge " + (1 + actions.FindIndex(action => action.Merge == merge)) : "changes observe of an audit"), service =>
             {
                 ChangeResponse answer = service.ChangesObserve(new(operation, By));
                 return operation == merge ? (answer.Audit, answer.AuditAsk, answer.Message) : (answer.Observation, answer.Ask, answer.Message);
-            });
+            }, run => Check(!looks || run.Look is not null || run.Interrupted, "the observation did not read the history of a merge without a whole audit"));
         }
+
+        // Whether the merge's newest audit is whole. Before FIX-267 an observation read the history again exactly when it is not.
+        private bool HasWholeAudit(string merge) => processes[0].Session.Load().Current("operation").Where(IsAuditReceipt)
+            .Where(audit => audit.Body.GetProperty("target").TryGetProperty("operation", out JsonElement of) && of.ValueEquals(merge))
+            .OrderBy(audit => audit.AtTime).ThenBy(audit => audit.Id, StringComparer.Ordinal).LastOrDefault()
+            is { } newest && newest.Body.GetProperty("target").GetProperty("complete").ValueEquals("true");
 
         private void Finish()
         {
@@ -489,21 +533,16 @@ public sealed class TargetAuditRandomOrderTests
             steps.Add("the checks of the last merge pass");
         }
 
-        // What a command answers after its own look. Its receipt says what the look saw, and its question stands for a part of it.
+        // What a command answers after its own look: the receipt that says what the look saw, and the question about it.
         private void Answered(Run run, (RecordWritten? Audit, RecordWritten? Ask, string Message) answer)
         {
             if (run.Look is not { } look || run.LookInterrupted) return;
-            if (run.Receipt is null) model.Repeat(look);
-            else model.Answered(run.Receipt);
-            Check(model.Lost.Length == 0, "a lost question was not asked before a newer look");
-            EstateModel records = processes[0].Session.Load();
-            Check(answer.Audit is not null, "the answer has no audit: " + answer.Message);
-            RecordEnvelope receipt = records.ById[answer.Audit!.Id];
+            Check(run.Receipt is not null && answer.Audit?.Id == run.Receipt, "the answer does not give the audit of its own look: " + answer.Message);
+            model.Answered(run.Receipt!, answer.Ask?.Id);
+            RecordEnvelope receipt = processes[0].Session.Load().ById[run.Receipt!];
             string evidence = string.Join(' ', receipt.Body.GetProperty("evidence").EnumerateArray().Select(item => item.GetProperty("summary").GetString()));
             Check(look.Found.All(finding => evidence.Contains(finding.Sentence, StringComparison.Ordinal)), "the answer's audit does not show what the look saw");
-            Check((EstateModel.BodyString(receipt, "status") == "observed-success") == (look.WorkflowRead && look.VisibilityRead && look.RulesRead),
-                "the answer's audit has another coverage than the look");
-            if (look.Asks) Check(answer.Ask is not null && model.Stands(answer.Ask.Id, look), "the answer's question does not stand for the look: " + answer.Message);
+            Check((EstateModel.BodyString(receipt, "status") == "observed-success") == look.Whole, "the answer's audit has another coverage than the look");
         }
 
         private void Recorded(Run run, RecordEnvelope record)
@@ -516,7 +555,8 @@ public sealed class TargetAuditRandomOrderTests
                 bool travels = !onDemand.Contains(subject.Id) || recovered && (Active is not null || !run.Command.StartsWith("changes audit", StringComparison.Ordinal)
                     && !run.Command.EndsWith("an audit", StringComparison.Ordinal));
                 if (!travels) foreign.Add(record.ExpectedPath);
-                model.Ask(subject.Id, record.Id, EstateModel.BodyString(record, "question")!, ++clock);
+                questions++;
+                model.Ask(subject.Id, record.Id, EstateModel.BodyString(record, "question")!);
                 return;
             }
             if (record.Type != "operation" || !record.Body.TryGetProperty("target", out JsonElement target)) return;
@@ -524,10 +564,9 @@ public sealed class TargetAuditRandomOrderTests
             string? observation = target.TryGetProperty("observation", out JsonElement kind) ? kind.GetString() : null;
             bool demanded = observation == "target-history" && !target.TryGetProperty("operation", out _);
             if (demanded) foreign.Add(record.ExpectedPath);
-            if (EstateModel.BodyString(record, "action") == "change-merge" && record.Supersedes is null) requested = ++clock;
             if (EstateModel.BodyString(record, "action") == "change-merge" && settled)
             {
-                actions.Add(new(requests.Peek(), record.Id, target.GetProperty("mergeCommit").GetString()!, requested));
+                actions.Add(new(requests.Peek(), record.Id, target.GetProperty("mergeCommit").GetString()!));
                 unfinished = true;
             }
             else if (observation == "target-run" && settled && record.Body.GetProperty("checks").GetArrayLength() > 0)
@@ -547,38 +586,18 @@ public sealed class TargetAuditRandomOrderTests
         private TargetHistoryObservation Read(string baseline, string? through)
         {
             TargetHistoryObservation observed = branch.Read(baseline, through, fault);
-            List<Finding> found = [.. observed.Commits.Select(row => (row.Commit, Landing: row.Commit)).Concat(observed.AdditionalCommits.Select(row => (row.Commit, row.Landing)))
-                    .Where(row => !actions.Exists(action => action.Landing == row.Commit)).Select(row => new Finding(Unmatched(row.Commit), About.Commit, row.Commit, row.Landing)),
-                .. observed.Commits.Where(row => row.QueueWorkflowChanged)
-                    .Select(row => new Finding($"Target commit `{row.Commit}` changed the checked-push queue workflow.", About.Workflow, row.Commit, row.Commit))];
-            if (observed.BaselineMissing)
-                found.AddRange([new("The first-parent path no longer reaches the recorded baseline.", About.Rewritten), new("The target may have been rewritten.", About.Rewritten)]);
-            if (observed.Reason is { } reason)
-                found.Add(new(reason, reason switch
-                {
-                    TargetBranch.Absent => About.Rewritten,
-                    TargetBranch.Missing => About.Missing,
-                    _ => observed.CommitHistoryRead == true ? About.UnreadWorkflow : About.UnreadCommits,
-                }));
             string? seen = visibility;
-            if (seen != "private") found.Add(new(seen is null ? VisibilityUnread : "The host reports public visibility.", About.Visibility));
             CheckedPushRulesObservation required = rules;
-            found.AddRange(Unmet(required).Select(sentence => new Finding(sentence, About.Rules)));
-            var look = new Look(++clock, baseline, through ?? observed.Head, branch.Tip, actions.Find(action => action.Landing == through)?.Requested)
-            {
-                Found = found, Landings = [.. observed.Commits.Select(row => row.Commit)], Sides = [.. observed.AdditionalCommits.Select(row => row.Commit)],
-                Linked = [.. observed.Commits.Where(row => row.FirstParent is not null).Select(row => row.Commit), .. observed.AdditionalCommits.Select(row => row.Commit)],
-                EndSeen = observed.Head is not null, Rewritten = observed.BaselineMissing, CommitsRead = observed.CommitHistoryRead == true, WorkflowRead = observed.Complete,
-                VisibilityRead = seen is not null, RulesRead = required.Complete,
-            };
+            List<Finding> found = [.. Found(observed)];
+            if (seen != "private") found.Add(seen is null ? new(VisibilityUnread, Asks: false) : new("The host reports public visibility."));
+            found.AddRange(Unmet(required).Select(sentence => new Finding(sentence, Asks: sentence != RulesUnread)));
+            var look = new Look(++clock, baseline, observed.Complete && seen is not null && required.Complete, found);
             Run run = running.Peek();
-            // The look before this one recorded nothing, because nothing was new or because another process had recorded something meanwhile.
-            if (run is { Look: { } last, LookInterrupted: false, Receipt: null } && last.Began > model.Recorded) model.Repeat(last);
+            // The look before this one recorded nothing, because another process had recorded something meanwhile.
+            Check(run is not { Look: { } last, LookInterrupted: false, Receipt: null } || last.Began < model.Recorded, "a look is not on record, and nothing else came on record");
             run.Read(look);
-            if (through is not null)
-                foreach (string commit in branch.Reach(baseline).Where(commit => commit != root && !actions.Exists(action => action.Landing == commit)))
-                    Check(model.IsAsked(Unmatched(commit)), $"the audit starts after {Short(commit)}, about which no question stands");
-            steps.Add($"    reads {Short(baseline)} to {(through is null ? "the tip " : "")}{Short(look.End ?? look.Tip)}: {string.Join(' ', found.Select(finding => finding.Sentence))}");
+            steps.Add($"    reads {Short(baseline)} to {(through is null ? "the tip " : "")}{Short(through ?? observed.Head ?? branch.Tip)}: {string.Join(' ', found.Select(finding => finding.Sentence))}");
+            if (through is not null) Compare(baseline, through, found);
 
             Action? meanwhile = during;
             during = null;
@@ -586,9 +605,34 @@ public sealed class TargetAuditRandomOrderTests
             host.Visibility = seen;
             host.AuditRules = required;
             return observed;
-
-            static string Unmatched(string commit) => $"Target commit `{commit}` has no recorded checked merge.";
         }
+
+        private IEnumerable<Finding> Found(TargetHistoryObservation observed)
+        {
+            foreach (string commit in observed.Commits.Select(row => row.Commit).Concat(observed.AdditionalCommits.Select(row => row.Commit)))
+                if (!actions.Exists(action => action.Landing == commit)) yield return new(Unmatched(commit));
+            foreach (TargetHistoryCommit row in observed.Commits.Where(row => row.QueueWorkflowChanged))
+                yield return new($"Target commit `{row.Commit}` changed the checked-push queue workflow.");
+            if (observed.BaselineMissing) yield return new(Rewritten);
+            // An unread workflow alone keeps the audit open and asks nothing.
+            if (observed.Reason is { } reason) yield return new(reason, Asks: observed.CommitHistoryRead != true || observed.BaselineMissing);
+        }
+
+        // The audit of a merge starts where it started before FIX-267 with the same records. So it finds all that an audit found then, without an
+        // exception, and nobody missed a question about what is below its start.
+        private void Compare(string baseline, string through, List<Finding> found)
+        {
+            EstateModel records = processes[0].Session.Load();
+            string before = TargetAuditStarts.Start(records, records.ById[actions.Find(action => action.Landing == through)!.Merge], through);
+            string[] silent = [.. Found(branch.Read(before, through, fault)).Select(finding => finding.Sentence).Except(found.Select(finding => finding.Sentence))];
+            Check(silent.Length == 0, "an audit named this before FIX-267, and this one does not: " + string.Join(" ", silent));
+            Check(baseline == before, $"the audit starts at {Short(baseline)}, and before FIX-267 at {Short(before)}");
+            HashSet<string> older = branch.Reach(first!);
+            foreach (string commit in branch.Reach(baseline).Where(commit => !older.Contains(commit) && !actions.Exists(action => action.Landing == commit)))
+                Check(model.IsAsked(Unmatched(commit)), $"the audit starts after {Short(commit)}, about which nobody was asked");
+        }
+
+        private static string Unmatched(string commit) => $"Target commit `{commit}` has no recorded checked merge.";
 
         private static CheckedPushRulesObservation Rules(bool queue, params string[] checks) => new(true, checks, queue);
 
@@ -651,6 +695,7 @@ public sealed class TargetAuditRandomOrderTests
             {
                 // The merge can also bring in commits of an old copy, which its own head does not have.
                 string? old = world.random.Next(3) == 0 ? world.Elsewhere() : null;
+                world.first ??= world.branch.Tip;
                 string id = world.branch.Tip = world.branch.Add(world.Commit(), old is null ? [world.branch.Tip] : [world.branch.Tip, old]);
                 if (world.nextPasses) world.passed.Add(id);
                 memory.MergeCommit = id;

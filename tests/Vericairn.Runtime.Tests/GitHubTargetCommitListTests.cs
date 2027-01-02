@@ -57,7 +57,6 @@ public sealed partial class GitHubTargetHistoryTests
         Assert.Equal([BranchRoute, CompareRoute(baseline.Sha, tip.Sha), ListRoute(tip.Sha, 1),
             .. listUnavailable ? [ListRoute(tip.Sha, 1), CommitRoute(middle.Sha)] : Array.Empty<string>()],
             requests.Where(route => route != "graphql" && !route.Contains("/git/trees/", StringComparison.Ordinal)));
-        Assert.Equal(audit.Ask, fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = baseline.Sha }).Ask);
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
@@ -381,7 +380,7 @@ public sealed partial class GitHubTargetHistoryTests
     }
 
     [Fact]
-    public void LaterPushesDoNotMakeTheUnchangedGapOfAMergeAskAgain()
+    public void LaterPushesLeaveTheHostsCountOutOfTheGapOfAMerge()
     {
         HistoryNode basis = new(ChangesFlowTests.Head, OldRoot, []);
         HistoryNode missing = Node(2, basis.Sha);
@@ -410,10 +409,10 @@ public sealed partial class GitHubTargetHistoryTests
         {
             nodes.Add(Node(100 + look, nodes[^1].Sha));
             ChangeResponse observed = fixture.Service.ChangesObserve(new(merge.Operation!.Id, fixture.Estate.OperatorId));
-            Assert.Equal((merge.Audit, merge.AuditAsk), (observed.Audit, observed.AuditAsk));
+            Assert.Contains(totals[^1], EstateModel.BodyString(fixture.Service.Session.Load().ById[observed.AuditAsk!.Id], "question"), StringComparison.Ordinal);
         }
 
-        Assert.Single(fixture.Service.Session.Load().Current("ask"));
+        Assert.Equal(5, fixture.Service.Session.Load().Current("ask").Count());
         // The host counted the audited range while the merge was the tip. Its later totals are for a longer range.
         Assert.Contains("reported 2 commits", totals[0], StringComparison.Ordinal);
         Assert.All(totals.Skip(1), reason => Assert.EndsWith("The host's commit count is not known.", reason, StringComparison.Ordinal));
@@ -423,7 +422,7 @@ public sealed partial class GitHubTargetHistoryTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ACountThatComesAndGoesAsksOnce(bool onDemand)
+    public void TheQuestionGivesTheHostsCountWhenThatIsKnown(bool onDemand)
     {
         HistoryNode basis = new(ChangesFlowTests.Head, OldRoot, []);
         HistoryNode missing = Node(2, basis.Sha);
@@ -438,7 +437,6 @@ public sealed partial class GitHubTargetHistoryTests
         };
         using var fixture = new ChangesFlowTests.Fixture(provider: provider);
         fixture.SeedPull();
-        // The first look names the most, so every later one has its ask.
         answered = true;
         ChangeResponse merge = fixture.Service.ChangesMerge(fixture.Merge);
 
@@ -448,12 +446,11 @@ public sealed partial class GitHubTargetHistoryTests
             ChangeResponse observed = onDemand
                 ? fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = basis.Sha })
                 : fixture.Service.ChangesObserve(new(merge.Operation!.Id, fixture.Estate.OperatorId));
-            Assert.Equal(merge.AuditAsk, onDemand ? observed.Ask : observed.AuditAsk);
-            Assert.Equal(merge.Audit, onDemand ? observed.Observation : observed.Audit);
+            Assert.Contains(answered ? "The host reported 2 commits for the comparison." : "The host's commit count is not known.",
+                EstateModel.BodyString(fixture.Service.Session.Load().ById[(onDemand ? observed.Ask : observed.AuditAsk)!.Id], "question"), StringComparison.Ordinal);
         }
 
-        Assert.Contains("The host reported 2 commits for the comparison.", EstateModel.BodyString(Assert.Single(fixture.Service.Session.Load().Current("ask")), "question"),
-            StringComparison.Ordinal);
+        Assert.Equal(7, fixture.Service.Session.Load().Current("ask").Count());
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }
 
@@ -520,7 +517,7 @@ public sealed partial class GitHubTargetHistoryTests
     }
 
     [Fact]
-    public void ARewriteWhoseListEndsEarlyAtEachSecondLookAsksTwice()
+    public void ARewriteWhoseListEndsEarlyIsNamedWithThePartThatWasNotRead()
     {
         var nodes = new List<HistoryNode> { Node(1), Node(2, Id(1)), Node(100) };
         HistoryNode baseline = nodes[1];
@@ -535,18 +532,14 @@ public sealed partial class GitHubTargetHistoryTests
         };
         using var fixture = new ChangesFlowTests.Fixture(provider: provider);
 
-        var asks = new List<(RecordWritten? Audit, RecordWritten? Ask)>();
-        for (int look = 0; look < 6; look++)
+        for (int look = 0; look < 2; look++)
         {
-            early = look % 2 == 1;
+            early = look == 1;
             ChangeResponse audit = fixture.Service.ChangesAudit(new(fixture.Product, fixture.Estate.OperatorId) { From = baseline.Sha });
-            // The first ask says that the branch may have been rewritten. The second is about the part that was not read, and names no more.
-            Assert.Equal(!early, Question(fixture, audit).Contains("may have been rewritten", StringComparison.Ordinal));
+            Assert.Contains("may have been rewritten", Question(fixture, audit), StringComparison.Ordinal);
             Assert.Equal(early, Question(fixture, audit).Contains("could not be read completely", StringComparison.Ordinal));
-            asks.Add((audit.Observation, audit.Ask));
         }
 
-        Assert.Equal([asks[0], asks[1], asks[0], asks[1], asks[0], asks[1]], asks);
         Assert.Equal(2, fixture.Service.Session.Load().Current("ask").Count());
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }

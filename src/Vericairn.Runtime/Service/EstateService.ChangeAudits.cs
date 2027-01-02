@@ -163,7 +163,6 @@ public sealed partial class EstateService
                 {
                     EstateModel model = session.Load();
                     if (!AuditBasis(model, scope, select(model)).SequenceEqual(basis, StringComparer.Ordinal)) return null;
-                    if (AuditProfile.Repeated(model, scope, range, result, merge?.Written.Id) is { } earlier) return earlier;
 
                     string key = merge is null ? "product " + configuration.Product.Id : OperationKey(EstateServiceValues.Element(merge.Body));
                     ExpectPresence(by, ObservationPresence(key, AuditProfile.Kind), "the declared target's audit is recorded");
@@ -248,8 +247,10 @@ public sealed partial class EstateService
         string status = EstateModel.BodyString(receipt, "status")!;
         try
         {
-            if (RaiseAuditAsk(by, receipt, lost, merge, exactObservation) is not { } standing) return ExactAuditDeadlineStop(by, receipt);
-            return new(identity, status, AuditSummary(receipt, standing), status == "observed-success", Observation: written, Ask: AuditAsk(standing));
+            if (!ChangeAuditProfile.NeedsAsk(receipt))
+                return new(identity, status, AuditSummary(receipt), status == "observed-success", Observation: written);
+            if (RaiseAuditAsk(by, receipt, lost, merge, exactObservation) is not { } ask) return ExactAuditDeadlineStop(by, receipt);
+            return new(identity, status, AuditSummary(receipt), status == "observed-success", Observation: written, Ask: ask);
         }
         catch (Exception exception) when (AuditWriteInterrupted(exception))
         {
@@ -261,18 +262,8 @@ public sealed partial class EstateService
         receipt.Body.TryGetProperty("observed", out JsonElement observed)
             ? ChangeText(observed, "summary") ?? "The target audit is recorded." : "The target audit is recorded.";
 
-    // What the audit says, and which asks of other audits answer for what it found.
-    private static string AuditSummary(RecordEnvelope receipt, ChangeAuditStanding standing)
-    {
-        string[] others = [.. standing.Asks.Where(ask => ask.Subject != receipt.Reference).Select(ask => ask.Id)];
-        return AuditSummary(receipt) + (others.Length == 0 ? "" : $" Named by {(others.Length == 1 ? "ask" : "asks")}: {string.Join(", ", others)}.");
-    }
-
     private static string PendingAuditAsk(RecordEnvelope receipt) =>
         AuditSummary(receipt) + $" The ask is pending. Run changes observe --operation {receipt.Id} --by <principal> to recover it.";
-
-    private static RecordWritten? AuditAsk(ChangeAuditStanding standing) =>
-        standing.Open.Count == 0 && standing.Asks is [var ask, ..] ? AuditWritten(ask) : null;
 
     private static bool AuditWriteInterrupted(Exception exception) => exception is ChangeWriteException or ProviderUncertainException
         or IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or OperationCanceledException;
@@ -286,13 +277,6 @@ public sealed partial class EstateService
         model.Current("operation").Where(receipt => ChangeAuditProfile.Fact(receipt, "operation") == merge
             && ValidAuditReceipt(model, receipt))
             .OrderByDescending(receipt => receipt.AtTime).ThenByDescending(receipt => receipt.Id, StringComparer.Ordinal).FirstOrDefault();
-
-    // The receipts of a merge's range on either route, newest first.
-    private static IEnumerable<RecordEnvelope> EndpointReceipts(EstateModel model, ChangeAuditScope scope, ChangeAuditRange range) =>
-        model.Current("operation").Where(receipt => AuditProfile.IsReceipt(receipt) && AuditProfile.MatchesTarget(model, scope, receipt)
-            && ChangeAuditProfile.Fact(receipt, "baseline") == range.Baseline && ChangeAuditProfile.Endpoint(receipt) == range.Through)
-            .OrderByDescending(receipt => receipt.AtTime).ThenByDescending(receipt => receipt.Id, StringComparer.Ordinal)
-            .Where(receipt => ValidAuditReceipt(model, receipt));
 
     // Records the lost ask of each earlier receipt of this target, whichever route wrote it, oldest first. Newer findings wait for them,
     // so this stops at the first ask that still cannot be recorded. Caller holds the gate.
@@ -314,26 +298,12 @@ public sealed partial class EstateService
             AuditProfile.IsAudit(started) && !AuditProfile.IsReceipt(started) && ChangeAuditProfile.Fact(started, "operation") == merge
             && GoalRules.Before(receipt, started) && model.Counts(started));
 
-    private static bool NamesGap(RecordEnvelope receipt) =>
-        ChangeAuditProfile.NeedsAsk(receipt) && ChangeAuditProfile.Fact(receipt, "complete") == "false";
-
-    private bool MergeAuditRecorded(EstateModel model, RecordEnvelope merge, ChangeResponse response, bool checkCurrentBaseline)
-    {
-        if (response.Audit is not { } saved || !model.ById.TryGetValue(saved.Id, out RecordEnvelope? receipt)
-            || receipt.ComputedHash != saved.Hash || !ValidAuditReceipt(model, receipt)) return false;
-        if (ChangeAuditProfile.Fact(receipt, "operation") != merge.Id)
-        {
-            // An unchanged gap may already be pinned by another audit of this exact target and endpoint.
-            ChangeAuditScope scope = AuditScope(ChangeConfigurationForOperation(model, merge));
-            ChangeAuditRange? range = AuditProfile.Range(model, scope, merge, AuditRun(model, response));
-            if (range is null || !NamesGap(receipt) || !AuditProfile.MatchesTarget(model, scope, receipt)
-                || ChangeAuditProfile.Endpoint(receipt) != range.Through) return false;
-            // Completion checks the current range. Replay uses the receipt and ask the completed action pinned.
-            if (checkCurrentBaseline && ChangeAuditProfile.Fact(receipt, "baseline") != range.Baseline) return false;
-        }
-        return !ChangeAuditProfile.NeedsAsk(receipt) || AuditProfile.Standing(model, receipt) is { Open.Count: 0 } standing
-            && response.AuditAsk is { } recorded && standing.Asks.Any(ask => ask.Id == recorded.Id && ask.ComputedHash == recorded.Hash);
-    }
+    private static bool MergeAuditRecorded(EstateModel model, RecordEnvelope merge, ChangeResponse response) =>
+        response.Audit is { } saved && model.ById.TryGetValue(saved.Id, out RecordEnvelope? receipt)
+        && receipt.ComputedHash == saved.Hash && ValidAuditReceipt(model, receipt)
+        && ChangeAuditProfile.Fact(receipt, "operation") == merge.Id
+        && (!ChangeAuditProfile.NeedsAsk(receipt) || AuditProfile.Ask(model, receipt) is { } ask
+            && response.AuditAsk is { } recordedAsk && ask.Id == recordedAsk.Id && ask.ComputedHash == recordedAsk.Hash);
 
     private static RecordEnvelope? AuditRun(EstateModel model, ChangeResponse response) =>
         response.Observation is { } observed && model.ById.TryGetValue(observed.Id, out RecordEnvelope? run)
@@ -374,14 +344,10 @@ public sealed partial class EstateService
         lock (gate)
         {
             EstateModel model = session.Load();
-            RecordEnvelope? receipt = MergeAuditReceipt(model, merge.Written.Id);
-            ChangeAuditScope scope = AuditScope(merge.Configuration);
-            ChangeAuditRange? range = AuditProfile.Range(model, scope, model.ById[merge.Written.Id], AuditRun(model, response));
-            if (range is not null && EndpointReceipts(model, scope, range).FirstOrDefault() is { } latest && NamesGap(latest)) receipt = latest;
-            if (receipt is null) return (response, null);
-            ChangeAuditStanding standing = AuditProfile.Standing(model, receipt);
-            return (response with { Audit = AuditWritten(receipt), AuditAsk = AuditAsk(standing) },
-                standing.Open.Count > 0 ? PendingAuditAsk(receipt) : AuditSummary(receipt, standing));
+            if (MergeAuditReceipt(model, merge.Written.Id) is not { } receipt) return (response, null);
+            RecordEnvelope? ask = ChangeAuditProfile.NeedsAsk(receipt) ? AuditProfile.Ask(model, receipt) : null;
+            return (response with { Audit = AuditWritten(receipt), AuditAsk = ask is null ? null : AuditWritten(ask) },
+                ask is null && ChangeAuditProfile.NeedsAsk(receipt) ? PendingAuditAsk(receipt) : AuditSummary(receipt));
         }
     }
 
@@ -397,7 +363,7 @@ public sealed partial class EstateService
                 EstateModel model = session.Load();
                 recorded = MergeAuditReceipt(model, merge.Written.Id);
                 ChangeAuditRange? range = Selected(model);
-                if (recorded is null || range is not null && ShouldReadAgain(recorded, range, scope, model))
+                if (recorded is null || range is not null && ShouldReadAgain(recorded, range, model))
                 {
                     List<(RecordEnvelope Receipt, ChangeResponse Answer)> recovered = RecoverPendingAsks(model, scope, merge.By, merge);
                     if (recovered is [.., { Answer.Ask: null } held])
@@ -436,14 +402,8 @@ public sealed partial class EstateService
             catch (Exception exception) when (AuditWriteInterrupted(exception) || exception is ProviderRefusedException) { return response; }
         }
 
-        bool ShouldReadAgain(RecordEnvelope receipt, ChangeAuditRange range, ChangeAuditScope scope, EstateModel model)
-        {
-            if (look is { Fresh: true } || AuditInterrupted(model, receipt)) return true;
-            if (range.Through != ChangeAuditProfile.Fact(receipt, "through")) return range.EndpointReceipt is not null;
-            // Keep looking at an endpoint whose coverage was once incomplete so a returning gap is visible.
-            return ChangeAuditProfile.Fact(receipt, "complete") == "false"
-                || EndpointReceipts(model, scope, range).Any(earlier => ChangeAuditProfile.Fact(earlier, "complete") == "false");
-        }
+        bool ShouldReadAgain(RecordEnvelope receipt, ChangeAuditRange range, EstateModel model) => look is { Fresh: true } || AuditInterrupted(model, receipt)
+            || (range.Through == ChangeAuditProfile.Fact(receipt, "through") ? ChangeAuditProfile.Fact(receipt, "complete") == "false" : range.EndpointReceipt is not null);
     }
 
     private static ChangeResponse WithAuditResponse(ChangeResponse response, ChangeResponse audit) =>
@@ -454,24 +414,22 @@ public sealed partial class EstateService
         Message = response.Message + $" The target audit is pending. Run changes observe --operation {merge} --by <principal> to recover it.",
     };
 
-    // The asks that answer for the audit, with a new one for exactly what no ask answers for. Null when the exact observation's deadline has passed.
-    private ChangeAuditStanding? RaiseAuditAsk(string by, RecordEnvelope receipt, bool lost, ChangeClaim? merge, bool exactObservation)
+    // The audit's ask, which is recorded here when it has none. Null when the exact observation's deadline has passed.
+    private RecordWritten? RaiseAuditAsk(string by, RecordEnvelope receipt, bool lost, ChangeClaim? merge, bool exactObservation)
     {
-        if (!ChangeAuditProfile.NeedsAsk(receipt)) return new([], []);
         lock (gate)
         {
             if (exactObservation && ClientOperationActivity.StopRequested) return null;
-            return UnderWriteLock<ChangeAuditStanding?>(() =>
+            return UnderWriteLock<RecordWritten?>(() =>
             {
                 if (exactObservation && ClientOperationActivity.StopRequested) return null;
                 EstateModel model = session.Load();
-                ChangeAuditStanding standing = AuditProfile.Standing(model, receipt);
-                if (standing.Open.Count == 0) return standing;
+                if (AuditProfile.Ask(model, receipt) is { } existing) return AuditWritten(existing);
                 ExpectPresence(by, [new("ask", "operation " + receipt.Id, "records a question that waits on its principal")],
                     "the target audit found discrepancies and asks you how to resolve them");
                 JsonObject body = new()
                 {
-                    ["to"] = model.RootOperator!, ["state"] = "open", ["question"] = AuditProfile.Question(receipt, standing.Open),
+                    ["to"] = model.RootOperator!, ["state"] = "open", ["question"] = AuditProfile.Question(receipt),
                     ["recommendation"] = AuditProfile.Recommendation, ["consequence"] = "The target audit findings remain unresolved.",
                 };
                 if (exactObservation && ClientOperationActivity.StopRequested) return null;
@@ -479,7 +437,7 @@ public sealed partial class EstateService
                 if (lost) CarryRecoveredAsk(id, merge);
                 WriteOutcome result = WriteLocked(new("ask", by, EstateServiceValues.Element(body), receipt.Reference, Id: id), model);
                 if (!result.Ok) throw new ChangeWriteException(result.Problem!);
-                return AuditProfile.Standing(session.Load(), receipt);
+                return result.Written!;
             }, problem => throw new ChangeWriteException(problem));
         }
     }

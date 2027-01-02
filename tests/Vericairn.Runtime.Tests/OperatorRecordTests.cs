@@ -1411,8 +1411,8 @@ public sealed class OperatorRecordTests
         Assert.Equal("passed", pending.CheckStatus);
         Assert.NotNull(pending.Merge);
         Assert.NotNull(pending.TargetObservation);
-        RecordEnvelope? audit = Audit();
-        Assert.Equal(interruptAsk, audit is not null);
+        RecordEnvelope[] before = Audits();
+        Assert.Equal(interruptAsk ? 1 : 0, before.Length);
         Assert.Empty(f.Service.Session.Load().Current("ask"));
 
         if (olderCheckpoint)
@@ -1439,13 +1439,15 @@ public sealed class OperatorRecordTests
         Assert.True(recovered.Ok, recovered.Message + " " + recovered.NextStep);
         Assert.Equal(pending.Merge, recovered.Change?.Operation);
         Assert.Equal(pending.TargetObservation, recovered.Change?.Observation);
-        RecordEnvelope recorded = Assert.IsType<RecordEnvelope>(Audit());
-        Assert.Equal(recorded.Id, recovered.Change?.Audit?.Id);
-        if (audit is not null) Assert.Equal(audit.Reference, recorded.Reference);
-        RecordEnvelope ask = Assert.Single(f.Service.Session.Load().Current("ask"));
-        Assert.Equal(recorded.Reference, ask.Subject);
-        Assert.Equal(ask.Id, recovered.Change?.AuditAsk?.Id);
-        Assert.Contains(Next, EstateModel.BodyString(ask, "question")!, StringComparison.Ordinal);
+        // A receipt whose ask was lost gets that ask first. Then the action makes its own look, with its own receipt and ask.
+        RecordEnvelope[] audits = Audits();
+        Assert.Equal(before.Length + 1, audits.Length);
+        Assert.Equal(before.Select(audit => audit.Reference), audits[..^1].Select(audit => audit.Reference));
+        Assert.Equal(audits[^1].Id, recovered.Change?.Audit?.Id);
+        RecordEnvelope[] asks = [.. f.Service.Session.Load().Current("ask").OrderBy(ask => ask.Id, StringComparer.Ordinal)];
+        Assert.Equal(audits.Select(audit => audit.Reference), asks.Select(ask => ask.Subject!));
+        Assert.Equal(asks[^1].Id, recovered.Change?.AuditAsk?.Id);
+        Assert.All(asks, ask => Assert.Contains(Next, EstateModel.BodyString(ask, "question")!, StringComparison.Ordinal));
         // Each attempt reads the history once before it requests signatures for a receipt. The attempt that could not record a lost ask
         // stopped before its read, and the one that did record it reads too, because a stored receipt does not say when it read.
         Assert.Equal(interruptAsk ? 2 : 3, auditReads);
@@ -1453,22 +1455,22 @@ public sealed class OperatorRecordTests
         Assert.Equal((1, 1, 2), (f.Local.Commits, f.Remote.Pushes, f.Remote.Memory.Effects));
         Assert.Null(f.Service.OperatorUnfinished().Action);
         Assert.True(f.Run().Ok);
-        Assert.Single(f.Service.Session.Load().Current("ask"));
+        Assert.Equal(asks.Length, f.Service.Session.Load().Current("ask").Count());
         Assert.Equal(0, f.Service.Validate().Errors);
 
-        RecordEnvelope? Audit() => f.Service.Session.Load().Current("operation").SingleOrDefault(record =>
+        RecordEnvelope[] Audits() => [.. f.Service.Session.Load().Current("operation").Where(record =>
             EstateModel.BodyString(record, "status") == "observed-success" && record.Body.TryGetProperty("target", out JsonElement target)
-            && target.TryGetProperty("observation", out JsonElement kind) && kind.GetString() == "target-history");
+            && target.TryGetProperty("observation", out JsonElement kind) && kind.GetString() == "target-history").OrderBy(record => record.Id, StringComparer.Ordinal)];
 
         void Interrupt()
         {
-            if (f.Service.OperatorUnfinished().Action?.CheckStatus == "passed" && (Audit() is not null) == interruptAsk)
+            if (f.Service.OperatorUnfinished().Action?.CheckStatus == "passed" && Audits().Length > 0 == interruptAsk)
                 throw new IOException("The controlled audit signature was interrupted.");
         }
     }
 
     [Fact]
-    public void FinishingAnActionUsesTheSameGapRecordedByAnOnDemandAudit()
+    public void FinishingAnActionAsksAboutTheGapThatAnOnDemandAuditFoundToo()
     {
         using var f = new Fixture();
         f.Remote.ReadTargetHistory = (baseline, _) => new(Merged, [new(Merged, false, baseline)],
@@ -1497,17 +1499,18 @@ public sealed class OperatorRecordTests
 
         Assert.True(finished.Ok, finished.Message);
         Assert.Equal(interrupted.Change!.Observation, finished.Change?.Observation);
-        Assert.Equal(audit.Observation, finished.Change?.Audit);
-        Assert.Equal(audit.Ask, finished.Change?.AuditAsk);
-        Assert.Empty(custody.Reasons);
-        Assert.Single(f.Service.Session.Load().Current("ask"));
+        Assert.NotNull(finished.Change?.AuditAsk);
+        Assert.NotEqual(audit.Observation, finished.Change.Audit);
+        Assert.NotEqual(audit.Ask, finished.Change.AuditAsk);
+        Assert.Equal(4, custody.Reasons.Count);
+        Assert.Equal(2, f.Service.Session.Load().Current("ask").Count());
         Assert.Null(f.Service.OperatorUnfinished().Action);
         Assert.True(f.Run().Ok);
         Assert.Equal(0, f.Service.Validate().Errors);
     }
 
     [Fact]
-    public void FinishingAReusedGapUsesCoverageEstablishedAfterItsPassingTargetRun()
+    public void AnActionsOwnAuditUsesCoverageEstablishedAfterItsPassingTargetRun()
     {
         using var f = new Fixture();
         const string destination = "Example/widget";
@@ -1561,8 +1564,9 @@ public sealed class OperatorRecordTests
         Assert.NotNull(gap.Ask);
         OperatorRecordResponse finished = f.Service.OperatorFinish(new(f.Estate.OperatorId, 0), TestContext.Current.CancellationToken);
         Assert.True(finished.Ok, finished.Message);
-        Assert.Equal(gap.Observation, finished.Change?.Audit);
-        Assert.Equal(gap.Ask, finished.Change?.AuditAsk);
+        Assert.NotNull(finished.Change?.AuditAsk);
+        Assert.NotEqual(gap.Ask, finished.Change.AuditAsk);
+        Assert.Equal(Merged, f.Service.Session.Load().ById[finished.Change.Audit!.Id].Body.GetProperty("target").GetProperty("baseline").GetString());
         Assert.Equal(interrupted.Change!.Observation, finished.Change?.Observation);
         Assert.Null(f.Service.OperatorUnfinished().Action);
         Assert.True(f.Service.OperatorRecord(next, TestContext.Current.CancellationToken).Ok);
@@ -2371,13 +2375,15 @@ public sealed class OperatorRecordPollingTests
         ChangeResponse change = Assert.IsType<ChangeResponse>(result.Change);
         Assert.Equal(timesOut ? "pending" : "passed", change.CheckStatus);
         EstateModel model = f.Service.Session.Load();
-        RecordEnvelope ask = Assert.Single(model.Current("ask"));
-        Assert.Equal(ask.Id, change.AuditAsk?.Id);
-        Assert.Equal(ask.Subject!.Id, change.Audit?.Id);
+        // Each of the two looks has its own ask about its gap, and the polls between them have none.
+        RecordEnvelope[] asks = [.. model.Current("ask").OrderBy(ask => ask.Id, StringComparer.Ordinal)];
+        Assert.Equal(startsComplete ? 1 : 2, asks.Length);
+        Assert.Equal(asks[^1].Id, change.AuditAsk?.Id);
+        Assert.Equal(asks[^1].Subject!.Id, change.Audit?.Id);
         if (first is not null)
         {
             Assert.Equal(first.Change!.Operation, change.Operation);
-            Assert.Equal(first.Change.AuditAsk, change.AuditAsk);
+            Assert.Equal(asks[0].Id, first.Change.AuditAsk?.Id);
         }
         Assert.Equal(2, f.Remote.Memory.Effects);
         int signed = model.Records.Count(r => !before.Contains(r.Id) && r.Signatures.Any(s => s.Device == f.Device));
@@ -2431,14 +2437,15 @@ public sealed class OperatorRecordPollingTests
         target.Interrupt = null;
         OperatorRecordResponse finished = target.Signed(Finish);
         Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
-        // A stored receipt whose ask was lost keeps its gap open, so it is read once more after its ask is recorded.
+        // A stored receipt whose ask was lost gets it first, and the action still makes its own look.
         Assert.Equal(reads + 1, target.Reads);
-        RecordEnvelope last = Assert.Single(target.Audits("uncertain"));
-        Assert.Equal(last.Id, finished.Change?.Audit?.Id);
-        RecordEnvelope ask = Assert.Single(f.Service.Session.Load().Current("ask"), ask => ask.Id != earlierAsk.Id);
-        Assert.Equal(last.Reference, ask.Subject);
-        Assert.Equal(ask.Id, finished.Change?.AuditAsk?.Id);
-        Assert.Contains(TargetWait.Unread, EstateModel.BodyString(ask, "question"), StringComparison.Ordinal);
+        RecordEnvelope[] last = target.Audits("uncertain");
+        Assert.Equal(interrupted == "ask" ? 2 : 1, last.Length);
+        Assert.Equal(last[^1].Id, finished.Change?.Audit?.Id);
+        RecordEnvelope[] asks = [.. f.Service.Session.Load().Current("ask").Where(ask => ask.Id != earlierAsk.Id).OrderBy(ask => ask.Id, StringComparer.Ordinal)];
+        Assert.Equal(last.Select(audit => audit.Reference), asks.Select(ask => ask.Subject!));
+        Assert.Equal(asks[^1].Id, finished.Change?.AuditAsk?.Id);
+        Assert.All(asks, ask => Assert.Contains(TargetWait.Unread, EstateModel.BodyString(ask, "question"), StringComparison.Ordinal));
         Assert.Null(f.Service.OperatorUnfinished().Action);
         Assert.True(f.Run().Ok);
         Assert.Equal(0, f.Service.Validate().Errors);
@@ -2493,14 +2500,10 @@ public sealed class OperatorRecordPollingTests
 
         Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
         Assert.Equal(interrupted ? 3 : 2, target.Reads);
-        Assert.Equal(gap ? 2 : 1, f.Service.Session.Load().Current("ask").Count());
-        if (gap) Assert.NotEqual(waiting.Change!.Audit, finished.Change?.Audit);
-        else
-        {
-            // Nothing changed, so the look after the run answers with the audit that already says so.
-            Assert.Equal(waiting.Change!.Audit, finished.Change?.Audit);
-            Assert.Equal(waiting.Change!.AuditAsk, finished.Change?.AuditAsk);
-        }
+        // The look after the run has its own audit and ask, also where nothing changed.
+        Assert.Equal(2, f.Service.Session.Load().Current("ask").Count());
+        Assert.NotEqual(waiting.Change!.Audit, finished.Change?.Audit);
+        Assert.NotEqual(waiting.Change.AuditAsk, finished.Change?.AuditAsk);
         Assert.Equal(0, f.Service.Validate().Errors);
 
         OperatorRecordResponse Finish() => f.Service.OperatorFinish(new(f.Estate.OperatorId, 0), TestContext.Current.CancellationToken);
@@ -2527,22 +2530,13 @@ public sealed class OperatorRecordPollingTests
         Assert.True(observed.Ok, observed.Message);
         Assert.Equal(3, target.Reads);
         Assert.NotNull(observed.AuditAsk);
-        if (readable)
-        {
-            // The history reads as it did before, so its audit and ask stand.
-            Assert.Equal(waiting.Change.Audit, observed.Audit);
-            Assert.Equal(waiting.Change.AuditAsk, observed.AuditAsk);
-        }
-        else
-        {
-            Assert.NotEqual(waiting.Change.Audit, observed.Audit);
-            Assert.NotEqual(waiting.Change.AuditAsk, observed.AuditAsk);
-        }
+        Assert.NotEqual(waiting.Change.Audit, observed.Audit);
+        Assert.NotEqual(waiting.Change.AuditAsk, observed.AuditAsk);
         OperatorRecordResponse finished = f.Service.OperatorFinish(new(f.Estate.OperatorId, 0), TestContext.Current.CancellationToken);
         Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
-        Assert.Equal(observed.Audit, finished.Change?.Audit);
-        Assert.Equal(observed.AuditAsk, finished.Change?.AuditAsk);
-        Assert.Equal(readable ? 1 : 2, f.Service.Session.Load().Current("ask").Count());
+        Assert.NotEqual(observed.Audit, finished.Change?.Audit);
+        Assert.Equal(4, target.Reads);
+        Assert.Equal(3, f.Service.Session.Load().Current("ask").Count());
         Assert.Equal(0, f.Service.Validate().Errors);
     }
 
@@ -2635,7 +2629,7 @@ public sealed class OperatorRecordPollingTests
         };
 
         internal RecordEnvelope[] Audits(string status) => [.. fixture.Service.Session.Load().Current("operation")
-            .Where(record => IsAudit(record) && EstateModel.BodyString(record, "status") == status)];
+            .Where(record => IsAudit(record) && EstateModel.BodyString(record, "status") == status).OrderBy(record => record.Id, StringComparer.Ordinal)];
 
         private static bool IsAudit(RecordEnvelope record) => record.Type == "operation" && record.Body.TryGetProperty("target", out JsonElement target)
             && target.TryGetProperty("observation", out JsonElement kind) && kind.ValueEquals("target-history");

@@ -83,8 +83,8 @@ public sealed class TargetAuditRuntimeTests
         Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
         Assert.Equal(reads + 3, f.Reads);
         Assert.Contains(Later, f.Question(finished.Change?.AuditAsk), StringComparison.Ordinal);
-        Assert.Equal(observerSeesTheGap, observed!.Audit == finished.Change?.Audit);
-        Assert.Equal(2, f.Asks);
+        Assert.NotEqual(observed!.Audit, finished.Change?.Audit);
+        Assert.Equal(observerSeesTheGap ? 3 : 2, f.Asks);
         f.Valid();
     }
 
@@ -113,9 +113,10 @@ public sealed class TargetAuditRuntimeTests
         if (gapSince) Assert.Contains(Later, f.Question(finished.Change?.AuditAsk), StringComparison.Ordinal);
         else
         {
-            // Nothing changed, so the look writes nothing and asks nothing. It is still made.
-            Assert.Equal(records, f.Fixture.Service.Session.Load().Records.Count);
-            Assert.Equal((observed.Audit, observed.AuditAsk), (finished.Change?.Audit, finished.Change?.AuditAsk));
+            // Nothing changed, and the look has its own receipt and its own ask.
+            Assert.Equal(records + 4, f.Fixture.Service.Session.Load().Records.Count);
+            Assert.NotEqual(observed.Audit, finished.Change?.Audit);
+            Assert.NotEqual(observed.AuditAsk, finished.Change?.AuditAsk);
         }
         f.Valid();
     }
@@ -125,7 +126,7 @@ public sealed class TargetAuditRuntimeTests
     [InlineData("an audit on demand", false)]
     [InlineData("an observation and an audit on demand", true)]
     [InlineData("rounds of audits and observations after a gap", true)]
-    public void ALastLookAsksNothingAboutACommitThatAnAskNames(string between, bool push)
+    public void ALastLookHasItsOwnAskAboutAllThatItFinds(string between, bool push)
     {
         using var f = new OperatorAction();
         f.DirectPush = push ? new('d', 40) : null;
@@ -141,42 +142,14 @@ public sealed class TargetAuditRuntimeTests
             Assert.True(other.ChangesAudit(new(f.Fixture.Product, f.By)).Ok);
         }
         int reads = f.Reads;
-        int records = f.Fixture.Service.Session.Load().Records.Count;
+        int asks = f.AsksAbout(new('d', 40));
 
         OperatorRecordResponse finished = f.Finish();
 
-        // The look is made. It finds nothing new, so it writes nothing beyond the passing run where that was not on record, and asks nothing.
         Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
         Assert.Equal(reads + 1, f.Reads);
-        Assert.Equal(records + (between.StartsWith("an audit", StringComparison.Ordinal) ? 3 : 0), f.Fixture.Service.Session.Load().Records.Count);
-        Assert.Equal(push ? 1 : 0, f.AsksAbout(new('d', 40)));
+        Assert.Equal(asks + (push ? 1 : 0), f.AsksAbout(new('d', 40)));
         Assert.Equal(push, finished.Change?.AuditAsk is not null);
-        f.Valid();
-    }
-
-    [Fact]
-    public void ALookAnswersWithTheAskThatStandsNow()
-    {
-        using var f = new OperatorAction { WorkflowChanged = true };
-        OperatorRecordResponse waiting = f.Fixture.Run();
-        RecordWritten? first = waiting.Change?.AuditAsk;
-        Assert.NotNull(first);
-        // Another process sees that the finding is gone, and then that it is back.
-        using EstateService other = f.Fixture.OpenAnother();
-        ChangesAuditRequest audit = new(f.Fixture.Product, f.By);
-        f.WorkflowChanged = false;
-        Assert.Null(other.ChangesAudit(audit).Ask);
-        f.WorkflowChanged = true;
-        RecordWritten? second = other.ChangesAudit(audit).Ask;
-        Assert.NotEqual(first, second);
-        f.Pass();
-
-        OperatorRecordResponse finished = f.Finish();
-
-        // The merge's first audit says the same as this look, but its ask no longer stands.
-        Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
-        Assert.Equal(second, finished.Change?.AuditAsk);
-        Assert.Equal(2, f.Asks);
         f.Valid();
     }
 
@@ -191,19 +164,18 @@ public sealed class TargetAuditRuntimeTests
         RecordWritten? first = other.ChangesAudit(audit).Ask;
         OperatorRecordResponse finished = f.Finish();
         Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
-        Assert.Equal(first, finished.Change?.AuditAsk);
-        Assert.Contains("Named by ask: " + first!.Id, finished.Message, StringComparison.Ordinal);
+        Assert.NotEqual(first, finished.Change?.AuditAsk);
 
-        // The finding closes and comes back, so there is a second ask about it.
+        // Later audits have their own asks about the same finding.
         f.WorkflowChanged = false;
         Assert.Null(other.ChangesAudit(audit).Ask);
         f.WorkflowChanged = true;
-        Assert.NotEqual(first, other.ChangesAudit(audit).Ask);
-        Assert.Equal(2, f.Asks);
+        Assert.NotNull(other.ChangesAudit(audit).Ask);
+        Assert.Equal(3, f.Asks);
 
         OperatorRecordResponse replayed = f.Fixture.Run();
         Assert.True(replayed.Ok, replayed.Message + " " + replayed.NextStep);
-        Assert.Equal((finished.Change?.Audit, first), (replayed.Change?.Audit, replayed.Change?.AuditAsk));
+        Assert.Equal((finished.Change?.Audit, finished.Change?.AuditAsk), (replayed.Change?.Audit, replayed.Change?.AuditAsk));
         f.Valid();
     }
 
@@ -290,10 +262,10 @@ public sealed class TargetAuditRuntimeTests
         }
         else
         {
-            // A whole history that was read before the gap does not close it.
-            Assert.Equal((overtaking!.Observation, overtaking.Ask), (audited.Observation, audited.Ask));
-            Assert.Equal(audited.Ask, fixture.Service.ChangesAudit(request).Ask);
-            Assert.Single(fixture.Service.Session.Load().Current("ask"));
+            // A whole history that was read before the gap is not recorded after it.
+            Assert.NotEqual(overtaking!.Observation, audited.Observation);
+            Assert.NotNull(audited.Ask);
+            Assert.Equal(2, fixture.Service.Session.Load().Current("ask").Count());
         }
         Assert.Equal(0, fixture.Service.Validate().Errors);
     }

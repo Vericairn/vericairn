@@ -1018,7 +1018,7 @@ public sealed class OperatorRecordGitTests : IDisposable
     }
 
     [Fact]
-    public void AnEarlierMergeThatIsReadWholeMeanwhileLeavesTheOpenActionsAskStanding()
+    public void AnEarlierMergeThatIsObservedMeanwhileLeavesTheOpenActionsRange()
     {
         using var estate = new TestEstate(3);
         (EstateService service, RecordedRemote remote, RecordEnvelope[] milestones) = TwoMilestones(estate);
@@ -1044,18 +1044,19 @@ public sealed class OperatorRecordGitTests : IDisposable
         Assert.Equal((start, "true"), (Fact(waiting, "baseline"), Fact(waiting, "complete")));
         Assert.Contains(push, EstateModel.BodyString(service.Session.Load().ById[waiting.Change!.AuditAsk!.Id], "question"), StringComparison.Ordinal);
 
-        // The first merge is read whole. The second action's range starts after it now, and the direct push is the same.
-        ChangeResponse whole = service.ChangesObserve(new(first.Change!.Operation!.Id, estate.OperatorId));
-        Assert.Null(whole.AuditAsk);
+        // The first merge has no whole audit of its own, so its next one starts after the second merge, does not find it there and asks.
+        ChangeResponse observed = service.ChangesObserve(new(first.Change!.Operation!.Id, estate.OperatorId));
+        Assert.Equal(second, service.Session.Load().ById[observed.Audit!.Id].Body.GetProperty("target").GetProperty("baseline").GetString());
+        Assert.NotNull(observed.AuditAsk);
         host.Pass();
         int records = service.Session.Load().Records.Count;
         OperatorRecordResponse finished = service.OperatorFinish(new(estate.OperatorId, 0), TestContext.Current.CancellationToken);
 
         Assert.True(finished.Ok, finished.Message + " " + finished.NextStep);
-        Assert.Equal((waiting.Change.Audit, waiting.Change.AuditAsk), (finished.Change?.Audit, finished.Change?.AuditAsk));
-        Assert.Single(service.Session.Load().Current("ask"), ask => EstateModel.BodyString(ask, "question")!.Contains(push, StringComparison.Ordinal));
-        // The passing run is three records, and the look that found nothing new is none.
-        Assert.Equal(records + 3, service.Session.Load().Records.Count);
+        Assert.Equal((start, "true"), (Fact(finished, "baseline"), Fact(finished, "complete")));
+        Assert.Contains(push, EstateModel.BodyString(service.Session.Load().ById[finished.Change!.AuditAsk!.Id], "question"), StringComparison.Ordinal);
+        // The passing run is three records, and so is the audit. Its ask is one.
+        Assert.Equal(records + 7, service.Session.Load().Records.Count);
         Assert.Equal(0, service.Validate().Errors);
 
         string Fact(OperatorRecordResponse response, string name) =>

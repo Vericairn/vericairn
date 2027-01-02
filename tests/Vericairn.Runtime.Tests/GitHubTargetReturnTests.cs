@@ -11,68 +11,40 @@ using static Vericairn.Runtime.Tests.ChangesFlowTests;
 
 namespace Vericairn.Runtime.Tests;
 
-/// <summary>What is asked when something leaves the target's branch and comes back, or when the branch is changed in the same way again.</summary>
+/// <summary>What each audit names when something leaves the target's branch and comes back. Version 0.9.7 named the same before FIX-267.</summary>
 public sealed partial class GitHubTargetHistoryTests
 {
-    // Commits: "4<1+3*" is commit 4 with the first parent 1 and the parent 3, and it changes the queue workflow.
+    // Commits: "4<1+3*" is commit 4 with the first parent 1 and the parent 3, and it changes the queue workflow. The first checked merge finds the
+    // branch at commit 1, and commit 0 is older.
     // Looks: "3@2=R,3" moves the branch to 3, audits it from 2, or from 1 when nothing is given, and is asked about the rewrite and commit 3.
-    // "M4=" lets a checked merge land as 4, and "O4=" observes that merge again and leaves the branch alone. "2~side" cannot read a side
-    // commit of 2. R is a rewrite, X a missing merge, G what could not be read, and W3 the workflow change of 3.
+    // "M4=" lets a checked merge land as 4, and "O4=" observes that merge again and leaves the branch alone. "3~link" cannot read the parent
+    // of 3, and "3~workflow" cannot read its workflow, which asks nothing and leaves the audit open. R is a rewrite, X a missing merge, G what
+    // could not be read, and W3 the workflow change of 3.
     [Theory]
-    [InlineData("two pushes leave together", "2<1 3<2", "3=2,3 1= 3=2,3 3=")]
-    [InlineData("a push leaves with the checked merge below it", "2<1 3<2", "M2= 3=3 1= 3=3 3=")]
-    [InlineData("pushes of an old copy come back under a new checked merge", "2<1 3<2 4<1+3", "3=2,3 1= M4=2,3 4=")]
-    [InlineData("a new checked merge puts the branch right", "2<1 3<2 4<1", "3=2,3 M4= 3=2,3 3=")]
-    [InlineData("the branch is reset in the same way again", "2<1 3<2", "3=2,3 2@3=R 2@3= 3@3= 2@3=R 2@3=")]
-    [InlineData("it is reset again after two more checked merges", "2<1 3<2 4<3 5<4", "3=2,3 2@3=R M4=3 M5= 2@3=R 2@3=")]
-    [InlineData("the same old copy is pushed again", "2<1 3<2 4<2", "3=2,3 4@3=R,4 4@3= 3@3= 4@3=R,4 4@3=")]
-    // Orders of the builder's own.
-    [InlineData("the branch is only seen without them while it is rewritten", "2<1 3<2 4<1", "3=2,3 4@2=R,4 3=2,3")]
-    [InlineData("two rewrites take turns", "2<1 3<2 4<1 5<1", "3=2,3 4@3=R,4 5@3=R,5 4@3=R,4 5@3=R,5")]
-    [InlineData("a rewritten branch is moved once more", "2<1 3<2 4<1 5<4", "3=2,3 5@3=R,4,5 4@3=R 4@3= 1@3=R 5@3=R,4,5")]
-    [InlineData("a commit is found again only after a look that starts above it", "2<1 3<2 4<3", "4=2,3,4 2@2= 4@3=4 4=3 4=")]
-    [InlineData("a push comes back as a side commit and as a landing", "2<1 3<2 4<1 5<4+3", "3=2,3 5=4,5 3=  4=4 5=2,3,5 5=")]
-    [InlineData("a workflow change leaves and comes back", "2<1 3<2*", "3=2,3,W3 3= 1= 3=2,3,W3")]
-    [InlineData("a workflow change becomes a side commit", "2<1* 3<1 4<3+2", "2=2,W2 4=3,4 2=")]
-    [InlineData("only the parents of side commits show that it was gone", "2<1 3<2 4<1 5<3 7<4+5", "4=4 5@3=5 7=2,3,4,7 7=")]
-    // A merge's own audit names what came back below a merge that was audited before.
-    [InlineData("a push comes back with one later audited merge", "2<1 3<2 4<3", "M3=2 1= M4=2 4=")]
-    [InlineData("a push comes back with two later audited merges", "2<1 3<2 4<3 5<4", "M3=2 M4= 1= M5=2 5=")]
-    [InlineData("only the newer of two audited merges was gone", "2<1 3<2 4<3 5<4 6<5", "M3=2 M5=4 3= M6=4 6=")]
-    [InlineData("only the audit of another merge saw them gone", "2<1 3<2 4<1 5<3", "M3=2 M4=R M5=2 5=")]
-    [InlineData("the branch keeps its new line after a rewrite", "2<1 3<2 4<1 5<4", "M3=2 M4=R M5= O4= 5=")]
-    // Nothing left, so nothing is asked twice.
-    [InlineData("an old merge is observed again below a push", "2<1 3<2", "M2= 3=3 O2= 3= O2= 3=")]
-    [InlineData("a checked merge lands on a push", "2<1 3<2 4<3", "2=2 M3= 4=4 O3= 4= 2= 4=4")]
-    [InlineData("the branch loses only what is above", "2<1 3<2 4<3", "4=2,3,4 2= 3=3 4=4 3= 2= 3=3")]
-    public void WhatComesBackIsAskedAboutAgain(string order, string commits, string looks)
+    // Review 1364: the next merge says nothing about the push that came back, and the audit on demand names it.
+    [InlineData("a checked merge lands on an old copy, and the branch goes back", "3<1 4<3 8<0 5<8 6<4", "M4=3 M5=R,8 M6= 6=3")]
+    [InlineData("a push comes back below an audited merge", "2<1 3<2 4<3", "M3=2 1= M4= 4=2")]
+    [InlineData("two pushes leave together and come back", "2<1 3<2", "3=2,3 1= 3=2,3 3=2,3")]
+    [InlineData("pushes of an old copy come back under a new checked merge", "2<1 3<2 4<1+3", "3=2,3 1= M4=2,3 4=2,3")]
+    [InlineData("the branch is reset in the same way again", "2<1 3<2 4<2", "3=2,3 2@3=R 2@3=R 4@3=R,4 3@3= 4@3=R,4")]
+    [InlineData("a workflow change leaves and comes back", "2<1 3<2*", "3=2,3,W3 1= 3=2,3,W3")]
+    // The audit of a merge after a rewrite is not whole, so the next merge's audit starts where this one did and says the same.
+    [InlineData("the branch keeps its new line after a rewrite", "2<1 3<2 4<1 5<4", "M3=2 M4=R M5=R O4=R 5=")]
+    // An older merge without a whole audit is observed again after a later merge was audited. The audit starts after the later one, so it finds
+    // that the branch was put back. Where the branch was not put back, it says that the older merge is missing although it is there.
+    [InlineData("the branch is put back to an older merge", "2<1 3<2 4<2", "M2~workflow= M3= 2= O2=R O2=R M4=R 4=")]
+    [InlineData("an older merge is observed below a later audited one", "2<1 3<2 4<3", "M2~workflow= M3= O2=X 3= O2=X M4= 4=")]
+    public void EachAuditNamesAllThatItFinds(string order, string commits, string looks)
     {
         Assert.NotEmpty(order);
         foreach (bool github in new[] { false, true }) Follow(commits, looks, github);
     }
 
     [Theory]
-    [InlineData("only a look that could not read a side commit saw it gone", "5<1 2<1+5 3<2", "3=2,3,5 2~side=G 3=3 3=")]
-    [InlineData("only a look that could not read the workflow saw it gone", "2<1 3<2", "3=2,3 2~workflow=G 3=3 3=")]
-    [InlineData("only a look that could not read the workflow saw a merge gone", "2<1 3<2 4<3 5<4", "M4=2,3 2~workflow=G M5=3 5=")]
-    // The audit of the merge is not whole, so each observation reads again.
-    [InlineData("a merge leaves the branch twice", "2<1 3<2", "M2= M3~workflow= 2= O3=X O3= 1= O3= 3= 2= O3=X O3=")]
-    [InlineData("an unread part leaves the branch", "2<1 3<2 4<3", "2=2 4~link=G,4 4~link= 2= 4~link=G,4 4~link=")]
-    [InlineData("a gap stays while its newest commits leave", "2<1 3<2 4<3", "4~workflow@2=G,3,4 3~workflow@2= 4~workflow@2=4 4~workflow@2=")]
-    [InlineData("a rewritten part is read from an older start", "2<1 3<2 4<1+5 5<1", "3=2,3 4~side@3=R,G,4 4=5 4~list@3=G 4~list@3=")]
-    [InlineData("a part of which nothing was listed leaves the branch", "2<1 3<2 4<3", "2=2 4~list=G 4~list= 2= 4~list=G 4~list=")]
-    [InlineData("a look that finds nothing new saw it gone", "5<1 2<1+5 3<2", "2~side=G,2 3@2=3 2~side= 2~side= 3@2=3 3@2=")]
-    // The look at 4 alone cannot say that 3 is below it. So what the next look shows has to be on record.
-    [InlineData("a commit is gone after a look that could not place it", "6<1 2<1+6 3<2 4<2+3", "2~side=G,2 3@2=3 M4~side=G,6 4@4= 2~side= 4=3 4=")]
-    [InlineData("an unread look at a later commit ends nothing below it", "2<1 3<2", "2=2 3~link=G,3 2= 3~link=G,3")]
-    [InlineData("a side commit stays while the look cannot read it", "2<1 3<1+2", "2=2 3~side=G,3 2=")]
-    // Nothing on record says that 11 comes from the merge, so 8 can have come in above it.
-    [InlineData("an old merge is seen on another line than a side commit's own", "3<1 8<1 11<3 12<11+8", "M3~workflow= 12@11=8,12 O3= 12@11=")]
-    // Nothing on record says whether 2 comes from 3, so 3 can still be below it.
-    [InlineData("a look from a later start cannot show what is below it", "2<1 3<2 4<3", "3~link=G,3 4@3=4 3~link=")]
-    [InlineData("a look from another start cannot show it either", "2<1 3<2 4<2", "2=2 3~link=G,3 4@2=4 3~link=")]
-    [InlineData("the end cannot be read for a while", "2<1 3<2", "3=2,3 3~end=G 3= 3~end=G 3=")]
-    public void AnUnreadLookEndsWhatItStillShows(string order, string commits, string looks)
+    [InlineData("a part of the history stays unread", "2<1 3<2", "3~link=G,3 3~link=G,3 3=2,3 3~link=G,3")]
+    [InlineData("the end cannot be read for a while", "2<1 3<2", "3=2,3 3~end=G 3~end=G 3=2,3")]
+    [InlineData("a merge without a whole audit leaves the branch", "2<1 3<2", "M2= M3~workflow= 2= O3=X O3=X 3= O3= 2= O3=")]
+    public void AnUnreadPartIsNamedByEachAudit(string order, string commits, string looks)
     {
         Assert.NotEmpty(order);
         Follow(commits, looks, github: false);
@@ -82,8 +54,9 @@ public sealed partial class GitHubTargetHistoryTests
     {
         const string gap = "A page could not be read.";
         var branch = new TargetBranch { Tip = Sha("1") };
-        branch.Add(Sha("1"));
-        var nodes = new List<HistoryNode> { new(Sha("1"), OldRoot, []) };
+        branch.Add(Sha("0"));
+        branch.Add(Sha("1"), Sha("0"));
+        var nodes = new List<HistoryNode> { new(Sha("0"), OldRoot, []), new(Sha("1"), OldRoot, [Sha("0")]) };
         foreach (string commit in commits.Split(' '))
         {
             string[] parts = commit.TrimEnd('*').Split('<', '+');
@@ -96,7 +69,7 @@ public sealed partial class GitHubTargetHistoryTests
 
         TargetBranch.Fault? fault = null;
         var provider = new TargetAuditTests.AuditProvider();
-        provider.TargetHistory = (start, through) => !github ? branch.Read(start, through, fault)
+        provider.TargetHistory = (start, through) => !github || fault is not null ? branch.Read(start, through, fault)
             : PagedHost(nodes, branch.Tip, [], mergeBase: MergeBase(nodes.ToDictionary(node => node.Sha, StringComparer.Ordinal), start, branch.Tip), commitList: true)
                 .ObserveTargetHistory(Repository, "main", start, through, TestContext.Current.CancellationToken);
         using var fixture = new Fixture(provider: provider);
@@ -134,7 +107,7 @@ public sealed partial class GitHubTargetHistoryTests
                 $"{(github ? "GitHub" : "memory")}, after{done}: {(questions.Length == 0 ? "nothing was asked" : string.Join(" ", questions))} {answer.Message}");
         }
         Assert.Equal(0, fixture.Service.Validate().Errors);
-        foreach (string difference in TargetAuditStarts.Compare(fixture.Service.Session.Load(), Assert.True)) TestContext.Current.TestOutputHelper?.WriteLine(difference);
+        TargetAuditStarts.Compare(fixture.Service.Session.Load(), Assert.True);
 
         IEnumerable<string> Named(string question) => Regex.Matches(question, "Target commit `([0-9a-f]{40})` (has|changed)")
             .Select(match => (match.Groups[2].Value == "has" ? "" : "W") + int.Parse(match.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture))
@@ -143,6 +116,6 @@ public sealed partial class GitHubTargetHistoryTests
             .Concat(question.Contains(gap, StringComparison.Ordinal) ? ["G"] : []);
 
         // The first checked merge found the branch at the fixture's own head, so that is commit 1.
-        static string Sha(string number) => number == "1" ? ChangesFlowTests.Head : Id(int.Parse(number, CultureInfo.InvariantCulture));
+        static string Sha(string number) => number switch { "0" => Basis, "1" => ChangesFlowTests.Head, _ => Id(int.Parse(number, CultureInfo.InvariantCulture)) };
     }
 }

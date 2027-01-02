@@ -23,17 +23,17 @@ public sealed class TargetAuditVerdictTests
     [Theory]
     [InlineData(2, true)]
     [InlineData(1, false)]
-    public void AReceiptKeepsAStartThatWasProvenOnce(int start, bool accepted)
+    public void AnAuditOfAMergeStartsOnlyWhereAnEarlierAuditEnded(int start, bool accepted)
     {
         using var host = new Host();
         Assert.Contains(Line[1], host.Question(host.Merge(host.Fixture.Service, "1", 2).AuditAsk), StringComparison.Ordinal);
-        // The branch loses the merge, an audit says so, and the merge comes back with the next one on it.
+        // The branch loses the merge, and the merge comes back with the next one on it. The start stays where it was.
         host.Branch.Tip = Line[0];
         Assert.True(host.Fixture.Service.ChangesAudit(new(host.Fixture.Product, host.By) { From = Line[0] }).Ok);
         RecordEnvelope settled = host.InterruptedAudit("2", 3);
-        Assert.Equal(Line[0], settled.Body.GetProperty("target").GetProperty("baseline").GetString());
+        Assert.Equal(Line[2], settled.Body.GetProperty("target").GetProperty("baseline").GetString());
 
-        // Before FIX-267 the audit started at the end of the first merge's audit. No audit ended at the push.
+        // The first merge's audit ended at the merge. No audit ended at the push.
         WriteOutcome written = host.Write(settled, start, end: 3);
 
         string findings = string.Join(' ', written.Problem?.Findings.Select(finding => finding.Code + " " + finding.Message) ?? []);
@@ -44,8 +44,11 @@ public sealed class TargetAuditVerdictTests
             return;
         }
         Assert.Equal(0, host.Fixture.Service.Validate().Errors);
-        // The receipt is valid, and it covers nothing: the push that came back is named by the next merge's audit.
-        host.Names(host.Merge(host.Fixture.Service, "3", 4), start: 0, Line[1]);
+        // The next merge's audit goes on from there and says nothing about the push that came back. An audit on demand names it again.
+        ChangeResponse next = host.Merge(host.Fixture.Service, "3", 4);
+        Assert.Equal(Line[3], host.Record(next.Audit).Body.GetProperty("target").GetProperty("baseline").GetString());
+        Assert.Null(next.AuditAsk);
+        Assert.Contains(Line[1], host.Question(host.Fixture.Service.ChangesAudit(new(host.Fixture.Product, host.By)).Ask), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -200,14 +203,6 @@ public sealed class TargetAuditVerdictTests
                 if (!written.Ok) break;
             }
             return written!;
-        }
-
-        /// <summary>The merge's own audit started there, and its question names these commits and no other.</summary>
-        internal void Names(ChangeResponse merge, int start, params string[] commits)
-        {
-            Assert.Equal(Line[start], Record(merge.Audit).Body.GetProperty("target").GetProperty("baseline").GetString());
-            string question = Question(merge.AuditAsk);
-            Assert.Equal(commits, Line.Where(commit => question.Contains(commit, StringComparison.Ordinal)));
         }
 
         internal RecordEnvelope Record(RecordWritten? written) => Fixture.Service.Session.Load().ById[Assert.IsType<RecordWritten>(written).Id];

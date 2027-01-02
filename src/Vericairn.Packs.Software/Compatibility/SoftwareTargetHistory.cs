@@ -427,20 +427,15 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
 
     // The order of the question, for every kind of finding. First what is wrong: the gap, which says when the target may have been
     // rewritten, and each finding about the host. Then the counts. Then the commits, as many as fit, and how many more the record names.
-    // A long list of commits then pushes out neither a kind of finding nor what tells one ask from another.
-    internal override string Question(RecordEnvelope receipt, IReadOnlyList<string> findings)
+    // A long list of commits then pushes out no kind of finding.
+    internal override string Question(RecordEnvelope receipt)
     {
         const int limit = 4000;
-        var asked = findings.ToHashSet(StringComparer.Ordinal);
         string[] shown = Findings(receipt);
-        string[] gap = Sentences(Fact(receipt, "gap"));
-        // The host's count stays beside the gap that it belongs to.
-        bool counted = gap.Any(sentence => asked.Contains(sentence) && sentence is not (VisibilityUnread or RulesUnread));
-        string[] leading = [.. gap.Where(sentence => asked.Contains(sentence) || counted && HostCount().IsMatch(sentence)),
-            .. new[] { VisibilityFinding(shown) }.Concat(Drifts(shown)).Append(Fact(receipt, "retentionGap")).OfType<string>().Where(asked.Contains),
-            .. asked.Where(finding => finding.StartsWith(CreditStart, StringComparison.Ordinal))];
+        string[] leading = [.. new[] { Fact(receipt, "gap"), VisibilityFinding(shown) }.Concat(Drifts(shown)).Append(Fact(receipt, "retentionGap")).OfType<string>(),
+            .. shown.Where(finding => finding.StartsWith(CreditStart, StringComparison.Ordinal))];
         string question = string.Join(' ', leading.Prepend("How should the target audit findings be resolved?"));
-        string[] rest = [.. shown.Where(asked.Contains).Except(leading, StringComparer.Ordinal)];
+        string[] rest = [.. shown.Except(leading, StringComparer.Ordinal)];
         int unmatched = rest.Count(finding => finding.EndsWith(Unchecked, StringComparison.Ordinal));
         int included = 0;
         int length = question.Length;
@@ -677,7 +672,7 @@ internal sealed partial class SoftwareTargetHistory : ChangeAuditProfile
         bool attention = uncheckedCommits.Count != 0 || workflows.Count != 0 || visible || drift
             || rewrite || retentionGap is not null || historyAttention;
         return Fact(receipt, "attention") == (attention ? "true" : "false") && findings.SequenceEqual(Findings(receipt), StringComparer.Ordinal)
-            ? new(receipt, facts, findings, additions) : null;
+            ? new(facts, additions) : null;
 
         bool Count(string name, out int value) => int.TryParse(facts.GetValueOrDefault(name), NumberStyles.None, CultureInfo.InvariantCulture, out value);
     }
