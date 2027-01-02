@@ -279,29 +279,34 @@ internal sealed partial class ReleaseCoordinationService
     }
 
     /// <summary>
-    /// What was recorded of the release after this stop was held. While a stop is held, the runtime revises the release's own record only
-    /// to say what became of that stop, and names it. So a newer record that does not name it is a person's own statement. A cancellation
-    /// ends the release. A start counts as started, with or without a run and whatever followed it. A failure without a start says nothing
-    /// new of the release, since the stop was held after it; written on the stop's own record it closes the stop. An attempt that the
-    /// release's current record does not follow, as when a reconciliation withdrew it, counts as started too, unless it was refused. So
-    /// does a version of which no record names a run, once a release record says that it is out at this destination.
+    /// What the records say of the release that this stop does not account for. A stop accounts for the records that it came after, which
+    /// its signed identity names, and for the attempts that name it. Every other record of the release speaks for itself, wherever it came
+    /// from and whatever time or id it has: a home that was put back and then got the newest records, a second home and a clock that is
+    /// behind all bring records that are older than the stop and that nobody knew of when it was held.
     /// </summary>
+    /// <remarks>
+    /// A run, a start or an intent without its outcome counts as started, whatever followed it, and so does a version that a release record
+    /// calls published or withdrawn at this destination. A cancellation ends the release. A failure without a start says nothing new; written
+    /// on the stop's own record it closes the stop.
+    /// </remarks>
     private SinceHeld RecordedSince(EstateModel model, RecordEnvelope current, RecordEnvelope stopped)
     {
         IReadOnlyList<string> line = model.Chain(current);
+        HashSet<string> before = CameAfter(model, stopped);
+        // What became of an earlier stop of this release is settled by the one that followed it.
+        HashSet<string> settled = [.. before.Select(id => NamedStop(model.ById[id].Body)?.Stop).OfType<string>()];
         List<RecordEnvelope> starts = [], ends = [], runs = [];
-        RecordEnvelope[] revisions = [.. model.OfType("operation").Where(record => record.Supersedes is not null && EstateModel.BodyString(record, "action") == ReleaseFlow.DispatchAction)
-            .OrderBy(record => record.Id, StringComparer.Ordinal)];
-        foreach (RecordEnvelope record in revisions)
+        foreach (RecordEnvelope record in OfTheVersion(model, current))
         {
-            string first = model.Chain(record)[0], status = EstateModel.BodyString(record, "status") ?? "";
-            bool ofTheStop = first == stopped.Id, aside = first == line[0] && !line.Contains(record.Id, StringComparer.Ordinal);
-            if (!ofTheStop && first != line[0] || !aside && string.CompareOrdinal(record.Id, stopped.Id) < 0) continue;
-            // An attempt is a revision of the release's record that names the stop. The current record says what became of it.
-            bool names = ResumedStop(record, stopped), attempt = names && first == line[0], run = RunOf(record) is not null, started = status is "dispatched" or "uncertain" or "observed-success";
+            if (before.Contains(record.Id) || OutwardExposure.IsStop(record)) continue;
+            string first = model.Chain(record)[0];
+            bool names = ResumedStop(record, stopped), run = RunOf(record) is not null, ofTheStop = first == stopped.Id;
             if (run) runs.Add(record);
-            if (aside ? (run || started || MayHaveStarted(record)) && !revisions.Any(next => next.Supersedes == record.Id) : !attempt && (run || started)) starts.Add(record);
-            if (!names && model.IsCurrent(record) && (status == "canceled" || status == "known-failure" && ofTheStop)) ends.Add(record);
+            // An attempt is a revision of the release's own record that names the stop. The current record says what became of it, where it follows it.
+            if (names && line.Contains(record.Id, StringComparer.Ordinal)) continue;
+            if (run || CountsAsAStart(record)) starts.Add(record);
+            string? status = EstateModel.BodyString(record, "status");
+            if (model.IsCurrent(record) && !NamesItAnew(model, record) && !settled.Contains(first) && (status == "canceled" || status == "known-failure" && ofTheStop && !names)) ends.Add(record);
         }
 
         JsonElement held = stopped.Body.GetProperty("target");
@@ -310,6 +315,69 @@ internal sealed partial class ReleaseCoordinationService
         RecordEnvelope? start = starts.LastOrDefault(record => RunOf(record) is not null) ?? starts.LastOrDefault(), end = ends.LastOrDefault();
         return new(start, end, runs.LastOrDefault(), end is not null && starts.TrueForAll(record => model.Chain(end).Contains(record.Id, StringComparer.Ordinal)));
     }
+
+    /// <summary>
+    /// A start of the version that the release's current record does not follow, for a release that is not held: from a clone, or from before
+    /// this home was put back. The journal's proof stands on the current record and says nothing of it.
+    /// </summary>
+    private RecordEnvelope? StartBeside(EstateModel model, RecordEnvelope current)
+    {
+        IReadOnlyList<string> line = model.Chain(current);
+        RecordEnvelope[] starts = [.. OfTheVersion(model, current).Where(record => !line.Contains(record.Id, StringComparer.Ordinal) && !OutwardExposure.IsStop(record)
+            && (RunOf(record) is not null || CountsAsAStart(record)))];
+        return starts.LastOrDefault(record => RunOf(record) is not null) ?? starts.LastOrDefault();
+    }
+
+    /// <summary>
+    /// The records that a stop came after, as its identity names them: the release's record that was refused or canceled, and the ending of
+    /// the stop before it. A stop that is the release's own first record came after none. One that an unfinished build of 0.9.7 held names
+    /// only the release's first record, and accounts for no more.
+    /// </summary>
+    private static HashSet<string> CameAfter(EstateModel model, RecordEnvelope stopped)
+    {
+        var before = new HashSet<string>(StringComparer.Ordinal);
+        var stops = new Queue<RecordEnvelope>([stopped]);
+        while (stops.TryDequeue(out RecordEnvelope? stop))
+        {
+            string identity = EstateModel.BodyString(stop, "identity") ?? "";
+            int named = identity.LastIndexOf(StopSeparator, StringComparison.Ordinal);
+            if (named < 0 || ReleasePin(stop.Body.GetProperty("target"), "priorReleaseIntent") is null) continue;
+            foreach (string id in identity[(named + StopSeparator.Length)..].Split(':'))
+            {
+                if (!model.ById.TryGetValue(id, out RecordEnvelope? record) || before.Contains(id)) continue;
+                before.UnionWith(model.Chain(record));
+                // A stop that ended there came after records of its own.
+                if (model.ById[model.Chain(record)[0]] is var first && OutwardExposure.IsStop(first)) stops.Enqueue(first);
+            }
+        }
+
+        return before;
+    }
+
+    /// <summary>
+    /// Every record of this version at this provider and destination: of its release, of another one that was begun under the same identity,
+    /// and of each stop that held one of them.
+    /// </summary>
+    private IEnumerable<RecordEnvelope> OfTheVersion(EstateModel model, RecordEnvelope current)
+    {
+        JsonElement target = current.Body.GetProperty("target");
+        string provider = EstateModel.BodyString(current, "provider") ?? "", identity = EstateModel.BodyString(current, "identity") ?? "";
+        RecordEnvelope[] operations = [.. model.OfType("operation").Where(record => EstateModel.BodyString(record, "action") == ReleaseFlow.DispatchAction)];
+        HashSet<string> roots = [model.Chain(current)[0]];
+        if (ReleaseDestinationBinding.FromOperation(current) is { } binding)
+            roots.UnionWith(ReleaseIdentity(operations, provider, binding.Destination, ReleasePin(target, "version") ?? "", Providers.Release(provider)).Select(record => model.Chain(record)[0]));
+        else roots.UnionWith(operations.Where(record => EstateModel.BodyString(record, "identity") == identity).Select(record => model.Chain(record)[0]));
+        return operations.Where(record => model.Chain(record)[0] is var first && (roots.Contains(first)
+            || ReleasePin(model.ById[first].Body.GetProperty("target"), "priorReleaseIntent") is { } prior && roots.Contains(prior)));
+    }
+
+    // A start on record, or an intent that can have become one.
+    private static bool CountsAsAStart(RecordEnvelope record) =>
+        EstateModel.BodyString(record, "status") is "not-started" or "dispatched" or "uncertain" or "observed-success" || MayHaveStarted(record);
+
+    // Whether a record is the first of its line to name its stop. The runtime's own ending of an approval is.
+    private static bool NamesItAnew(EstateModel model, RecordEnvelope record) => NamedStop(record.Body) is { } named
+        && (record.Supersedes is not { } before || !model.ById.TryGetValue(before, out RecordEnvelope? earlier) || NamedStop(earlier.Body) != named);
 
     /// <summary>
     /// The release record that says that the version was published at this destination, or withdrawn after that, whoever wrote it. Another
@@ -339,6 +407,9 @@ internal sealed partial class ReleaseCoordinationService
         dispatchJournal.State(JournalIdentity(identity), canceled) == ReleaseClaimState.NothingStarted || EndedByRuntime(model, canceled, stopped)
             || EstateModel.BodyString(canceled, "reconciliation")?.StartsWith(NoProviderCalled, StringComparison.Ordinal) == true
             || canceled.Supersedes is { } before && model.ById.TryGetValue(before, out RecordEnvelope? earlier) && RefusedByLastCheck(earlier);
+
+    // Between the identity of a release and the ids of the records that its stop came after.
+    private const string StopSeparator = ":exposure:";
 
     // The identity of a stop that follows such a cancellation ends with its id. Once there is one, whatever became of it, nothing goes on from here.
     private static bool AwaitsNextHold(EstateModel model, RecordEnvelope ended) => !model.OfType("operation").Any(record =>
@@ -373,10 +444,9 @@ internal sealed partial class ReleaseCoordinationService
     private RecordEnvelope? ProvenBefore(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity)
     {
         if (stopped.Id == current.Id || ResumedStop(current, stopped) || dispatchJournal.Knows(stopped)) return null;
-        // The stop's identity ends with the cancellation that it follows, when that is not the release's own.
-        string name = EstateModel.BodyString(stopped, "identity") ?? "";
-        return new[] { current, model.ById.GetValueOrDefault(name[(name.LastIndexOf(':') + 1)..]) }.FirstOrDefault(record =>
-            record is { Type: "operation" } && dispatchJournal.State(JournalIdentity(identity), record) == ReleaseClaimState.NothingStarted);
+        // The proof stands on one of the records that the stop came after.
+        return CameAfter(model, stopped).Select(id => model.ById[id]).FirstOrDefault(record =>
+            dispatchJournal.State(JournalIdentity(identity), record) == ReleaseClaimState.NothingStarted);
     }
 
     private bool Incomplete(EstateModel model, RecordEnvelope current, RecordEnvelope stopped, string identity) => ProvenBefore(model, current, stopped, identity) is not null

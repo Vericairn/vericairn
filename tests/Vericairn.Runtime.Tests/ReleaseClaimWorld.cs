@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Vericairn.Protocol;
 using Vericairn.Records.Estate;
+using Vericairn.Records.Identity;
 using Vericairn.Records.Model;
 using Vericairn.Records.Signing;
 using Vericairn.Records.Types;
@@ -37,6 +38,8 @@ internal sealed class ReleaseClaimWorld : IDisposable
     private ImmutableHashSet<string> started = [];
     private Home home;
     private bool changed, applying;
+    // A home that was put back signs what it can know. It is judged again from the moment when it gets the newest records.
+    private bool unaware;
     private int documents;
 
     /// <summary>A world of one home, with a second one, or with a second folder of the estate in the first home.</summary>
@@ -91,16 +94,7 @@ internal sealed class ReleaseClaimWorld : IDisposable
         List<Copy> copies = [before];
         for (int step = 0; step < chain.Length; step++)
         {
-            Next = chain[step] switch { 'b' => Outcome.RefusedBefore, 'h' => Outcome.RefusedByHost, 'l' => Outcome.LostAnswer, _ => Outcome.Started };
-            Exposed = chain[step] == 'e';
-            LastCheck = chain[step] switch { 'a' or 'p' => Change.Product, 'm' => Change.Clone, 'n' => Change.Evidence, _ => Change.None };
-            Early = chain[step] is 'p' or 'n';
-            if (chain[step] == 'f') Finish();
-            Command command = chain[step] switch
-            {
-                'c' => Command.Cancel, 'f' => Command.Observe, _ => Stops().Length > 0 ? Command.Resume : Command.SubmitReconciled,
-            };
-            WasEnded |= Do(command, step == interrupted ? end : 0);
+            WasEnded |= Step(chain[step], step == interrupted ? end : 0);
             copies.Add(Take());
         }
 
@@ -109,6 +103,62 @@ internal sealed class ReleaseClaimWorld : IDisposable
         Assert.True(interrupted >= 0 || Builds == expected, $"The chain {chain} made {Builds} builds.\n{string.Join('\n', trace)}");
         Correct();
         return copies;
+    }
+
+    /// <summary>Runs the step of one letter from where the release stands. True when it ended early.</summary>
+    public bool Step(char letter, int end = 0)
+    {
+        Next = letter switch { 'b' => Outcome.RefusedBefore, 'h' => Outcome.RefusedByHost, 'l' => Outcome.LostAnswer, _ => Outcome.Started };
+        Exposed = letter == 'e';
+        LastCheck = letter switch { 'a' or 'p' => Change.Product, 'm' => Change.Clone, 'n' => Change.Evidence, _ => Change.None };
+        Early = letter is 'p' or 'n';
+        if (letter == 'f') Finish();
+        return Do(letter switch { 'c' => Command.Cancel, 'f' => Command.Observe, _ => Stops().Length > 0 ? Command.Resume : Command.SubmitReconciled }, end);
+    }
+
+    /// <summary>
+    /// Puts this home back as a whole, its records and its journal, as a backup does. The builds that were started meanwhile stay started,
+    /// and nothing in the home knows of them.
+    /// </summary>
+    public void PutBack(Copy backup)
+    {
+        Restore(backup, backup with { Builds = home.Builds, Started = started });
+        unaware = true;
+    }
+
+    /// <summary>Adds the records of another moment to these, as a pull does. The journal stays.</summary>
+    public void Pull(Copy other)
+    {
+        Copy here = Take();
+        Restore(here with { Files = here.Files.Concat(other.Files.Where(file => !here.Files.ContainsKey(file.Key))).ToDictionary() });
+        foreach (RecordEnvelope record in Service.Session.Load().Records) judged.Add(record.Id);
+        unaware = false;
+        trace.Add("The records of the other moment are pulled in.");
+    }
+
+    /// <summary>
+    /// A person settles what a pull brought together, for the record that this home wrote last: revisions of one record, or two beginnings
+    /// of one release. False when nothing is to be settled or the estate does not take it.
+    /// </summary>
+    public bool Settle(RecordEnvelope kept)
+    {
+        EstateModel model = Service.Session.Load();
+        RecordEnvelope[] dispatches = [.. model.OfType("operation").Where(record => EstateModel.BodyString(record, "action") == ReleaseFlow.DispatchAction)];
+        foreach (string id in model.Chain(kept))
+        {
+            RecordEnvelope own = model.ById[id];
+            string[] others = [.. dispatches.Where(record => record.Id != own.Id && own.Supersedes is not null && record.Supersedes == own.Supersedes).Select(record => record.Id)];
+            if (others.Length > 0) return Keep(own, others, model.ById[own.Supersedes!].Reference);
+        }
+
+        string[] beginnings = [.. dispatches.Where(record => model.IsCurrent(record) && record.Id != kept.Id && model.Chain(record)[0] != model.Chain(kept)[0]
+            && EstateModel.BodyString(record, "identity") == EstateModel.BodyString(kept, "identity")).Select(record => record.Id)];
+        return beginnings.Length > 0 && Keep(kept, beginnings, kept.Reference);
+
+        bool Keep(RecordEnvelope own, string[] others, RecordReference subject) => Write("reconciliation", new JsonObject
+        {
+            ["kept"] = own.Id, ["withdrawn"] = new JsonArray([.. others.Select(other => (JsonNode?)other)]), ["note"] = "I keep what this home wrote.",
+        }, subject).Ok;
     }
 
     /// <summary>Removes every cause that held a build back.</summary>
@@ -223,11 +273,11 @@ internal sealed class ReleaseClaimWorld : IDisposable
     public string? LastRun => host.LastRun;
 
     /// <summary>A person takes a record of the release as a template and writes its next revision by hand.</summary>
-    public WriteOutcome ByHand(RecordEnvelope record, Func<JsonObject, JsonObject> change)
+    public WriteOutcome ByHand(RecordEnvelope record, Func<JsonObject, JsonObject> change, string? id = null)
     {
         JsonObject body = change(JsonNode.Parse(record.Body.GetRawText())!.AsObject());
         WriteOutcome written = Service.NewRecord(new("operation", fixture.Operator, JsonSerializer.SerializeToElement(body),
-            $"{record.Subject!.Type}:{record.Subject.Id}" + (record.Subject.Hash is { } hash ? ":" + hash : ""), record.Id, Expected: record.ComputedHash));
+            $"{record.Subject!.Type}:{record.Subject.Id}" + (record.Subject.Hash is { } hash ? ":" + hash : ""), record.Id, Id: id, Expected: record.ComputedHash));
         // That statement is the person's own. What the runtime signs after it is judged as ever.
         if (written.Written is { } own) judged.Add(own.Id);
         home.Reopen();
@@ -250,9 +300,10 @@ internal sealed class ReleaseClaimWorld : IDisposable
 
     /// <summary>
     /// A person writes the next revision of the release's own record, or of the stop's: what they canceled, started, observed or found
-    /// failed, with a run's number or without. Every fact that the record before it names stays.
+    /// failed, with a run's number or without. Every fact that the record before it names stays. The id can be one that a computer gives
+    /// whose clock is behind: it is older than every other one.
     /// </summary>
-    public WriteOutcome Say(string status, string? run = null, bool ofTheStop = false)
+    public WriteOutcome Say(string status, string? run = null, bool ofTheStop = false, bool clockBehind = false)
     {
         RecordEnvelope record = ofTheStop ? Service.Session.Load().Latest(Stops()[^1]) : ReleaseRecord;
         WriteOutcome written = ByHand(record, body =>
@@ -268,7 +319,7 @@ internal sealed class ReleaseClaimWorld : IDisposable
                 if (run is not null) body["observed"]!["reference"] = run;
             }
             return body;
-        });
+        }, clockBehind ? "01K00" + Ulid.NewUlid().ToString()[5..] : null);
         trace.Add($"A person writes {status}{(run is null ? "" : $" with run {run}")} on the {(ofTheStop ? "stop's" : "release's")} record {record.Id}: "
             + $"{(written.Ok ? written.Written!.Id : written.Problem?.Message)} ({home.Builds} builds)");
         return written;
@@ -344,7 +395,7 @@ internal sealed class ReleaseClaimWorld : IDisposable
 
         if (end is not null)
         {
-            (home.Builds, started) = (end.Builds, end.Started);
+            (home.Builds, started, unaware) = (end.Builds, end.Started, false);
             PlaceJournal(end.Journal);
         }
 
@@ -426,12 +477,13 @@ internal sealed class ReleaseClaimWorld : IDisposable
     private void Check(List<ReleaseResponse> answers, bool known)
     {
         var problems = new List<string>();
-        if (home.Builds > 1) problems.Add($"The version has {home.Builds} builds from one home.");
+        if (home.Builds > 1 && !unaware) problems.Add($"The version has {home.Builds} builds from one home.");
+        known &= !unaware;
         EstateModel model = Service.Session.Load();
         foreach (RecordEnvelope record in model.Records)
         {
             // Records of a restored copy, and those that stood when the build started, are judged already.
-            if (judged.Add(record.Id) && (home.Builds > 0 || started.Contains(Release(model, record))) && SaysNothingStarted(record))
+            if (!unaware && judged.Add(record.Id) && (home.Builds > 0 || started.Contains(Release(model, record))) && SaysNothingStarted(record))
                 problems.Add($"This record was signed after a build started: {record.Body.GetRawText()}");
         }
 
@@ -484,6 +536,10 @@ internal sealed class ReleaseClaimWorld : IDisposable
     /// <summary>The newest record of the release itself, and not of a stop that holds it on a line of its own.</summary>
     public RecordEnvelope ReleaseRecord => Service.Session.Load().Current("operation").Last(record => EstateModel.BodyString(record, "action") == ReleaseFlow.DispatchAction
         && RunExposure.Text(record.Body.GetProperty("target"), "priorReleaseIntent") is null);
+
+    /// <summary>The dispatch operation that was written last here, of the release or of its stop; null when there is none.</summary>
+    public RecordEnvelope? LastDispatch => Service.Session.Load().Current("operation").Where(record => EstateModel.BodyString(record, "action") == ReleaseFlow.DispatchAction
+        && RunExposure.Text(record.Body.GetProperty("target"), "priorReleaseIntent") is null).LastOrDefault();
 
     /// <summary>Every attempt to resume a stop, as it was signed before its handoff, oldest first.</summary>
     public RecordEnvelope[] Attempts() => [.. Service.Session.Load().OfType("operation").Where(record => EstateModel.BodyString(record, "status") == "uncertain"

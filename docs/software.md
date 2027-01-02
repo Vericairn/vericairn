@@ -509,9 +509,15 @@ The release as intent, then observed effect:
    version belongs to the copy of the estate that submitted it. Another clone or a restored folder on that
    computer submits and cancels nothing of it, and its answer names the folder that holds the version. The
    proof of one build belongs to one Vericairn home: a second home, on the same computer or on another one,
-   knows nothing of it. So submit a version from one home only. A cancellation says that nothing was started,
-   so it is signed only in the folder and home that held the release. Anywhere else the answer says where to
-   settle it, and an observation there can still record the build.
+   knows nothing of it. So submit a version from one home only. If you put a whole Vericairn home back, with its
+   records and its journal, get the newest records before you go on with a release there. Until then that home
+   can start a build that has run already. After it, what these records say of a start or a cancellation counts,
+   although they are older than what this home wrote since. A submission that comes back
+   with them counts as a start even if its record says that it was refused, because the journal no longer knows
+   it: the version then needs the next number. While `release submit` or `release observe` runs, let nothing
+   else change the estate's records, also no `git pull`. A cancellation says that nothing was started, so it is
+   signed only in the folder and home that held the release. Anywhere else the answer says where to settle it,
+   and an observation there can still record the build.
 
    When the last check before the provider call refuses an approved resumption, nothing was started and the
    stop stays. The answer names the cause, such as a changed file in a registered clone, a moved default

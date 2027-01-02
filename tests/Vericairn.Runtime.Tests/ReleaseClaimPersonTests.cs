@@ -40,7 +40,8 @@ public abstract class ReleaseClaimPerson
     {
         using var world = new World();
         bool all = ReleaseClaimRuleTests.Setting("VERICAIRN_TEST_CLAIM_ENDS", 0) > 0;
-        Copy newest = Run(world, chain);
+        List<Copy> copies = Run(world, chain);
+        Copy newest = copies[^1];
         IReadOnlyDictionary<string, byte[]>[] journals = Distinct(world);
         int cases = 0, wrote = 0, went = 0;
         foreach (string said in all ? Said.Concat(MoreSaid) : Said)
@@ -49,6 +50,7 @@ public abstract class ReleaseClaimPerson
             world.Restore(newest, newest, $"{chain}: {said}");
             if (!Write(world, said, ofTheStop)) continue;
             wrote++;
+            if (all) cases += PutBackAndPulledIn(world, chain, said, ofTheStop, copies);
             for (int moment = 0; moment < journals.Length; moment++)
             {
                 // A resumption that is refused writes nothing, so the cancellation after it stands where it would have stood first.
@@ -77,19 +79,56 @@ public abstract class ReleaseClaimPerson
         Assert.True(wrote > 0 && went > 0 == (chain is "he" or "be" && !ofTheStop), $"{wrote} statements written, {went} cases went on.");
     }
 
-    private static Copy Run(World world, string chain)
+    // The statement comes from elsewhere, or from before the home was put back: the home goes on from each earlier moment by itself, and gets
+    // the newest records after each of its steps.
+    private static int PutBackAndPulledIn(World world, string chain, string said, bool ofTheStop, List<Copy> copies)
     {
-        if (!chain.EndsWith("+n", StringComparison.Ordinal)) return world.Run(chain)[^1];
+        int cases = 0;
+        for (int backup = 0; backup < copies.Count; backup++)
+        {
+            foreach (string meanwhile in new[] { "", "b", "h", "e", "eh", "em", "c", "a", "ae" })
+            {
+                foreach (Command first in Enum.GetValues<Command>())
+                {
+                    world.Restore(copies[^1], copies[^1], $"{chain}: {said} on the {(ofTheStop ? "stop's" : "release's")} record, put back to the moment after step {backup}, then '{meanwhile}', then the newest records");
+                    bool starts = said is not ("C" or "F" or "FC");
+                    if (starts && world.Builds == 0) world.StartOutside();
+                    Assert.True(Write(world, said, ofTheStop), world.Trace);
+                    Copy newest = world.Take();
+                    world.PutBack(copies[backup]);
+                    int builds = world.Builds;
+                    foreach (char letter in meanwhile) world.Step(letter);
+                    if (world.Builds > builds) break;
+                    world.Pull(newest);
+                    world.Correct();
+
+                    world.Do(first);
+                    world.TryEveryWayOut();
+                    world.Do(Command.Observe);
+
+                    // A failure alone, and a build that was never started, let the release go on to its one build.
+                    Assert.True(world.Builds == builds || said == "F" && builds == 0, world.Trace);
+                    cases++;
+                }
+            }
+        }
+
+        return cases;
+    }
+
+    private static List<Copy> Run(World world, string chain)
+    {
+        if (!chain.EndsWith("+n", StringComparison.Ordinal)) return world.Run(chain);
         // The approval ended, on the stop's own record, and the process ended before the next hold.
         for (int end = 1; ; end++)
         {
-            Copy ended = world.Run(chain.Replace("+", "", StringComparison.Ordinal), chain.Length - 2, end)[^1];
+            List<Copy> ended = world.Run(chain.Replace("+", "", StringComparison.Ordinal), chain.Length - 2, end);
             Assert.True(world.WasEnded, "No interruption left the ending without the next hold.");
             if (world.Stops().Length == 1 && EstateModel.BodyString(world.Service.Session.Load().Latest(world.Stops()[0]), "status") == "canceled") return ended;
         }
     }
 
-    private static bool Write(World world, string said, bool ofTheStop) => said.All(letter => world.Say(char.ToUpperInvariant(letter) switch
+    internal static bool Write(World world, string said, bool ofTheStop) => said.All(letter => world.Say(char.ToUpperInvariant(letter) switch
     {
         'C' => "canceled", 'F' => "known-failure", 'D' => "dispatched", 'U' => "uncertain", _ => "observed-success",
     }, char.IsLower(letter) ? world.LastRun ?? "1000" : null, ofTheStop).Ok);
@@ -99,10 +138,10 @@ public abstract class ReleaseClaimPerson
         [.. world.Journals.DistinctBy(files => files.TryGetValue("journal", out byte[]? bytes) ? Convert.ToHexString(SHA256.HashData(bytes)) : "")];
 
     private protected static string Canceled(RecordEnvelope record, RecordEnvelope stop) =>
-        $"Operation {record.Id} canceled release 1.0.0 after its stop {stop.Id} was held, so the stop is not resumed. Next: {NextNumber}";
+        $"Operation {record.Id} canceled release 1.0.0 apart from its stop {stop.Id}, so the stop is not resumed. Next: {NextNumber}";
 
     private protected static string Started(RecordEnvelope record, RecordEnvelope stop, string? run) =>
-        $"Operation {record.Id} records a start of release 1.0.0 after its stop {stop.Id} was held, and names {(run is null ? "no run" : "run " + run)}. It counts as started, so the release is neither "
+        $"Operation {record.Id} records a start of release 1.0.0 apart from its stop {stop.Id}, and names {(run is null ? "no run" : "run " + run)}. It counts as started, so the release is neither "
             + "resumed nor canceled. Next: " + (run is null ? $"observe the release, which records its build when there is one. If there is none, {NextNumber}"
                 : $"observe the release, which records the build of that run when the provider proves it. If the run failed, {NextNumber}");
 

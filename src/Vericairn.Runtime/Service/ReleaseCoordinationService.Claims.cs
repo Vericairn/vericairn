@@ -147,6 +147,7 @@ internal sealed partial class ReleaseCoordinationService
         SinceHeld? since = stop is null ? null : RecordedSince(model, model.Chain(current)[0] == stop.Id ? ReleaseRecord(model, stop) : current, stop);
         if ((since?.Start ?? since?.Run) is { } start)
             return new("release.reconcile", since!.Ended ? EndOutcome(model, version, since.End!, stop!) : StartOutcome(version, start, stop!), []);
+        if (stop is null && StartBeside(model, current) is { } beside) return new("release.reconcile", StartedBeside(version, beside, current), []);
         if (stop is null && status is "not-started" or "uncertain" or "known-failure" && ReleaseDestinationBinding.FromOperation(current) is { } binding
             && RecordedHere(model, binding.Product, version, binding.Provider, binding.Destination) is { } release)
             return new("release.identity", BuiltAlready(version, release), []);
@@ -188,7 +189,7 @@ internal sealed partial class ReleaseCoordinationService
     private string FindTheBuild(string version, RecordEnvelope stop) => NeedsItsRun(stop) ? LookForTheRun(version, ReleasePin(stop.Body.GetProperty("target"), "releaseCommit"))
         : $"observe the release, which records its build when there is one. {NoBuildFound(version)}";
 
-    // A record says that a build was started: the attempt's own, or a person's beside the stop.
+    // A record says that a build was started: the attempt's own, or one that the stop does not account for.
     private string StartOutcome(string version, RecordEnvelope start, RecordEnvelope stop)
     {
         if (start.Type == "release") return BuiltAlready(version, start);
@@ -196,10 +197,15 @@ internal sealed partial class ReleaseCoordinationService
         bool attempt = ResumedStop(start, stop);
         if (attempt && run is null) return UnknownOutcome(version, start, stop);
         return (attempt ? $"Operation {start.Id} resumed release {version} from the approved stop {stop.Id} and names run {run}. A build was started"
-                : $"Operation {start.Id} records a start of release {version} after its stop {stop.Id} was held, and names {(run is null ? "no run" : "run " + run)}. It counts as started")
+                : $"Operation {start.Id} records a start of release {version} apart from its stop {stop.Id}, and names {(run is null ? "no run" : "run " + run)}. It counts as started")
             + ", so the release is neither resumed nor canceled. Next: "
             + (run is null ? FindTheBuild(version, stop) : $"observe the release, which records the build of that run when the provider proves it. If the run failed, {NextNumber(version)}");
     }
+
+    // A start that the release's current record does not follow: from a clone, or from before this home was put back.
+    private static string StartedBeside(string version, RecordEnvelope start, RecordEnvelope current) =>
+        $"Operation {start.Id} records a start of release {version}, and its current record {current.Id} does not follow it. {(RunOf(start) is { } run ? $"It names run {run}" : CountsAsStarted)}, "
+            + $"so the release is neither submitted again nor canceled. Next: look at the provider for that build. {NoBuildFound(version)}";
 
     // A person can record a version that they built and published themselves without its operation. It has its one build all the same.
     private static string BuiltAlready(string version, RecordEnvelope release) =>
@@ -209,7 +215,7 @@ internal sealed partial class ReleaseCoordinationService
     private static string EndOutcome(EstateModel model, string version, RecordEnvelope end, RecordEnvelope stop) =>
         (EstateModel.BodyString(end, "status") != "canceled" ? $"Operation {end.Id} closed stop {stop.Id} of release {version} as failed"
             : model.Chain(end)[0] == stop.Id ? $"Operation {end.Id} canceled stop {stop.Id} of release {version}"
-            : $"Operation {end.Id} canceled release {version} after its stop {stop.Id} was held")
+            : $"Operation {end.Id} canceled release {version} apart from its stop {stop.Id}")
         + $", so the stop is not resumed. Next: {NextNumber(version)}";
 
     /// <summary>The release's own current record, for a stop that can have a line of its own.</summary>

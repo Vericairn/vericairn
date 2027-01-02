@@ -501,8 +501,8 @@ internal sealed partial class ReleaseCoordinationService(
         {
             RecordReference subject = revised?.Reference ?? effectSubject;
             JsonObject stop = intent.DeepClone().AsObject();
-            string stopIdentity = ReleaseStopIdentity(identity, model, original);
-            if (replacementReason is not null) stopIdentity += ":" + original.Id;
+            // The identity names the records that the stop comes after. It accounts for these and for no other.
+            string stopIdentity = ReleaseStopIdentity(identity, model, original) + ":" + original.Id;
             if (retiredStop is not null) stopIdentity += ":" + retiredStop.Id;
             stop["identity"] = stopIdentity;
             stop["target"]!["priorReleaseIntent"] = model.Chain(original)[0];
@@ -751,6 +751,7 @@ internal sealed partial class ReleaseCoordinationService(
                 : releaseDispatches.Contains(identity) ? "A dispatch is still in progress; observe and reconcile it before any retry." : status switch
             {
                 _ when ended is not null => null,
+                _ when resume is null && current is not null && StartBeside(model, current) is { } beside => StartedBeside(request.Version, beside, current),
                 _ when resume is null && RecordedHere(model, request.Product, request.Version, providerId, destination) is { } release && status != "observed-success" =>
                     BuiltAlready(request.Version, release),
                 "observed-success" => "This release was already observed as built; a corrective release is a new version.",
@@ -930,7 +931,7 @@ internal sealed partial class ReleaseCoordinationService(
                                 with { Policies = admitted.View, BasisEvidence = basisEvidence };
                         }
                         if (heldForExposure && !needsReplacement)
-                            return WriteStop(stored, ReplacementIntent(checkedBody), claimRevision, prior)
+                            return WriteStop(stored, ReplacementIntent(checkedBody), rejected, prior)
                                 with { Policies = admitted.View, BasisEvidence = basisEvidence };
                         if (resume is null && !heldForExposure)
                             _ = dispatchJournal.TakeOver(JournalIdentity(identity), prior, rejected);
@@ -2564,29 +2565,36 @@ internal sealed partial class ReleaseCoordinationService(
     }
 
     private static string ReleaseStopIdentity(string identity, EstateModel model, RecordEnvelope operation) =>
-        identity + ":exposure:" + model.Chain(operation)[0];
+        identity + StopSeparator + model.Chain(operation)[0];
 
+    /// <summary>
+    /// The stop that holds the release, or held it last. From the release's current record back to its first: the stop that came after a
+    /// record, or the one that the record was the first to name. A person's record keeps the name of the stop before.
+    /// </summary>
     private static RecordEnvelope? StoppedRelease(EstateModel model, RecordEnvelope current, string identity)
     {
-        RecordEnvelope original = model.ById[model.Chain(current)[0]];
+        IReadOnlyList<string> line = model.Chain(current);
         string stopIdentity = ReleaseStopIdentity(identity, model, current);
-        RecordEnvelope? named = NamedStop(current.Body) is { } pins && model.ById.GetValueOrDefault(pins.Stop) is { } pinned && OutwardExposure.IsStop(pinned)
-            && pinned.ComputedHash == pins.Hash ? pinned : null;
-        // A cancellation can be followed by the next hold. The records after that hold name it, unless a person wrote them.
-        foreach (string id in model.Chain(current).Reverse())
+        RecordEnvelope[] stops = [.. model.OfType("operation").Where(record => OutwardExposure.IsStop(record)
+            && EstateModel.BodyString(record, "identity")?.StartsWith(stopIdentity, StringComparison.Ordinal) == true)];
+        for (int index = line.Count - 1; index >= 0; index--)
         {
-            if (EstateModel.BodyString(model.ById[id], "status") != "canceled") continue;
-            string replacementIdentity = stopIdentity + ":" + id;
-            bool Replaces(RecordEnvelope record) => OutwardExposure.IsStop(record) && EstateModel.BodyString(record, "identity") is { } name
-                && (name == replacementIdentity || name.StartsWith(replacementIdentity + ":", StringComparison.Ordinal));
-            RecordEnvelope? replacement = model.Current("operation").FirstOrDefault(record => Replaces(record) && EstateModel.BodyString(record, "status") == "not-started")
-                // The newest one can have been retired, with the stop after it still to be written.
-                ?? model.OfType("operation").Where(record => Replaces(record) && Retired(model, record) is not null).OrderBy(record => record.Id, StringComparer.Ordinal).LastOrDefault();
-            if (replacement is not null && (id == current.Id || named is null || string.CompareOrdinal(replacement.Id, named.Id) > 0)) return replacement;
+            RecordEnvelope record = model.ById[line[index]];
+            string held = stopIdentity + ":" + record.Id;
+            RecordEnvelope[] after = [.. stops.Where(stop => EstateModel.BodyString(stop, "identity") is { } name && (name == held || name.StartsWith(held + ":", StringComparison.Ordinal)))];
+            // The last one is open, or its approval ended and the stop after it is still to be written. A canceled one is the last word.
+            if ((after.FirstOrDefault(stop => model.IsCurrent(stop) && EstateModel.BodyString(stop, "status") == "not-started")
+                ?? after.FirstOrDefault(stop => Retired(model, stop) is not null) ?? after.FirstOrDefault(stop => !Followed(model, stop, after))) is { } last) return last;
+            if (NamesItAnew(model, record) && NamedStop(record.Body) is { } named && model.ById.GetValueOrDefault(named.Stop) is { } pinned && OutwardExposure.IsStop(pinned)
+                && pinned.ComputedHash == named.Hash) return pinned;
         }
-        if (named is not null) return named;
-        if (OutwardExposure.IsStop(original)) return original;
-        return model.OfType("operation").FirstOrDefault(record => OutwardExposure.IsStop(record) && EstateModel.BodyString(record, "identity") == stopIdentity);
+
+        RecordEnvelope original = model.ById[line[0]];
+        return OutwardExposure.IsStop(original) ? original : stops.FirstOrDefault(stop => EstateModel.BodyString(stop, "identity") == stopIdentity);
+
+        // Whether another stop came after the ending of this one.
+        static bool Followed(EstateModel model, RecordEnvelope stop, RecordEnvelope[] stops) => model.Chain(model.Latest(stop)).Any(id =>
+            stops.Any(next => EstateModel.BodyString(next, "identity")!.EndsWith(":" + id, StringComparison.Ordinal)));
     }
 
     private static RecordEnvelope? RecordedRelease(EstateModel model, string product, string version) =>
