@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Jason Furr
 
-using System.Text.Json;
-using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
-using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Vericairn.Protocol;
 using Vericairn.Records.Identity;
@@ -18,13 +15,9 @@ using Vericairn.Sdk;
 namespace Vericairn.Workbench.Tests;
 
 /// <summary>A form that was sent, and what a person sees of it on another tab, on a page opened again and at the next press of Send.</summary>
-public sealed partial class ReviewTabTests
+[Collection("workbench")]
+public sealed class ReviewFormTests(HeadlessFixture headless) : ReviewPages(headless)
 {
-    private const string AnotherOrder = "W-2";
-    private const string TwoFindings = "error: the closing paragraph is missing\nwarning: the page numbers restart";
-    private static readonly string[] AssignmentFields =
-        ["Outcome", "Permitted changes", "Prohibited effects", "Workspace", "Limits", "Expected outputs", "Review criteria", "Recovery", "Note"];
-
     public static TheoryData<string, string, bool, int, int> SentFormsAndOtherTabs
     {
         get
@@ -434,17 +427,6 @@ public sealed partial class ReviewTabTests
 
     private static string FormOf(string tab) => tab.Split(' ')[0];
 
-    private static string AddReviewByReviewer(Estate estate, string subject, string summary = "Read the first copy.")
-    {
-        using var service = EstateService.Open(estate.Root);
-        RecordResponse record = Assert.IsType<RecordResponse>(service.Record(subject));
-        WriteOutcome review = service.NewRecord(new("review", estate.Reviewer,
-            Seed.Json($$"""{"independence":"independent-agent","outcome":"pass","summary":"{{summary}}","findings":[]}"""),
-            $"{record.Type}:{record.Id}:{record.Hash}"));
-        Assert.True(review.Ok, review.Problem?.Message);
-        return review.Written!.Id;
-    }
-
     // A second tab with an unsent draft, chosen so that a control shared with the first tab would have something else to write.
     private async Task<Document> OpenOtherTabAsync(Estate estate, ShellViewModel shell, MainWindow window, string other)
     {
@@ -486,57 +468,8 @@ public sealed partial class ReviewTabTests
         return page;
     }
 
-    private static void AddOrder(Estate estate, string key)
-    {
-        using var service = EstateService.Open(estate.Root);
-        WriteOutcome order = service.NewRecord(new("work-order", estate.Operator, Seed.Json(Order.Replace("W-1", key, StringComparison.Ordinal))));
-        Assert.True(order.Ok, order.Problem?.Message);
-    }
-
     private Task SwitchTabAsync(MainWindow window, ShellViewModel shell, Document page, bool click) =>
         fixture.Ui(() => SwitchTab(window, shell, page, click));
-
-    private static void SwitchTab(MainWindow window, ShellViewModel shell, Document page, bool click)
-    {
-        window.UpdateLayout();
-        TabItem Header(Document of) => Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<TabItem>(), tab => ReferenceEquals(tab.DataContext, of));
-        if (click)
-        {
-            // The strip scrolls to the selected tab after a layout pass. Let it, then scroll to the tab to click.
-            Dispatcher.UIThread.RunJobs();
-            TabItem tab = Header(page);
-            tab.BringIntoView();
-            Dispatcher.UIThread.RunJobs();
-            window.UpdateLayout();
-            Point point = Assert.IsType<Point>(tab.TranslatePoint(new Point(12, tab.Bounds.Height / 2), window));
-            window.MouseMove(point, RawInputModifiers.None);
-            window.MouseDown(point, MouseButton.Left, RawInputModifiers.None);
-            window.MouseUp(point, MouseButton.Left, RawInputModifiers.None);
-        }
-        else
-        {
-            Header(shell.SelectedDocument!).Focus(NavigationMethod.Tab);
-            int steps = shell.Documents.IndexOf(page) - shell.Documents.IndexOf(shell.SelectedDocument!);
-            for (int step = 0; step < Math.Abs(steps); step++)
-            {
-                if (steps < 0) window.KeyPress(Key.Left, RawInputModifiers.None, PhysicalKey.ArrowLeft, null);
-                else window.KeyPress(Key.Right, RawInputModifiers.None, PhysicalKey.ArrowRight, null);
-                window.UpdateLayout();
-            }
-        }
-
-        window.UpdateLayout();
-        Assert.Same(page, shell.SelectedDocument);
-    }
-
-    private static void FillFirst(Estate estate, MainWindow window, Document page, string form)
-    {
-        if (page is AssignmentComposer composer) FillComposer(composer, estate.Contributor);
-        else if (page is ReviewWorkspace review && form == "review") (review.ReviewOutcome, review.ReviewFindings) = ("fail", TwoFindings);
-        else if (page is ReviewWorkspace acceptance)
-            acceptance.Reviews.First(review => !review.Display.EndsWith(SecondReview, StringComparison.Ordinal)).Selected = true;
-        TypeReceiptField(window, form, FirstWords(form));
-    }
 
     // Holds the write's reply, lets the person act, releases the reply and waits for the end of the send.
     private async Task<string> SendWhileAsync(Estate estate, ShellViewModel shell, MainWindow window, Document page, string form, Action act)
@@ -574,81 +507,4 @@ public sealed partial class ReviewTabTests
             return outcome;
         }
     }
-
-    private static TextBox FieldBox(MainWindow window, string field)
-    {
-        window.UpdateLayout();
-        return Assert.Single(window.DocumentTabs.GetVisualDescendants().OfType<TextBox>(), box =>
-            box.IsEffectivelyVisible && AutomationProperties.GetName(box) == field);
-    }
-
-    private static void TypeAndRemoveALetter(MainWindow window, string field)
-    {
-        Keys.Focus(window, field);
-        TextBox box = FieldBox(window, field);
-        string before = box.Text ?? string.Empty;
-        box.CaretIndex = before.Length;
-        Keys.Type(window, "x", field);
-        Assert.Equal(before + "x", box.Text);
-        window.KeyPress(Key.Back, RawInputModifiers.None, PhysicalKey.Backspace, null);
-        Assert.Equal(before, box.Text ?? string.Empty);
-    }
-
-    // What the person sees of one form, read from the controls in the window: a line for each field.
-    private static string Shown(MainWindow window, string form)
-    {
-        window.UpdateLayout();
-        Control[] controls = [.. window.DocumentTabs.GetVisualDescendants().OfType<Control>().Where(control => control.IsEffectivelyVisible)];
-        string Chosen(string name) => Assert.Single(controls.OfType<ComboBox>(), box => AutomationProperties.GetName(box) == name).SelectedItem switch
-        {
-            ContributorRow row => row.Id,
-            object value => value.ToString()!,
-            null => "nothing",
-        };
-        string Words(string name) => Lines(FieldBox(window, name).Text);
-        return string.Join('\n', form switch
-        {
-            "review" => ["outcome: " + Chosen("Review outcome"), "summary: " + Words("Review summary"),
-                "findings: " + Words("Findings, one per line, prefixed error:, warning: or info:")],
-            "acceptance" => ["statement: " + Words("Acceptance statement"), "basis: " + string.Join(", ", controls.OfType<CheckBox>()
-                .Where(box => box.IsChecked == true).Select(box => ((ReviewRow)box.DataContext!).Id).Order(StringComparer.Ordinal))],
-            _ => (string[])["contributor: " + Chosen("Contributor"), .. AssignmentFields.Select(field => field + ": " + Words(field))],
-        });
-    }
-
-    // The same lines, read from the record that the page's receipt names.
-    private static string StoredForm(Estate estate, Document page, string form)
-    {
-        using var service = EstateService.Open(estate.Root);
-        string id = Assert.IsType<string>(page is AssignmentComposer composer ? composer.WrittenId : ((ReviewWorkspace)page).WrittenId);
-        return StoredForm(Assert.IsType<RecordResponse>(service.Record(id)), form);
-    }
-
-    private static string StoredForm(RecordResponse record, string form)
-    {
-        Assert.Equal(form, record.Type);
-        JsonElement body = record.Envelope.GetProperty("body");
-        string Text(JsonElement from, string name) => from.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString()! : string.Empty;
-        string[] All(JsonElement from, string name) => [.. from.GetProperty(name).EnumerateArray().Select(entry => entry.GetString()!)];
-        if (form == "review")
-            return string.Join('\n', "outcome: " + Text(body, "outcome"), "summary: " + Lines(Text(body, "summary")), "findings: "
-                + string.Join(" | ", body.GetProperty("findings").EnumerateArray().Select(finding => Text(finding, "severity") + ": " + Text(finding, "summary"))));
-        if (form == "acceptance")
-            return string.Join('\n', "statement: " + Lines(Text(body, "statement")), "basis: " + string.Join(", ", All(body, "basis").Order(StringComparer.Ordinal)));
-        JsonElement brief = body.GetProperty("brief");
-        string[] lines = ["contributor: " + Text(body, "contributor"), .. AssignmentFields.Select(field => field + ": " + field switch
-        {
-            "Outcome" or "Recovery" => Lines(Text(brief, field.ToLowerInvariant())),
-            "Note" => Lines(Text(body, "note")),
-            "Permitted changes" => string.Join(" | ", All(brief, "permittedChanges")),
-            "Prohibited effects" => string.Join(" | ", All(brief, "prohibitedEffects")),
-            "Expected outputs" => string.Join(" | ", All(brief, "expectedOutputs")),
-            "Review criteria" => string.Join(" | ", All(brief, "reviewCriteria")),
-            _ => string.Join(" | ", All(brief, field.ToLowerInvariant())),
-        })];
-        return string.Join('\n', lines);
-    }
-
-    private static string Lines(string? text) =>
-        string.Join(" | ", (text ?? string.Empty).Split('\n').Select(line => line.Trim()).Where(line => line.Length != 0));
 }

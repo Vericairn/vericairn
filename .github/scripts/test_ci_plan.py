@@ -12,7 +12,7 @@ import unittest
 
 SCRIPT = Path(__file__).with_name("ci-plan.py")
 ci = runpy.run_path(str(SCRIPT))
-COUNTS = {"ubuntu-latest": 3, "macos-latest": 4, "windows-latest": 6}
+COUNTS = {"ubuntu-latest": 3, "macos-latest": 4, "windows-latest": 7}
 
 
 class DocumentationTests(unittest.TestCase):
@@ -41,7 +41,7 @@ class PlanTests(unittest.TestCase):
                 with self.subTest(event=event, paths=paths):
                     decided = ci["plan"](event, paths, COUNTS)
                     self.assertEqual((True, True, False), (decided["full"], decided["build"], decided["docs"]))
-                    self.assertEqual(3 + 4 + 6, len(decided["matrix"]["include"]))
+                    self.assertEqual(3 + 4 + 7, len(decided["matrix"]["include"]))
                     for platform, count in COUNTS.items():
                         self.assertEqual(list(range(1, count + 1)), [share for os_, share in self.legs(decided) if os_ == platform])
 

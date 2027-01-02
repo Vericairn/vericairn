@@ -331,12 +331,6 @@ public sealed partial class ReviewTabTests
         }
     }
 
-    private static async Task RefreshFromKeyboardAsync(MainWindow window, ShellViewModel shell)
-    {
-        window.KeyPress(Key.F5, RawInputModifiers.None, PhysicalKey.F5, null);
-        await shell.PendingOperation.WaitAsync(TestTiming.HangTimeout, Token);
-    }
-
     private static async Task SendReviewFromKeyboardAsync(MainWindow window, ShellViewModel shell)
     {
         window.KeyPress(Key.Enter, OperatingSystem.IsMacOS() ? RawInputModifiers.Meta : RawInputModifiers.Control,
