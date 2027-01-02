@@ -18,12 +18,18 @@ internal abstract partial class ChangeAuditProfile
     private static partial ChangeAuditProfile ShippedProfile();
 
     internal abstract string Kind { get; }
-    internal abstract ChangeAuditRange? Range(EstateModel model, ChangeAuditScope scope,
-        RecordEnvelope? merge = null, RecordEnvelope? endpointReceipt = null, RecordEnvelope? before = null);
+    /// <summary>Where the next audit starts and ends: one on demand, or one of a merge.</summary>
+    internal abstract ChangeAuditRange? Range(EstateModel model, ChangeAuditScope scope, RecordEnvelope? merge = null, RecordEnvelope? endpointReceipt = null);
     internal abstract void Validate(ValidationContext context, JsonElement target);
     internal abstract ILookup<string, string?> CoveredLandings(EstateModel model, ChangeAuditScope scope);
     internal abstract bool AllowsBaseline(EstateModel model, string by, string baseline);
     internal abstract ChangeAuditRead Unavailable(ChangeAuditRange range, RecordEnvelope resource);
+    internal abstract bool MatchesTarget(EstateModel model, ChangeAuditScope scope, RecordEnvelope receipt);
+    /// <summary>The ask of a recorded audit about what it found.</summary>
+    internal abstract RecordEnvelope? Ask(EstateModel model, RecordEnvelope receipt);
+    /// <summary>The recorded audits of a target that found something and have no ask, oldest first.</summary>
+    internal abstract IReadOnlyList<RecordEnvelope> Unasked(EstateModel model, ChangeAuditScope scope);
+    /// <summary>The question about what a recorded audit found.</summary>
     internal abstract string Question(RecordEnvelope receipt);
     internal abstract string Recommendation { get; }
 
@@ -32,10 +38,6 @@ internal abstract partial class ChangeAuditProfile
     internal bool IsReceipt(RecordEnvelope record) => IsAudit(record)
         && EstateModel.BodyString(record, "status") is "observed-success" or "uncertain"
         && Fact(record, "complete") is "true" or "false";
-
-    internal RecordEnvelope? Ask(EstateModel model, RecordEnvelope receipt) => model.OfType("ask").FirstOrDefault(ask =>
-        ask.Subject == receipt.Reference && EstateModel.BodyString(ask, "to") == model.RootOperator
-        && EstateModel.BodyString(ask, "question") == Question(receipt) && model.Counts(ask));
 
     internal static string? Fact(RecordEnvelope record, string name) =>
         record.Body.TryGetProperty("target", out JsonElement target) ? Text(target, name) : null;

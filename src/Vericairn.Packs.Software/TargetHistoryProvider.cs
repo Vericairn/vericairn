@@ -28,7 +28,10 @@ public sealed record TargetHistoryObservation(string? Head, IReadOnlyList<Target
     /// <summary>Newly reachable commits outside the first-parent path.</summary>
     public IReadOnlyList<TargetHistoryAddition> AdditionalCommits { get; init; } = [];
 
-    /// <summary>Whether all commit links were read, independently of queue workflow observations.</summary>
+    /// <summary>
+    /// Whether all commit links were read, independently of queue workflow observations.
+    /// When unset, the audit counts the commit history as unread, whatever interval the observation gives.
+    /// </summary>
     public bool? CommitHistoryRead { get; init; }
 }
 
@@ -42,6 +45,11 @@ public interface ITargetHistoryProvider : IPullRequestProvider
     string? ObserveVisibility(string destination);
 
     /// <summary>Reads the newly reachable range and its first-parent links to the observed tip or specified landing.</summary>
+    /// <remarks>
+    /// Report <see cref="TargetHistoryObservation.CommitHistoryRead"/> independently of queue workflow observations.
+    /// If it is unset, the audit keeps the commits it can verify, records that the history could not be read
+    /// completely, and asks the operator about it. This holds for a complete interval too.
+    /// </remarks>
     TargetHistoryObservation ObserveTargetHistory(string destination, string branch, string baseline, string? through = null,
         CancellationToken cancellationToken = default);
 }
@@ -60,10 +68,9 @@ internal static class SoftwareTargetAudit
         CheckedPushRulesObservation? rules = !cancellationToken.IsCancellationRequested && input.RequiresStatus && provider is ICheckedPushProvider checkedPush
             ? TryRead(() => checkedPush.ObserveCheckedPushRules(scope.Destination, scope.Target)) : null;
         string? queue = input.Configuration.Declaration.Entry.TryGetProperty("mergeQueue", out var declared) ? declared.GetString() : null;
-        bool rulesDrift = rules is { Complete: true }
-            && (queue == "required" && !rules.MergeQueueRequired || queue == "none" && rules.MergeQueueRequired
-                || rules.MergeQueueRequired && rules.RequiredChecks.Contains(CheckedPushStatus.Context, StringComparer.Ordinal)
-                || !rules.RequiredChecks.Contains(rules.MergeQueueRequired ? CheckedPushStatus.QueueCheck : CheckedPushStatus.Context, StringComparer.Ordinal));
+        IReadOnlyList<string> rulesDrift = rules is { Complete: true } ? SoftwareTargetHistory.RulesDrift(queue, rules.MergeQueueRequired,
+            pushStatusRequired: rules.RequiredChecks.Contains(CheckedPushStatus.Context, StringComparer.Ordinal),
+            queueCheckRequired: rules.RequiredChecks.Contains(CheckedPushStatus.QueueCheck, StringComparer.Ordinal)) : [];
 
         string? head = history?.Head;
         List<(string Commit, string? Parent, bool Workflow, bool Prior)> rows = [];
@@ -83,25 +90,24 @@ internal static class SoftwareTargetAudit
             }
             rewrite = history.BaselineMissing;
             bool rooted = rows.Count == 0 ? head == range.Baseline : rows[0].Parent == range.Baseline;
-            linked = history.Complete && history.CommitHistoryRead != false && !rewrite && rooted && linkGap is null;
+            linked = history.Complete && history.CommitHistoryRead == true && !rewrite && rooted && linkGap is null;
             historyAttention = linkGap is not null || !rooted && !rewrite
-                || history.CommitHistoryRead == false
-                || !history.Complete && history.CommitHistoryRead is null && !string.IsNullOrEmpty(history.Reason);
+                || history.CommitHistoryRead != true;
         }
         else
         {
-            // Legacy providers can report an empty, unavailable observation without a read status.
-            // A failed read or an inconsistent endpoint still needs an exact question.
-            historyAttention = history is null or { CommitHistoryRead: false } or { Complete: true }
+            historyAttention = history is null or { CommitHistoryRead: not true } or { Complete: true }
                 || head is not null || history.Commits.Count != 0 || history.AdditionalCommits.Count != 0;
             head = null;
         }
+        bool unconfirmedHistory = history is { CommitHistoryRead: null };
+        if (unconfirmedHistory) gaps.Add("The target commit history could not be read completely.");
         if (rewrite) gaps.Add("The first-parent path no longer reaches the recorded baseline. The target may have been rewritten.");
         if (linkGap is not null) gaps.Add(linkGap);
         else if (!linked && history?.Reason is { Length: > 0 and <= 220 } reason) gaps.Add(reason);
-        else if (!linked && !rewrite) gaps.Add("The provider could not establish the target's first-parent interval.");
-        if (visibility is null) gaps.Add("The host's visibility could not be read.");
-        if (input.RequiresStatus && rules is not { Complete: true }) gaps.Add("The required host rules could not be read.");
+        else if (!linked && !rewrite && !unconfirmedHistory) gaps.Add("The provider could not establish the target's first-parent interval.");
+        if (visibility is null) gaps.Add(SoftwareTargetHistory.VisibilityUnread);
+        if (input.RequiresStatus && rules is not { Complete: true }) gaps.Add(SoftwareTargetHistory.RulesUnread);
         return SoftwareTargetHistory.Receipt(range, head, rows, additions, input.Covered, visibility,
             input.Configuration.EffectiveRepository, rulesDrift, rewrite,
             gaps.Count == 0 ? null : string.Join(' ', gaps), linked, input.AvailableReceiptBytes, historyAttention, input.MeasureReceipt);
